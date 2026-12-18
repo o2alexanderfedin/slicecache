@@ -1,12 +1,20 @@
 ---
-gsd_state_version: '1.0'
+gsd_state_version: "1.0"
+current_phase: 2
+current_phase_name: Local Cache Daemon
+current_plan: Not started
 status: planning
+stopped_at: Phase 1 complete, ready to plan Phase 2
+last_updated: "2026-12-18T21:25:51.863Z"
+last_activity: 2026-12-18
+last_activity_desc: Phase 1 complete, transitioned to Phase 2
+state_head: 0575024246e32cee9b118aeaca5a682ab8066714
 progress:
   total_phases: 5
-  completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
-  percent: 0
+  completed_phases: 1
+  total_plans: 5
+  completed_plans: 5
+  percent: 20
 ---
 
 # Project State
@@ -20,17 +28,19 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 
 ## Current Position
 
-Phase: 1 of 5 (Aged-Cache Dedup Measurement)
-Plan: 0 of TBD in current phase
+Phase: 2 — Local Cache Daemon
+Plan: 5 of 5 in current phase
+Current Plan: Not started
+Total Plans in Phase: 5
 Status: Ready to plan
-Last activity: 2026-12-17 - Roadmap created (5 phases, 26/26 v1 requirements mapped)
+Last activity: 2026-12-18 — Phase 1 complete, transitioned to Phase 2
 
-Progress: [░░░░░░░░░░] 0%
+Progress: [██░░░░░░░░] 20%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 0
+- Total plans completed: 5
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -38,13 +48,22 @@ Progress: [░░░░░░░░░░] 0%
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| - | - | - | - |
+| 1 | 5 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
 - Trend: -
 
 *Updated after each plan completion*
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 1 P01 | 5 min | 3 tasks | 13 files |
+| Phase 1 P02 | 29 min | 3 tasks | 7 files |
+| Phase 1 P03 | 20 min | 2 tasks | 5 files |
+| Phase 1 P04 | 15 min | 2 tasks | 5 files |
+| Phase 1 P05 | 40 min | 3 tasks | 20 files |
 
 ## Accumulated Context
 
@@ -57,6 +76,16 @@ Recent decisions affecting current work:
 - [Roadmap]: libp2p (QUIC, TCP fallback) for v1, with mDNS, rendezvous and Kademlia behind `Discovery`; this replaces research's "TCP for the spike, iroh later"
 - [Roadmap]: All discovery methods land before the spike; v1 has no static peer list, so rendezvous and Kademlia bootstrap are the config-addressed fallback if mDNS fails on the LAN
 - [Roadmap]: Phase 1 bench calls the pinned SliceFS crates directly; the `ChunkStore` adapter (CORE-03) is built in Phase 2
+- [Phase 1]: Accounting fields E, F, G are signed (i64) so a negative value fails an identity instead of panicking
+- [Phase 1]: check_store_path resolves the nearest existing ancestor of --store, so a not-yet-created store inside the cache is refused
+- [Phase 1]: [Phase 1] Fill uses persistent target/ between commits; range is 20 first-parent develop commits ending 7cc309de (tree equals v2.7.0), not main
+- [Phase 1]: [Phase 1] Measurement scripts run sccache only on dedicated ports (4297, 4301, 4302) and delete only under ~/slicecache-measure; aged cache stays read-only
+- [Phase 1]: Decoded-mode ratios keep orig_bytes as denominator; whole_entry_dups_canonical is an extra column beside the BLAKE3-of-bytes figure; decode_limits are recorded in the JSON
+- [Phase 1]: MEAS-04: same commit built twice gives 249/387 byte-identical sccache entries; all 138 differing entries differ only in zip member order (same members, same stored bytes)
+- [Phase 1]: compare verdict order_only requires equal per-member unix modes; otherwise header_only
+- [Phase 1]: Aged matrix runs used --jobs 2; fresh runs used 4. parallel_jobs is recorded in each run file.
+- [Phase 1]: tool_tree is identical in all 13 runs (9e4c7f73); tool_git_sha differs between fresh (8afa9f2) and aged (b931141) because only scripts and JSON were committed between them.
+- [Phase 1]: Phase 1 result: decoded mode is 19.1% smaller than raw on the aged cache and 10.9% smaller on the fresh cache at 4/8/32; 4/8/32 is within 1.2% of the smallest profile in all four cases.
 
 ### Pending Todos
 
@@ -81,6 +110,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-17
-Stopped at: Roadmap and state initialized; ready for `/gsd-plan-phase 1`
+Last session: 2026-12-18T09:51:03.931Z
+Stopped at: Phase 1 complete, ready to plan Phase 2
 Resume file: None

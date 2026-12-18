@@ -12,7 +12,7 @@ Milestone 1 is a measurement spike. It first measures, offline, how much an aged
 
 Decimal phases appear between their surrounding integers in numeric order.
 
-- [ ] **Phase 1: Aged-Cache Dedup Measurement** - Offline numbers for an aged sccache cache in a SliceFS store, stored as written and with zstd decoded
+- [x] **Phase 1: Aged-Cache Dedup Measurement** - Offline numbers for an aged sccache cache in a SliceFS store, stored as written and with zstd decoded (completed 2026-12-18)
 - [ ] **Phase 2: Local Cache Daemon** - Daemon from config on the SliceFS store, durable puts, injected parts, in-memory tests, `slicecache stats`
 - [ ] **Phase 3: Single-Machine sccache Cache** - sccache stores to slicecache over WebDAV on localhost, gets hits, keeps each chunk one time, fails open
 - [ ] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS, rendezvous or Kademlia; a local miss fetches only missing chunks from peers, each checked by BLAKE3
@@ -30,7 +30,21 @@ Decimal phases appear between their surrounding integers in numeric order.
   2. Developer can store that cache in a SliceFS chunk store in two modes, as sccache wrote it (zip + zstd) and with zstd decoded before chunking, and record the stored size for each mode; no daemon is needed
   3. The report shows, for each mode, whole-entry duplicates, chunk dedup and compression as separate figures, plus apparent size, allocated size and index size
   4. The report states whether compiling the same input twice gives byte-identical sccache entries
-**Plans**: TBD
+**Plans**: 5/5 plans complete
+
+Plans:
+**Wave 1**
+- [x] 01-01-PLAN.md — Walking skeleton: Cargo workspace, `slicecache-measure ingest` raw mode end to end (cache -> SliceFS store -> pack tables -> JSON accounting), guards, CI job
+- [x] 01-02-PLAN.md — Fill and determinism scripts; run the 20-commit SliceFS fill (develop ending at 7cc309de) and the same-commit double build; publish their records
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [x] 01-03-PLAN.md — Decoded mode (zstd decoded, re-packed Stored), all three profiles and zstd level in both modes, order-independent duplicates
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [x] 01-04-PLAN.md — `compare` subcommand; member-level MEAS-04 comparison of the two determinism caches
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [x] 01-05-PLAN.md — Matrix runs (fresh and aged snapshot, 13 runs), generated tables, report in docs/measurements/
 
 ### Phase 2: Local Cache Daemon
 **Goal:** As a developer, I want a daemon that stores and returns entries durably on one machine, so that sccache and peers can rely on it.
@@ -89,7 +103,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Aged-Cache Dedup Measurement | 0/TBD | Not started | - |
+| 1. Aged-Cache Dedup Measurement | 5/5 | Complete    | 2026-12-18 |
 | 2. Local Cache Daemon | 0/TBD | Not started | - |
 | 3. Single-Machine sccache Cache | 0/TBD | Not started | - |
 | 4. libp2p Peer Exchange | 0/TBD | Not started | - |

@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/slicecache-measure"]
+resolver = "3"

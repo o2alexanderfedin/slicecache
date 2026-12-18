@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "cache_dir": "~/slicecache-measure/aged-snapshot",
+  "mode": "decoded",
+  "profile": "16/64/256",
+  "profile_bytes": {
+    "min": 16384,
+    "avg": 65536,
+    "max": 262144
+  },
+  "zstd_level": 1,
+  "files": {
+    "counted": 7413,
+    "zip": 7057,
+    "passthrough": 356,
+    "skipped": 2,
+    "decode_failed": 0
+  },
+  "input_digest": "803a885b63dcac652a95d232df28503ee4dd6b134209d889fb68ddc2325e45a8",
+  "orig_bytes": 9022796929,
+  "orig_allocated_bytes": 9037410304,
+  "logical_bytes": 41329848917,
+  "whole_entry_dups": {
+    "count": 135,
+    "bytes": 11733363
+  },
+  "whole_entry_dups_canonical": {
+    "count": 135,
+    "bytes": 11733363
+  },
+  "members_by_kind": {
+    "obj": {
+      "members": 376,
+      "stored_bytes": 10826472,
+      "decoded_bytes": 36236856
+    },
+    "rlib": {
+      "members": 3970,
+      "stored_bytes": 5726089687,
+      "decoded_bytes": 30621508152
+    },
+    "rmeta": {
+      "members": 6681,
+      "stored_bytes": 3274932793,
+      "decoded_bytes": 10658860414
+    },
+    "stderr": {
+      "members": 6661,
+      "stored_bytes": 1395869,
+      "decoded_bytes": 3691387
+    }
+  },
+  "decode_limits": {
+    "max_member_decoded": 1073741824,
+    "max_members": 4096
+  },
+  "reencode": null,
+  "chunks": {
+    "refs": 402970,
+    "unique": 115052,
+    "unique_bytes": 11380867038
+  },
+  "chunk_dedup_saving_bytes": 29937248516,
+  "manifest_bytes": 15556243,
+  "compression": {
+    "objects": 122922,
+    "zstd_objects": 117811,
+    "raw_bytes": 11396423281,
+    "stored_bytes": 2970822890,
+    "saving_bytes": 8425600391
+  },
+  "stored_payload_bytes": 2970822890,
+  "pack_payload_bytes": 2970822890,
+  "index_bytes": 5659452,
+  "packs": 90,
+  "lock_files": 7,
+  "store_apparent_bytes": 2976482342,
+  "store_allocated_bytes": 2976649216,
+  "ratios": {
+    "apparent_over_orig": 0.32988466496828106,
+    "allocated_over_orig": 0.3299031596768856,
+    "apparent_over_logical": 0.0720177406885148
+  },
+  "identities_ok": true,
+  "elapsed_s": 388.116491143,
+  "run_id": "aged-decoded-16-64-256-z1",
+  "cache_label": "aged",
+  "tool_git_sha": "b931141636b3f91942a0da184e75220068f505d6",
+  "tool_tree": "9e4c7f735469d068544bd985a4eb0bafce5b4a89",
+  "tool_dirty": false,
+  "parallel_jobs": 2,
+  "max_rss_bytes": 3841273856,
+  "wall_s": 388.27,
+  "store_du_k": 2906884
+}

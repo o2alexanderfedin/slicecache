@@ -1,0 +1,172 @@
+{
+  "commit": "7cc309de11763952febce324ba9b6cbe0a0876bd",
+  "clone_path": "~/slicecache-measure/slicefs-det",
+  "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "sccache_version": "sccache 0.20.1",
+  "build_command": "cargo build --workspace --all-targets",
+  "target_note": "target/ removed before each build; both caches empty at start; same clone path, same toolchain; one server per run",
+  "runs": {
+    "a": {
+      "port": 4301,
+      "rc": 0,
+      "seconds": 156,
+      "files": 387,
+      "apparent_bytes": 269501991,
+      "sccache_stats": {
+        "stats": {
+          "compile_requests": 584,
+          "requests_unsupported_compiler": 0,
+          "requests_not_compile": 5,
+          "requests_not_cacheable": 257,
+          "requests_executed": 322,
+          "cache_errors": {
+            "counts": {},
+            "adv_counts": {}
+          },
+          "cache_hits": {
+            "counts": {},
+            "adv_counts": {}
+          },
+          "cache_misses": {
+            "counts": {
+              "Rust": 249,
+              "Assembler": 19,
+              "C/C++": 52
+            },
+            "adv_counts": {
+              "c [clang]": 52,
+              "rust": 249,
+              "assemblerToPreprocess [clang]": 19
+            }
+          },
+          "cache_timeouts": 0,
+          "cache_read_errors": 0,
+          "non_cacheable_compilations": 0,
+          "forced_recaches": 0,
+          "cache_write_errors": 0,
+          "cache_writes": 320,
+          "cache_write_duration": {
+            "secs": 0,
+            "nanos": 552302377
+          },
+          "cache_read_hit_duration": {
+            "secs": 0,
+            "nanos": 0
+          },
+          "compilations": 320,
+          "compiler_write_duration": {
+            "secs": 597,
+            "nanos": 335060091
+          },
+          "compile_fails": 2,
+          "not_cached": {
+            "-o": 3,
+            "missing input": 4,
+            "crate-type (proc-macro)": 13,
+            "-": 4,
+            "crate-type": 187,
+            "crate-type (bin)": 45,
+            "crate-type (cdylib)": 1
+          },
+          "dist_compiles": {},
+          "dist_errors": 0,
+          "multi_level": null
+        },
+        "cache_location": "Local disk: \"~/slicecache-measure/det/cache-a\"",
+        "cache_size": 268415688,
+        "max_cache_size": 53687091200,
+        "use_preprocessor_cache_mode": true,
+        "version": "0.20.1",
+        "basedirs": [],
+        "effective_cache_mode": "ReadWrite"
+      }
+    },
+    "b": {
+      "port": 4302,
+      "rc": 0,
+      "seconds": 151,
+      "files": 387,
+      "apparent_bytes": 269501991,
+      "sccache_stats": {
+        "stats": {
+          "compile_requests": 584,
+          "requests_unsupported_compiler": 0,
+          "requests_not_compile": 5,
+          "requests_not_cacheable": 257,
+          "requests_executed": 322,
+          "cache_errors": {
+            "counts": {},
+            "adv_counts": {}
+          },
+          "cache_hits": {
+            "counts": {},
+            "adv_counts": {}
+          },
+          "cache_misses": {
+            "counts": {
+              "Rust": 249,
+              "Assembler": 19,
+              "C/C++": 52
+            },
+            "adv_counts": {
+              "c [clang]": 52,
+              "assemblerToPreprocess [clang]": 19,
+              "rust": 249
+            }
+          },
+          "cache_timeouts": 0,
+          "cache_read_errors": 0,
+          "non_cacheable_compilations": 0,
+          "forced_recaches": 0,
+          "cache_write_errors": 0,
+          "cache_writes": 320,
+          "cache_write_duration": {
+            "secs": 0,
+            "nanos": 448730369
+          },
+          "cache_read_hit_duration": {
+            "secs": 0,
+            "nanos": 0
+          },
+          "compilations": 320,
+          "compiler_write_duration": {
+            "secs": 598,
+            "nanos": 687787759
+          },
+          "compile_fails": 2,
+          "not_cached": {
+            "crate-type": 187,
+            "crate-type (bin)": 45,
+            "missing input": 4,
+            "-o": 3,
+            "-": 4,
+            "crate-type (proc-macro)": 13,
+            "crate-type (cdylib)": 1
+          },
+          "dist_compiles": {},
+          "dist_errors": 0,
+          "multi_level": null
+        },
+        "cache_location": "Local disk: \"~/slicecache-measure/det/cache-b\"",
+        "cache_size": 268415688,
+        "max_cache_size": 53687091200,
+        "use_preprocessor_cache_mode": true,
+        "version": "0.20.1",
+        "basedirs": [],
+        "effective_cache_mode": "ReadWrite"
+      }
+    }
+  },
+  "keys": {
+    "a": 387,
+    "b": 387,
+    "common": 387,
+    "only_a": 0,
+    "only_b": 0
+  },
+  "byte_identical": 249,
+  "differ": 138,
+  "verdict": "keys_equal_bytes_differ",
+  "cache_a": "~/slicecache-measure/det/cache-a",
+  "cache_b": "~/slicecache-measure/det/cache-b"
+}
