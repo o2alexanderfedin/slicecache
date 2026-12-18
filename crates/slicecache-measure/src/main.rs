@@ -3,6 +3,8 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use slicecache_measure::account::{self, MeasureConfig, Mode};
+use slicecache_measure::compare;
+use slicecache_measure::entry::Limits;
 use slicecache_measure::store::Profile;
 use std::path::PathBuf;
 
@@ -36,6 +38,18 @@ enum Cmd {
         #[arg(long)]
         check_reencode: bool,
         /// Where to write the JSON accounting.
+        #[arg(long)]
+        json: PathBuf,
+    },
+    /// Compare two sccache directories key by key and say how differing entries differ.
+    Compare {
+        /// The first sccache directory. It is only read.
+        #[arg(long)]
+        a: PathBuf,
+        /// The second sccache directory. It is only read.
+        #[arg(long)]
+        b: PathBuf,
+        /// Where to write the JSON report.
         #[arg(long)]
         json: PathBuf,
     },
@@ -84,6 +98,35 @@ fn main() -> Result<()> {
             if let Err(msg) = acc.check_identities() {
                 bail!("{msg} (JSON written to {})", json.display());
             }
+            Ok(())
+        }
+        Cmd::Compare { a, b, json } => {
+            let report = compare::compare(&a, &b, &Limits::default())?;
+            let text = serde_json::to_string_pretty(&report)?;
+            std::fs::write(&json, text + "\n")
+                .with_context(|| format!("write {}", json.display()))?;
+            let k = &report.keys;
+            let v = &report.verdicts;
+            println!("a              {}", report.a);
+            println!("b              {}", report.b);
+            println!(
+                "keys           a {}, b {}, common {}, only a {}, only b {}",
+                k.a, k.b, k.common, k.only_a, k.only_b
+            );
+            println!("identical      {}", report.identical);
+            println!("differ         {}", report.differ);
+            println!(
+                "verdicts       order_only {}, header_only {}, member_bytes_differ {}, \
+                 member_set_differ {}, non_zip_differ {}, unreadable {}",
+                v.order_only,
+                v.header_only,
+                v.member_bytes_differ,
+                v.member_set_differ,
+                v.non_zip_differ,
+                v.unreadable
+            );
+            println!("verdict        {}", report.summary_verdict);
+            println!("cause          {}", report.cause);
             Ok(())
         }
     }
