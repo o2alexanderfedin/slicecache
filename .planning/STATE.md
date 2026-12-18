@@ -2,18 +2,18 @@
 gsd_state_version: "1.0"
 current_phase: 1
 current_phase_name: Aged-Cache Dedup Measurement
-current_plan: 2
+current_plan: 3
 status: executing
-stopped_at: Completed 01-01-PLAN.md
-last_updated: "2026-12-18T08:36:29.005Z"
+stopped_at: Completed 01-02-PLAN.md
+last_updated: "2026-12-18T09:05:52.891Z"
 last_activity: 2026-12-17
 last_activity_desc: Roadmap created (5 phases, 26/26 v1 requirements mapped)
-state_head: a416b4118abe8c4b4e6e132b274d2805252d1bbb
+state_head: f4fb9c912cff3d645089abde341219c7731c30c8
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 5
-  completed_plans: 1
+  completed_plans: 2
   percent: 0
 ---
 
@@ -29,8 +29,8 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 1 (Aged-Cache Dedup Measurement) — READY TO EXECUTE
-Plan: 2 of 5 in current phase
-Current Plan: 2
+Plan: 3 of 5 in current phase
+Current Plan: 3
 Total Plans in Phase: 5
 Status: Ready to execute
 Last activity: 2026-12-17 - Roadmap created (5 phases, 26/26 v1 requirements mapped)
@@ -60,6 +60,7 @@ Progress: [░░░░░░░░░░] 0%
 | Plan | Duration | Tasks | Files |
 |------|----------|-------|-------|
 | Phase 1 P01 | 5 min | 3 tasks | 13 files |
+| Phase 1 P02 | 29 min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -74,6 +75,8 @@ Recent decisions affecting current work:
 - [Roadmap]: Phase 1 bench calls the pinned SliceFS crates directly; the `ChunkStore` adapter (CORE-03) is built in Phase 2
 - [Phase 1]: Accounting fields E, F, G are signed (i64) so a negative value fails an identity instead of panicking
 - [Phase 1]: check_store_path resolves the nearest existing ancestor of --store, so a not-yet-created store inside the cache is refused
+- [Phase 1]: [Phase 1] Fill uses persistent target/ between commits; range is 20 first-parent develop commits ending 7cc309de (tree equals v2.7.0), not main
+- [Phase 1]: [Phase 1] Measurement scripts run sccache only on dedicated ports (4297, 4301, 4302) and delete only under ~/slicecache-measure; aged cache stays read-only
 
 ### Pending Todos
 
@@ -98,6 +101,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-18T08:36:19.775Z
-Stopped at: Completed 01-01-PLAN.md
+Last session: 2026-12-18T09:05:52.843Z
+Stopped at: Completed 01-02-PLAN.md
 Resume file: None
