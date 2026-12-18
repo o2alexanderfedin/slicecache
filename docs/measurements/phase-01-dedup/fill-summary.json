@@ -1,0 +1,289 @@
+{
+  "name": "fill",
+  "started_at": "2026-12-18T08:44:18Z",
+  "finished_at": "2026-12-18T08:58:28Z",
+  "source": "~/projects/slicefs",
+  "branch": "develop, first-parent",
+  "commits": [
+    "9894f99b888d577b11d4c40ec467d39adcd0c9c3",
+    "b3454fd9eaa38ceb4d875ca2ff18cc25802e642a",
+    "9c15fff0546aca9a6b398a7edd755275bfa4cc53",
+    "76334b66d8d7e431739a5af89775aeba4f0b8c49",
+    "9075fd267f272b2386b3bd92f2477c6552c038ad",
+    "b647df5108dc4649c6e64250836398742e93f1e0",
+    "04e794e2987f4d65b1264d519f5d9f1cb67b38db",
+    "3b900c48acd0038935285dd1724d6126b3b12482",
+    "9deb6af5bca62a22864ac2b64a3047b373cf7932",
+    "e122c6b11fb6735f5bea096880bdbf6dcc605127",
+    "ac48d36914f8b3c3be43956c0f44becf409df503",
+    "d458cfb7db79625bd5014fbdc1906228d18c858a",
+    "997afe7bfe790da164ab2e0283051e485025a7f5",
+    "b177d260c6c8c61f26e67e8b551bd1f4662b2e23",
+    "ea3e34cc9669f43455e78a5b5f7f54a805a9b2e2",
+    "a41acd080c683b16d414862dbcc6a65e8e646217",
+    "9ed25e19e70d5fdb5c2f180fe4f73f42b4de3949",
+    "763f885cc65494ed1479f2416a0e7c18df0b9499",
+    "1b5c638d11256dc62ab90d4957a9e03b66872e74",
+    "7cc309de11763952febce324ba9b6cbe0a0876bd"
+  ],
+  "last_commit": "7cc309de11763952febce324ba9b6cbe0a0876bd",
+  "tree_equals_tag_v2_7_0": true,
+  "clone_path": "~/slicecache-measure/slicefs-fill",
+  "cache_dir": "~/slicecache-measure/sccache-fill",
+  "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "sccache_version": "sccache 0.20.1",
+  "build_command": "cargo build --workspace --all-targets",
+  "env": {
+    "CARGO_INCREMENTAL": "0",
+    "RUSTC_WRAPPER": "sccache",
+    "SCCACHE_CACHE_SIZE": "50G",
+    "SCCACHE_SERVER_PORT": 4297,
+    "SCCACHE_IDLE_TIMEOUT": "0"
+  },
+  "target_mode": "persistent",
+  "cache_location_ok": true,
+  "load_avg_start": "77.36 74.91 51.29",
+  "load_avg_end": "115.99 110.60 91.09",
+  "steps": [
+    {
+      "step": 1,
+      "commit": "9894f99b888d577b11d4c40ec467d39adcd0c9c3",
+      "rc": 0,
+      "seconds": 146,
+      "files_after": 386,
+      "apparent_bytes_after": 267727966
+    },
+    {
+      "step": 2,
+      "commit": "b3454fd9eaa38ceb4d875ca2ff18cc25802e642a",
+      "rc": 0,
+      "seconds": 69,
+      "files_after": 394,
+      "apparent_bytes_after": 299032741
+    },
+    {
+      "step": 3,
+      "commit": "9c15fff0546aca9a6b398a7edd755275bfa4cc53",
+      "rc": 0,
+      "seconds": 1,
+      "files_after": 394,
+      "apparent_bytes_after": 299032741
+    },
+    {
+      "step": 4,
+      "commit": "76334b66d8d7e431739a5af89775aeba4f0b8c49",
+      "rc": 0,
+      "seconds": 30,
+      "files_after": 396,
+      "apparent_bytes_after": 312036707
+    },
+    {
+      "step": 5,
+      "commit": "9075fd267f272b2386b3bd92f2477c6552c038ad",
+      "rc": 0,
+      "seconds": 1,
+      "files_after": 396,
+      "apparent_bytes_after": 312036707
+    },
+    {
+      "step": 6,
+      "commit": "b647df5108dc4649c6e64250836398742e93f1e0",
+      "rc": 0,
+      "seconds": 30,
+      "files_after": 398,
+      "apparent_bytes_after": 325066081
+    },
+    {
+      "step": 7,
+      "commit": "04e794e2987f4d65b1264d519f5d9f1cb67b38db",
+      "rc": 0,
+      "seconds": 70,
+      "files_after": 406,
+      "apparent_bytes_after": 356601851
+    },
+    {
+      "step": 8,
+      "commit": "3b900c48acd0038935285dd1724d6126b3b12482",
+      "rc": 0,
+      "seconds": 34,
+      "files_after": 408,
+      "apparent_bytes_after": 369703722
+    },
+    {
+      "step": 9,
+      "commit": "9deb6af5bca62a22864ac2b64a3047b373cf7932",
+      "rc": 0,
+      "seconds": 79,
+      "files_after": 416,
+      "apparent_bytes_after": 406907093
+    },
+    {
+      "step": 10,
+      "commit": "e122c6b11fb6735f5bea096880bdbf6dcc605127",
+      "rc": 0,
+      "seconds": 81,
+      "files_after": 424,
+      "apparent_bytes_after": 441459535
+    },
+    {
+      "step": 11,
+      "commit": "ac48d36914f8b3c3be43956c0f44becf409df503",
+      "rc": 0,
+      "seconds": 1,
+      "files_after": 424,
+      "apparent_bytes_after": 441459535
+    },
+    {
+      "step": 12,
+      "commit": "d458cfb7db79625bd5014fbdc1906228d18c858a",
+      "rc": 0,
+      "seconds": 1,
+      "files_after": 424,
+      "apparent_bytes_after": 441459535
+    },
+    {
+      "step": 13,
+      "commit": "997afe7bfe790da164ab2e0283051e485025a7f5",
+      "rc": 0,
+      "seconds": 74,
+      "files_after": 432,
+      "apparent_bytes_after": 474302267
+    },
+    {
+      "step": 14,
+      "commit": "b177d260c6c8c61f26e67e8b551bd1f4662b2e23",
+      "rc": 0,
+      "seconds": 35,
+      "files_after": 434,
+      "apparent_bytes_after": 487862417
+    },
+    {
+      "step": 15,
+      "commit": "ea3e34cc9669f43455e78a5b5f7f54a805a9b2e2",
+      "rc": 0,
+      "seconds": 1,
+      "files_after": 434,
+      "apparent_bytes_after": 487862417
+    },
+    {
+      "step": 16,
+      "commit": "a41acd080c683b16d414862dbcc6a65e8e646217",
+      "rc": 0,
+      "seconds": 1,
+      "files_after": 434,
+      "apparent_bytes_after": 487862417
+    },
+    {
+      "step": 17,
+      "commit": "9ed25e19e70d5fdb5c2f180fe4f73f42b4de3949",
+      "rc": 0,
+      "seconds": 75,
+      "files_after": 441,
+      "apparent_bytes_after": 520530385
+    },
+    {
+      "step": 18,
+      "commit": "763f885cc65494ed1479f2416a0e7c18df0b9499",
+      "rc": 0,
+      "seconds": 30,
+      "files_after": 443,
+      "apparent_bytes_after": 534091247
+    },
+    {
+      "step": 19,
+      "commit": "1b5c638d11256dc62ab90d4957a9e03b66872e74",
+      "rc": 0,
+      "seconds": 14,
+      "files_after": 443,
+      "apparent_bytes_after": 534091247
+    },
+    {
+      "step": 20,
+      "commit": "7cc309de11763952febce324ba9b6cbe0a0876bd",
+      "rc": 0,
+      "seconds": 70,
+      "files_after": 454,
+      "apparent_bytes_after": 569744490
+    }
+  ],
+  "total_seconds": 843,
+  "cache": {
+    "files": 454,
+    "apparent_bytes": 569744490,
+    "allocated_bytes": 570703872,
+    "du_k": 557336
+  },
+  "stats_scope": "last server session (a resumed run restarts the server and resets its counters)",
+  "sccache_stats": {
+    "stats": {
+      "compile_requests": 2576,
+      "requests_unsupported_compiler": 0,
+      "requests_not_compile": 5,
+      "requests_not_cacheable": 2181,
+      "requests_executed": 390,
+      "cache_errors": {
+        "counts": {},
+        "adv_counts": {}
+      },
+      "cache_hits": {
+        "counts": {
+          "Rust": 1
+        },
+        "adv_counts": {
+          "rust": 1
+        }
+      },
+      "cache_misses": {
+        "counts": {
+          "C/C++": 52,
+          "Rust": 316,
+          "Assembler": 19
+        },
+        "adv_counts": {
+          "rust": 316,
+          "c [clang]": 52,
+          "assemblerToPreprocess [clang]": 19
+        }
+      },
+      "cache_timeouts": 0,
+      "cache_read_errors": 0,
+      "non_cacheable_compilations": 0,
+      "forced_recaches": 0,
+      "cache_write_errors": 0,
+      "cache_writes": 387,
+      "cache_write_duration": {
+        "secs": 0,
+        "nanos": 797359411
+      },
+      "cache_read_hit_duration": {
+        "secs": 0,
+        "nanos": 727797
+      },
+      "compilations": 387,
+      "compiler_write_duration": {
+        "secs": 1174,
+        "nanos": 844658772
+      },
+      "compile_fails": 2,
+      "not_cached": {
+        "missing input": 4,
+        "crate-type": 2008,
+        "crate-type (cdylib)": 1,
+        "crate-type (proc-macro)": 13,
+        "crate-type (bin)": 148,
+        "-": 4,
+        "-o": 3
+      },
+      "dist_compiles": {},
+      "dist_errors": 0,
+      "multi_level": null
+    },
+    "cache_location": "Local disk: \"~/slicecache-measure/sccache-fill\"",
+    "cache_size": 568658187,
+    "max_cache_size": 53687091200,
+    "use_preprocessor_cache_mode": true,
+    "version": "0.20.1",
+    "basedirs": [],
+    "effective_cache_mode": "ReadWrite"
+  }
+}
