@@ -111,12 +111,38 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
+| MEAS-01 | Phase 1 | Pending |
+| MEAS-02 | Phase 1 | Pending |
+| MEAS-03 | Phase 1 | Pending |
+| MEAS-04 | Phase 1 | Pending |
+| CORE-01 | Phase 2 | Pending |
+| CORE-02 | Phase 2 | Pending |
+| CORE-03 | Phase 2 | Pending |
+| CORE-04 | Phase 2 | Pending |
+| CORE-05 | Phase 2 | Pending |
+| CORE-06 | Phase 2 | Pending |
+| CORE-07 | Phase 2 | Pending |
+| SCC-01 | Phase 3 | Pending |
+| SCC-02 | Phase 3 | Pending |
+| SCC-03 | Phase 3 | Pending |
+| SCC-04 | Phase 3 | Pending |
+| NET-01 | Phase 4 | Pending |
+| NET-02 | Phase 4 | Pending |
+| NET-03 | Phase 4 | Pending |
+| NET-04 | Phase 4 | Pending |
+| NET-05 | Phase 4 | Pending |
+| NET-06 | Phase 4 | Pending |
+| NET-07 | Phase 4 | Pending |
+| SPIKE-01 | Phase 5 | Pending |
+| SPIKE-02 | Phase 5 | Pending |
+| SPIKE-03 | Phase 5 | Pending |
+| SPIKE-04 | Phase 5 | Pending |
 
 **Coverage:**
 - v1 requirements: 26 total
-- Mapped to phases: 0
-- Unmapped: 26 ⚠️
+- Mapped to phases: 26
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-12-17*
-*Last updated: 2026-12-17 after initial definition*
+*Last updated: 2026-12-17 after roadmap creation*

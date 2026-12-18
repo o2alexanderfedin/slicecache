@@ -1,0 +1,96 @@
+# Roadmap: slicecache
+
+## Overview
+
+Milestone 1 is a measurement spike. It first measures, offline, how much an aged sccache cache shrinks in a SliceFS chunk store. Then it builds just enough of slicecache to repeat the question on a real build: a local daemon on the SliceFS store, an sccache storage route on one machine, chunk exchange between peers over libp2p, and a two-machine LAN run. There is no fixed pass bar. Each measurement phase is done when its figures are recorded, and the full design is decided from the numbers.
+
+## Phases
+
+**Phase Numbering:**
+- Integer phases (1, 2, 3): Planned milestone work
+- Decimal phases (2.1, 2.2): Urgent insertions (marked with INSERTED)
+
+Decimal phases appear between their surrounding integers in numeric order.
+
+- [ ] **Phase 1: Aged-Cache Dedup Measurement** - Offline numbers for an aged sccache cache in a SliceFS store, stored as written and with zstd decoded
+- [ ] **Phase 2: Local Cache Daemon** - Daemon from config on the SliceFS store, durable puts, injected parts, in-memory tests, `slicecache stats`
+- [ ] **Phase 3: Single-Machine sccache Cache** - sccache stores to slicecache over WebDAV on localhost, gets hits, keeps each chunk one time, fails open
+- [ ] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS, rendezvous or Kademlia; a local miss fetches only missing chunks from peers, each checked by BLAKE3
+- [ ] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated
+
+## Phase Details
+
+### Phase 1: Aged-Cache Dedup Measurement
+**Goal:** As a developer, I want to measure an aged sccache cache in a SliceFS store, so that real dedup numbers guide the design.
+**Mode:** mvp
+**Depends on**: Nothing (first phase)
+**Requirements**: MEAS-01, MEAS-02, MEAS-03, MEAS-04
+**Success Criteria** (what must be TRUE):
+  1. Developer can fill one sccache cache from about 20 consecutive commits of one Rust project (one path, one toolchain) and record its plain size
+  2. Developer can store that cache in a SliceFS chunk store in two modes, as sccache wrote it (zip + zstd) and with zstd decoded before chunking, and record the stored size for each mode; no daemon is needed
+  3. The report shows, for each mode, whole-entry duplicates, chunk dedup and compression as separate figures, plus apparent size, allocated size and index size
+  4. The report states whether compiling the same input twice gives byte-identical sccache entries
+**Plans**: TBD
+
+### Phase 2: Local Cache Daemon
+**Goal:** As a developer, I want a daemon that stores and returns entries durably on one machine, so that sccache and peers can rely on it.
+**Mode:** mvp
+**Depends on**: Phase 1
+**Requirements**: CORE-01, CORE-02, CORE-03, CORE-04, CORE-05, CORE-06, CORE-07
+**Success Criteria** (what must be TRUE):
+  1. Developer can start the daemon from flags, environment variables and a TOML file; one composition root builds it, with no globals or static state
+  2. An entry put under an opaque tool key comes back byte-identical from a get for that key, and its chunks are in a SliceFS store on disk, used as a library pinned to a git tag (no FUSE mount)
+  3. After a put returns success, the daemon can be killed and restarted, and a get for the same key still returns the same bytes
+  4. Every part the spike uses (`ChunkStore`, `Chunker`, `Transport`, `Discovery`, `ActionCache`, `Frontend`, `Clock`) is a trait with an injected implementation and an in-memory one, and tests run on a virtual clock
+  5. `slicecache stats` prints hits, misses, and bytes served from the local store and from peers, in text and in JSON
+**Plans**: TBD
+
+### Phase 3: Single-Machine sccache Cache
+**Goal:** As a developer, I want sccache to store its cache in slicecache, so that rebuilds hit and each chunk is kept one time.
+**Mode:** mvp
+**Depends on**: Phase 2
+**Requirements**: SCC-01, SCC-02, SCC-03, SCC-04
+**Success Criteria** (what must be TRUE):
+  1. With sccache set to slicecache's WebDAV route on localhost (GET, PUT, HEAD) and sccache's own disk cache off, a second clean build of the same commit gets cache hits from slicecache
+  2. With zstd decoding on, slicecache decodes each entry before chunking and re-encodes it on a get, and sccache reads every re-encoded entry as a valid hit
+  3. With no peer and no backend configured, slicecache works as a local cache: putting an entry whose chunks are already stored adds no new chunk data
+  4. When slicecache fails or times out during a build, the sccache build still finishes by compiling locally; the failure is a cache miss, never a build error
+**Plans**: TBD
+
+### Phase 4: libp2p Peer Exchange
+**Goal:** As a developer, I want nodes to find peers over libp2p and fetch only missing, verified chunks, so that a miss is served by a peer.
+**Mode:** mvp
+**Depends on**: Phase 3
+**Requirements**: NET-01, NET-02, NET-03, NET-04, NET-05, NET-06, NET-07
+**Success Criteria** (what must be TRUE):
+  1. Two nodes (two on one host is enough for this phase) connect over libp2p QUIC, and over TCP when QUIC is blocked; each node keeps the same peer ID across restarts
+  2. Nodes find each other by mDNS on one LAN, by registering at a rendezvous node the group chooses, and through a Kademlia DHT seeded from the group's own bootstrap peers in config; each method is a `Discovery` implementation that config switches on or off
+  3. When node B misses an entry that node A has, B asks its peers for the entry first, then fetches only the chunks it lacks, in batches, and `slicecache stats` on B shows the bytes served from peers
+  4. A peer that does not answer within the per-peer deadline does not hold B's get past that deadline
+  5. A chunk from a peer whose BLAKE3 hash does not match its ID is rejected and counted, the get becomes a miss, and the bad chunk is not stored
+**Plans**: TBD
+
+### Phase 5: Two-Machine LAN Spike
+**Goal:** As a developer, I want measured data moved and build time on a second LAN machine, so that I can decide the full design.
+**Mode:** mvp
+**Depends on**: Phase 4
+**Requirements**: SPIKE-01, SPIKE-02, SPIKE-03, SPIKE-04
+**Success Criteria** (what must be TRUE):
+  1. Machine A builds a commit with sccache through slicecache, then machine B on the same LAN builds the same commit
+  2. The report records the bytes moved between A and B against the raw size of the entries B used
+  3. The report records B's build time against a cold build (about 125 s) and a local warm build (about 38 s), with cache-hit counts
+  4. The report states how the runs were controlled: cold OS page cache, wired LAN against Wi-Fi, and identical paths through sccache base dirs
+**Plans**: TBD
+
+## Progress
+
+**Execution Order:**
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
+
+| Phase | Plans Complete | Status | Completed |
+|-------|----------------|--------|-----------|
+| 1. Aged-Cache Dedup Measurement | 0/TBD | Not started | - |
+| 2. Local Cache Daemon | 0/TBD | Not started | - |
+| 3. Single-Machine sccache Cache | 0/TBD | Not started | - |
+| 4. libp2p Peer Exchange | 0/TBD | Not started | - |
+| 5. Two-Machine LAN Spike | 0/TBD | Not started | - |
