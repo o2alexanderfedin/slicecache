@@ -13,13 +13,16 @@ use std::io::{Cursor, Read, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, System, ZipArchive, ZipWriter};
 
-/// Caps that keep a damaged or crafted entry from using all memory.
+/// Caps that keep a damaged or crafted entry from using all memory. The per-member cap and
+/// the per-entry total together bound the memory one entry can take.
 #[derive(serde::Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Largest size of one member, as stored or as decoded.
     pub max_member_decoded: u64,
     /// Largest number of members in one entry.
     pub max_members: usize,
+    /// Largest sum of the member sizes of one entry, as stored and as decoded.
+    pub max_entry_decoded: u64,
 }
 
 impl Default for Limits {
@@ -27,6 +30,7 @@ impl Default for Limits {
         Limits {
             max_member_decoded: 1 << 30,
             max_members: 4096,
+            max_entry_decoded: 4 << 30,
         }
     }
 }
@@ -64,7 +68,8 @@ pub fn is_zip(bytes: &[u8]) -> bool {
 /// Read the members of a zip entry in archive order.
 ///
 /// Fails on a bad zip, a member that is not Stored, more members than
-/// `limits.max_members`, or a member longer than `limits.max_member_decoded`.
+/// `limits.max_members`, a member longer than `limits.max_member_decoded`, or members
+/// that together pass `limits.max_entry_decoded`.
 pub fn read_members(bytes: &[u8], limits: &Limits) -> Result<Vec<Member>> {
     let mut ar = ZipArchive::new(Cursor::new(bytes)).context("open zip")?;
     if ar.len() > limits.max_members {
@@ -75,6 +80,7 @@ pub fn read_members(bytes: &[u8], limits: &Limits) -> Result<Vec<Member>> {
         );
     }
     let mut out = Vec::with_capacity(ar.len());
+    let mut total: u64 = 0;
     for i in 0..ar.len() {
         let file = ar
             .by_index(i)
@@ -87,6 +93,13 @@ pub fn read_members(bytes: &[u8], limits: &Limits) -> Result<Vec<Member>> {
                 "zip member {i} declares {} bytes, more than the limit of {}",
                 file.size(),
                 limits.max_member_decoded
+            );
+        }
+        total = total.saturating_add(file.size());
+        if total > limits.max_entry_decoded {
+            bail!(
+                "zip members together are more than the limit of {} bytes",
+                limits.max_entry_decoded
             );
         }
         let name = file
@@ -162,9 +175,17 @@ pub fn decode_entry_with(
     let members = read_members(bytes, limits)?;
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let mut infos = Vec::with_capacity(members.len());
+    let mut total: u64 = 0;
     for member in &members {
         let plain = decode_member(&member.data, limits)
             .with_context(|| format!("decode member {:?}", member.name))?;
+        total = total.saturating_add(plain.len() as u64);
+        if total > limits.max_entry_decoded {
+            bail!(
+                "decoded members together are more than the limit of {} bytes",
+                limits.max_entry_decoded
+            );
+        }
         visit(member, &plain);
         writer
             .start_file(member.name.as_str(), stored_options(member.unix_mode))
@@ -327,6 +348,20 @@ mod tests {
         // The stored frame of 10 KiB of one byte value is small, so the decode cap is what trips.
         let err = decode_entry(&entry, &limits).unwrap_err();
         assert!(format!("{err:#}").contains("limit"), "{err:#}");
+    }
+
+    #[test]
+    fn entry_total_over_the_limit_is_an_error() {
+        let a = vec![7u8; 6 * 1024];
+        let entry = encode_entry(&[("a", 0o100_640, &a), ("b", 0o100_640, &a)], 3).unwrap();
+        let limits = Limits {
+            max_entry_decoded: 10 * 1024,
+            ..Limits::default()
+        };
+        // Each member is under the member cap; only the sum trips the entry cap.
+        let err = decode_entry(&entry, &limits).unwrap_err();
+        assert!(format!("{err:#}").contains("limit"), "{err:#}");
+        assert!(decode_entry(&entry, &Limits::default()).is_ok());
     }
 
     #[test]
