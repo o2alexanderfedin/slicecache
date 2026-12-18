@@ -1,0 +1,31 @@
+name: gitflow
+
+on:
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  branch-policy:
+    name: branch-policy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check source branch against git-flow rules
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+        run: |
+          echo "PR: $HEAD -> $BASE"
+          case "$BASE" in
+            main)
+              case "$HEAD" in
+                release/*|hotfix/*) exit 0 ;;
+              esac
+              echo "::error::Only release/* or hotfix/* may merge into main."
+              exit 1 ;;
+            develop)
+              case "$HEAD" in
+                feature/*|bugfix/*|release/*|hotfix/*) exit 0 ;;
+              esac
+              echo "::error::Only feature/*, bugfix/*, release/* or hotfix/* may merge into develop."
+              exit 1 ;;
+          esac
