@@ -1,0 +1,2098 @@
+{
+  "schema": 1,
+  "a": "~/slicecache-measure/det/cache-a",
+  "b": "~/slicecache-measure/det/cache-b",
+  "keys": {
+    "a": 387,
+    "b": 387,
+    "common": 387,
+    "only_a": 0,
+    "only_b": 0
+  },
+  "only_a_keys": [],
+  "only_b_keys": [],
+  "identical": 249,
+  "differ": 138,
+  "verdicts": {
+    "order_only": 138,
+    "header_only": 0,
+    "member_bytes_differ": 0,
+    "member_set_differ": 0,
+    "non_zip_differ": 0,
+    "unreadable": 0
+  },
+  "entries": [
+    {
+      "key": "0/0/002b18a65828ad27a346512e460438cff1f17a4f2e102319f2f1781b45d0696a",
+      "verdict": "order_only",
+      "members_a": [
+        "libslicefs_cli-f45fbf1f1de2be74.rmeta",
+        "libslicefs_cli-f45fbf1f1de2be74.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libslicefs_cli-f45fbf1f1de2be74.rlib",
+        "libslicefs_cli-f45fbf1f1de2be74.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "0/5/0544593ea5a12334aeeedc7e07d0e55417c348d5fa0f623fdb9bc7d28fc26027",
+      "verdict": "order_only",
+      "members_a": [
+        "libsha1-f7c92b5467cdb2d0.rmeta",
+        "libsha1-f7c92b5467cdb2d0.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libsha1-f7c92b5467cdb2d0.rlib",
+        "libsha1-f7c92b5467cdb2d0.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "0/5/05af8987d87dd54b00931676bdf26a0a72a05332a27f4366a3432bfa8b9718be",
+      "verdict": "order_only",
+      "members_a": [
+        "libhyper-53b363f3eca47268.rlib",
+        "libhyper-53b363f3eca47268.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libhyper-53b363f3eca47268.rmeta",
+        "libhyper-53b363f3eca47268.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "0/6/06bb2a0c9f1ce5a35bdd431d730cdc4bf5bf3870ade16a93b24ed3fc728aaa08",
+      "verdict": "order_only",
+      "members_a": [
+        "libfutures_channel-0117fe9ce6c3c967.rlib",
+        "libfutures_channel-0117fe9ce6c3c967.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libfutures_channel-0117fe9ce6c3c967.rmeta",
+        "libfutures_channel-0117fe9ce6c3c967.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "0/7/07bff2ac3e0e2f680ee9f0f038cfbdfffead34ecaea7a80f8b87a4d14fe22699",
+      "verdict": "order_only",
+      "members_a": [
+        "libanstyle_query-0c165767aaef1266.rmeta",
+        "libanstyle_query-0c165767aaef1266.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libanstyle_query-0c165767aaef1266.rlib",
+        "libanstyle_query-0c165767aaef1266.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "0/9/096b46896d13d526608fa08bad253062c4ed2db1bb8eedda9dc6422b7723b45c",
+      "verdict": "order_only",
+      "members_a": [
+        "libh2-5b294c3bdf21fb4d.rmeta",
+        "libh2-5b294c3bdf21fb4d.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libh2-5b294c3bdf21fb4d.rlib",
+        "libh2-5b294c3bdf21fb4d.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "0/f/0fc9e211d90bed63cb49ebd08858f75176c39159577ed00b2fed867c50f8161b",
+      "verdict": "order_only",
+      "members_a": [
+        "libtime_core-2dfce8dc6b3f951d.rlib",
+        "libtime_core-2dfce8dc6b3f951d.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libtime_core-2dfce8dc6b3f951d.rmeta",
+        "libtime_core-2dfce8dc6b3f951d.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "1/0/10551e250fd718f2d90501aed352ab775c01c666ba6578dca7e12438b3ff1151",
+      "verdict": "order_only",
+      "members_a": [
+        "libpem-22fa10b869a59c6b.rlib",
+        "libpem-22fa10b869a59c6b.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libpem-22fa10b869a59c6b.rmeta",
+        "libpem-22fa10b869a59c6b.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "1/1/11881380aee73ac1d1434f1191092eca7962736245ef6c6f7ce19b4beacbdf59",
+      "verdict": "order_only",
+      "members_a": [
+        "libidna-173a36ffb2ebe533.rlib",
+        "libidna-173a36ffb2ebe533.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libidna-173a36ffb2ebe533.rmeta",
+        "libidna-173a36ffb2ebe533.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "1/3/13ad7d04bcef71f6b632a5898ff0e014cd6a11029568d310896d1e7271f0ffc0",
+      "verdict": "order_only",
+      "members_a": [
+        "liblru-cd460c9766fbf380.rmeta",
+        "liblru-cd460c9766fbf380.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "liblru-cd460c9766fbf380.rlib",
+        "liblru-cd460c9766fbf380.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "1/6/16496931428fcda59f4eabbe21e6b5415a1aff4c79cf89b09f49dba79a2b1e45",
+      "verdict": "order_only",
+      "members_a": [
+        "libslicefs-c27ac8b9a1101482.rmeta",
+        "libslicefs-c27ac8b9a1101482.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libslicefs-c27ac8b9a1101482.rlib",
+        "libslicefs-c27ac8b9a1101482.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "1/7/17429407a882cfb911d98fa2c9ebc69924d167ce98d3dbe4d314249907ef8282",
+      "verdict": "order_only",
+      "members_a": [
+        "librand_core-fff3edb4a11c72b2.rmeta",
+        "librand_core-fff3edb4a11c72b2.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "librand_core-fff3edb4a11c72b2.rlib",
+        "librand_core-fff3edb4a11c72b2.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "1/8/181cff03ceeab9fb6e71e0257a04953d39f149fac522283386e24557d44c76d6",
+      "verdict": "order_only",
+      "members_a": [
+        "libregex_lite-793e77d1bc5f940b.rlib",
+        "libregex_lite-793e77d1bc5f940b.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libregex_lite-793e77d1bc5f940b.rmeta",
+        "libregex_lite-793e77d1bc5f940b.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "1/9/1950975802e8d36fe2ac5e67153ebaafb0d0912c49e55f4eaba41d06097c69b8",
+      "verdict": "order_only",
+      "members_a": [
+        "libhyper_util-5e436aa4e2b25013.rlib",
+        "libhyper_util-5e436aa4e2b25013.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libhyper_util-5e436aa4e2b25013.rmeta",
+        "libhyper_util-5e436aa4e2b25013.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "1/d/1d1b9022a3163a792237026ef0b10af03cbee56859a49dc6ff94e087da6437ee",
+      "verdict": "order_only",
+      "members_a": [
+        "librustc_version-dd1d4f235a647017.rlib",
+        "librustc_version-dd1d4f235a647017.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "librustc_version-dd1d4f235a647017.rmeta",
+        "librustc_version-dd1d4f235a647017.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "1/e/1e05f3db362577bef88992192f85849fac29308c6636d019890c2bcd7f80ff43",
+      "verdict": "order_only",
+      "members_a": [
+        "libdigest-5d5bb87e37035b71.rmeta",
+        "libdigest-5d5bb87e37035b71.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libdigest-5d5bb87e37035b71.rlib",
+        "libdigest-5d5bb87e37035b71.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "1/f/1fec9b3759a963c6fbb3fe901c2adac8ebb179e42cdf365bf1dcaab01476fa8b",
+      "verdict": "order_only",
+      "members_a": [
+        "libform_urlencoded-22eafdcf29f48f37.rmeta",
+        "libform_urlencoded-22eafdcf29f48f37.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libform_urlencoded-22eafdcf29f48f37.rlib",
+        "libform_urlencoded-22eafdcf29f48f37.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "2/3/23422caba85d4e61125f73f51e3a14c45c7e65774668d7e8a03911f4110f19a8",
+      "verdict": "order_only",
+      "members_a": [
+        "liblock_api-d15e85de8eb80583.rmeta",
+        "liblock_api-d15e85de8eb80583.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "liblock_api-d15e85de8eb80583.rlib",
+        "liblock_api-d15e85de8eb80583.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "2/4/24703e8da3fb1dfc46e856c74a11aa73ed1ddda3506f16912ecc7864487235d1",
+      "verdict": "order_only",
+      "members_a": [
+        "librand_chacha-78245ed91157b7f3.rmeta",
+        "librand_chacha-78245ed91157b7f3.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "librand_chacha-78245ed91157b7f3.rlib",
+        "librand_chacha-78245ed91157b7f3.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "2/4/248f6cdfdc42a2c254bb344f315017e8e4e3223ee5116c3fdd5c3ef23de08c89",
+      "verdict": "order_only",
+      "members_a": [
+        "libtoml_parser-681b65fe5290c8a1.rlib",
+        "libtoml_parser-681b65fe5290c8a1.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libtoml_parser-681b65fe5290c8a1.rmeta",
+        "libtoml_parser-681b65fe5290c8a1.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "2/8/28b7346cd2e410f30a88b7d209ff21afa32d6bd98f5cf1df74288026ec520db6",
+      "verdict": "order_only",
+      "members_a": [
+        "libcore_foundation_sys-a74d907670bf8ced.rlib",
+        "libcore_foundation_sys-a74d907670bf8ced.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libcore_foundation_sys-a74d907670bf8ced.rmeta",
+        "libcore_foundation_sys-a74d907670bf8ced.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "2/a/2ab6d2cd354dd5d88c6bfe2215eb077d63cff80bf0e45944aaaebe897943d1d3",
+      "verdict": "order_only",
+      "members_a": [
+        "libzerotrie-87385aa08fc70c2f.rmeta",
+        "libzerotrie-87385aa08fc70c2f.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libzerotrie-87385aa08fc70c2f.rlib",
+        "libzerotrie-87385aa08fc70c2f.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "2/b/2b7aacd12ad8232401ad32b7654fbc59907da36453cb3dcd81b12875d7a864ac",
+      "verdict": "order_only",
+      "members_a": [
+        "libderanged-f7f7c3a822658874.rlib",
+        "libderanged-f7f7c3a822658874.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libderanged-f7f7c3a822658874.rmeta",
+        "libderanged-f7f7c3a822658874.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "2/c/2c595a579dae466edeec6306ed5afab1cff1c4b081a20541792596a68599b2b5",
+      "verdict": "order_only",
+      "members_a": [
+        "libfastrand-5e275be3687c1181.rlib",
+        "libfastrand-5e275be3687c1181.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libfastrand-5e275be3687c1181.rmeta",
+        "libfastrand-5e275be3687c1181.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "2/e/2ebb0417f5cc2449e25f2ab2757f1ffb5b23073bf921e9fc6cf379ff8f0bcf43",
+      "verdict": "order_only",
+      "members_a": [
+        "liblibc-38c6e290e09501e3.rlib",
+        "liblibc-38c6e290e09501e3.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "liblibc-38c6e290e09501e3.rmeta",
+        "liblibc-38c6e290e09501e3.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "2/f/2f244fdf9c3cd47f008ce9e2b8c3b3d851cd2a78fe6bc0a95e85ca2760eb5620",
+      "verdict": "order_only",
+      "members_a": [
+        "libautocfg-d8a73ab0c7aa25cf.rlib",
+        "libautocfg-d8a73ab0c7aa25cf.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libautocfg-d8a73ab0c7aa25cf.rmeta",
+        "libautocfg-d8a73ab0c7aa25cf.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "3/1/3138f37e69c19c85483066c1f4086de6d8ecde1e2eb2c439e8ba113de81d4110",
+      "verdict": "order_only",
+      "members_a": [
+        "libsha2-8f7964466ddc9a9c.rmeta",
+        "libsha2-8f7964466ddc9a9c.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libsha2-8f7964466ddc9a9c.rlib",
+        "libsha2-8f7964466ddc9a9c.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "3/7/37367103b23daef9550c0042b1aca60abf3c923c8e8ac1293cbf456b30d3d517",
+      "verdict": "order_only",
+      "members_a": [
+        "librusty_fork-4d653c8766c1e931.rlib",
+        "librusty_fork-4d653c8766c1e931.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "librusty_fork-4d653c8766c1e931.rmeta",
+        "librusty_fork-4d653c8766c1e931.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "3/8/38688f238c5e797a115fd95467ed95d396fddbc19e19b813060f560ed7cad58f",
+      "verdict": "order_only",
+      "members_a": [
+        "libpkg_config-e60d8cc2846a8f34.rmeta",
+        "libpkg_config-e60d8cc2846a8f34.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libpkg_config-e60d8cc2846a8f34.rlib",
+        "libpkg_config-e60d8cc2846a8f34.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "3/a/3a512a077abb2cc396c3268b7d4c42ecb4a22bd84ed6326d058443947d0e918f",
+      "verdict": "order_only",
+      "members_a": [
+        "libmio-ed9f399eda7df295.rmeta",
+        "libmio-ed9f399eda7df295.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libmio-ed9f399eda7df295.rlib",
+        "libmio-ed9f399eda7df295.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "3/d/3dab7880f676f79ab328f72700ac72771c367b9921d0e7ffe47ae516986eeee4",
+      "verdict": "order_only",
+      "members_a": [
+        "libstorage_engine-309b40a6ef34364a.rmeta",
+        "libstorage_engine-309b40a6ef34364a.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libstorage_engine-309b40a6ef34364a.rlib",
+        "libstorage_engine-309b40a6ef34364a.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "3/e/3e9ee69e2cd9b3600cb89da6037efbbe3d34b88e344637f3895772766e2d6486",
+      "verdict": "order_only",
+      "members_a": [
+        "libtry_lock-cd82e35ab8a05069.rmeta",
+        "libtry_lock-cd82e35ab8a05069.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libtry_lock-cd82e35ab8a05069.rlib",
+        "libtry_lock-cd82e35ab8a05069.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "3/f/3f4b15c198792b0cefa5139b27b5ff149490275549bdbd15e1390670882dfbb1",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_smithy_eventstream-8fe2cbe111343007.rmeta",
+        "libaws_smithy_eventstream-8fe2cbe111343007.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_smithy_eventstream-8fe2cbe111343007.rlib",
+        "libaws_smithy_eventstream-8fe2cbe111343007.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "3/f/3fd7e7ac25417e439bcf244222644065ce0845ff31b6b8873b416366a648b030",
+      "verdict": "order_only",
+      "members_a": [
+        "libzstd_safe-8c5f1bede5f2b519.rmeta",
+        "libzstd_safe-8c5f1bede5f2b519.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libzstd_safe-8c5f1bede5f2b519.rlib",
+        "libzstd_safe-8c5f1bede5f2b519.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/4/44936d682fa06f9ba9aaf125e5d82c0960424de9b22bd6fcefdd66ba2734621c",
+      "verdict": "order_only",
+      "members_a": [
+        "libcmov-02afda9456fee9a0.rlib",
+        "libcmov-02afda9456fee9a0.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libcmov-02afda9456fee9a0.rmeta",
+        "libcmov-02afda9456fee9a0.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/5/45f101c836f2a391ed051cf635b3cc82111af118c837cb5fd6bbd05a266efea9",
+      "verdict": "order_only",
+      "members_a": [
+        "libsyn-fe7ed59273b87b62.rlib",
+        "libsyn-fe7ed59273b87b62.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libsyn-fe7ed59273b87b62.rmeta",
+        "libsyn-fe7ed59273b87b62.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/6/4693aa4b9676edd2d869b333199a4cc6f29bff7b44d0a54cb1bb6b7651aeea46",
+      "verdict": "order_only",
+      "members_a": [
+        "libnix-ed3495ee36ab17c4.rlib",
+        "libnix-ed3495ee36ab17c4.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libnix-ed3495ee36ab17c4.rmeta",
+        "libnix-ed3495ee36ab17c4.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/6/46d3a06ecd33c34bcc6b5718110e3677c54414afd28156d3cc6da390425b8eec",
+      "verdict": "order_only",
+      "members_a": [
+        "libtoml_parser-8ae6f378fdcbe844.rlib",
+        "libtoml_parser-8ae6f378fdcbe844.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libtoml_parser-8ae6f378fdcbe844.rmeta",
+        "libtoml_parser-8ae6f378fdcbe844.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/8/48e4b99193fb25ddb7d795d706f368de4ddc3cb62f714bb80694507d2e54f8f6",
+      "verdict": "order_only",
+      "members_a": [
+        "libbase64_simd-f6ba89aa0129c38e.rmeta",
+        "libbase64_simd-f6ba89aa0129c38e.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libbase64_simd-f6ba89aa0129c38e.rlib",
+        "libbase64_simd-f6ba89aa0129c38e.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/9/4950eed1587944bf771fdeaca6866124d54c6510c8173fb4f6e8a954fcdcc235",
+      "verdict": "order_only",
+      "members_a": [
+        "libserde_core-95f31d2b9909b88d.rmeta",
+        "libserde_core-95f31d2b9909b88d.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libserde_core-95f31d2b9909b88d.rlib",
+        "libserde_core-95f31d2b9909b88d.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/a/4a4a9afbd9a24430f7f9f6e6c1a33f39cc7d09aa96f86983d8f1763890337e84",
+      "verdict": "order_only",
+      "members_a": [
+        "libcpufeatures-98c55e3fae396137.rlib",
+        "libcpufeatures-98c55e3fae396137.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libcpufeatures-98c55e3fae396137.rmeta",
+        "libcpufeatures-98c55e3fae396137.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/b/4b79c19bf5a89ebbf8ab4f3c39cdaeee68a615495bc92b254faee4ece52f4c9c",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_smithy_query-327c90920f0408bb.rmeta",
+        "libaws_smithy_query-327c90920f0408bb.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_smithy_query-327c90920f0408bb.rlib",
+        "libaws_smithy_query-327c90920f0408bb.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/b/4beed6f4a16714d249b0585797b41b17e8c3150a8dfb79916d3847cdd772cd15",
+      "verdict": "order_only",
+      "members_a": [
+        "libwant-09740b1cae41e74f.rmeta",
+        "libwant-09740b1cae41e74f.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libwant-09740b1cae41e74f.rlib",
+        "libwant-09740b1cae41e74f.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/c/4cb2ee32daeb5b05dc77048b5431a030163c2a7efceb1c9e6feeb4c9446e3dcd",
+      "verdict": "order_only",
+      "members_a": [
+        "libconstant_time_eq-ed313fed3b9985f0.rmeta",
+        "libconstant_time_eq-ed313fed3b9985f0.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libconstant_time_eq-ed313fed3b9985f0.rlib",
+        "libconstant_time_eq-ed313fed3b9985f0.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/d/4da7b7ab0298c22d9ca0dfe3ff5602915735275699cad1d63a465ead27c13dd0",
+      "verdict": "order_only",
+      "members_a": [
+        "libzstd-fa89b709c5856cbe.rmeta",
+        "libzstd-fa89b709c5856cbe.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libzstd-fa89b709c5856cbe.rlib",
+        "libzstd-fa89b709c5856cbe.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/f/4f804dc3005187fb4e0c6a661a1161559d785015e32052b75442a1960cc3770a",
+      "verdict": "order_only",
+      "members_a": [
+        "libthiserror-3a490514ea16d55d.rlib",
+        "libthiserror-3a490514ea16d55d.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libthiserror-3a490514ea16d55d.rmeta",
+        "libthiserror-3a490514ea16d55d.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "4/f/4ff2d049d42e1ba579a450f8aebe7727952a6babb8a817bffe5427369c3a3f0e",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_smithy_types-1f242eca419ccfa1.rlib",
+        "libaws_smithy_types-1f242eca419ccfa1.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_smithy_types-1f242eca419ccfa1.rmeta",
+        "libaws_smithy_types-1f242eca419ccfa1.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "5/4/54738e380e1130a661af8b5ad2c1ac4ddf553f9fe3e89bd6609cd0858c803a3b",
+      "verdict": "order_only",
+      "members_a": [
+        "libyoke-92f93527dfd53fbc.rlib",
+        "libyoke-92f93527dfd53fbc.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libyoke-92f93527dfd53fbc.rmeta",
+        "libyoke-92f93527dfd53fbc.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "5/5/5518c5a05f96a3cb51c60c780bcca98bd8d6fc0f2a6e4cfce98181439f5c0e7e",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_types-00e06ab02b33283e.rmeta",
+        "libaws_types-00e06ab02b33283e.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_types-00e06ab02b33283e.rlib",
+        "libaws_types-00e06ab02b33283e.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "5/5/5522a4ab4eb81c19b8f3062aa7c6fd95bbd9ca8464c5ac486529494b67953ec2",
+      "verdict": "order_only",
+      "members_a": [
+        "librand_xorshift-a57e6dc05fdcee6d.rmeta",
+        "librand_xorshift-a57e6dc05fdcee6d.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "librand_xorshift-a57e6dc05fdcee6d.rlib",
+        "librand_xorshift-a57e6dc05fdcee6d.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "5/6/565004f4891a9de20ca07c846d28caed6bc9f9490c3c241a218cbdf92f23b742",
+      "verdict": "order_only",
+      "members_a": [
+        "libicu_normalizer_data-6831f80bae0e4e42.rmeta",
+        "libicu_normalizer_data-6831f80bae0e4e42.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libicu_normalizer_data-6831f80bae0e4e42.rlib",
+        "libicu_normalizer_data-6831f80bae0e4e42.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "5/9/59e70c6f906933ba556a497df2c2067a616c06975ff2bcd34710a9c8c61553df",
+      "verdict": "order_only",
+      "members_a": [
+        "libpercent_encoding-a35b59eda6396565.rmeta",
+        "libpercent_encoding-a35b59eda6396565.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libpercent_encoding-a35b59eda6396565.rlib",
+        "libpercent_encoding-a35b59eda6396565.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "5/d/5dbf7ac377faf74864527208f2e3c3173ced7dd0c3558994ee00d030965fbb6d",
+      "verdict": "order_only",
+      "members_a": [
+        "libgeneric_array-c670634c077cc59c.rlib",
+        "libgeneric_array-c670634c077cc59c.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libgeneric_array-c670634c077cc59c.rmeta",
+        "libgeneric_array-c670634c077cc59c.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "5/e/5e59b6c620e951a0a6edccdf83d339040fda26465efc8b9ef53b554c6dc807ab",
+      "verdict": "order_only",
+      "members_a": [
+        "libmd5-836faa9d6f52e9c4.rmeta",
+        "libmd5-836faa9d6f52e9c4.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libmd5-836faa9d6f52e9c4.rlib",
+        "libmd5-836faa9d6f52e9c4.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "5/e/5e6ea80d00828242b29628c70058992633d2b9952ec1af2b82546c0739f3ee57",
+      "verdict": "order_only",
+      "members_a": [
+        "libroff-ebea291b02eb9621.rlib",
+        "libroff-ebea291b02eb9621.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libroff-ebea291b02eb9621.rmeta",
+        "libroff-ebea291b02eb9621.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "5/e/5e834e2bceb1cdd5d42f9904d42255505a597ac1cc90cd05b364b87c83fdc4aa",
+      "verdict": "order_only",
+      "members_a": [
+        "libonce_cell-ae6c575d50f9fceb.rmeta",
+        "libonce_cell-ae6c575d50f9fceb.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libonce_cell-ae6c575d50f9fceb.rlib",
+        "libonce_cell-ae6c575d50f9fceb.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "5/e/5edd3035045e47a05ce72cf39916aefbf668c77806be4b1219aea3c8938916fc",
+      "verdict": "order_only",
+      "members_a": [
+        "libfuser-85e9a5accf345c38.rmeta",
+        "libfuser-85e9a5accf345c38.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libfuser-85e9a5accf345c38.rlib",
+        "libfuser-85e9a5accf345c38.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "5/f/5f5305907f5f6f11eb75b74143772d74f734a2598493fee77ab50b4aa8dd8679",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_credential_types-0a1a84ee992fe2f7.rmeta",
+        "libaws_credential_types-0a1a84ee992fe2f7.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_credential_types-0a1a84ee992fe2f7.rlib",
+        "libaws_credential_types-0a1a84ee992fe2f7.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "6/3/631d3f0d22f571f9a8c9e17944334638808416353103a73f924c9444f7d03c26",
+      "verdict": "order_only",
+      "members_a": [
+        "libserde_json-7710f783b7328f96.rmeta",
+        "libserde_json-7710f783b7328f96.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libserde_json-7710f783b7328f96.rlib",
+        "libserde_json-7710f783b7328f96.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "6/3/6354044c239a6c5241ca6ab201daeaf53a66e00f8cad5cb55f79e1526a39caf5",
+      "verdict": "order_only",
+      "members_a": [
+        "libanstyle_parse-f339bad8e5da2fd1.rlib",
+        "libanstyle_parse-f339bad8e5da2fd1.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libanstyle_parse-f339bad8e5da2fd1.rmeta",
+        "libanstyle_parse-f339bad8e5da2fd1.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "6/3/63fe9b0de97450ac294b54cd31f46186b33572aa33809c80c3e746630862a209",
+      "verdict": "order_only",
+      "members_a": [
+        "libtoml_datetime-cea3dde0aa20bf66.rmeta",
+        "libtoml_datetime-cea3dde0aa20bf66.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libtoml_datetime-cea3dde0aa20bf66.rlib",
+        "libtoml_datetime-cea3dde0aa20bf66.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "6/4/643c012546ccafadb77bf676d24a5c9bca95ba1907cab343dc375090caa30926",
+      "verdict": "order_only",
+      "members_a": [
+        "libcrypto_common-caa17827c3a37817.rmeta",
+        "libcrypto_common-caa17827c3a37817.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libcrypto_common-caa17827c3a37817.rlib",
+        "libcrypto_common-caa17827c3a37817.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "6/4/64fceaa06dc397e27537d3836aa439c431c7fbedc1d4fb7c3bb1edd2d66a3352",
+      "verdict": "order_only",
+      "members_a": [
+        "libicu_properties-a7def66ae5dcf523.rlib",
+        "libicu_properties-a7def66ae5dcf523.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libicu_properties-a7def66ae5dcf523.rmeta",
+        "libicu_properties-a7def66ae5dcf523.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "6/5/654e5fd355a6442e190d428a0a96a467a30f8136937c51d88babecb1fe7c6eb1",
+      "verdict": "order_only",
+      "members_a": [
+        "liboutref-6de3f9191ba45f78.rmeta",
+        "liboutref-6de3f9191ba45f78.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "liboutref-6de3f9191ba45f78.rlib",
+        "liboutref-6de3f9191ba45f78.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "6/6/66bc34aa9de05cd97479e0c38972b84e2df2b7729d3740e24aa3f3da297e2ec4",
+      "verdict": "order_only",
+      "members_a": [
+        "libarrayvec-7087422c61dd0afe.rmeta",
+        "libarrayvec-7087422c61dd0afe.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libarrayvec-7087422c61dd0afe.rlib",
+        "libarrayvec-7087422c61dd0afe.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "6/b/6b25ba74b129e120559f7251235213715f035a3912dd5286d8972e48f130f312",
+      "verdict": "order_only",
+      "members_a": [
+        "libslicefs_traits-e6ad418d70a12037.rmeta",
+        "libslicefs_traits-e6ad418d70a12037.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libslicefs_traits-e6ad418d70a12037.rlib",
+        "libslicefs_traits-e6ad418d70a12037.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "6/b/6b30ecf0db2337e0512cc255bb7573a031f602498e67f3d3642c1c6192b8dd28",
+      "verdict": "order_only",
+      "members_a": [
+        "libcrc32fast-029a386873ca2c27.rlib",
+        "libcrc32fast-029a386873ca2c27.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libcrc32fast-029a386873ca2c27.rmeta",
+        "libcrc32fast-029a386873ca2c27.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "6/b/6ba624ab6a0fcd9d6a61899be98ce5f50e101b86a437bce785c24fde019e32fb",
+      "verdict": "order_only",
+      "members_a": [
+        "libindexmap-13c39d2fc6209cc1.rlib",
+        "libindexmap-13c39d2fc6209cc1.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libindexmap-13c39d2fc6209cc1.rmeta",
+        "libindexmap-13c39d2fc6209cc1.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "6/c/6ced2d33a20c8cd354063e28b3bc96e4a2e363275ac6a9af9d185e6b92c641b4",
+      "verdict": "order_only",
+      "members_a": [
+        "libhyper_rustls-d0fa0002d945ac12.rmeta",
+        "libhyper_rustls-d0fa0002d945ac12.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libhyper_rustls-d0fa0002d945ac12.rlib",
+        "libhyper_rustls-d0fa0002d945ac12.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "7/1/7198d4c5156e1a0fdd2d764bd60b1deb4443c6c0d1e4775075a248a1c763daab",
+      "verdict": "order_only",
+      "members_a": [
+        "liberrno-89f683a82676979c.rmeta",
+        "liberrno-89f683a82676979c.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "liberrno-89f683a82676979c.rlib",
+        "liberrno-89f683a82676979c.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "7/2/7250aacd65ba7a9350d5acd371fb78edb9ec7484ae50d14515341cdb0da925a3",
+      "verdict": "order_only",
+      "members_a": [
+        "libprolly-3dafb4f62e2f31f2.rlib",
+        "libprolly-3dafb4f62e2f31f2.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libprolly-3dafb4f62e2f31f2.rmeta",
+        "libprolly-3dafb4f62e2f31f2.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "7/9/79f055a834a512be203551548375fa1e8486e41df487b4780905b7014f640b31",
+      "verdict": "order_only",
+      "members_a": [
+        "libheck-a3432a9d3546fbbd.rmeta",
+        "libheck-a3432a9d3546fbbd.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libheck-a3432a9d3546fbbd.rlib",
+        "libheck-a3432a9d3546fbbd.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "7/a/7a753f377221b1795dfb679957f99af16681bcdec0223115db6568faeb11d0e9",
+      "verdict": "order_only",
+      "members_a": [
+        "libicu_collections-fa724994c430d9a1.rlib",
+        "libicu_collections-fa724994c430d9a1.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libicu_collections-fa724994c430d9a1.rmeta",
+        "libicu_collections-fa724994c430d9a1.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "8/1/8115f51b957ae7b94676d5811079f15bdff22fa3c94f39690fc052c9177f8538",
+      "verdict": "order_only",
+      "members_a": [
+        "libicu_locale_core-e6c7dafeefcc79d9.rlib",
+        "libicu_locale_core-e6c7dafeefcc79d9.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libicu_locale_core-e6c7dafeefcc79d9.rmeta",
+        "libicu_locale_core-e6c7dafeefcc79d9.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "8/5/8549749b3b6dfd982a641aae3d26f71489c1736e9cde636475f76d4a1f9e4ea2",
+      "verdict": "order_only",
+      "members_a": [
+        "libfutures_task-38c089352688d077.rlib",
+        "libfutures_task-38c089352688d077.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libfutures_task-38c089352688d077.rmeta",
+        "libfutures_task-38c089352688d077.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "8/7/878d030d51627fec585ea7b8425752d712e27b982ec5b8c73bf2c50e3cb090df",
+      "verdict": "order_only",
+      "members_a": [
+        "libhashbrown-1579c03c778bdca1.rlib",
+        "libhashbrown-1579c03c778bdca1.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libhashbrown-1579c03c778bdca1.rmeta",
+        "libhashbrown-1579c03c778bdca1.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "8/9/89f4b7e18e7d21bc6e385df185e67d579f113fcf53cd64fe68518943f21a3931",
+      "verdict": "order_only",
+      "members_a": [
+        "libis_terminal_polyfill-583b4efa5382fe0e.rmeta",
+        "libis_terminal_polyfill-583b4efa5382fe0e.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libis_terminal_polyfill-583b4efa5382fe0e.rlib",
+        "libis_terminal_polyfill-583b4efa5382fe0e.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "8/e/8e69b1f2a035070823955a8dc1a47641a87d6d743969a33323ef2017afb78318",
+      "verdict": "order_only",
+      "members_a": [
+        "libsemver-7794f748e585601c.rlib",
+        "libsemver-7794f748e585601c.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libsemver-7794f748e585601c.rmeta",
+        "libsemver-7794f748e585601c.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "9/2/927c5056d1be01c78614c6f15bbbbd0d90684b35657010095bc0eb4e75105e63",
+      "verdict": "order_only",
+      "members_a": [
+        "libnum_conv-cbf2dc521dabc06b.rlib",
+        "libnum_conv-cbf2dc521dabc06b.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libnum_conv-cbf2dc521dabc06b.rmeta",
+        "libnum_conv-cbf2dc521dabc06b.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "9/3/932eed91df0ca151b30a645482a35e016d7f3aa9a79972277a2d1e571df84b05",
+      "verdict": "order_only",
+      "members_a": [
+        "libhdrhistogram-7d3f0b37ef974652.rmeta",
+        "libhdrhistogram-7d3f0b37ef974652.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libhdrhistogram-7d3f0b37ef974652.rlib",
+        "libhdrhistogram-7d3f0b37ef974652.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "9/4/947b37b976f53f4252791183158c55541805cba2d29d769d98fbf42fa52b019b",
+      "verdict": "order_only",
+      "members_a": [
+        "libzmij-3ec0fe5536873f72.rlib",
+        "libzmij-3ec0fe5536873f72.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libzmij-3ec0fe5536873f72.rmeta",
+        "libzmij-3ec0fe5536873f72.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "9/8/98891b44544fe4e43ed8843aae27f0f4492a4f09c58dd7176b9d7ff08a55dc75",
+      "verdict": "order_only",
+      "members_a": [
+        "libppv_lite86-dc5b9c4c5b7352b5.rmeta",
+        "libppv_lite86-dc5b9c4c5b7352b5.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libppv_lite86-dc5b9c4c5b7352b5.rlib",
+        "libppv_lite86-dc5b9c4c5b7352b5.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "9/a/9a6569c8fc3222a2059d1ffc3b8dcc305d890be6225ec8828ed734c97a34c1b6",
+      "verdict": "order_only",
+      "members_a": [
+        "libhashbrown-8181d95817e24cb2.rmeta",
+        "libhashbrown-8181d95817e24cb2.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libhashbrown-8181d95817e24cb2.rlib",
+        "libhashbrown-8181d95817e24cb2.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "9/c/9c8a5d217f71a2899ebe4aa4c6ccd6ab121ae29c2f81dd0bf65b4b5dd573ef00",
+      "verdict": "order_only",
+      "members_a": [
+        "libquote-574409fa619a0d59.rmeta",
+        "libquote-574409fa619a0d59.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libquote-574409fa619a0d59.rlib",
+        "libquote-574409fa619a0d59.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "a/0/a0b30567956aff8ba6a1044824bc5a1149d096f82411bf599bf9354fba5097a9",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_runtime-02dd211d59455ee0.rmeta",
+        "libaws_runtime-02dd211d59455ee0.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_runtime-02dd211d59455ee0.rlib",
+        "libaws_runtime-02dd211d59455ee0.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "a/3/a3a3d97f37afd9f0ebdd03c1622e86ec4bd0097cd5405dc989786003971c0e18",
+      "verdict": "order_only",
+      "members_a": [
+        "libicu_provider-26b4c1f6967d7ff8.rmeta",
+        "libicu_provider-26b4c1f6967d7ff8.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libicu_provider-26b4c1f6967d7ff8.rlib",
+        "libicu_provider-26b4c1f6967d7ff8.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "a/7/a7dedcffb948d62b08a2843725f20ca1f23e38f3c0a8e9cc7998bde92df0ac09",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_smithy_xml-719fb1a94b2b9eff.rlib",
+        "libaws_smithy_xml-719fb1a94b2b9eff.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_smithy_xml-719fb1a94b2b9eff.rmeta",
+        "libaws_smithy_xml-719fb1a94b2b9eff.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "a/8/a844ccf973191323766d0b84a869a9e2948aca0d350a36eb5df816593e6db002",
+      "verdict": "order_only",
+      "members_a": [
+        "libring-c089ee3da24772f3.rmeta",
+        "libring-c089ee3da24772f3.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libring-c089ee3da24772f3.rlib",
+        "libring-c089ee3da24772f3.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "a/9/a9262d59ea6d0132d64f24d78caeb9b8cfd8ed427f48a9e1c22914df0c691403",
+      "verdict": "order_only",
+      "members_a": [
+        "libproc_macro_crate-c8822f5189845157.rmeta",
+        "libproc_macro_crate-c8822f5189845157.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libproc_macro_crate-c8822f5189845157.rlib",
+        "libproc_macro_crate-c8822f5189845157.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "a/b/ab83be80c7b24092a2c0ebaa9c973d056d494dc37212e65342af5e3d359f5422",
+      "verdict": "order_only",
+      "members_a": [
+        "libclap_complete-b6d6ebb4dd5ba9dc.rlib",
+        "libclap_complete-b6d6ebb4dd5ba9dc.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libclap_complete-b6d6ebb4dd5ba9dc.rmeta",
+        "libclap_complete-b6d6ebb4dd5ba9dc.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "a/b/abb86a15134afa4c9f830f8b9ed4abefe5a0c069df5c31009efacb9149298073",
+      "verdict": "order_only",
+      "members_a": [
+        "libpin_project_lite-3fe2a27088770017.rlib",
+        "libpin_project_lite-3fe2a27088770017.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libpin_project_lite-3fe2a27088770017.rmeta",
+        "libpin_project_lite-3fe2a27088770017.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "a/e/ae124a52acb4ce0a2142bc8f0be070ce00be79a189101edef9817832b63785fc",
+      "verdict": "order_only",
+      "members_a": [
+        "libtracing-023bc4491d3e77bc.rlib",
+        "libtracing-023bc4491d3e77bc.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libtracing-023bc4491d3e77bc.rmeta",
+        "libtracing-023bc4491d3e77bc.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "a/e/aeaefc91a59db82e1cfe8898e6e45b0c8722b69b2b1c8e55fa700a8e7b554fb3",
+      "verdict": "order_only",
+      "members_a": [
+        "libcore_foundation-6774d7bcb3ddca22.rlib",
+        "libcore_foundation-6774d7bcb3ddca22.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libcore_foundation-6774d7bcb3ddca22.rmeta",
+        "libcore_foundation-6774d7bcb3ddca22.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "b/2/b20b582462f918cc6ad52cea0ff0a817457a07af982b9f12c7ed32b65622a466",
+      "verdict": "order_only",
+      "members_a": [
+        "libgetrandom-5d4741d54f19e372.rmeta",
+        "libgetrandom-5d4741d54f19e372.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libgetrandom-5d4741d54f19e372.rlib",
+        "libgetrandom-5d4741d54f19e372.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "b/4/b4954c37cf00f592fdff9f97a413b314e6a670d6c419b2613d44b7908e75c65d",
+      "verdict": "order_only",
+      "members_a": [
+        "libunarray-202e99dd18738aa9.rlib",
+        "libunarray-202e99dd18738aa9.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libunarray-202e99dd18738aa9.rmeta",
+        "libunarray-202e99dd18738aa9.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "b/5/b50bbce3e0e8c5066fdef1fc06f6516c649d85e8c2b094765f43f04a3d844b10",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_sdk_sts-975e2928508c3439.rlib",
+        "libaws_sdk_sts-975e2928508c3439.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_sdk_sts-975e2928508c3439.rmeta",
+        "libaws_sdk_sts-975e2928508c3439.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "b/7/b7613516384904b7b60f13d41c27025092a1869599b3eaead4b8c9e0dc61611e",
+      "verdict": "order_only",
+      "members_a": [
+        "libmemchr-6d34e407cccab848.rlib",
+        "libmemchr-6d34e407cccab848.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libmemchr-6d34e407cccab848.rmeta",
+        "libmemchr-6d34e407cccab848.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "b/7/b79188a4f086890b7c1dde9a0d780ab7320614cb60d49c451f553ba9027af054",
+      "verdict": "order_only",
+      "members_a": [
+        "liblog-2dcfa5f3b41930fa.rlib",
+        "liblog-2dcfa5f3b41930fa.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "liblog-2dcfa5f3b41930fa.rmeta",
+        "liblog-2dcfa5f3b41930fa.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "b/8/b8264a8419a296fb531026824240739c9cf23c00e9a0a578f88bc63fe2cb140b",
+      "verdict": "order_only",
+      "members_a": [
+        "libcc-e9f5ea5a4defef69.rlib",
+        "libcc-e9f5ea5a4defef69.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libcc-e9f5ea5a4defef69.rmeta",
+        "libcc-e9f5ea5a4defef69.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "b/d/bd57053601766879687a056b73c299c2fe8a5eebe5419ac45a3606063c2bfcb4",
+      "verdict": "order_only",
+      "members_a": [
+        "libuuid-6ac7ccd1a933fdf3.rmeta",
+        "libuuid-6ac7ccd1a933fdf3.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libuuid-6ac7ccd1a933fdf3.rlib",
+        "libuuid-6ac7ccd1a933fdf3.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "b/f/bf1eced137ec6170c04f1834fce65fa2fe663539600b8e099d93c72b5dbb701f",
+      "verdict": "order_only",
+      "members_a": [
+        "libequivalent-38b3565421bf7c56.rmeta",
+        "libequivalent-38b3565421bf7c56.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libequivalent-38b3565421bf7c56.rlib",
+        "libequivalent-38b3565421bf7c56.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "b/f/bf204a66081d8ab5d3e36a455acdeb799cba1421ac8945db2a236c73e4d90a20",
+      "verdict": "order_only",
+      "members_a": [
+        "libnum_enum-6ea74bf702e44a58.rlib",
+        "libnum_enum-6ea74bf702e44a58.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libnum_enum-6ea74bf702e44a58.rmeta",
+        "libnum_enum-6ea74bf702e44a58.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "b/f/bf706a86cc93cad319772456574ed7ad9f92f93b1a88e34ef0c5849f3f6c1695",
+      "verdict": "order_only",
+      "members_a": [
+        "libmemoffset-0b838f6b1e4edf2f.rmeta",
+        "libmemoffset-0b838f6b1e4edf2f.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libmemoffset-0b838f6b1e4edf2f.rlib",
+        "libmemoffset-0b838f6b1e4edf2f.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "c/1/c1d6fc7911c1bf81ba157df87461c76e43f7b1bcdbd138802f91bbf3fc8956d4",
+      "verdict": "order_only",
+      "members_a": [
+        "libwait_timeout-5e3c3ca6df00201e.rlib",
+        "libwait_timeout-5e3c3ca6df00201e.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libwait_timeout-5e3c3ca6df00201e.rmeta",
+        "libwait_timeout-5e3c3ca6df00201e.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "c/4/c4c657b1ddf1912eb6b165d8fd7d1ed139265c71dbdac9fdc37c63953900fda2",
+      "verdict": "order_only",
+      "members_a": [
+        "libgetrandom-b7543557cef01b77.rmeta",
+        "libgetrandom-b7543557cef01b77.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libgetrandom-b7543557cef01b77.rlib",
+        "libgetrandom-b7543557cef01b77.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "c/5/c5efee9b6822f71bb5ad0a1075dab163b74ae8979371135f7a1fea2f707079ac",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_smithy_runtime_api-57606cd82e533a8b.rmeta",
+        "libaws_smithy_runtime_api-57606cd82e533a8b.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_smithy_runtime_api-57606cd82e533a8b.rlib",
+        "libaws_smithy_runtime_api-57606cd82e533a8b.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "c/6/c601b29bf10f389d10ff8dfba56affc05469eaafe7711fd40abea4ab97d3962c",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_smithy_json-4222eca8266a1b7a.rmeta",
+        "libaws_smithy_json-4222eca8266a1b7a.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_smithy_json-4222eca8266a1b7a.rlib",
+        "libaws_smithy_json-4222eca8266a1b7a.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "c/c/cc1d12811120ff83c88f86ad8f6f1340adc8ded602033bd1a2240f9e8df6aa03",
+      "verdict": "order_only",
+      "members_a": [
+        "libparking_lot_core-10710b48237fe1f2.rmeta",
+        "libparking_lot_core-10710b48237fe1f2.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libparking_lot_core-10710b48237fe1f2.rlib",
+        "libparking_lot_core-10710b48237fe1f2.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "c/c/cc58f2c98628edcb79f84bb1a453db321200f2cbf1bb6bc75e990400b8e26550",
+      "verdict": "order_only",
+      "members_a": [
+        "librustls_pki_types-edf2430894a1f617.rlib",
+        "librustls_pki_types-edf2430894a1f617.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "librustls_pki_types-edf2430894a1f617.rmeta",
+        "librustls_pki_types-edf2430894a1f617.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "c/f/cf918abe5071d45cfd65588d7dac4165b8370878a402c1265be014d25f823be6",
+      "verdict": "order_only",
+      "members_a": [
+        "libmetadata-b44be63299207e0a.rlib",
+        "libmetadata-b44be63299207e0a.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libmetadata-b44be63299207e0a.rmeta",
+        "libmetadata-b44be63299207e0a.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "d/0/d0d6b30b3f50f90e98fe2aee82c86e90c4c3cf4b774f13c0c939882a7c5ffc90",
+      "verdict": "order_only",
+      "members_a": [
+        "libsecurity_framework_sys-d688aed7bc410b1d.rmeta",
+        "libsecurity_framework_sys-d688aed7bc410b1d.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libsecurity_framework_sys-d688aed7bc410b1d.rlib",
+        "libsecurity_framework_sys-d688aed7bc410b1d.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "d/0/d0f9045e71aeb9d4c51cee14c84eb9b0755c87ae75363e5295efe9ce127da504",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_sdk_s3-e597f6f59e43c45b.rmeta",
+        "libaws_sdk_s3-e597f6f59e43c45b.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_sdk_s3-e597f6f59e43c45b.rlib",
+        "libaws_sdk_s3-e597f6f59e43c45b.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "d/1/d1e88fd05123912ab2261df345ec2520f7645d679c60ee143c178da16bbc2976",
+      "verdict": "order_only",
+      "members_a": [
+        "libtoml_edit-962f6fce38049b03.rmeta",
+        "libtoml_edit-962f6fce38049b03.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libtoml_edit-962f6fce38049b03.rlib",
+        "libtoml_edit-962f6fce38049b03.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "d/2/d2548986fc5957a8851d5d5ad5a3212b4f6b1a43e4d89cfb920e82d9b46a2f7d",
+      "verdict": "order_only",
+      "members_a": [
+        "libzeroize-ef77925dc5574dde.rlib",
+        "libzeroize-ef77925dc5574dde.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libzeroize-ef77925dc5574dde.rmeta",
+        "libzeroize-ef77925dc5574dde.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "d/2/d27ca315a5d0f2850d6568ca4eb79d032b29278335425c2503b29d607322430b",
+      "verdict": "order_only",
+      "members_a": [
+        "libuntrusted-e7fc5a03e3d482f8.rlib",
+        "libuntrusted-e7fc5a03e3d482f8.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libuntrusted-e7fc5a03e3d482f8.rmeta",
+        "libuntrusted-e7fc5a03e3d482f8.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "d/3/d326f7344a3fbcc4212a28ef55357c7766a2c012cd5e78866bd1ac4ce00cec37",
+      "verdict": "order_only",
+      "members_a": [
+        "libcrc32c-ab0e8ce913754176.rlib",
+        "libcrc32c-ab0e8ce913754176.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libcrc32c-ab0e8ce913754176.rmeta",
+        "libcrc32c-ab0e8ce913754176.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "d/4/d40935e8866b3c2decf639c2d2652e0e972fa4839a5449c1e31e623197bd1375",
+      "verdict": "order_only",
+      "members_a": [
+        "libdigest-0086d426818ee1bd.rlib",
+        "libdigest-0086d426818ee1bd.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libdigest-0086d426818ee1bd.rmeta",
+        "libdigest-0086d426818ee1bd.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "d/4/d4ffa88565875e40f922f20affb528083e04f21f60c268075aff42662bd4ab91",
+      "verdict": "order_only",
+      "members_a": [
+        "libbit_vec-9398d4c41f9b64ea.rlib",
+        "libbit_vec-9398d4c41f9b64ea.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libbit_vec-9398d4c41f9b64ea.rmeta",
+        "libbit_vec-9398d4c41f9b64ea.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "d/5/d5987a762b042048f0d6cce13e94a61b153a29674175bcd63f3595cc6d80499f",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_sigv4-414810e3d13b96ad.rmeta",
+        "libaws_sigv4-414810e3d13b96ad.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_sigv4-414810e3d13b96ad.rlib",
+        "libaws_sigv4-414810e3d13b96ad.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "d/d/dd0656b56aec00d318d1e791efd0d5965ef350375ffbc34fd46e21692480efad",
+      "verdict": "order_only",
+      "members_a": [
+        "libwriteable-9b71265d6c072845.rmeta",
+        "libwriteable-9b71265d6c072845.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libwriteable-9b71265d6c072845.rlib",
+        "libwriteable-9b71265d6c072845.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "d/e/dea9ef8e0bfb64154b081f63ae0140458d42a6e30f7689a8dfed7afadc345de6",
+      "verdict": "order_only",
+      "members_a": [
+        "librustls-ab209f90e8fa1fe8.rmeta",
+        "librustls-ab209f90e8fa1fe8.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "librustls-ab209f90e8fa1fe8.rlib",
+        "librustls-ab209f90e8fa1fe8.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "d/f/dff28e84fd63125f9d8f7412cf6d367c7ee870d7ffd7a2d22b18997cf4c87efc",
+      "verdict": "order_only",
+      "members_a": [
+        "libgetrandom-1f695988b9a19e43.rmeta",
+        "libgetrandom-1f695988b9a19e43.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libgetrandom-1f695988b9a19e43.rlib",
+        "libgetrandom-1f695988b9a19e43.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "e/2/e23ff541212d05fbd3b11113833d8a92660b9bd9b8a43553c61768215769d32b",
+      "verdict": "order_only",
+      "members_a": [
+        "libproptest-518243c2f18fc26b.rmeta",
+        "libproptest-518243c2f18fc26b.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libproptest-518243c2f18fc26b.rlib",
+        "libproptest-518243c2f18fc26b.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "e/4/e46b6a78ba6eccb7dc74fc70e655104f1a1f221037484a2aa6e919832535ce74",
+      "verdict": "order_only",
+      "members_a": [
+        "libparking_lot-fa1439f8e3726842.rmeta",
+        "libparking_lot-fa1439f8e3726842.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libparking_lot-fa1439f8e3726842.rlib",
+        "libparking_lot-fa1439f8e3726842.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "e/4/e4745543e36a5ab760d630e7ec5e3ce73ce2c77b37dd6a3399f9aae3993ad4e8",
+      "verdict": "order_only",
+      "members_a": [
+        "libbase64-03c82cd9ffb9714e.rlib",
+        "libbase64-03c82cd9ffb9714e.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libbase64-03c82cd9ffb9714e.rmeta",
+        "libbase64-03c82cd9ffb9714e.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "e/a/ea44efcce3ee80f085a51e3e738d2caae36d5d22e3c86b18c5b79fcd7c7d0617",
+      "verdict": "order_only",
+      "members_a": [
+        "libhex-39583e61ed97279e.rlib",
+        "libhex-39583e61ed97279e.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libhex-39583e61ed97279e.rmeta",
+        "libhex-39583e61ed97279e.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "e/b/ebc2e12fe8464bdc0cb9d69b9b992ac55a203b08c2061a47db952271d8569ee0",
+      "verdict": "order_only",
+      "members_a": [
+        "libzerocopy-dc423fbd18a203b2.rmeta",
+        "libzerocopy-dc423fbd18a203b2.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libzerocopy-dc423fbd18a203b2.rlib",
+        "libzerocopy-dc423fbd18a203b2.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "e/f/ef87b58caa4f3a426ad09e9f656df3b29c01974f98601beef0c06de0756fa083",
+      "verdict": "order_only",
+      "members_a": [
+        "librand-91b861a00dfc721f.rlib",
+        "librand-91b861a00dfc721f.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "librand-91b861a00dfc721f.rmeta",
+        "librand-91b861a00dfc721f.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "f/2/f27b69941a7723670c3353dd4c8d30fcefc8c90dfb9b477daceaa1a476d8369e",
+      "verdict": "order_only",
+      "members_a": [
+        "libtinystr-519147982e948b6e.rlib",
+        "libtinystr-519147982e948b6e.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libtinystr-519147982e948b6e.rmeta",
+        "libtinystr-519147982e948b6e.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "f/2/f2a99e833811d084582c36df151f15632ab57285f5ae703df1d0caffdb9d8c27",
+      "verdict": "order_only",
+      "members_a": [
+        "libicu_normalizer-2cb05077ab220271.rmeta",
+        "libicu_normalizer-2cb05077ab220271.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libicu_normalizer-2cb05077ab220271.rlib",
+        "libicu_normalizer-2cb05077ab220271.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "f/3/f3c320a9d9c873824d165284c96e7b7155be2de56bbd0a20388a4be560f8e614",
+      "verdict": "order_only",
+      "members_a": [
+        "libspin-d21847d8912dd4c8.rlib",
+        "libspin-d21847d8912dd4c8.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libspin-d21847d8912dd4c8.rmeta",
+        "libspin-d21847d8912dd4c8.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "f/4/f40c3cc613ff94e1f7f374b87162b00a192642156a793cfbcfbbc0ba48d7823f",
+      "verdict": "order_only",
+      "members_a": [
+        "libproc_macro2-32ba5e5b696549cd.rmeta",
+        "libproc_macro2-32ba5e5b696549cd.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libproc_macro2-32ba5e5b696549cd.rlib",
+        "libproc_macro2-32ba5e5b696549cd.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "f/5/f5407c20f5b7c968d8d6f4e568fd092be259f456bb8cc383f6fc0da080404b6f",
+      "verdict": "order_only",
+      "members_a": [
+        "libryu-f7a376ecb237550d.rlib",
+        "libryu-f7a376ecb237550d.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libryu-f7a376ecb237550d.rmeta",
+        "libryu-f7a376ecb237550d.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "f/5/f5ce6883757cf5a23e01ed8cb73a42f6f7d488eab2c63ae3d8088643aaa6bff1",
+      "verdict": "order_only",
+      "members_a": [
+        "libctutils-c7f3558d78773672.rmeta",
+        "libctutils-c7f3558d78773672.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libctutils-c7f3558d78773672.rlib",
+        "libctutils-c7f3558d78773672.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "f/6/f6904d5bbaaab122fa00f7b237a1b152092cd7a53189b87b23a94915c13f2c8a",
+      "verdict": "order_only",
+      "members_a": [
+        "libeither-68b49cf90611ed13.rlib",
+        "libeither-68b49cf90611ed13.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libeither-68b49cf90611ed13.rmeta",
+        "libeither-68b49cf90611ed13.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "f/b/fb9ac34523fedc876a00ed45db69c75bd95edd86143935f158172bf8c9c965aa",
+      "verdict": "order_only",
+      "members_a": [
+        "libclap_lex-3526d6ed3146e769.rmeta",
+        "libclap_lex-3526d6ed3146e769.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "libclap_lex-3526d6ed3146e769.rlib",
+        "libclap_lex-3526d6ed3146e769.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "f/b/fbdb4f42697ed8b6f334ab2dbcf41a517ce0c3da89ff048511604e0d59320ff7",
+      "verdict": "order_only",
+      "members_a": [
+        "liburlencoding-246f7179913296d1.rmeta",
+        "liburlencoding-246f7179913296d1.rlib",
+        "stderr"
+      ],
+      "members_b": [
+        "liburlencoding-246f7179913296d1.rlib",
+        "liburlencoding-246f7179913296d1.rmeta",
+        "stderr"
+      ],
+      "differing_members": []
+    },
+    {
+      "key": "f/c/fca88003c4871f786d3b18cff32a2cc8f4ae7830a9d45d492973acbaa6d00eb7",
+      "verdict": "order_only",
+      "members_a": [
+        "libaws_smithy_http_client-a8ee4b4f156d4661.rlib",
+        "libaws_smithy_http_client-a8ee4b4f156d4661.rmeta",
+        "stderr"
+      ],
+      "members_b": [
+        "libaws_smithy_http_client-a8ee4b4f156d4661.rmeta",
+        "libaws_smithy_http_client-a8ee4b4f156d4661.rlib",
+        "stderr"
+      ],
+      "differing_members": []
+    }
+  ],
+  "summary_verdict": "keys_equal_bytes_differ",
+  "cause": "All 138 differing entries have the same members with the same bytes; only the order of the members differs."
+}
