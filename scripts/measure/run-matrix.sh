@@ -112,6 +112,8 @@ take_snapshot() {
     if ! cp -cRp "$AGED_SOURCE" "$tmp" 2>/dev/null; then
       safe_rm_under_root "$tmp"
       method=copy
+      need_kib=$(($(jq -r '.allocated_bytes' <<<"$before") / 1024 + MIN_FREE_KIB))
+      [ "$(df -k "$ROOT" | awk 'NR == 2 {print $4}')" -ge "$need_kib" ] || die "not enough space for a full copy of the aged cache"
       cp -Rp "$AGED_SOURCE" "$tmp" || die "cannot copy the aged cache"
     fi
     after="$(plain_size "$AGED_SOURCE")"
@@ -189,7 +191,8 @@ while read -r mode prof level chk; do
     continue
   fi
   free_kib="$(df -k "$ROOT" | awk 'NR == 2 {print $4}')"
-  [ "$free_kib" -ge "$MIN_FREE_KIB" ] || die "less than 20 GiB free under the data root"
+  # the stores of the jobs already running are still growing, so keep 20 GiB per job
+  [ "$free_kib" -ge $((MIN_FREE_KIB * JOBS)) ] || die "less than 20 GiB per job free under the data root"
   safe_rm_under_root "$ROOT/stores/$id"
   safe_rm_under_root "$ROOT/results/$id.json"
   while [ "$(jobs -rp | wc -l | tr -d ' ')" -ge "$JOBS" ]; do
