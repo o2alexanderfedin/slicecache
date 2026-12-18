@@ -1,8 +1,8 @@
 ---
 phase: 01-aged-cache-dedup-measurement
 verified: 2026-12-18T10:30:00Z
-status: human_needed
-score: 11/12 must-haves verified
+status: passed
+score: 12/12 must-haves verified
 covered_files:
   - ".planning/phases/01-aged-cache-dedup-measurement/01-01-PLAN.md"
   - ".planning/phases/01-aged-cache-dedup-measurement/01-01-SUMMARY.md"
@@ -24,24 +24,24 @@ covered_files:
   - "scripts/measure/fill-sccache.sh"
   - "scripts/measure/lib.sh"
   - "scripts/measure/run-matrix.sh"
-covered_digest: "v4:sha256:4c3ae825a6372201489ce613ef709f4cf6809e7719d4b99e61bdcf4ae3a48f6c"
-behavior_unverified: 1
+covered_digest: "v4:sha256:c5f52209322521ffe30dd25435302df2c3180c5bef0d228aba44d7b4a9a223a2"
+behavior_unverified: 0
 overrides_applied: 0
-behavior_unverified_items:
-  - truth: "The fill is resumable: an interrupted run continues from the next commit without cleaning target/ or the cache (plan 01-02), now with the WR-03 guard that refuses to resume when the cache lost files, and the WR-04 free-space guard in run-matrix.sh"
-    test: "Run scripts/measure/fill-sccache.sh --commits 3 into a scratch data root, kill it after step 1 or 2, run it again. Then delete a few cache files and run it again."
-    expected: "The second run prints 'resuming after step N' and builds only the remaining commits, with no clean of target/ or the cache. After files are deleted it dies with 'cache has X files, but step N ended with Y; refusing to resume'."
-    why_human: "State-transition logic in a shell script. The 01-02 SUMMARY says the resume path was written but never exercised by an interruption. WR-03 and WR-04 were fixed after the run and checked with `bash -n` only. A grep or presence check cannot show the resume logic works."
+human_verified:
+  - item: "Resume path of the fill script (and WR-03 / WR-04 guards)"
+    result: passed
+    date: 2026-12-18
+    note: "The test found that the WR-03 count check missed a lost file. It was fixed in 3254c21 (a per-step file list) and re-tested."
 ---
 
 # Phase 1: Aged-Cache Dedup Measurement Verification Report
 
 **Phase Goal:** As a developer, I want to measure an aged sccache cache in a SliceFS store, so that real dedup numbers guide the design.
 **Verified:** 2026-12-18
-**Status:** human_needed
-**Re-verification:** No, initial verification
+**Status:** passed
+**Re-verification:** Yes, after the human resume test (2026-12-18)
 
-The phase goal is achieved. Real, internally consistent dedup numbers exist for an aged sccache cache, and the report that carries them is reproducible from committed data. The only open item is the untested resume path of the fill script, a plan-level truth and not a roadmap criterion. It needs a human decision.
+The phase goal is achieved. Real, internally consistent dedup numbers exist for an aged sccache cache, and the report that carries them is reproducible from committed data. The resume path of the fill script was then tested by hand. The test found and fixed one weak guard (see Human Verification).
 
 ## Goal Achievement
 
@@ -60,9 +60,9 @@ The phase goal is achieved. Real, internally consistent dedup numbers exist for 
 | 9 | One input and one tool build across all runs of a cache | VERIFIED | One `input_digest` per cache (`803a885b63dc` aged, `350a6cc47435` fresh). One `tool_tree` `9e4c7f73...`, `tool_dirty: false` in all 13. I confirmed `git rev-parse 8afa9f2:crates/slicecache-measure` and `b931141:crates/slicecache-measure` both equal `9e4c7f73...`. |
 | 10 | The report's tables are generated from committed JSON and match the report | VERIFIED | The `render-tables.sh` output equals the `tables:begin` to `tables:end` block (diff clean). Narrative figures I spot-checked against `matrix.json` (ratios, 19.1%, 10.9%, 1.2% within-smallest claim, 4.84 GiB peak RSS, level-3 delta) all match. |
 | 11 | CI runs fmt, clippy `-D warnings` and tests on the pinned toolchain, and `gitflow.yml` is unchanged | VERIFIED | `.github/workflows/rust.yml` has the three steps with `--locked`, a 20-minute timeout and a SHA-pinned checkout. `rust-toolchain.toml` pins 1.100.1. Locally: `cargo fmt --check` OK, clippy `-D warnings` clean, `cargo test --workspace --locked` gives 43 + 1 + 12 passed, 0 failed. I did not run the workflow on GitHub. |
-| 12 | The fill and the matrix are resumable; scripts never point a server at the aged cache or the default port, and delete only below the data root | PRESENT_BEHAVIOR_UNVERIFIED | The guards exist (`safe_rm_under_root`, `refuse_aged_dir`, port 4226 named as never used). The matrix resume was shown by the 01-05 SUMMARY (a second fresh run skipped all six cells), but that is a claim only. The fill resume was never exercised (01-02 SUMMARY says so). The WR-03 and WR-04 fixes were added after the runs and checked only with `bash -n`. See Human Verification. |
+| 12 | The fill and the matrix are resumable; scripts never point a server at the aged cache or the default port, and delete only below the data root | VERIFIED | The guards exist (`safe_rm_under_root`, `refuse_aged_dir`, port 4226 named as never used). The manual test of 2026-12-18 (see Human Verification) covered the fill resume, the lost-files guard, and both WR-04 free-space guards. |
 
-**Score:** 11/12 truths verified (1 present, behavior-unverified)
+**Score:** 12/12 truths verified
 
 ### Required Artifacts
 
@@ -147,9 +147,19 @@ Honored: Rust crate `crates/slicecache-measure` in a root workspace with SliceFS
 **Expected:** The second run prints `resuming after step N` and builds only the remaining commits, without cleaning `target/` or the cache. After files are removed, the script exits with `cache has X files, but step N ended with Y; refusing to resume`. The matrix runner refuses to start a cell or a full copy when free space is below the limit.
 **Why human:** This is state-transition logic in shell. No test covers it, the fill resume was never run, and the WR-03 and WR-04 changes were only syntax-checked. The measurement data does not depend on it (the fill ran in one uninterrupted pass), so accepting the risk is also a valid choice.
 
+**Result (2026-12-18): passed, after one fix.**
+- Interrupt: a 2-commit fill into the run name `resumetest` was stopped by SIGTERM during step 2. No process was left and no server was listening on port 4297. `fill.tsv` kept only step 1.
+- WR-03 (first try): one step-1 file was removed and the run resumed. **The guard did not fire.** The interrupted step 2 had already added 7 entries (393 files against 386 recorded), and these hid the loss. The run finished as a full fill without the file.
+- Fix `3254c21`: each step saves the sorted cache file list (`files-after-NN.txt`), and resume requires every listed file to still exist. Runs that have no list keep the count check.
+- WR-03 (re-test): the same scenario now stops with `cache lost 1 file(s) that step 1 left; refusing to resume`. No server starts and `fill.tsv` is unchanged. When the file was put back, the resume printed `resuming after step 1 of 2`, built only step 2 and finished: 2 rows, both file lists, `cache_location_ok: true`.
+- WR-04: these runs used a scratch data root, a `df` stand-in with a fixed free size, and a `cp` stand-in that refuses APFS clones.
+  - With 30 GiB free, `--jobs 2` stops before any store with `less than 20 GiB per job free`, and `--jobs 1` starts cells.
+  - The aged full-copy fallback stops with `not enough space for a full copy` at 10 GiB free. At 30 GiB free it copies, and the copy is checked equal to the source.
+- All test data was removed afterwards. The published measurement data was not touched.
+
 ### Gaps Summary
 
-No gaps. All four roadmap success criteria and all four requirements (MEAS-01 to MEAS-04) are met by real, internally consistent, reproducible data in the codebase. The report figures match the committed JSON and the generator output, the tool code builds and its 56 tests pass, and the original aged cache is unchanged. The status is `human_needed` only because the resumability truth of plan 01-02 (with the later WR-03 and WR-04 guards) has no behavioral evidence.
+No gaps. All four roadmap success criteria and all four requirements (MEAS-01 to MEAS-04) are met by real, internally consistent, reproducible data in the codebase. The report figures match the committed JSON and the generator output, the tool code builds and its 56 tests pass, and the original aged cache is unchanged. The one human-verification item (the fill resume with the WR-03 and WR-04 guards) passed after the fix in `3254c21`.
 
 ---
 
