@@ -45,7 +45,13 @@ impl FromStr for Profile {
 
 impl fmt::Display for Profile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}/{}", self.min >> 10, self.avg >> 10, self.max >> 10)
+        write!(
+            f,
+            "{}/{}/{}",
+            self.min >> 10,
+            self.avg >> 10,
+            self.max >> 10
+        )
     }
 }
 
@@ -93,7 +99,10 @@ pub fn check_store_path(cache: &Path, store: &Path) -> Result<()> {
         .with_context(|| format!("resolve cache dir {}", cache.display()))?;
     let store_real = resolve(store)?;
     if store_real == cache_real {
-        bail!("--store must not be the cache directory {}", cache.display());
+        bail!(
+            "--store must not be the cache directory {}",
+            cache.display()
+        );
     }
     if store_real.starts_with(&cache_real) {
         bail!(
@@ -111,8 +120,8 @@ pub fn check_store_path(cache: &Path, store: &Path) -> Result<()> {
 /// A directory that exists and holds anything is refused.
 pub fn open_new_store(dir: &Path, profile: Profile, zstd_level: i32) -> Result<ChunkStore> {
     if dir.exists() {
-        let mut entries = std::fs::read_dir(dir)
-            .with_context(|| format!("read store dir {}", dir.display()))?;
+        let mut entries =
+            std::fs::read_dir(dir).with_context(|| format!("read store dir {}", dir.display()))?;
         if entries.next().is_some() {
             bail!("store directory {} is not empty", dir.display());
         }
@@ -123,8 +132,8 @@ pub fn open_new_store(dir: &Path, profile: Profile, zstd_level: i32) -> Result<C
         zstd_level,
         ..Options::default()
     };
-    let store = ChunkStore::open(dir, opts)
-        .map_err(|e| anyhow!("open store {}: {e}", dir.display()))?;
+    let store =
+        ChunkStore::open(dir, opts).map_err(|e| anyhow!("open store {}: {e}", dir.display()))?;
     store
         .wait_for_upload_slots()
         .map_err(|e| anyhow!("wait for upload slots: {e}"))?;
@@ -139,7 +148,8 @@ pub fn put_body(
     on_chunk: impl FnMut(ObjectId, u64),
 ) -> Result<ObjectId> {
     let mut w = FileWriter::new();
-    w.write(store, body).map_err(|e| anyhow!("write body: {e}"))?;
+    w.write(store, body)
+        .map_err(|e| anyhow!("write body: {e}"))?;
     let root = w.finish(store).map_err(|e| anyhow!("finish body: {e}"))?;
     for_each_entry(store, root, on_chunk).map_err(|e| anyhow!("list chunks: {e}"))?;
     Ok(root)

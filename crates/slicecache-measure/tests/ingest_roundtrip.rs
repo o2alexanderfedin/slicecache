@@ -31,7 +31,11 @@ const KIB: usize = 1024;
 
 /// Build the synthetic sccache-layout cache. Returns the length of the duplicated entry.
 fn build_cache(root: &Path) -> usize {
-    put(root, "CACHEDIR.TAG", b"Signature: 8a477f597d28d172789f06886806bc55\n");
+    put(
+        root,
+        "CACHEDIR.TAG",
+        b"Signature: 8a477f597d28d172789f06886806bc55\n",
+    );
     let mut a = vec![b'P', b'K', 3, 4];
     a.extend(xorshift(1, 300 * KIB));
     put(root, &format!("a/b/{}", hexkey(1)), &a);
@@ -40,7 +44,10 @@ fn build_cache(root: &Path) -> usize {
     c.extend(xorshift(2, 100 * KIB));
     put(root, &format!("c/d/{}", hexkey(3)), &c);
     let mut e = vec![b'P', b'K', 3, 4];
-    e.extend(b"the quick brown fox jumps over the lazy dog\n".repeat(300 * KIB / 44 + 1)[..300 * KIB].iter());
+    e.extend(
+        b"the quick brown fox jumps over the lazy dog\n".repeat(300 * KIB / 44 + 1)[..300 * KIB]
+            .iter(),
+    );
     put(root, &format!("e/f/{}", hexkey(4)), &e);
     let mut pre = vec![2u8, 1, 0];
     pre.extend(xorshift(3, 2 * KIB - 3));
@@ -195,7 +202,11 @@ fn read_only_cache_is_ingested_and_left_untouched() {
     set_mode(&cache, 0o444, 0o555);
     let before = listing(&cache);
 
-    let out = run_ingest(&cache, &tmp.path().join("store"), &tmp.path().join("out.json"));
+    let out = run_ingest(
+        &cache,
+        &tmp.path().join("store"),
+        &tmp.path().join("out.json"),
+    );
     let after = listing(&cache);
     set_mode(&cache, 0o644, 0o755); // so the TempDir can be removed
     assert!(
@@ -217,7 +228,11 @@ fn incompressible_cache_gets_no_compression_saving() {
     }
     let json = tmp.path().join("out.json");
     let out = run_ingest(&cache, &tmp.path().join("store"), &json);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v: Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
     let saving = u(&v, &["compression", "saving_bytes"]);
     let raw = u(&v, &["compression", "raw_bytes"]);

@@ -103,8 +103,8 @@ fn visit(dir: &Path, is_root: bool, in_pack: bool, t: &mut StoreTotals) -> Resul
         let entry = entry.with_context(|| format!("read dir {}", dir.display()))?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        let meta = std::fs::symlink_metadata(&path)
-            .with_context(|| format!("stat {}", path.display()))?;
+        let meta =
+            std::fs::symlink_metadata(&path).with_context(|| format!("stat {}", path.display()))?;
         if meta.is_dir() {
             let child_in_pack = in_pack || (is_root && name == "pack");
             visit(&path, false, child_in_pack, t)?;

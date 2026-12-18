@@ -62,8 +62,8 @@ fn visit(dir: &Path, prefix: &str, out: &mut Vec<CacheFile>, skipped: &mut u64) 
         } else {
             format!("{prefix}/{name}")
         };
-        let meta = std::fs::symlink_metadata(&path)
-            .with_context(|| format!("stat {}", path.display()))?;
+        let meta =
+            std::fs::symlink_metadata(&path).with_context(|| format!("stat {}", path.display()))?;
         if meta.is_dir() {
             visit(&path, &rel, out, skipped)?;
         } else if meta.is_file() {
@@ -131,7 +131,12 @@ mod tests {
         write(t.path(), "z/y/2", b"x");
         write(t.path(), "a/b/1", b"x");
         write(t.path(), "preprocessor/1/2/3/k", b"x");
-        let rels: Vec<String> = walk(t.path()).unwrap().files.into_iter().map(|f| f.rel).collect();
+        let rels: Vec<String> = walk(t.path())
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| f.rel)
+            .collect();
         assert_eq!(rels, ["a/b/1", "preprocessor/1/2/3/k", "z/y/2"]);
     }
 

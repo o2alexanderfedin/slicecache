@@ -164,7 +164,10 @@ impl Accounting {
             ));
         }
         if self.manifest_bytes < 0 {
-            bad.push(format!("manifest_bytes is negative: {}", self.manifest_bytes));
+            bad.push(format!(
+                "manifest_bytes is negative: {}",
+                self.manifest_bytes
+            ));
         }
         if self.compression.saving_bytes < 0 {
             bad.push(format!(
@@ -348,8 +351,15 @@ mod tests {
             schema: 1,
             orig_bytes: 1000,
             logical_bytes: 1000,
-            whole_entry_dups: WholeEntryDups { count: 1, bytes: 100 },
-            chunks: Chunks { refs: 10, unique: 5, unique_bytes: 600 },
+            whole_entry_dups: WholeEntryDups {
+                count: 1,
+                bytes: 100,
+            },
+            chunks: Chunks {
+                refs: 10,
+                unique: 5,
+                unique_bytes: 600,
+            },
             chunk_dedup_saving_bytes: 300,
             manifest_bytes: 20,
             compression: Compression {

@@ -60,7 +60,10 @@ fn main() -> Result<()> {
             std::fs::write(&json, text + "\n")
                 .with_context(|| format!("write {}", json.display()))?;
             println!("cache          {}", acc.cache_dir);
-            println!("profile        {} (zstd level {})", acc.profile, acc.zstd_level);
+            println!(
+                "profile        {} (zstd level {})",
+                acc.profile, acc.zstd_level
+            );
             println!("orig           {} bytes", acc.orig_bytes);
             println!("logical        {} bytes", acc.logical_bytes);
             println!(
