@@ -2,18 +2,18 @@
 gsd_state_version: "1.0"
 current_phase: 1
 current_phase_name: Aged-Cache Dedup Measurement
-current_plan: 3
+current_plan: 4
 status: executing
-stopped_at: Completed 01-02-PLAN.md
-last_updated: "2026-12-18T09:05:52.891Z"
+stopped_at: Completed 01-03-PLAN.md
+last_updated: "2026-12-18T09:11:20.088Z"
 last_activity: 2026-12-17
 last_activity_desc: Roadmap created (5 phases, 26/26 v1 requirements mapped)
-state_head: f4fb9c912cff3d645089abde341219c7731c30c8
+state_head: d5e922e06b1da6965377c56d8fe1254fc8d3f8c7
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 5
-  completed_plans: 2
+  completed_plans: 3
   percent: 0
 ---
 
@@ -29,8 +29,8 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 1 (Aged-Cache Dedup Measurement) — READY TO EXECUTE
-Plan: 3 of 5 in current phase
-Current Plan: 3
+Plan: 4 of 5 in current phase
+Current Plan: 4
 Total Plans in Phase: 5
 Status: Ready to execute
 Last activity: 2026-12-17 - Roadmap created (5 phases, 26/26 v1 requirements mapped)
@@ -61,6 +61,7 @@ Progress: [░░░░░░░░░░] 0%
 |------|----------|-------|-------|
 | Phase 1 P01 | 5 min | 3 tasks | 13 files |
 | Phase 1 P02 | 29 min | 3 tasks | 7 files |
+| Phase 1 P03 | 20 min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -77,6 +78,7 @@ Recent decisions affecting current work:
 - [Phase 1]: check_store_path resolves the nearest existing ancestor of --store, so a not-yet-created store inside the cache is refused
 - [Phase 1]: [Phase 1] Fill uses persistent target/ between commits; range is 20 first-parent develop commits ending 7cc309de (tree equals v2.7.0), not main
 - [Phase 1]: [Phase 1] Measurement scripts run sccache only on dedicated ports (4297, 4301, 4302) and delete only under ~/slicecache-measure; aged cache stays read-only
+- [Phase 1]: Decoded-mode ratios keep orig_bytes as denominator; whole_entry_dups_canonical is an extra column beside the BLAKE3-of-bytes figure; decode_limits are recorded in the JSON
 
 ### Pending Todos
 
@@ -101,6 +103,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-18T09:05:52.843Z
-Stopped at: Completed 01-02-PLAN.md
+Last session: 2026-12-18T09:11:20.035Z
+Stopped at: Completed 01-03-PLAN.md
 Resume file: None
