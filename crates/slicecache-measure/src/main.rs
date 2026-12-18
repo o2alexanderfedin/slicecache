@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use slicecache_measure::account::{self, MeasureConfig, Mode};
 use slicecache_measure::compare;
 use slicecache_measure::entry::Limits;
-use slicecache_measure::store::Profile;
+use slicecache_measure::store::{Profile, check_output_path};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -66,6 +66,7 @@ fn main() -> Result<()> {
             check_reencode,
             json,
         } => {
+            check_output_path(&[cache.as_path()], &json)?;
             let cfg = MeasureConfig {
                 cache,
                 store,
@@ -101,6 +102,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Compare { a, b, json } => {
+            check_output_path(&[a.as_path(), b.as_path()], &json)?;
             let report = compare::compare(&a, &b, &Limits::default())?;
             let text = serde_json::to_string_pretty(&report)?;
             std::fs::write(&json, text + "\n")

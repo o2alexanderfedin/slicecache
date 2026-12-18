@@ -114,6 +114,25 @@ pub fn check_store_path(cache: &Path, store: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Check that the output file `out` is not one of the read-only `inputs` and does not lie
+/// inside one.
+pub fn check_output_path(inputs: &[&Path], out: &Path) -> Result<()> {
+    let out_real = resolve(out)?;
+    for dir in inputs {
+        let real = dir
+            .canonicalize()
+            .with_context(|| format!("resolve {}", dir.display()))?;
+        if out_real.starts_with(&real) {
+            bail!(
+                "--json {} lies inside the read-only directory {}",
+                out.display(),
+                dir.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Create (when absent) and open a new, writable store.
 ///
 /// A store does not record its profile, so reusing a directory would mix chunk cuts.
@@ -211,5 +230,17 @@ mod tests {
         assert!(check_store_path(&cache, &t.path().join("store")).is_ok());
         // A sibling with the same name prefix is not inside the cache.
         assert!(check_store_path(&cache, &t.path().join("cache2")).is_ok());
+    }
+
+    #[test]
+    fn check_output_path_refuses_inputs_and_inside() {
+        let t = tempfile::tempdir().unwrap();
+        let cache = t.path().join("cache");
+        std::fs::create_dir_all(cache.join("a")).unwrap();
+        assert!(check_output_path(&[&cache], &cache.join("out.json")).is_err());
+        assert!(check_output_path(&[&cache], &cache.join("a/out.json")).is_err());
+        assert!(check_output_path(&[&cache], &cache).is_err());
+        assert!(check_output_path(&[&cache], &t.path().join("out.json")).is_ok());
+        assert!(check_output_path(&[&cache], &t.path().join("cache2.json")).is_ok());
     }
 }
