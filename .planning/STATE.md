@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 current_phase: 1
 current_phase_name: Aged-Cache Dedup Measurement
 current_plan: 5
-status: executing
-stopped_at: Completed 01-04-PLAN.md
-last_updated: "2026-12-18T09:15:27.691Z"
+status: verifying
+stopped_at: Completed 01-05-PLAN.md
+last_updated: "2026-12-18T09:51:04.007Z"
 last_activity: 2026-12-17
 last_activity_desc: Roadmap created (5 phases, 26/26 v1 requirements mapped)
-state_head: bb97639bd938f60449db38f5501a7ffd1fca25f1
+state_head: 95efb616bd6faef85d8fd202c4684e0472988a83
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 5
-  completed_plans: 4
+  completed_plans: 5
   percent: 0
 ---
 
@@ -32,7 +32,7 @@ Phase: 1 (Aged-Cache Dedup Measurement) — READY TO EXECUTE
 Plan: 5 of 5 in current phase
 Current Plan: 5
 Total Plans in Phase: 5
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-17 - Roadmap created (5 phases, 26/26 v1 requirements mapped)
 
 Progress: [░░░░░░░░░░] 0%
@@ -63,6 +63,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 1 P02 | 29 min | 3 tasks | 7 files |
 | Phase 1 P03 | 20 min | 2 tasks | 5 files |
 | Phase 1 P04 | 15 min | 2 tasks | 5 files |
+| Phase 1 P05 | 40 min | 3 tasks | 20 files |
 
 ## Accumulated Context
 
@@ -82,6 +83,9 @@ Recent decisions affecting current work:
 - [Phase 1]: Decoded-mode ratios keep orig_bytes as denominator; whole_entry_dups_canonical is an extra column beside the BLAKE3-of-bytes figure; decode_limits are recorded in the JSON
 - [Phase 1]: MEAS-04: same commit built twice gives 249/387 byte-identical sccache entries; all 138 differing entries differ only in zip member order (same members, same stored bytes)
 - [Phase 1]: compare verdict order_only requires equal per-member unix modes; otherwise header_only
+- [Phase 1]: Aged matrix runs used --jobs 2; fresh runs used 4. parallel_jobs is recorded in each run file.
+- [Phase 1]: tool_tree is identical in all 13 runs (9e4c7f73); tool_git_sha differs between fresh (8afa9f2) and aged (b931141) because only scripts and JSON were committed between them.
+- [Phase 1]: Phase 1 result: decoded mode is 19.1% smaller than raw on the aged cache and 10.9% smaller on the fresh cache at 4/8/32; 4/8/32 is within 1.2% of the smallest profile in all four cases.
 
 ### Pending Todos
 
@@ -106,6 +110,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-18T09:15:27.639Z
-Stopped at: Completed 01-04-PLAN.md
+Last session: 2026-12-18T09:51:03.931Z
+Stopped at: Completed 01-05-PLAN.md
 Resume file: None
