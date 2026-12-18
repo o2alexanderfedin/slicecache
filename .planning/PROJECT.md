@@ -69,6 +69,7 @@ Milestone 1 is a measurement spike; the rest are hypotheses for later milestones
 | Reach languages through native hooks first, REAPI later, in phases | Reuse what tools already speak; REAPI then covers Bazel/Buck2/Pants languages | — Pending |
 | Path for languages with no native hook decided per language | Effort and fit differ by ecosystem | — Pending |
 | Milestone 1 is the LAN spike plus the aged-cache measurement, with no fixed pass bar | Decide the full design from real numbers | — Pending |
+| libp2p is the peer layer from v1, with mDNS, rendezvous and Kademlia discovery, each behind the `Discovery` trait | User choice: node registration and discovery from the start; libp2p covers all three (research had proposed TCP, then iroh) | — Pending |
 
 ## Evolution
 
