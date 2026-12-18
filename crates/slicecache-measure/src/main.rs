@@ -1,0 +1,82 @@
+//! `slicecache-measure`: measure dedup of an sccache directory in a SliceFS store.
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use slicecache_measure::account::{self, MeasureConfig, Mode};
+use slicecache_measure::store::Profile;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "slicecache-measure", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Store every entry of an sccache directory in a new SliceFS store and write the accounting.
+    Ingest {
+        /// The sccache directory. It is only read.
+        #[arg(long)]
+        cache: PathBuf,
+        /// A new, empty directory for the SliceFS store.
+        #[arg(long)]
+        store: PathBuf,
+        /// What bytes go into the store for each entry.
+        #[arg(long, value_enum, default_value = "raw")]
+        mode: Mode,
+        /// Chunk profile MIN/AVG/MAX in KiB.
+        #[arg(long, default_value = "4/8/32")]
+        profile: Profile,
+        /// The zstd level of new store objects.
+        #[arg(long, default_value_t = 1)]
+        zstd_level: i32,
+        /// Where to write the JSON accounting.
+        #[arg(long)]
+        json: PathBuf,
+    },
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().cmd {
+        Cmd::Ingest {
+            cache,
+            store,
+            mode,
+            profile,
+            zstd_level,
+            json,
+        } => {
+            let cfg = MeasureConfig {
+                cache,
+                store,
+                mode,
+                profile,
+                zstd_level,
+            };
+            let acc = account::measure(&cfg)?;
+            let text = serde_json::to_string_pretty(&acc)?;
+            std::fs::write(&json, text + "\n")
+                .with_context(|| format!("write {}", json.display()))?;
+            println!("cache          {}", acc.cache_dir);
+            println!("profile        {} (zstd level {})", acc.profile, acc.zstd_level);
+            println!("orig           {} bytes", acc.orig_bytes);
+            println!("logical        {} bytes", acc.logical_bytes);
+            println!(
+                "whole dups     {} files, {} bytes",
+                acc.whole_entry_dups.count, acc.whole_entry_dups.bytes
+            );
+            println!("unique chunks  {} bytes", acc.chunks.unique_bytes);
+            println!("stored payload {} bytes", acc.stored_payload_bytes);
+            println!("index          {} bytes", acc.index_bytes);
+            println!("store apparent {} bytes", acc.store_apparent_bytes);
+            println!("store alloc    {} bytes", acc.store_allocated_bytes);
+            println!("apparent/orig  {:.4}", acc.ratios.apparent_over_orig);
+            if let Err(msg) = acc.check_identities() {
+                bail!("{msg} (JSON written to {})", json.display());
+            }
+            Ok(())
+        }
+    }
+}
