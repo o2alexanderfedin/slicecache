@@ -113,3 +113,144 @@ fn raw_ingest_end_to_end() {
         .count();
     assert!(packs >= 1, "no pack files in the store");
 }
+
+fn run_ingest(cache: &Path, store: &Path, json: &Path) -> std::process::Output {
+    bin()
+        .args(["ingest", "--cache"])
+        .arg(cache)
+        .arg("--store")
+        .arg(store)
+        .arg("--json")
+        .arg(json)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn put_body_reads_back_byte_for_byte() {
+    use chunk_store::file::FileReader;
+    use slicecache_measure::store::{close_store, open_new_store, put_body};
+
+    // 1 MiB: random, a repeated text run, zeros, and more random.
+    let mut body = xorshift(7, 400 * KIB);
+    body.extend(b"abcdefgh".repeat(100 * KIB / 8));
+    body.extend(vec![0u8; 100 * KIB]);
+    body.extend(xorshift(8, 1024 * KIB - body.len()));
+    assert_eq!(body.len(), 1024 * KIB);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open_new_store(&tmp.path().join("s"), "4/8/32".parse().unwrap(), 1).unwrap();
+    let mut refs = 0;
+    let root = put_body(&store, &body, |_, _| refs += 1).unwrap();
+    assert!(refs > 1);
+    let mut reader = FileReader::open(&store, root).unwrap();
+    assert_eq!(reader.len(), body.len() as u64);
+    let back = reader.read(&store, 0, body.len()).unwrap();
+    assert!(back == body, "read-back differs from the body");
+    close_store(store).unwrap();
+}
+
+/// (rel, len, mtime) of every file and directory under `root`, sorted.
+fn listing(root: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
+    fn rec(dir: &Path, prefix: &str, out: &mut Vec<(String, u64, std::time::SystemTime)>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            let m = e.metadata().unwrap();
+            let rel = format!("{prefix}/{}", e.file_name().to_string_lossy());
+            out.push((rel.clone(), m.len(), m.modified().unwrap()));
+            if m.is_dir() {
+                rec(&e.path(), &rel, out);
+            }
+        }
+    }
+    let m = std::fs::metadata(root).unwrap();
+    let mut out = vec![(String::new(), m.len(), m.modified().unwrap())];
+    rec(root, "", &mut out);
+    out.sort();
+    out
+}
+
+fn set_mode(root: &Path, files: u32, dirs: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fn rec(dir: &Path, files: u32, dirs: u32) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                rec(&p, files, dirs);
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(dirs)).unwrap();
+            } else {
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(files)).unwrap();
+            }
+        }
+    }
+    rec(root, files, dirs);
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(dirs)).unwrap();
+}
+
+#[test]
+fn read_only_cache_is_ingested_and_left_untouched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    build_cache(&cache);
+    set_mode(&cache, 0o444, 0o555);
+    let before = listing(&cache);
+
+    let out = run_ingest(&cache, &tmp.path().join("store"), &tmp.path().join("out.json"));
+    let after = listing(&cache);
+    set_mode(&cache, 0o644, 0o755); // so the TempDir can be removed
+    assert!(
+        out.status.success(),
+        "ingest failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(before, after, "the cache listing changed");
+}
+
+#[test]
+fn incompressible_cache_gets_no_compression_saving() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    for i in 0..3u8 {
+        let mut b = vec![b'P', b'K', 3, 4];
+        b.extend(xorshift(u64::from(i) + 20, 200 * KIB));
+        put(&cache, &format!("a/b/{}", hexkey(i)), &b);
+    }
+    let json = tmp.path().join("out.json");
+    let out = run_ingest(&cache, &tmp.path().join("store"), &json);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    let saving = u(&v, &["compression", "saving_bytes"]);
+    let raw = u(&v, &["compression", "raw_bytes"]);
+    assert!(saving * 100 <= raw, "saving {saving} of raw {raw}");
+}
+
+#[test]
+fn non_empty_store_is_refused_and_no_json_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    build_cache(&cache);
+    let store = tmp.path().join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("old"), b"x").unwrap();
+    let json = tmp.path().join("out.json");
+
+    let out = run_ingest(&cache, &store, &json);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("not empty"), "stderr: {err}");
+    assert!(!json.exists(), "JSON must not be written");
+}
+
+#[test]
+fn store_inside_the_cache_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    build_cache(&cache);
+    let before = listing(&cache);
+    let json = tmp.path().join("out.json");
+
+    let out = run_ingest(&cache, &cache.join("store"), &json);
+    assert!(!out.status.success());
+    assert!(!json.exists());
+    assert_eq!(before, listing(&cache), "the cache listing changed");
+}

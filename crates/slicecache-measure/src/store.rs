@@ -101,3 +101,55 @@ pub fn close_store(store: ChunkStore) -> Result<()> {
     store.close().map_err(|e| anyhow!("close store: {e}"))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_parses_and_prints_back() {
+        let p: Profile = "4/8/32".parse().unwrap();
+        assert_eq!((p.min, p.avg, p.max), (4096, 8192, 32768));
+        assert_eq!(p.to_string(), "4/8/32");
+    }
+
+    #[test]
+    fn profile_rejects_bad_input() {
+        assert!("3/8/32".parse::<Profile>().is_err());
+        assert!("abc".parse::<Profile>().is_err());
+        assert!("4/8".parse::<Profile>().is_err());
+        assert!("32/8/4".parse::<Profile>().is_err());
+    }
+
+    #[test]
+    fn open_new_store_refuses_a_non_empty_dir() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("x"), b"x").unwrap();
+        let err = open_new_store(t.path(), "4/8/32".parse().unwrap(), 1)
+            .err()
+            .expect("must refuse");
+        assert!(err.to_string().contains("not empty"), "{err}");
+    }
+
+    #[test]
+    fn open_new_store_creates_an_absent_dir() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("new/store");
+        let s = open_new_store(&dir, "4/8/32".parse().unwrap(), 1).unwrap();
+        close_store(s).unwrap();
+        assert!(dir.join("pack").is_dir());
+    }
+
+    #[test]
+    fn check_store_path_refuses_cache_and_inside() {
+        let t = tempfile::tempdir().unwrap();
+        let cache = t.path().join("cache");
+        std::fs::create_dir_all(cache.join("a")).unwrap();
+        assert!(check_store_path(&cache, &cache).is_err());
+        assert!(check_store_path(&cache, &cache.join("a")).is_err());
+        assert!(check_store_path(&cache, &cache.join("new/deeper")).is_err());
+        assert!(check_store_path(&cache, &t.path().join("store")).is_ok());
+        // A sibling with the same name prefix is not inside the cache.
+        assert!(check_store_path(&cache, &t.path().join("cache2")).is_ok());
+    }
+}

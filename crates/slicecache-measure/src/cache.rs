@@ -103,3 +103,60 @@ fn classify(path: &Path) -> Result<FileClass> {
         FileClass::Passthrough
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, rel: &str, bytes: &[u8]) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    #[test]
+    fn walk_skips_cachedir_tag_and_counts_it() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "CACHEDIR.TAG", b"sig");
+        write(t.path(), "preprocessor/CACHEDIR.TAG", b"sig");
+        write(t.path(), "a/b/key", b"PK\x03\x04data");
+        let w = walk(t.path()).unwrap();
+        assert_eq!(w.skipped, 2);
+        assert_eq!(w.files.len(), 1);
+    }
+
+    #[test]
+    fn walk_sorts_by_rel_with_slashes() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "z/y/2", b"x");
+        write(t.path(), "a/b/1", b"x");
+        write(t.path(), "preprocessor/1/2/3/k", b"x");
+        let rels: Vec<String> = walk(t.path()).unwrap().files.into_iter().map(|f| f.rel).collect();
+        assert_eq!(rels, ["a/b/1", "preprocessor/1/2/3/k", "z/y/2"]);
+    }
+
+    #[test]
+    fn walk_classifies_by_zip_magic() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "zip", b"PK\x03\x04rest");
+        write(t.path(), "other", b"\x02\x01\x00rest");
+        write(t.path(), "short", b"PK");
+        write(t.path(), "empty", b"");
+        let w = walk(t.path()).unwrap();
+        let class = |rel: &str| w.files.iter().find(|f| f.rel == rel).unwrap().class;
+        assert_eq!(class("zip"), FileClass::Zip);
+        assert_eq!(class("other"), FileClass::Passthrough);
+        assert_eq!(class("short"), FileClass::Passthrough);
+        assert_eq!(class("empty"), FileClass::Passthrough);
+    }
+
+    #[test]
+    fn walk_reports_len_and_allocated() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "f", &[7u8; 5000]);
+        let w = walk(t.path()).unwrap();
+        assert_eq!(w.files[0].len, 5000);
+        assert!(w.files[0].allocated > 0);
+        assert_eq!(w.files[0].allocated % 512, 0);
+    }
+}

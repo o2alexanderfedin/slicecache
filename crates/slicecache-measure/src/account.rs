@@ -328,3 +328,67 @@ fn ingest_file(
     .with_context(|| format!("store {}", file.path.display()))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn consistent() -> Accounting {
+        Accounting {
+            schema: 1,
+            orig_bytes: 1000,
+            logical_bytes: 1000,
+            whole_entry_dups: WholeEntryDups { count: 1, bytes: 100 },
+            chunks: Chunks { refs: 10, unique: 5, unique_bytes: 600 },
+            chunk_dedup_saving_bytes: 300,
+            manifest_bytes: 20,
+            compression: Compression {
+                objects: 6,
+                zstd_objects: 1,
+                raw_bytes: 620,
+                stored_bytes: 600,
+                saving_bytes: 20,
+            },
+            stored_payload_bytes: 600,
+            pack_payload_bytes: 600,
+            index_bytes: 150,
+            store_apparent_bytes: 750,
+            ..Accounting::default()
+        }
+    }
+
+    #[test]
+    fn consistent_value_passes() {
+        assert_eq!(consistent().check_identities(), Ok(()));
+    }
+
+    #[test]
+    fn broken_h_plus_i_names_the_identity() {
+        let mut a = consistent();
+        a.store_apparent_bytes += 1;
+        let msg = a.check_identities().unwrap_err();
+        assert!(msg.contains("H + I"), "{msg}");
+    }
+
+    #[test]
+    fn negative_saving_is_a_failure_not_a_panic() {
+        let mut a = consistent();
+        a.chunk_dedup_saving_bytes = -5;
+        assert!(a.check_identities().unwrap_err().contains("negative"));
+    }
+
+    #[test]
+    fn raw_mode_logical_must_equal_orig() {
+        let mut a = consistent();
+        a.orig_bytes = 999;
+        assert!(a.check_identities().unwrap_err().contains("raw mode"));
+    }
+
+    #[test]
+    fn display_path_replaces_home() {
+        let home = std::env::var("HOME").unwrap();
+        let p = Path::new(&home).join("x/y");
+        assert_eq!(display_path(&p), "~/x/y");
+        assert_eq!(display_path(Path::new("/elsewhere/z")), "/elsewhere/z");
+    }
+}

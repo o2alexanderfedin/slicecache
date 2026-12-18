@@ -131,3 +131,99 @@ fn visit(dir: &Path, is_root: bool, in_pack: bool, t: &mut StoreTotals) -> Resul
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a pack: payload, table (id 33 zero bytes, offset, stored, raw, kind), tail.
+    fn build_pack(objects: &[(u32, u32, u8)]) -> Vec<u8> {
+        let dlen: u32 = objects.iter().map(|o| o.0).sum();
+        let mut b = vec![0u8; dlen as usize];
+        let mut off = 0u32;
+        for &(stored, raw, kind) in objects {
+            let mut e = vec![0u8; 33];
+            e.extend(off.to_le_bytes());
+            e.extend(stored.to_le_bytes());
+            e.extend(raw.to_le_bytes());
+            e.push(kind);
+            b.extend(e);
+            off += stored;
+        }
+        let mut tail = b"slfspak2".to_vec();
+        tail.extend((objects.len() as u32).to_le_bytes());
+        tail.extend(dlen.to_le_bytes());
+        tail.extend([0u8; 40]);
+        b.extend(tail);
+        b
+    }
+
+    fn write_tmp(b: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("pk");
+        std::fs::write(&p, b).unwrap();
+        (t, p)
+    }
+
+    #[test]
+    fn read_pack_totals_a_known_pack() {
+        let (_t, p) = write_tmp(&build_pack(&[(100, 400, 1), (50, 50, 0)]));
+        let s = read_pack(&p).unwrap();
+        assert_eq!(
+            s,
+            PackStats {
+                count: 2,
+                payload: 150,
+                raw: 450,
+                stored: 150,
+                zstd_objects: 1,
+                table_tail: 2 * 46 + 56,
+            }
+        );
+    }
+
+    #[test]
+    fn read_pack_rejects_wrong_magic() {
+        let mut b = build_pack(&[(10, 10, 0)]);
+        let n = b.len();
+        b[n - 56] = b'X';
+        let (_t, p) = write_tmp(&b);
+        let err = read_pack(&p).unwrap_err();
+        assert!(format!("{err:#}").contains("pk"), "{err:#}");
+        assert!(format!("{err:#}").contains("magic"), "{err:#}");
+    }
+
+    #[test]
+    fn read_pack_rejects_short_file() {
+        let (_t, p) = write_tmp(&[0u8; 20]);
+        let err = read_pack(&p).unwrap_err();
+        assert!(format!("{err:#}").contains("pk"), "{err:#}");
+        assert!(format!("{err:#}").contains("too short"), "{err:#}");
+    }
+
+    #[test]
+    fn read_pack_rejects_length_mismatch() {
+        let mut b = build_pack(&[(10, 10, 0)]);
+        b.insert(0, 0); // one extra byte of payload that the tail does not know
+        let (_t, p) = write_tmp(&b);
+        let err = read_pack(&p).unwrap_err();
+        assert!(format!("{err:#}").contains("pk"), "{err:#}");
+        assert!(format!("{err:#}").contains("length mismatch"), "{err:#}");
+    }
+
+    #[test]
+    fn read_store_sums_packs_and_counts_locks() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("pack/ab")).unwrap();
+        std::fs::write(t.path().join("lock-pack"), b"").unwrap();
+        let pack = build_pack(&[(100, 400, 1)]);
+        std::fs::write(t.path().join("pack/ab/p1"), &pack).unwrap();
+        let s = read_store(t.path()).unwrap();
+        assert_eq!(s.packs, 1);
+        assert_eq!(s.lock_files, 1);
+        assert_eq!(s.files, 2);
+        assert_eq!(s.apparent, pack.len() as u64);
+        assert_eq!(s.index_bytes, 46 + 56);
+        assert_eq!(s.stored + s.index_bytes, s.apparent);
+    }
+}
