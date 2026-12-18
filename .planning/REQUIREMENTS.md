@@ -12,7 +12,7 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 - [ ] **MEAS-01**: Developer can fill one sccache cache from about 20 consecutive commits of one Rust project and record its plain size
 - [ ] **MEAS-02**: Developer can store that cache in a SliceFS chunk store and record stored size, both as sccache wrote it (zip + zstd) and with the zstd decoded before chunking
 - [ ] **MEAS-03**: The measurement report separates whole-entry duplicates, chunk dedup and compression, and shows apparent and allocated sizes plus index size
-- [ ] **MEAS-04**: The measurement checks whether identical compiler outputs give byte-identical sccache entries (compile the same input twice)
+- [x] **MEAS-04**: The measurement checks whether identical compiler outputs give byte-identical sccache entries (compile the same input twice)
 
 ### Core
 
@@ -114,7 +114,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | MEAS-01 | Phase 1 | Pending |
 | MEAS-02 | Phase 1 | Pending |
 | MEAS-03 | Phase 1 | Pending |
-| MEAS-04 | Phase 1 | Pending |
+| MEAS-04 | Phase 1 | Complete |
 | CORE-01 | Phase 2 | Pending |
 | CORE-02 | Phase 2 | Pending |
 | CORE-03 | Phase 2 | Pending |

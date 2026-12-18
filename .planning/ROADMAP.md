@@ -30,7 +30,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   2. Developer can store that cache in a SliceFS chunk store in two modes, as sccache wrote it (zip + zstd) and with zstd decoded before chunking, and record the stored size for each mode; no daemon is needed
   3. The report shows, for each mode, whole-entry duplicates, chunk dedup and compression as separate figures, plus apparent size, allocated size and index size
   4. The report states whether compiling the same input twice gives byte-identical sccache entries
-**Plans**: 3/5 plans executed
+**Plans**: 4/5 plans executed
 
 Plans:
 **Wave 1**
@@ -41,7 +41,7 @@ Plans:
 - [x] 01-03-PLAN.md — Decoded mode (zstd decoded, re-packed Stored), all three profiles and zstd level in both modes, order-independent duplicates
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 01-04-PLAN.md — `compare` subcommand; member-level MEAS-04 comparison of the two determinism caches
+- [x] 01-04-PLAN.md — `compare` subcommand; member-level MEAS-04 comparison of the two determinism caches
 
 **Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 01-05-PLAN.md — Matrix runs (fresh and aged snapshot, 13 runs), generated tables, report in docs/measurements/
@@ -103,7 +103,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Aged-Cache Dedup Measurement | 3/5 | In Progress | - |
+| 1. Aged-Cache Dedup Measurement | 4/5 | In Progress | - |
 | 2. Local Cache Daemon | 0/TBD | Not started | - |
 | 3. Single-Machine sccache Cache | 0/TBD | Not started | - |
 | 4. libp2p Peer Exchange | 0/TBD | Not started | - |
