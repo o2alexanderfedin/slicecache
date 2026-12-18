@@ -3,11 +3,12 @@
 //! Letters in the field docs are the chain terms of the phase research (F7).
 
 use crate::cache::{self, CacheFile};
+use crate::entry::{self, Limits};
 use crate::packs;
 use crate::store::{self, Profile};
 use anyhow::{Context, Result};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,8 @@ pub enum Mode {
     /// The entry file as sccache wrote it.
     #[default]
     Raw,
+    /// Each sccache zip entry with its zstd members decoded and re-packed as Stored members.
+    Decoded,
 }
 
 /// Inputs of one measurement run.
@@ -51,6 +54,14 @@ pub struct FileCounts {
 pub struct WholeEntryDups {
     pub count: u64,
     pub bytes: u64,
+}
+
+/// Member totals of one kind (rlib, rmeta, obj, stderr, stdout, other), decoded mode only.
+#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+pub struct KindTotals {
+    pub members: u64,
+    pub stored_bytes: u64,
+    pub decoded_bytes: u64,
 }
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq)]
@@ -96,6 +107,10 @@ pub struct Accounting {
     pub logical_bytes: u64,
     /// C: whole-entry duplicates by BLAKE3 of the mode bytes.
     pub whole_entry_dups: WholeEntryDups,
+    /// Member totals per kind in decoded mode; null in raw mode.
+    pub members_by_kind: Option<BTreeMap<String, KindTotals>>,
+    /// The caps on decoding that were in force.
+    pub decode_limits: Limits,
     /// D: chunk references and unique chunks.
     pub chunks: Chunks,
     /// E = B - C.bytes - D.unique_bytes. Negative would be an identity failure.
@@ -215,10 +230,33 @@ fn ratio(n: u64, d: u64) -> f64 {
 /// A writable store holds a lease; renew it about every 15 seconds.
 const RENEW_EVERY: Duration = Duration::from_secs(15);
 
-/// Body bytes of one entry in the given mode.
-fn mode_body(mode: Mode, bytes: Vec<u8>) -> Vec<u8> {
-    match mode {
-        Mode::Raw => bytes,
+/// Body bytes of one entry in the given mode. A zip entry that does not decode in decoded
+/// mode is stored unchanged and counted in `files.decode_failed`.
+fn mode_body(
+    cfg: &MeasureConfig,
+    file: &CacheFile,
+    bytes: Vec<u8>,
+    limits: &Limits,
+    acc: &mut Accounting,
+) -> Vec<u8> {
+    if cfg.mode != Mode::Decoded || file.class != cache::FileClass::Zip {
+        return bytes;
+    }
+    match entry::decode_entry(&bytes, limits) {
+        Ok(decoded) => {
+            let kinds = acc.members_by_kind.get_or_insert_with(BTreeMap::new);
+            for m in &decoded.members {
+                let t = kinds.entry(m.kind.to_string()).or_default();
+                t.members += 1;
+                t.stored_bytes += m.stored_len;
+                t.decoded_bytes += m.decoded_len;
+            }
+            decoded.body
+        }
+        Err(_) => {
+            acc.files.decode_failed += 1;
+            bytes
+        }
     }
 }
 
@@ -228,6 +266,7 @@ pub fn measure(cfg: &MeasureConfig) -> Result<Accounting> {
     store::check_store_path(&cfg.cache, &cfg.store)?;
     let walk = cache::walk(&cfg.cache)?;
     let chunk_store = store::open_new_store(&cfg.store, cfg.profile, cfg.zstd_level)?;
+    let limits = Limits::default();
 
     let mut acc = Accounting {
         schema: 1,
@@ -240,13 +279,13 @@ pub fn measure(cfg: &MeasureConfig) -> Result<Accounting> {
             max: cfg.profile.max,
         },
         zstd_level: cfg.zstd_level,
+        members_by_kind: (cfg.mode == Mode::Decoded).then(BTreeMap::new),
+        decode_limits: limits,
         ..Accounting::default()
     };
     acc.files.skipped = walk.skipped;
 
-    let mut digest = blake3::Hasher::new();
-    let mut seen_bodies: HashSet<[u8; 32]> = HashSet::new();
-    let mut seen_chunks = HashSet::new();
+    let mut run = RunState::new(limits);
     let mut last_renew = Instant::now();
 
     for file in &walk.files {
@@ -256,17 +295,9 @@ pub fn measure(cfg: &MeasureConfig) -> Result<Accounting> {
                 .map_err(|e| anyhow::anyhow!("renew store lease: {e}"))?;
             last_renew = Instant::now();
         }
-        ingest_file(
-            cfg,
-            file,
-            &chunk_store,
-            &mut acc,
-            &mut digest,
-            &mut seen_bodies,
-            &mut seen_chunks,
-        )?;
+        ingest_file(cfg, file, &chunk_store, &mut acc, &mut run)?;
     }
-    acc.input_digest = digest.finalize().to_hex().to_string();
+    acc.input_digest = run.digest.finalize().to_hex().to_string();
 
     store::close_store(chunk_store)?;
     let totals = packs::read_store(&cfg.store)?;
@@ -301,14 +332,31 @@ pub fn measure(cfg: &MeasureConfig) -> Result<Accounting> {
     Ok(acc)
 }
 
+/// What a run remembers between files.
+struct RunState {
+    limits: Limits,
+    digest: blake3::Hasher,
+    seen_bodies: HashSet<[u8; 32]>,
+    seen_chunks: HashSet<chunk_store::ObjectId>,
+}
+
+impl RunState {
+    fn new(limits: Limits) -> Self {
+        RunState {
+            limits,
+            digest: blake3::Hasher::new(),
+            seen_bodies: HashSet::new(),
+            seen_chunks: HashSet::new(),
+        }
+    }
+}
+
 fn ingest_file(
     cfg: &MeasureConfig,
     file: &CacheFile,
     chunk_store: &chunk_store::ChunkStore,
     acc: &mut Accounting,
-    digest: &mut blake3::Hasher,
-    seen_bodies: &mut HashSet<[u8; 32]>,
-    seen_chunks: &mut HashSet<chunk_store::ObjectId>,
+    run: &mut RunState,
 ) -> Result<()> {
     let bytes =
         std::fs::read(&file.path).with_context(|| format!("read {}", file.path.display()))?;
@@ -320,20 +368,20 @@ fn ingest_file(
     acc.orig_bytes += bytes.len() as u64;
     acc.orig_allocated_bytes += file.allocated;
     let orig_hash = blake3::hash(&bytes);
-    digest.update(file.rel.as_bytes());
-    digest.update(&[0u8]);
-    digest.update(orig_hash.as_bytes());
+    run.digest.update(file.rel.as_bytes());
+    run.digest.update(&[0u8]);
+    run.digest.update(orig_hash.as_bytes());
 
-    let body = mode_body(cfg.mode, bytes);
+    let body = mode_body(cfg, file, bytes, &run.limits, acc);
     acc.logical_bytes += body.len() as u64;
     let body_hash = *blake3::hash(&body).as_bytes();
-    if !seen_bodies.insert(body_hash) {
+    if !run.seen_bodies.insert(body_hash) {
         acc.whole_entry_dups.count += 1;
         acc.whole_entry_dups.bytes += body.len() as u64;
     }
     store::put_body(chunk_store, &body, |id, len| {
         acc.chunks.refs += 1;
-        if seen_chunks.insert(id) {
+        if run.seen_chunks.insert(id) {
             acc.chunks.unique += 1;
             acc.chunks.unique_bytes += len;
         }

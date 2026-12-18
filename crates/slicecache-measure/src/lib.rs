@@ -2,5 +2,6 @@
 
 pub mod account;
 pub mod cache;
+pub mod entry;
 pub mod packs;
 pub mod store;

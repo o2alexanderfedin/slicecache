@@ -269,3 +269,112 @@ fn store_inside_the_cache_is_refused() {
     assert!(!json.exists());
     assert_eq!(before, listing(&cache), "the cache listing changed");
 }
+
+/// Mixed text and pseudo-random bytes: compressible, but not all of it.
+fn mixed(seed: u64, len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut i = 0u64;
+    while out.len() < len {
+        out.extend(b"fn main() { println!(\"hello sccache\"); }\n".repeat(40));
+        out.extend(xorshift(seed * 1000 + i, 2 * KIB));
+        i += 1;
+    }
+    out.truncate(len);
+    out
+}
+
+const RLIB_LEN: usize = 200 * KIB;
+
+/// Build an sccache-like cache with `encode_entry` at `level`. Returns the plain rlib length.
+fn build_sccache_cache(root: &Path, level: i32) -> usize {
+    use slicecache_measure::entry::encode_entry;
+    put(
+        root,
+        "CACHEDIR.TAG",
+        b"Signature: 8a477f597d28d172789f06886806bc55\n",
+    );
+    let rlib = mixed(1, RLIB_LEN);
+    let rmeta1 = mixed(2, 50 * KIB);
+    let rmeta2 = mixed(3, 50 * KIB);
+    let e1 = encode_entry(
+        &[
+            ("libfoo-1.rlib", 0o100_640, &rlib),
+            ("libfoo-1.rmeta", 0o100_640, &rmeta1),
+            ("stderr", 0o100_644, b""),
+        ],
+        level,
+    )
+    .unwrap();
+    let e2 = encode_entry(
+        &[
+            ("libfoo-1.rlib", 0o100_640, &rlib),
+            ("libfoo-1.rmeta", 0o100_640, &rmeta2),
+            ("stderr", 0o100_644, b""),
+        ],
+        level,
+    )
+    .unwrap();
+    assert!(e1.starts_with(b"PK\x03\x04"));
+    put(root, &format!("a/b/{}", hexkey(1)), &e1);
+    put(root, &format!("a/c/{}", hexkey(2)), &e2);
+    put(root, &format!("c/d/{}", hexkey(3)), &e1[..100]);
+    let mut pre = vec![2u8, 1, 0];
+    pre.extend(xorshift(3, 2 * KIB - 3));
+    put(root, &format!("preprocessor/1/2/3/{}", hexkey(5)), &pre);
+    RLIB_LEN
+}
+
+fn run_ingest_with(cache: &Path, store: &Path, json: &Path, extra: &[&str]) -> Value {
+    let out = bin()
+        .args(["ingest", "--cache"])
+        .arg(cache)
+        .arg("--store")
+        .arg(store)
+        .arg("--json")
+        .arg(json)
+        .args(extra)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "ingest {extra:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap()
+}
+
+#[test]
+fn decoded_ingest_end_to_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    let rlib_len = build_sccache_cache(&cache, 3);
+    let v = run_ingest_with(
+        &cache,
+        &tmp.path().join("store"),
+        &tmp.path().join("out.json"),
+        &["--mode", "decoded"],
+    );
+
+    assert_eq!(v["mode"], "decoded");
+    assert_eq!(u(&v, &["files", "counted"]), 4);
+    assert_eq!(u(&v, &["files", "decode_failed"]), 1);
+    assert_eq!(u(&v, &["files", "passthrough"]), 1);
+    assert!(u(&v, &["logical_bytes"]) > u(&v, &["orig_bytes"]));
+    assert_eq!(v["identities_ok"], Value::Bool(true));
+    assert!(
+        u(&v, &["chunks", "unique_bytes"])
+            < u(&v, &["logical_bytes"]) - u(&v, &["whole_entry_dups", "bytes"])
+    );
+    assert_eq!(u(&v, &["members_by_kind", "rlib", "members"]), 2);
+    assert_eq!(
+        u(&v, &["members_by_kind", "rlib", "decoded_bytes"]),
+        2 * rlib_len as u64
+    );
+    assert_eq!(u(&v, &["members_by_kind", "rmeta", "members"]), 2);
+    assert_eq!(u(&v, &["members_by_kind", "stderr", "members"]), 2);
+    assert_eq!(u(&v, &["decode_limits", "max_members"]), 4096);
+    let apparent = v["store_apparent_bytes"].as_f64().unwrap();
+    let orig = v["orig_bytes"].as_f64().unwrap();
+    let ratio = v["ratios"]["apparent_over_orig"].as_f64().unwrap();
+    assert!((ratio - apparent / orig).abs() < 1e-12);
+}
