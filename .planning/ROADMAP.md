@@ -12,7 +12,7 @@ Milestone 1 is a measurement spike. It first measures, offline, how much an aged
 
 Decimal phases appear between their surrounding integers in numeric order.
 
-- [ ] **Phase 1: Aged-Cache Dedup Measurement** - Offline numbers for an aged sccache cache in a SliceFS store, stored as written and with zstd decoded
+- [x] **Phase 1: Aged-Cache Dedup Measurement** - Offline numbers for an aged sccache cache in a SliceFS store, stored as written and with zstd decoded (completed 2026-12-18)
 - [ ] **Phase 2: Local Cache Daemon** - Daemon from config on the SliceFS store, durable puts, injected parts, in-memory tests, `slicecache stats`
 - [ ] **Phase 3: Single-Machine sccache Cache** - sccache stores to slicecache over WebDAV on localhost, gets hits, keeps each chunk one time, fails open
 - [ ] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS, rendezvous or Kademlia; a local miss fetches only missing chunks from peers, each checked by BLAKE3
@@ -30,7 +30,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   2. Developer can store that cache in a SliceFS chunk store in two modes, as sccache wrote it (zip + zstd) and with zstd decoded before chunking, and record the stored size for each mode; no daemon is needed
   3. The report shows, for each mode, whole-entry duplicates, chunk dedup and compression as separate figures, plus apparent size, allocated size and index size
   4. The report states whether compiling the same input twice gives byte-identical sccache entries
-**Plans**: 5/5 plans executed
+**Plans**: 5/5 plans complete
 
 Plans:
 **Wave 1**
@@ -103,7 +103,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Aged-Cache Dedup Measurement | 5/5 | In Progress | - |
+| 1. Aged-Cache Dedup Measurement | 5/5 | Complete    | 2026-12-18 |
 | 2. Local Cache Daemon | 0/TBD | Not started | - |
 | 3. Single-Machine sccache Cache | 0/TBD | Not started | - |
 | 4. libp2p Peer Exchange | 0/TBD | Not started | - |
