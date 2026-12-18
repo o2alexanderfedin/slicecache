@@ -4,7 +4,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use chunk_store::file::{FileWriter, for_each_entry};
 use chunk_store::{ChunkProfile, ChunkStore, ObjectId, Options};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 /// A chunk profile in bytes: min, average, max.
@@ -57,16 +57,66 @@ impl Profile {
     }
 }
 
-/// Check that `store` is a safe place to write, given the read-only `cache`.
+/// Resolve `p` as far as it exists: canonicalize the nearest existing ancestor and
+/// append the components that do not exist yet.
+fn resolve(p: &Path) -> Result<PathBuf> {
+    let mut missing = Vec::new();
+    let mut cur = p.to_path_buf();
+    loop {
+        match cur.canonicalize() {
+            Ok(mut base) => {
+                base.extend(missing.iter().rev());
+                return Ok(base);
+            }
+            Err(_) => {
+                let name = cur
+                    .file_name()
+                    .map(|n| n.to_os_string())
+                    .with_context(|| format!("cannot resolve path {}", p.display()))?;
+                missing.push(name);
+                if !cur.pop() {
+                    bail!("cannot resolve path {}", p.display());
+                }
+                if cur.as_os_str().is_empty() {
+                    cur = PathBuf::from(".");
+                }
+            }
+        }
+    }
+}
+
+/// Check that `store` is a safe place to write, given the read-only `cache`:
+/// it must not be the cache and must not lie inside it.
 pub fn check_store_path(cache: &Path, store: &Path) -> Result<()> {
-    if cache == store {
+    let cache_real = cache
+        .canonicalize()
+        .with_context(|| format!("resolve cache dir {}", cache.display()))?;
+    let store_real = resolve(store)?;
+    if store_real == cache_real {
         bail!("--store must not be the cache directory {}", cache.display());
+    }
+    if store_real.starts_with(&cache_real) {
+        bail!(
+            "--store {} lies inside the cache directory {}; the cache is read only",
+            store.display(),
+            cache.display()
+        );
     }
     Ok(())
 }
 
 /// Create (when absent) and open a new, writable store.
+///
+/// A store does not record its profile, so reusing a directory would mix chunk cuts.
+/// A directory that exists and holds anything is refused.
 pub fn open_new_store(dir: &Path, profile: Profile, zstd_level: i32) -> Result<ChunkStore> {
+    if dir.exists() {
+        let mut entries = std::fs::read_dir(dir)
+            .with_context(|| format!("read store dir {}", dir.display()))?;
+        if entries.next().is_some() {
+            bail!("store directory {} is not empty", dir.display());
+        }
+    }
     std::fs::create_dir_all(dir).with_context(|| format!("create store dir {}", dir.display()))?;
     let opts = Options {
         profile: profile.to_chunk_profile()?,

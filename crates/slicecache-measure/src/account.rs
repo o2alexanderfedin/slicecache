@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What bytes go into the store for each cache entry.
 #[derive(clap::ValueEnum, Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -209,6 +209,9 @@ fn ratio(n: u64, d: u64) -> f64 {
     if d == 0 { 0.0 } else { n as f64 / d as f64 }
 }
 
+/// A writable store holds a lease; renew it about every 15 seconds.
+const RENEW_EVERY: Duration = Duration::from_secs(15);
+
 /// Body bytes of one entry in the given mode.
 fn mode_body(mode: Mode, bytes: Vec<u8>) -> Vec<u8> {
     match mode {
@@ -241,8 +244,15 @@ pub fn measure(cfg: &MeasureConfig) -> Result<Accounting> {
     let mut digest = blake3::Hasher::new();
     let mut seen_bodies: HashSet<[u8; 32]> = HashSet::new();
     let mut seen_chunks = HashSet::new();
+    let mut last_renew = Instant::now();
 
     for file in &walk.files {
+        if last_renew.elapsed() >= RENEW_EVERY {
+            chunk_store
+                .renew()
+                .map_err(|e| anyhow::anyhow!("renew store lease: {e}"))?;
+            last_renew = Instant::now();
+        }
         ingest_file(
             cfg,
             file,
