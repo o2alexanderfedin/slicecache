@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "cache_dir": "~/slicecache-measure/sccache-fill",
+  "mode": "decoded",
+  "profile": "4/8/32",
+  "profile_bytes": {
+    "min": 4096,
+    "avg": 8192,
+    "max": 32768
+  },
+  "zstd_level": 1,
+  "files": {
+    "counted": 454,
+    "zip": 387,
+    "passthrough": 67,
+    "skipped": 2,
+    "decode_failed": 0
+  },
+  "input_digest": "350a6cc47435dfa1bbc98727435cb1553e624c75fe130da5141c99a69de0dead",
+  "orig_bytes": 569744490,
+  "orig_allocated_bytes": 570703872,
+  "logical_bytes": 2351334692,
+  "whole_entry_dups": {
+    "count": 1,
+    "bytes": 784
+  },
+  "whole_entry_dups_canonical": {
+    "count": 1,
+    "bytes": 784
+  },
+  "members_by_kind": {
+    "obj": {
+      "members": 71,
+      "stored_bytes": 2251998,
+      "decoded_bytes": 6504352
+    },
+    "rlib": {
+      "members": 314,
+      "stored_bytes": 459468518,
+      "decoded_bytes": 2029412120
+    },
+    "rmeta": {
+      "members": 316,
+      "stored_bytes": 106730151,
+      "decoded_bytes": 313974828
+    },
+    "stderr": {
+      "members": 314,
+      "stored_bytes": 73692,
+      "decoded_bytes": 223261
+    }
+  },
+  "decode_limits": {
+    "max_member_decoded": 1073741824,
+    "max_members": 4096
+  },
+  "reencode": {
+    "level": 3,
+    "checked_members": 1015,
+    "identical_members": 1015
+  },
+  "chunks": {
+    "refs": 188166,
+    "unique": 137343,
+    "unique_bytes": 1719787727
+  },
+  "chunk_dedup_saving_bytes": 631546181,
+  "manifest_bytes": 7616504,
+  "compression": {
+    "objects": 138183,
+    "zstd_objects": 137022,
+    "raw_bytes": 1727404231,
+    "stored_bytes": 487631723,
+    "saving_bytes": 1239772508
+  },
+  "stored_payload_bytes": 487631723,
+  "pack_payload_bytes": 487631723,
+  "index_bytes": 6357314,
+  "packs": 16,
+  "lock_files": 7,
+  "store_apparent_bytes": 493989037,
+  "store_allocated_bytes": 494014464,
+  "ratios": {
+    "apparent_over_orig": 0.8670360936706909,
+    "allocated_over_orig": 0.8670807224480573,
+    "apparent_over_logical": 0.21008878007912282
+  },
+  "identities_ok": true,
+  "elapsed_s": 63.690905549,
+  "run_id": "fresh-decoded-4-8-32-z1",
+  "cache_label": "fresh",
+  "tool_git_sha": "8afa9f214dae9e19d3287506457656a46366c949",
+  "tool_tree": "9e4c7f735469d068544bd985a4eb0bafce5b4a89",
+  "tool_dirty": false,
+  "parallel_jobs": 4,
+  "max_rss_bytes": 1826385920,
+  "wall_s": 63.86,
+  "store_du_k": 482436
+}

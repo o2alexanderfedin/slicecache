@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "cache_dir": "~/slicecache-measure/sccache-fill",
+  "mode": "raw",
+  "profile": "2/4/16",
+  "profile_bytes": {
+    "min": 2048,
+    "avg": 4096,
+    "max": 16384
+  },
+  "zstd_level": 1,
+  "files": {
+    "counted": 454,
+    "zip": 387,
+    "passthrough": 67,
+    "skipped": 2,
+    "decode_failed": 0
+  },
+  "input_digest": "350a6cc47435dfa1bbc98727435cb1553e624c75fe130da5141c99a69de0dead",
+  "orig_bytes": 569744490,
+  "orig_allocated_bytes": 570703872,
+  "logical_bytes": 569744490,
+  "whole_entry_dups": {
+    "count": 1,
+    "bytes": 315
+  },
+  "whole_entry_dups_canonical": {
+    "count": 1,
+    "bytes": 315
+  },
+  "members_by_kind": null,
+  "decode_limits": {
+    "max_member_decoded": 1073741824,
+    "max_members": 4096
+  },
+  "reencode": null,
+  "chunks": {
+    "refs": 104866,
+    "unique": 100997,
+    "unique_bytes": 548629505
+  },
+  "chunk_dedup_saving_bytes": 21114670,
+  "manifest_bytes": 4316242,
+  "compression": {
+    "objects": 101704,
+    "zstd_objects": 905,
+    "raw_bytes": 552945747,
+    "stored_bytes": 551754746,
+    "saving_bytes": 1191001
+  },
+  "stored_payload_bytes": 551754746,
+  "pack_payload_bytes": 551754746,
+  "index_bytes": 4679392,
+  "packs": 18,
+  "lock_files": 7,
+  "store_apparent_bytes": 556434138,
+  "store_allocated_bytes": 556470272,
+  "ratios": {
+    "apparent_over_orig": 0.9766380329540353,
+    "allocated_over_orig": 0.9767014543659738,
+    "apparent_over_logical": 0.9766380329540353
+  },
+  "identities_ok": true,
+  "elapsed_s": 8.837450927,
+  "run_id": "fresh-raw-2-4-16-z1",
+  "cache_label": "fresh",
+  "tool_git_sha": "8afa9f214dae9e19d3287506457656a46366c949",
+  "tool_tree": "9e4c7f735469d068544bd985a4eb0bafce5b4a89",
+  "tool_dirty": false,
+  "parallel_jobs": 4,
+  "max_rss_bytes": 562872320,
+  "wall_s": 9.43,
+  "store_du_k": 543428
+}
