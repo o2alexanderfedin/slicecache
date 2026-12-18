@@ -139,6 +139,12 @@ if [ -f "$TSV" ]; then
     [ "$row_commit" = "${COMMITS[$i]}" ] || die "row $((i + 1)) of $TSV is $row_commit, expected ${COMMITS[$i]}"
     i=$((i + 1))
   done
+  if [ "$DONE" -gt 0 ]; then
+    # the cache must still hold what the last kept step left, or the "fresh" cache is not a full fill
+    want="$(awk -F'\t' -v n="$((DONE + 1))" 'NR == n {print $5}' "$TSV")"
+    have="$(jq -r '.files' <<<"$(plain_size "$CACHE")")"
+    [ "$have" -ge "$want" ] || die "cache has $have files, but step $DONE ended with $want; refusing to resume"
+  fi
   echo "resuming after step $DONE of ${#COMMITS[@]}"
 else
   if [ -d "$CACHE" ] && [ -n "$(ls -A "$CACHE" 2>/dev/null)" ]; then
