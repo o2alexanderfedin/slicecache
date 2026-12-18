@@ -2,17 +2,18 @@
 gsd_state_version: "1.0"
 current_phase: 1
 current_phase_name: Aged-Cache Dedup Measurement
+current_plan: 2
 status: executing
-stopped_at: Roadmap and state initialized; ready for `/gsd-plan-phase 1`
-last_updated: "2026-12-18T08:28:32.834Z"
+stopped_at: Completed 01-01-PLAN.md
+last_updated: "2026-12-18T08:36:29.005Z"
 last_activity: 2026-12-17
 last_activity_desc: Roadmap created (5 phases, 26/26 v1 requirements mapped)
-state_head: 8a8c05375deeaefc8d0953456f695928022531ff
+state_head: a416b4118abe8c4b4e6e132b274d2805252d1bbb
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 5
-  completed_plans: 0
+  completed_plans: 1
   percent: 0
 ---
 
@@ -28,7 +29,9 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 1 (Aged-Cache Dedup Measurement) — READY TO EXECUTE
-Plan: 0 of TBD in current phase
+Plan: 2 of 5 in current phase
+Current Plan: 2
+Total Plans in Phase: 5
 Status: Ready to execute
 Last activity: 2026-12-17 - Roadmap created (5 phases, 26/26 v1 requirements mapped)
 
@@ -52,6 +55,11 @@ Progress: [░░░░░░░░░░] 0%
 - Trend: -
 
 *Updated after each plan completion*
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 1 P01 | 5 min | 3 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -64,6 +72,8 @@ Recent decisions affecting current work:
 - [Roadmap]: libp2p (QUIC, TCP fallback) for v1, with mDNS, rendezvous and Kademlia behind `Discovery`; this replaces research's "TCP for the spike, iroh later"
 - [Roadmap]: All discovery methods land before the spike; v1 has no static peer list, so rendezvous and Kademlia bootstrap are the config-addressed fallback if mDNS fails on the LAN
 - [Roadmap]: Phase 1 bench calls the pinned SliceFS crates directly; the `ChunkStore` adapter (CORE-03) is built in Phase 2
+- [Phase 1]: Accounting fields E, F, G are signed (i64) so a negative value fails an identity instead of panicking
+- [Phase 1]: check_store_path resolves the nearest existing ancestor of --store, so a not-yet-created store inside the cache is refused
 
 ### Pending Todos
 
@@ -88,6 +98,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-17
-Stopped at: Roadmap and state initialized; ready for `/gsd-plan-phase 1`
+Last session: 2026-12-18T08:36:19.775Z
+Stopped at: Completed 01-01-PLAN.md
 Resume file: None
