@@ -378,3 +378,151 @@ fn decoded_ingest_end_to_end() {
     let ratio = v["ratios"]["apparent_over_orig"].as_f64().unwrap();
     assert!((ratio - apparent / orig).abs() < 1e-12);
 }
+
+#[test]
+fn custom_profiles_hold_identities() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    build_sccache_cache(&cache, 3);
+    for (profile, bytes) in [
+        ("2/4/16", (2048u64, 4096u64, 16384u64)),
+        ("16/64/256", (16384, 65536, 262_144)),
+    ] {
+        for mode in ["raw", "decoded"] {
+            let dir = tmp
+                .path()
+                .join(format!("run-{}-{mode}", profile.replace('/', "_")));
+            let v = run_ingest_with(
+                &cache,
+                &dir.join("store"),
+                &dir.join("out.json"),
+                &["--mode", mode, "--profile", profile],
+            );
+            assert_eq!(v["identities_ok"], Value::Bool(true), "{profile} {mode}");
+            assert_eq!(v["profile"], profile);
+            assert_eq!(v["mode"], mode);
+            assert_eq!(u(&v, &["profile_bytes", "min"]), bytes.0);
+            assert_eq!(u(&v, &["profile_bytes", "avg"]), bytes.1);
+            assert_eq!(u(&v, &["profile_bytes", "max"]), bytes.2);
+        }
+    }
+}
+
+#[test]
+fn zstd_level_recorded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    build_sccache_cache(&cache, 3);
+    for mode in ["raw", "decoded"] {
+        let dir = tmp.path().join(mode);
+        let v = run_ingest_with(
+            &cache,
+            &dir.join("store"),
+            &dir.join("out.json"),
+            &["--mode", mode, "--zstd-level", "3"],
+        );
+        assert_eq!(u(&v, &["zstd_level"]), 3);
+        assert_eq!(v["identities_ok"], Value::Bool(true));
+    }
+}
+
+#[test]
+fn read_back_decoded_body() {
+    use chunk_store::file::FileReader;
+    use slicecache_measure::entry::{Limits, decode_entry, encode_entry};
+    use slicecache_measure::store::{close_store, open_new_store, put_body};
+
+    let rlib = mixed(9, 300 * KIB);
+    let entry = encode_entry(
+        &[
+            ("libbar.rlib", 0o100_640, &rlib),
+            ("stderr", 0o100_644, b""),
+        ],
+        3,
+    )
+    .unwrap();
+    let body = decode_entry(&entry, &Limits::default()).unwrap().body;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open_new_store(&tmp.path().join("s"), "16/64/256".parse().unwrap(), 1).unwrap();
+    let root = put_body(&store, &body, |_, _| {}).unwrap();
+    let mut reader = FileReader::open(&store, root).unwrap();
+    assert_eq!(reader.len(), body.len() as u64);
+    let back = reader.read(&store, 0, body.len()).unwrap();
+    assert!(back == body, "read-back differs from the decoded body");
+    close_store(store).unwrap();
+}
+
+#[test]
+fn canonical_duplicates_ignore_member_order() {
+    use slicecache_measure::entry::encode_entry;
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    let rlib = mixed(4, 80 * KIB);
+    let meta = mixed(5, 20 * KIB);
+    let e1 = encode_entry(
+        &[("l.rlib", 0o100_640, &rlib), ("l.rmeta", 0o100_640, &meta)],
+        3,
+    )
+    .unwrap();
+    let e2 = encode_entry(
+        &[("l.rmeta", 0o100_640, &meta), ("l.rlib", 0o100_640, &rlib)],
+        3,
+    )
+    .unwrap();
+    assert_ne!(e1, e2);
+    put(&cache, &format!("a/b/{}", hexkey(1)), &e1);
+    put(&cache, &format!("a/c/{}", hexkey(2)), &e2);
+    let v = run_ingest_with(
+        &cache,
+        &tmp.path().join("store"),
+        &tmp.path().join("out.json"),
+        &[],
+    );
+    assert_eq!(u(&v, &["whole_entry_dups", "count"]), 0);
+    assert_eq!(u(&v, &["whole_entry_dups_canonical", "count"]), 1);
+    assert_eq!(
+        u(&v, &["whole_entry_dups_canonical", "bytes"]),
+        e1.len().min(e2.len()) as u64
+    );
+    assert!(
+        v["members_by_kind"].is_null(),
+        "raw mode has no per-kind totals"
+    );
+}
+
+#[test]
+fn reencode_check_counts_members() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (level, all_identical) in [(3, true), (19, false)] {
+        let cache = tmp.path().join(format!("cache{level}"));
+        build_sccache_cache(&cache, level);
+        let dir = tmp.path().join(format!("run{level}"));
+        let v = run_ingest_with(
+            &cache,
+            &dir.join("store"),
+            &dir.join("out.json"),
+            &["--mode", "decoded", "--check-reencode"],
+        );
+        assert_eq!(u(&v, &["reencode", "level"]), 3);
+        let checked = u(&v, &["reencode", "checked_members"]);
+        let same = u(&v, &["reencode", "identical_members"]);
+        assert!(checked > 0);
+        if all_identical {
+            assert_eq!(same, checked, "level 3 must re-encode byte-exact");
+        } else {
+            assert!(
+                same < checked,
+                "level 19 frames must differ: {same}/{checked}"
+            );
+        }
+    }
+    let cache = tmp.path().join("cache3");
+    let dir = tmp.path().join("off");
+    let v = run_ingest_with(
+        &cache,
+        &dir.join("store"),
+        &dir.join("out.json"),
+        &["--mode", "decoded"],
+    );
+    assert!(v["reencode"].is_null());
+}
