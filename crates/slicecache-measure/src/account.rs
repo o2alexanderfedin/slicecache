@@ -31,6 +31,8 @@ pub struct MeasureConfig {
     pub mode: Mode,
     pub profile: Profile,
     pub zstd_level: i32,
+    /// In decoded mode, count members that re-encode at zstd level 3 to the stored frame.
+    pub check_reencode: bool,
 }
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq)]
@@ -63,6 +65,17 @@ pub struct KindTotals {
     pub stored_bytes: u64,
     pub decoded_bytes: u64,
 }
+
+/// Result of the re-encode check (decoded mode with `--check-reencode`).
+#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+pub struct Reencode {
+    pub level: i32,
+    pub checked_members: u64,
+    pub identical_members: u64,
+}
+
+/// The zstd level that sccache uses when `SCCACHE_CACHE_ZSTD_LEVEL` is not set.
+const SCCACHE_ZSTD_LEVEL: i32 = 3;
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq)]
 pub struct Chunks {
@@ -107,10 +120,14 @@ pub struct Accounting {
     pub logical_bytes: u64,
     /// C: whole-entry duplicates by BLAKE3 of the mode bytes.
     pub whole_entry_dups: WholeEntryDups,
+    /// Whole-entry duplicates by a digest that ignores member order (extra column).
+    pub whole_entry_dups_canonical: WholeEntryDups,
     /// Member totals per kind in decoded mode; null in raw mode.
     pub members_by_kind: Option<BTreeMap<String, KindTotals>>,
     /// The caps on decoding that were in force.
     pub decode_limits: Limits,
+    /// Re-encode check; null unless decoded mode ran with `--check-reencode`.
+    pub reencode: Option<Reencode>,
     /// D: chunk references and unique chunks.
     pub chunks: Chunks,
     /// E = B - C.bytes - D.unique_bytes. Negative would be an identity failure.
@@ -242,8 +259,25 @@ fn mode_body(
     if cfg.mode != Mode::Decoded || file.class != cache::FileClass::Zip {
         return bytes;
     }
-    match entry::decode_entry(&bytes, limits) {
+    let mut checked = 0u64;
+    let mut identical = 0u64;
+    let result = entry::decode_entry_with(&bytes, limits, |member, plain| {
+        if cfg.check_reencode {
+            checked += 1;
+            let mut again = Vec::new();
+            if zstd::stream::copy_encode(plain, &mut again, SCCACHE_ZSTD_LEVEL).is_ok()
+                && again == member.data
+            {
+                identical += 1;
+            }
+        }
+    });
+    match result {
         Ok(decoded) => {
+            if let Some(r) = acc.reencode.as_mut() {
+                r.checked_members += checked;
+                r.identical_members += identical;
+            }
             let kinds = acc.members_by_kind.get_or_insert_with(BTreeMap::new);
             for m in &decoded.members {
                 let t = kinds.entry(m.kind.to_string()).or_default();
@@ -281,6 +315,10 @@ pub fn measure(cfg: &MeasureConfig) -> Result<Accounting> {
         zstd_level: cfg.zstd_level,
         members_by_kind: (cfg.mode == Mode::Decoded).then(BTreeMap::new),
         decode_limits: limits,
+        reencode: (cfg.mode == Mode::Decoded && cfg.check_reencode).then(|| Reencode {
+            level: SCCACHE_ZSTD_LEVEL,
+            ..Reencode::default()
+        }),
         ..Accounting::default()
     };
     acc.files.skipped = walk.skipped;
@@ -337,6 +375,7 @@ struct RunState {
     limits: Limits,
     digest: blake3::Hasher,
     seen_bodies: HashSet<[u8; 32]>,
+    seen_canonical: HashSet<[u8; 32]>,
     seen_chunks: HashSet<chunk_store::ObjectId>,
 }
 
@@ -346,6 +385,7 @@ impl RunState {
             limits,
             digest: blake3::Hasher::new(),
             seen_bodies: HashSet::new(),
+            seen_canonical: HashSet::new(),
             seen_chunks: HashSet::new(),
         }
     }
@@ -378,6 +418,11 @@ fn ingest_file(
     if !run.seen_bodies.insert(body_hash) {
         acc.whole_entry_dups.count += 1;
         acc.whole_entry_dups.bytes += body.len() as u64;
+    }
+    let canonical = *entry::canonical_digest(&body, &run.limits).as_bytes();
+    if !run.seen_canonical.insert(canonical) {
+        acc.whole_entry_dups_canonical.count += 1;
+        acc.whole_entry_dups_canonical.bytes += body.len() as u64;
     }
     store::put_body(chunk_store, &body, |id, len| {
         acc.chunks.refs += 1;

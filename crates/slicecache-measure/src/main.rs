@@ -32,6 +32,9 @@ enum Cmd {
         /// The zstd level of new store objects.
         #[arg(long, default_value_t = 1)]
         zstd_level: i32,
+        /// In decoded mode, count members that re-encode at zstd level 3 to the stored frame.
+        #[arg(long)]
+        check_reencode: bool,
         /// Where to write the JSON accounting.
         #[arg(long)]
         json: PathBuf,
@@ -46,6 +49,7 @@ fn main() -> Result<()> {
             mode,
             profile,
             zstd_level,
+            check_reencode,
             json,
         } => {
             let cfg = MeasureConfig {
@@ -54,6 +58,7 @@ fn main() -> Result<()> {
                 mode,
                 profile,
                 zstd_level,
+                check_reencode,
             };
             let acc = account::measure(&cfg)?;
             let text = serde_json::to_string_pretty(&acc)?;
