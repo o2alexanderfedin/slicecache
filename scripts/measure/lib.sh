@@ -153,7 +153,7 @@ server_location_ok() {
   loc="${info%|*}"
   size="${info##*|}"
   case "$loc" in
-    *"$dir"*) ;;
+    *"\"$dir\""*) ;;   # sccache prints: Local disk: "<dir>"; the quotes stop a prefix match
     *) return 1 ;;
   esac
   [ "$size" = "$EXPECTED_CACHE_SIZE" ]
