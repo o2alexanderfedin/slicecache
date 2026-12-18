@@ -123,6 +123,11 @@ case "$CLONE_RUSTC" in
   *) die "inside the clone rustc is '$CLONE_RUSTC', need 1.100.1" ;;
 esac
 
+cache_file_list() {
+  # sorted relative paths of all files in the cache, for the resume check
+  (cd "$1" && find . -type f | LC_ALL=C sort)
+}
+
 # --- resume or cold start ---------------------------------------------------------------------
 DONE=0
 if [ -f "$TSV" ]; then
@@ -140,10 +145,19 @@ if [ -f "$TSV" ]; then
     i=$((i + 1))
   done
   if [ "$DONE" -gt 0 ]; then
-    # the cache must still hold what the last kept step left, or the "fresh" cache is not a full fill
-    want="$(awk -F'\t' -v n="$((DONE + 1))" 'NR == n {print $5}' "$TSV")"
-    have="$(jq -r '.files' <<<"$(plain_size "$CACHE")")"
-    [ "$have" -ge "$want" ] || die "cache has $have files, but step $DONE ended with $want; refusing to resume"
+    # the cache must still hold every file the last kept step left, or the "fresh" cache is not a
+    # full fill. A count is not enough: an interrupted step adds files that hide lost ones.
+    [ -d "$CACHE" ] || die "cache $CACHE is missing; refusing to resume"
+    list="$LOG/files-after-$(printf '%02d' "$DONE").txt"
+    if [ -f "$list" ]; then
+      missing="$(cache_file_list "$CACHE" | LC_ALL=C comm -23 "$list" - | wc -l | tr -d ' ')"
+      [ "$missing" -eq 0 ] || die "cache lost $missing file(s) that step $DONE left; refusing to resume"
+    else
+      # runs started before the file lists existed: fall back to the count
+      want="$(awk -F'\t' -v n="$((DONE + 1))" 'NR == n {print $5}' "$TSV")"
+      have="$(jq -r '.files' <<<"$(plain_size "$CACHE")")"
+      [ "$have" -ge "$want" ] || die "cache has $have files, but step $DONE ended with $want; refusing to resume"
+    fi
   fi
   echo "resuming after step $DONE of ${#COMMITS[@]}"
 else
@@ -181,6 +195,8 @@ while [ "$i" -lt "${#COMMITS[@]}" ]; do
   sz="$(plain_size "$CACHE")"
   files="$(jq -r '.files' <<<"$sz")"
   apparent="$(jq -r '.apparent_bytes' <<<"$sz")"
+  # the file list is written before the row, so a kept row always has its list
+  cache_file_list "$CACHE" >"$LOG/files-after-$stepname.txt"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$step" "$sha" "$rc" "$secs" "$files" "$apparent" >>"$TSV"
   echo "  rc=$rc seconds=$secs files=$files apparent_bytes=$apparent"
   server_check "$CACHE"
