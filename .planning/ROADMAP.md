@@ -30,7 +30,21 @@ Decimal phases appear between their surrounding integers in numeric order.
   2. Developer can store that cache in a SliceFS chunk store in two modes, as sccache wrote it (zip + zstd) and with zstd decoded before chunking, and record the stored size for each mode; no daemon is needed
   3. The report shows, for each mode, whole-entry duplicates, chunk dedup and compression as separate figures, plus apparent size, allocated size and index size
   4. The report states whether compiling the same input twice gives byte-identical sccache entries
-**Plans**: TBD
+**Plans**: 5 plans
+
+Plans:
+**Wave 1**
+- [ ] 01-01-PLAN.md — Walking skeleton: Cargo workspace, `slicecache-measure ingest` raw mode end to end (cache -> SliceFS store -> pack tables -> JSON accounting), guards, CI job
+- [ ] 01-02-PLAN.md — Fill and determinism scripts; run the 20-commit SliceFS fill (develop ending at 7cc309de) and the same-commit double build; publish their records
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 01-03-PLAN.md — Decoded mode (zstd decoded, re-packed Stored), all three profiles and zstd level in both modes, order-independent duplicates
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 01-04-PLAN.md — `compare` subcommand; member-level MEAS-04 comparison of the two determinism caches
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 01-05-PLAN.md — Matrix runs (fresh and aged snapshot, 13 runs), generated tables, report in docs/measurements/
 
 ### Phase 2: Local Cache Daemon
 **Goal:** As a developer, I want a daemon that stores and returns entries durably on one machine, so that sccache and peers can rely on it.
