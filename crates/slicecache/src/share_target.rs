@@ -4,9 +4,9 @@
 //! The files stay separate files, so a build that changes one does not change the other.
 
 use anyhow::{Context, Result, anyhow, bail};
-use rustix::fs::{fgetxattr, fsetxattr, fsync, statvfs};
+use rustix::fs::{fgetxattr, flistxattr, fsetxattr, fsync, statvfs};
 use rustix::process::getuid;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{File, FileTimes, Metadata, Permissions, TryLockError};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex};
+use std::time::SystemTime;
 
 /// The block size of APFS, and the usual one of Btrfs and XFS.
 const BLOCK: usize = 4096;
@@ -33,26 +34,30 @@ const MARK: &str = "user.slicecache.shared";
 /// Share the blocks of `folders`, or of the `target` folders of all worktrees of the git
 /// repository here. Returns the report.
 pub fn run(folders: Vec<PathBuf>) -> Result<String> {
-    let folders = if folders.is_empty() {
-        worktree_targets()?
-    } else {
-        folders
-    };
+    let named = !folders.is_empty();
+    let folders = if named { folders } else { worktree_targets()? };
     let mut profiles = Vec::new();
     for folder in &folders {
         let path = folder.canonicalize();
         let path = path.with_context(|| folder.display().to_string())?;
         let before = profiles.len();
         find_profiles(&path, &mut profiles)?;
-        if profiles.len() == before {
+        if named && profiles.len() == before {
             bail!("{} has no cargo build in it", folder.display());
         }
+    }
+    if profiles.is_empty() {
+        bail!("no worktree of this repository has a cargo build");
     }
     let mut seen = HashSet::new();
     profiles.retain(|path| seen.insert(path.clone()));
 
     // They are held to the end, so a build that starts now waits.
     let _locks = lock(&profiles)?;
+    // A list of the outer folders has the inner ones too, and each file must be there once.
+    let all = profiles.clone();
+    profiles.retain(|p| !all.iter().any(|q| p != q && p.starts_with(q)));
+    let _dates = FolderDates::read(&profiles)?;
     check_clones(&profiles)?;
 
     let free = free_bytes(&profiles)?;
@@ -63,6 +68,7 @@ pub fn run(folders: Vec<PathBuf>) -> Result<String> {
     let sources = find_sources(&files);
 
     let (shared, changed) = share_all(&files, &sources)?;
+    rustix::fs::sync(); // before it, the old blocks are not free yet
     let gained = free_bytes(&profiles)? as i128 - free as i128;
     Ok(format!(
         "shared {} of {} MiB in {changed} files of {} build folders\n\
@@ -80,7 +86,10 @@ fn worktree_targets() -> Result<Vec<PathBuf>> {
         .output()
         .context("run git")?;
     if !out.status.success() {
-        bail!("no git repository here; give the target folders as arguments");
+        bail!(
+            "git cannot list the worktrees; give the target folders as arguments: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     use std::os::unix::ffi::OsStrExt;
     let targets: Vec<_> = out
@@ -96,11 +105,10 @@ fn worktree_targets() -> Result<Vec<PathBuf>> {
     Ok(targets)
 }
 
-/// The folders below `path` that cargo locks.
+/// The folders below `path` that cargo locks. One can be inside another one.
 fn find_profiles(path: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
     if path.join(CARGO_LOCK).is_file() {
         found.push(path.to_path_buf());
-        return Ok(());
     }
     let entries = path.read_dir();
     for entry in entries.with_context(|| path.display().to_string())? {
@@ -134,6 +142,38 @@ fn lock(profiles: &[PathBuf]) -> Result<Vec<File>> {
         }
     }
     Ok(locks)
+}
+
+/// The dates of all folders. Drop puts them back, because cargo compiles a crate again when its
+/// build script watches a folder and the date of the folder changed.
+struct FolderDates(Vec<(PathBuf, SystemTime)>);
+
+impl FolderDates {
+    fn read(folders: &[PathBuf]) -> Result<FolderDates> {
+        let mut dates = Vec::new();
+        let mut open = folders.to_vec();
+        while let Some(folder) = open.pop() {
+            let name = || folder.display().to_string();
+            for entry in folder.read_dir().with_context(name)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    open.push(entry.path());
+                }
+            }
+            let date = folder.metadata().with_context(name)?.modified()?;
+            dates.push((folder, date));
+        }
+        Ok(FolderDates(dates))
+    }
+}
+
+impl Drop for FolderDates {
+    fn drop(&mut self) {
+        for (folder, date) in &self.0 {
+            // With a wrong date cargo only compiles more.
+            let _ = File::open(folder).and_then(|f| f.set_modified(*date));
+        }
+    }
 }
 
 /// Clone a small file from the first folder to each folder.
@@ -195,11 +235,23 @@ fn list(profiles: &[PathBuf]) -> Result<Vec<Shareable>> {
     let user = getuid().as_raw();
     // A name that is not in these folders would keep the old blocks.
     let complete = |f: &Shareable| f.names.len() as u64 == f.meta.nlink() && f.meta.uid() == user;
-    let mut files: Vec<_> = files.into_values().filter(complete).collect();
+    let usable = |f: &Shareable| complete(f) && !is_locked(&f.meta);
+    let mut files: Vec<_> = files.into_values().filter(usable).collect();
     for file in &mut files {
         file.marked = is_marked(file);
     }
     Ok(files)
+}
+
+/// A clone has the flags of its source. With `uchg` or `uappnd` nobody can change or remove it.
+#[cfg(target_vendor = "apple")]
+fn is_locked(meta: &Metadata) -> bool {
+    std::os::macos::fs::MetadataExt::st_flags(meta) & 0x6 != 0
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn is_locked(_: &Metadata) -> bool {
+    false
 }
 
 fn list_folder(
@@ -237,13 +289,15 @@ fn list_folder(
     Ok(())
 }
 
-/// A file that was written again in place has another size or date than its mark.
+/// A copy of a file has another inode than its mark, and a file that was written again in place
+/// has another size or date.
 fn mark(meta: &Metadata) -> String {
-    format!("{} {}.{}", meta.len(), meta.mtime(), meta.mtime_nsec())
+    let (ino, len) = (meta.ino(), meta.len());
+    format!("{ino} {len} {}.{}", meta.mtime(), meta.mtime_nsec())
 }
 
 fn is_marked(file: &Shareable) -> bool {
-    let mut value = [0; 64];
+    let mut value = [0; 96];
     File::open(&file.names[0])
         .ok()
         .and_then(|f| fgetxattr(f, MARK, &mut value[..]).ok())
@@ -251,9 +305,20 @@ fn is_marked(file: &Shareable) -> bool {
 }
 
 /// Without a mark the next run only does the work again, so a failure is no error.
-fn set_mark(file: &File, meta: &Metadata) {
-    let flags = rustix::fs::XattrFlags::empty();
-    let _ = fsetxattr(file, MARK, mark(meta).as_bytes(), flags);
+fn set_mark(file: &File) {
+    if let Ok(meta) = file.metadata() {
+        let flags = rustix::fs::XattrFlags::empty();
+        let _ = fsetxattr(file, MARK, mark(&meta).as_bytes(), flags);
+    }
+}
+
+/// The names of the other extended attributes. On Linux they include ACLs and capabilities.
+fn attributes(file: &File) -> std::io::Result<BTreeSet<Vec<u8>>> {
+    let mut names = vec![0; 64 * 1024]; // the limit of Linux
+    let len = flistxattr(file, &mut names[..])?;
+    let names = names[..len].split(|byte| *byte == 0);
+    let others = names.filter(|name| !name.is_empty() && *name != MARK.as_bytes());
+    Ok(others.map(<[u8]>::to_vec).collect())
 }
 
 /// For each file the earlier file with the most equal blocks at equal places, if it has
@@ -398,10 +463,15 @@ fn share(file: &Shareable, source: &Shareable) -> Result<u64> {
     if !matches!(shared, Ok(n) if n > 0) {
         remove(&temp)?;
     }
-    shared
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    match shared {
+        // A folder that is read-only, or a file that is gone: the other files can go on.
+        Err(e) if matches!(e.kind(), NotFound | PermissionDenied) => Ok(0),
+        shared => Ok(shared?),
+    }
 }
 
-fn replace(file: &Shareable, source: &Shareable, temp: &Path) -> Result<u64> {
+fn replace(file: &Shareable, source: &Shareable, temp: &Path) -> std::io::Result<u64> {
     let path = &file.names[0];
     let meta = &file.meta;
     let old = File::open(path)?;
@@ -411,20 +481,39 @@ fn replace(file: &Shareable, source: &Shareable, temp: &Path) -> Result<u64> {
     std::fs::set_permissions(temp, Permissions::from_mode(0o600))?;
     let new = File::options().read(true).write(true).open(temp)?;
 
+    // These cannot be copied in a safe way, so a file that has its own is left alone.
+    if new.metadata()?.gid() != meta.gid() || attributes(&new)? != attributes(&old)? {
+        return Ok(0);
+    }
     let shared = write_difference(&old, &new, meta.len())?;
     if shared == 0 || !equal(&old, &new)? {
         return Ok(0);
     }
-    set_mark(&new, meta);
-    new.set_permissions(Permissions::from_mode(meta.mode() & 0o7777))?;
     new.set_times(
         FileTimes::new()
             .set_accessed(meta.accessed()?)
             .set_modified(meta.modified()?),
     )?;
+    set_mark(&new);
+    new.set_permissions(Permissions::from_mode(meta.mode() & 0o7777))?;
     fsync(&new)?;
 
-    // A program, such as a test, may have written the file after it was read.
+    // All links are made before the first rename, so that an error does not split the file.
+    let temp_of = |i: usize| match i {
+        0 => temp.to_path_buf(),
+        _ => file.names[i].with_file_name(format!("{TEMP}-{}-{i}", meta.ino())),
+    };
+    let names = 1..file.names.len();
+    let undo = || {
+        for i in names.clone() {
+            let _ = std::fs::remove_file(temp_of(i)); // it may not exist
+        }
+    };
+    for i in names.clone() {
+        std::fs::hard_link(temp, temp_of(i)).inspect_err(|_| undo())?;
+    }
+
+    // A program, such as a test, may have changed the file after it was read.
     let now = std::fs::symlink_metadata(path)?;
     let id = |m: &Metadata| {
         (
@@ -433,25 +522,24 @@ fn replace(file: &Shareable, source: &Shareable, temp: &Path) -> Result<u64> {
             m.len(),
             m.mtime(),
             m.mtime_nsec(),
-            m.nlink(),
+            m.ctime(),
+            m.ctime_nsec(),
         )
     };
     if id(&now) != id(meta) {
+        undo();
         return Ok(0);
     }
-    std::fs::rename(temp, path)?;
-    for name in &file.names[1..] {
-        let temp = name.with_file_name(temp.file_name().expect("it has a name"));
-        std::fs::hard_link(path, &temp)?;
-        std::fs::rename(&temp, name)?;
+    for (i, name) in file.names.iter().enumerate() {
+        std::fs::rename(temp_of(i), name)?;
     }
-    set_mark(&from, &source.meta);
+    set_mark(&from);
     Ok(shared)
 }
 
 /// Make the bytes of `new` those of `old`, and write only blocks that differ. Returns the
 /// bytes that were equal before.
-fn write_difference(old: &File, new: &File, len: u64) -> Result<u64> {
+fn write_difference(old: &File, new: &File, len: u64) -> std::io::Result<u64> {
     let (mut want, mut have) = (vec![0; WINDOW], vec![0; WINDOW]);
     let (mut offset, mut shared) = (0, 0);
     loop {

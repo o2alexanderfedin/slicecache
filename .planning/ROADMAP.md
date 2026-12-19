@@ -96,7 +96,10 @@ Plans:
   2. `slicecache share-target` run on two SliceFS worktrees frees disk space and reports how much; all file contents, dates, permissions and hard links stay the same, and the next `cargo build` compiles nothing
   3. The command refuses to run while a build uses one of the folders, and an interrupted run leaves every file complete
   4. On a file system that cannot share blocks, the command says so and changes nothing
-**Plans**: TBD
+**Plans**: 1 plan
+
+Plans:
+- [x] 02.1-01-PLAN.md — `slicecache share-target`: content matching, cargo locks, clone and compare, tests on APFS and Btrfs
 
 ### Phase 3: Single-Machine sccache Cache
 **Goal:** As a developer, I want sccache to store its cache in slicecache, so that rebuilds hit and each chunk is kept one time.

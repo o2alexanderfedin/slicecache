@@ -173,6 +173,99 @@ fn a_file_with_a_name_outside_the_folders_is_left_alone() {
     assert_eq!(inodes(&two), before);
 }
 
+/// Two folders with one equal file. Returns the second file.
+fn two_equal(sandbox: &Sandbox) -> (PathBuf, PathBuf, PathBuf) {
+    let (one, two) = (target(sandbox, "one"), target(sandbox, "two"));
+    let bytes = xorshift(1, 2000 * KIB);
+    write(one.join("debug/deps/a"), &bytes, 0o644, 100);
+    let copy = write(two.join("debug/deps/a"), &bytes, 0o644, 50);
+    (one, two, copy)
+}
+
+#[test]
+fn a_file_with_its_own_attributes_is_left_alone() {
+    let sandbox = Sandbox::new();
+    let (one, two, copy) = two_equal(&sandbox);
+    let file = File::open(&copy).unwrap();
+    let flags = rustix::fs::XattrFlags::empty();
+    if rustix::fs::fsetxattr(&file, "user.mine", b"1", flags).is_err() {
+        return; // this disk has no attributes
+    }
+    let before = inodes(&two);
+    if let Some(report) = shared(share(&sandbox, &[&one, &two])) {
+        assert!(report.starts_with("shared 0 of"), "{report}");
+    }
+    assert_eq!(inodes(&two), before);
+}
+
+#[test]
+fn a_file_that_cannot_be_replaced_does_not_stop_the_others_and_stays_whole() {
+    let sandbox = Sandbox::new();
+    let (one, two, copy) = two_equal(&sandbox);
+    let fixed = two.join("debug/fixed");
+    std::fs::create_dir(&fixed).unwrap();
+    std::fs::hard_link(&copy, fixed.join("a")).unwrap();
+    let bytes = xorshift(2, 2000 * KIB);
+    write(one.join("debug/deps/b"), &bytes, 0o644, 20);
+    write(two.join("debug/deps/b"), &bytes, 0o644, 10);
+    std::fs::set_permissions(&fixed, PermissionsExt::from_mode(0o555)).unwrap();
+    let before = state(&two);
+    let report = shared(share(&sandbox, &[&one, &two]));
+    std::fs::set_permissions(&fixed, PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(
+        state(&two) == before,
+        "both names are one file, with no temp file"
+    );
+    if let Some(report) = report {
+        assert!(report.contains("in 1 files"), "{report}");
+    }
+}
+
+#[test]
+fn a_copy_of_a_shared_folder_is_shared_too() {
+    let sandbox = Sandbox::new();
+    let (one, two, copy) = two_equal(&sandbox);
+    if shared(share(&sandbox, &[&one, &two])).is_none() {
+        return;
+    }
+    // With the attributes and the date, as `cp -a` does.
+    let three = target(&sandbox, "three");
+    let cp = Command::new("cp")
+        .arg(if cfg!(target_os = "macos") {
+            "-p"
+        } else {
+            "-a"
+        })
+        .args([&copy, &three.join("debug/deps/a")])
+        .status();
+    assert!(cp.unwrap().success());
+    let report = shared(share(&sandbox, &[&one, &two, &three])).unwrap();
+    assert!(report.contains("in 1 files"), "{report}");
+}
+
+#[test]
+fn the_dates_of_folders_stay() {
+    let sandbox = Sandbox::new();
+    let (one, two, copy) = two_equal(&sandbox);
+    let date = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+    let folders = [copy.parent().unwrap().to_path_buf(), two.join("debug")];
+    let before = folders.each_ref().map(|f| date(f));
+    shared(share(&sandbox, &[&one, &two]));
+    assert_eq!(folders.each_ref().map(|f| date(f)), before);
+}
+
+#[test]
+fn a_build_in_an_inner_folder_is_seen() {
+    let sandbox = Sandbox::new();
+    let (one, two, _) = two_equal(&sandbox);
+    let inner = target(&sandbox, "two/debug/inner");
+    let build = File::open(inner.join("debug/.cargo-lock")).unwrap();
+    build.lock_shared().unwrap();
+    let out = share(&sandbox, &[&one, &two]);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("a build uses"), "{stderr}");
+}
+
 #[test]
 fn a_folder_that_a_build_uses_is_refused() {
     let sandbox = Sandbox::new();
@@ -235,6 +328,9 @@ fn cargo_compiles_nothing_again_and_each_worktree_keeps_its_own_code() {
     std::fs::write(two.join("src/main.rs"), code("two")).unwrap();
     run(&one, cargo, &["build"]);
     run(&two, cargo, &["build"]);
+    // A worktree with no build does not matter.
+    run(&one, "git", &["worktree", "add", "-q", "../three"]);
+    std::fs::create_dir(sandbox.path("three/target")).unwrap();
 
     let path = std::env::var_os("PATH").unwrap();
     let mut command = sandbox
