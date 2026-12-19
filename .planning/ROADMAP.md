@@ -13,9 +13,10 @@ Milestone 1 is a measurement spike. It first measures, offline, how much an aged
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Aged-Cache Dedup Measurement** - Offline numbers for an aged sccache cache in a SliceFS store, stored as written and with zstd decoded (completed 2026-12-18)
+- [x] **Phase 01.1: Target Folder Sharing Test** - Numbers for sharing `target/` between worktrees without a mount, and what that means for the daemon (INSERTED, completed 2026-12-18)
 - [ ] **Phase 2: Local Cache Daemon** - Daemon from config on the SliceFS store, durable puts, injected parts, in-memory tests, `slicecache stats`
 - [ ] **Phase 3: Single-Machine sccache Cache** - sccache stores to slicecache over WebDAV on localhost, gets hits, keeps each chunk one time, fails open
-- [ ] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS, rendezvous or Kademlia; a local miss fetches only missing chunks from peers, each checked by BLAKE3
+- [ ] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
 - [ ] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated
 
 ## Phase Details
@@ -46,6 +47,18 @@ Plans:
 **Wave 4** *(blocked on Wave 3 completion)*
 - [x] 01-05-PLAN.md — Matrix runs (fresh and aged snapshot, 13 runs), generated tables, report in docs/measurements/
 
+### Phase 01.1: Target Folder Sharing Test (INSERTED)
+
+**Goal:** As a developer, I want to know how much disk and time worktrees can save on `target/` without a mount, so that the daemon is designed for it or not.
+**Mode:** mvp
+**Depends on**: Phase 1
+**Requirements**: MEAS-05, MEAS-06
+**Success Criteria** (what must be TRUE):
+  1. A report gives disk use, CPU time and the number of crates compiled for a new SliceFS worktree, with each method tested: normal build, cloned `target/`, one shared `target/`, and replacing equal files with clones
+  2. The report compares each method with the chunk store figures (one worktree 4.1 GiB, two at one commit 0.95 GiB)
+  3. The report names the method to support, if any, its risks, and what changes in the daemon
+**Plans**: none (a measurement spike, run directly)
+
 ### Phase 2: Local Cache Daemon
 **Goal:** As a developer, I want a daemon that stores and returns entries durably on one machine, so that sccache and peers can rely on it.
 **Mode:** mvp
@@ -63,22 +76,23 @@ Plans:
 **Goal:** As a developer, I want sccache to store its cache in slicecache, so that rebuilds hit and each chunk is kept one time.
 **Mode:** mvp
 **Depends on**: Phase 2
-**Requirements**: SCC-01, SCC-02, SCC-03, SCC-04
+**Requirements**: SCC-01, SCC-02, SCC-03, SCC-04, SCC-05
 **Success Criteria** (what must be TRUE):
   1. With sccache set to slicecache's WebDAV route on localhost (GET, PUT, HEAD) and sccache's own disk cache off, a second clean build of the same commit gets cache hits from slicecache
   2. With zstd decoding on, slicecache decodes each entry before chunking and re-encodes it on a get, and sccache reads every re-encoded entry as a valid hit
   3. With no peer and no backend configured, slicecache works as a local cache: putting an entry whose chunks are already stored adds no new chunk data
   4. When slicecache fails or times out during a build, the sccache build still finishes by compiling locally; the failure is a cache miss, never a build error
+  5. slicecache and SliceFS are built through slicecache every day on the owner's machine, one setting turns it off, and `slicecache stats` shows the hits and bytes saved
 **Plans**: TBD
 
 ### Phase 4: libp2p Peer Exchange
 **Goal:** As a developer, I want nodes to find peers over libp2p and fetch only missing, verified chunks, so that a miss is served by a peer.
 **Mode:** mvp
 **Depends on**: Phase 3
-**Requirements**: NET-01, NET-02, NET-03, NET-04, NET-05, NET-06, NET-07
+**Requirements**: NET-01, NET-02, NET-05, NET-06, NET-07, NET-08
 **Success Criteria** (what must be TRUE):
   1. Two nodes (two on one host is enough for this phase) connect over libp2p QUIC, and over TCP when QUIC is blocked; each node keeps the same peer ID across restarts
-  2. Nodes find each other by mDNS on one LAN, by registering at a rendezvous node the group chooses, and through a Kademlia DHT seeded from the group's own bootstrap peers in config; each method is a `Discovery` implementation that config switches on or off
+  2. Nodes find each other by mDNS on one LAN and from a fixed list of peers in config (the DHT and rendezvous come in a later milestone); each method is a `Discovery` implementation that config switches on or off
   3. When node B misses an entry that node A has, B asks its peers for the entry first, then fetches only the chunks it lacks, in batches, and `slicecache stats` on B shows the bytes served from peers
   4. A peer that does not answer within the per-peer deadline does not hold B's get past that deadline
   5. A chunk from a peer whose BLAKE3 hash does not match its ID is rejected and counted, the get becomes a miss, and the bad chunk is not stored
@@ -99,11 +113,12 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
+Phases execute in numeric order: 1 → 1.1 → 2 → 3 → 4 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Aged-Cache Dedup Measurement | 5/5 | Complete    | 2026-12-18 |
+| 1.1. Target Folder Sharing Test | - | Complete | 2026-12-18 |
 | 2. Local Cache Daemon | 0/TBD | Not started | - |
 | 3. Single-Machine sccache Cache | 0/TBD | Not started | - |
 | 4. libp2p Peer Exchange | 0/TBD | Not started | - |

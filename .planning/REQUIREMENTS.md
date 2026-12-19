@@ -13,6 +13,8 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 - [x] **MEAS-02**: Developer can store that cache in a SliceFS chunk store and record stored size, both as sccache wrote it (zip + zstd) and with the zstd decoded before chunking
 - [x] **MEAS-03**: The measurement report separates whole-entry duplicates, chunk dedup and compression, and shows apparent and allocated sizes plus index size
 - [x] **MEAS-04**: The measurement checks whether identical compiler outputs give byte-identical sccache entries (compile the same input twice)
+- [x] **MEAS-05**: A report says how much disk and build time several SliceFS worktrees can save on `target/` without a file system mount, for each method tested
+- [x] **MEAS-06**: The report says which method, if any, slicecache should support, and what that changes in the daemon
 
 ### Core
 
@@ -30,16 +32,16 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 - [ ] **SCC-02**: On a put, slicecache can decode sccache's zstd-in-zip entry before chunking and re-encode it on a get, so sccache reads a valid entry
 - [ ] **SCC-03**: Any slicecache failure or timeout is a cache miss for sccache, never a build error (fail open)
 - [ ] **SCC-04**: With no peers, slicecache works as a local cache that keeps each chunk one time
+- [ ] **SCC-05**: slicecache is used for the daily builds of slicecache and SliceFS on the owner's machine (dogfooding), with a one-line way to turn it off and `slicecache stats` as the record
 
 ### Network (libp2p)
 
 - [ ] **NET-01**: Nodes connect over libp2p (QUIC, TCP fallback) behind the `Transport` trait, each with a persistent peer identity
 - [ ] **NET-02**: Nodes on one LAN find each other by mDNS
-- [ ] **NET-03**: A node can register at a rendezvous point (any slicecache node the group chooses) and discover the nodes registered there
-- [ ] **NET-04**: Nodes can find peers through a Kademlia DHT seeded from bootstrap peers in the config
 - [ ] **NET-05**: Each discovery method is an implementation of the `Discovery` trait and can be switched on or off in config
 - [ ] **NET-06**: On a local miss, a node asks its peers for the entry first, then fetches only the chunks it lacks, in batches, with a deadline per peer
 - [ ] **NET-07**: Every chunk received from a peer is checked against its BLAKE3 ID; a bad chunk is rejected and counted, and the get becomes a miss
+- [ ] **NET-08**: Nodes can be given a fixed list of peer addresses in the config, for networks that block mDNS
 
 ### LAN spike
 
@@ -64,6 +66,11 @@ Deferred to later milestones, after the spike numbers. Tracked but not in the cu
 
 - **EVICT-01**: Each machine has a size limit and evicts entries by least recent use
 - **EVICT-02**: Unreferenced chunks are collected after eviction (SliceFS roots and collector); no entry is left pointing to missing chunks
+
+### Discovery across networks
+
+- **NET-03**: A node can register at a rendezvous point (any slicecache node the group chooses) and discover the nodes registered there
+- **NET-04**: Nodes can find peers through a Kademlia DHT seeded from bootstrap peers in the config
 
 ### Resilience
 
@@ -115,6 +122,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | MEAS-02 | Phase 1 | Complete |
 | MEAS-03 | Phase 1 | Complete |
 | MEAS-04 | Phase 1 | Complete |
+| MEAS-05 | Phase 1.1 | Complete |
+| MEAS-06 | Phase 1.1 | Complete |
 | CORE-01 | Phase 2 | Pending |
 | CORE-02 | Phase 2 | Pending |
 | CORE-03 | Phase 2 | Pending |
@@ -126,21 +135,21 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SCC-02 | Phase 3 | Pending |
 | SCC-03 | Phase 3 | Pending |
 | SCC-04 | Phase 3 | Pending |
+| SCC-05 | Phase 3 | Pending |
 | NET-01 | Phase 4 | Pending |
 | NET-02 | Phase 4 | Pending |
-| NET-03 | Phase 4 | Pending |
-| NET-04 | Phase 4 | Pending |
 | NET-05 | Phase 4 | Pending |
 | NET-06 | Phase 4 | Pending |
 | NET-07 | Phase 4 | Pending |
+| NET-08 | Phase 4 | Pending |
 | SPIKE-01 | Phase 5 | Pending |
 | SPIKE-02 | Phase 5 | Pending |
 | SPIKE-03 | Phase 5 | Pending |
 | SPIKE-04 | Phase 5 | Pending |
 
 **Coverage:**
-- v1 requirements: 26 total
-- Mapped to phases: 26
+- v1 requirements: 28 total
+- Mapped to phases: 28
 - Unmapped: 0 ✓
 
 ---

@@ -234,7 +234,7 @@ Typical roles:
 
 - **It does not raise the hit rate by itself.** The build tool makes the keys. sccache puts folder paths in its keys, so a teammate with another home folder got 41 of 320 hits. With `SCCACHE_BASEDIRS` set, it was 262. slicecache must set this up for the user.
 - **It is not about saving S3 money.** For a project like SliceFS, storage costs a few dollars each month at most (estimate).
-- **It does not yet shrink `target/` folders.** This is the largest disk cost: 4.1 GiB for each SliceFS worktree. Two worktrees at the same commit need 0.95 GiB in a chunk store instead of 8.0 GiB. But the build tool must see normal files, and a mounted file system was about 11% slower. How to get this gain without a mount is an open question.
+- **It does not yet shrink `target/` folders.** This is the largest disk cost: 4.1 GiB for each SliceFS worktree. Two worktrees at the same commit need 0.95 GiB in a chunk store instead of 8.0 GiB. But the build tool must see normal files, and a mounted file system was about 11% slower. [A test](measurements/target-sharing.md) shows a way without a mount: share equal disk blocks after a build. It gave back 3.4 GiB of 4.1 GiB for a second worktree on macOS. Sharing the folder itself is not safe, because cargo can then run the code of the other worktree.
 
 ## Open questions
 
@@ -243,5 +243,5 @@ Typical roles:
 | Is a fetch from a peer faster than a new compile? | Phase 5, two machines on one network |
 | At what group size must the DHT lookup replace asking all peers? | Not planned yet. It needs a test with many simulated nodes |
 | Do mixed chunk sizes work well in one store? | Phase 2 |
-| Can worktrees share `target/` data without a mount? | Not planned yet |
+| Does block sharing of `target/` work on Linux, and with incremental builds? | Not planned yet |
 | Is 7 days the right certificate lifetime? | Owner decision, before trust is built |

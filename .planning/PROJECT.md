@@ -71,6 +71,9 @@ Milestone 1 is a measurement spike; the rest are hypotheses for later milestones
 | Milestone 1 is the LAN spike plus the aged-cache measurement, with no fixed pass bar | Decide the full design from real numbers | — Pending |
 | libp2p is the peer layer from v1, with mDNS, rendezvous and Kademlia discovery, each behind the `Discovery` trait | User choice: node registration and discovery from the start; libp2p covers all three (research had proposed TCP, then iroh) | — Pending |
 | No group size limit; the lookup of entries among peers is a part of its own (`PeerLookup`) | User choice. The first version asks all peers; a DHT lookup can replace it for large groups | — Pending |
+| Milestone 1 finds peers by mDNS and a fixed list; DHT and rendezvous come later | User choice: all machines are on one network now | — Pending |
+| Dogfooding starts in Phase 3 | User choice | — Pending |
+| Never share or copy a `target/` folder between worktrees; share equal disk blocks instead | Cargo ran the code of the other worktree with no warning | — Pending |
 
 ## Evolution
 
