@@ -1,6 +1,31 @@
 # Phase 1: aged-cache dedup measurement
 
-## Summary
+## Why we measured this, and what we decided
+
+slicecache promises to store and send the same bytes one time. That is only worth building if real build caches hold many repeated bytes. This phase checks that before we build the rest.
+
+**Decision: go on.** On a real, aged sccache cache, the store needs 30% of the space that sccache uses.
+
+| Cache | sccache on disk | Store, entries as written | Store, entries decoded first |
+|---|---|---|---|
+| Aged (real cache, several projects) | 8,604.8 MiB | 3,242.3 MiB (38%) | 2,621.6 MiB (30%) |
+| Fresh (20 commits of one project) | 543.4 MiB | 528.5 MiB (97%) | 471.1 MiB (87%) |
+
+Compare the sizes within a row: each row is the same files, stored in different ways. The sccache size is already compressed, and the store size includes its index. Do not compare the two rows as "old against new": the caches also differ in projects, toolchains and size, and we did not measure which of these causes the gap.
+
+| Question | Answer | Reason |
+|---|---|---|
+| Is chunk dedup needed, or is it enough to skip identical files? | Chunk dedup is needed | Identical files are only 3.3 MiB of the aged cache |
+| Decode sccache entries before chunking? | Yes | The store is 19.1% smaller (aged) and 10.9% smaller (fresh). It costs more CPU time and memory |
+| Which chunk size? | Keep the default, 4/8/32 KiB | It is within 1.2% of the smallest store in all four cases |
+
+**Warning.** On 20 nearby commits of one project the store is only 13% smaller. For one small project, disk space alone is a weak reason to use slicecache.
+
+**Not shown here.** We did not measure build speed or transfer between machines. Phase 5 (two machines on a LAN) tests whether a fetch from a peer is faster than a new compile.
+
+The rest of this report is the evidence.
+
+## Key figures
 
 We stored two sccache caches in SliceFS stores and measured the stored size. The fresh cache (20 SliceFS commits, 454 files, 543.4 MiB) stores at 0.973 of its original size as sccache wrote it, and at 0.867 when the zstd members are decoded first (profile 4/8/32, zstd level 1, apparent size). The aged cache (7,413 files, 8,604.8 MiB) stores at 0.377 as written and at 0.305 decoded. So decoding before chunking makes the store 19.1% smaller on the aged cache and 10.9% smaller on the fresh cache. In as-written mode the gain is almost all chunk dedup: on the aged cache 5,392.0 MiB come from chunk dedup, against 3.3 MiB of whole-entry duplicates and 8.9 MiB of compression. In decoded mode compression also counts (aged: 6,810.3 MiB of compression and 30,086.7 MiB of chunk dedup). No profile is smallest everywhere (as written: 2/4/16 on the aged cache; decoded: 4/8/32 on the aged cache and 16/64/256 on the fresh cache), but 4/8/32 is within 1.2% of the smallest store in all four cases. Zstd level 3 instead of level 1 makes the aged decoded store 1.9% smaller. Compiling the same commit twice does not give byte-identical sccache entries (138 of 387 differ), but the entries differ only in the order of their zip members. The aged cache is less controlled than the fresh one, and all timings are indicative.
 
@@ -200,6 +225,6 @@ The environment variable `SLICECACHE_MEASURE_ROOT` sets the data root for large 
 ## Requirements covered
 
 - MEAS-01 (plain size of a fresh cache): section "Plain size of the fresh cache (MEAS-01)", and the table "Inputs".
-- MEAS-02 (stored size in both modes, both caches): sections "Summary" and "Results", tables "sizes" for each cache.
+- MEAS-02 (stored size in both modes, both caches): sections "Key figures" and "Results", tables "sizes" for each cache.
 - MEAS-03 (separate figures: whole-entry duplicates, chunk dedup, compression; apparent, allocated and index size): section "How the figures are defined" and tables "separated figures" and "sizes".
 - MEAS-04 (is the same input compiled twice byte-identical, and why not): section "Determinism (MEAS-04)" and the determinism table.

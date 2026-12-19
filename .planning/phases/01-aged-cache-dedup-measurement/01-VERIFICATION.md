@@ -24,7 +24,7 @@ covered_files:
   - "scripts/measure/fill-sccache.sh"
   - "scripts/measure/lib.sh"
   - "scripts/measure/run-matrix.sh"
-covered_digest: "v4:sha256:c5f52209322521ffe30dd25435302df2c3180c5bef0d228aba44d7b4a9a223a2"
+covered_digest: "v4:sha256:c8d3551e68bfb2d4a7c8e724c9b1de5d2655f834ec5d9627395dc274b0f16e1f"
 behavior_unverified: 0
 overrides_applied: 0
 human_verified:
@@ -165,3 +165,5 @@ No gaps. All four roadmap success criteria and all four requirements (MEAS-01 to
 
 _Verified: 2026-12-18_
 _Verifier: Claude (gsd-verifier)_
+
+**Note (2026-12-18):** the opening of `docs/measurements/phase-01-dedup.md` was rewritten to state the decision first. No measured figure or table changed. The digest was refreshed without a new verifier run.
