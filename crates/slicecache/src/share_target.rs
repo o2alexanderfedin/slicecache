@@ -320,7 +320,7 @@ fn attributes(file: &File) -> std::io::Result<BTreeMap<Vec<u8>, Vec<u8>>> {
     let mut found = BTreeMap::new();
     for name in names.split(|byte| *byte == 0) {
         if !name.is_empty() && name != MARK.as_bytes() {
-            // A value that is too long is an error, and then the file is left alone.
+            // A value that is too long is an error.
             let len = fgetxattr(file, name, &mut buffer[..])?;
             found.insert(name.to_vec(), buffer[..len].to_vec());
         }
@@ -488,8 +488,10 @@ fn replace(file: &Shareable, source: &Shareable, temp: &Path) -> std::io::Result
     std::fs::set_permissions(temp, Permissions::from_mode(0o600))?;
     let new = File::options().read(true).write(true).open(temp)?;
 
-    // These cannot be copied in a safe way, so a file that has its own is left alone.
-    if new.metadata()?.gid() != meta.gid() || attributes(&new)? != attributes(&old)? {
+    // These cannot be copied in a safe way, so a file that has its own is left alone, and so is
+    // one whose attributes cannot be read.
+    let same = matches!((attributes(&new), attributes(&old)), (Ok(a), Ok(b)) if a == b);
+    if !same || new.metadata()?.gid() != meta.gid() {
         return Ok(0);
     }
     let shared = write_difference(&old, &new, meta.len())?;

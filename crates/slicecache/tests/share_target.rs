@@ -201,6 +201,22 @@ fn a_file_with_its_own_attributes_is_left_alone() {
     assert_eq!(inodes(&two), before);
 }
 
+#[cfg(target_os = "macos")] // Linux has no values of this size
+#[test]
+fn a_file_with_a_very_long_attribute_does_not_stop_the_others() {
+    let sandbox = Sandbox::new();
+    let (one, two, copy) = two_equal(&sandbox);
+    let bytes = xorshift(2, 2000 * KIB);
+    write(one.join("debug/deps/b"), &bytes, 0o644, 20);
+    write(two.join("debug/deps/b"), &bytes, 0o644, 10);
+    let file = File::open(&copy).unwrap();
+    let flags = rustix::fs::XattrFlags::empty();
+    rustix::fs::fsetxattr(&file, "user.mine", &[1; 100 * 1024], flags).unwrap();
+    if let Some(report) = shared(share(&sandbox, &[&one, &two])) {
+        assert!(report.contains("in 1 files"), "{report}");
+    }
+}
+
 #[test]
 fn a_file_that_cannot_be_replaced_does_not_stop_the_others_and_stays_whole() {
     let sandbox = Sandbox::new();
