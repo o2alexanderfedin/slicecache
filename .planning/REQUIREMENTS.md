@@ -26,6 +26,12 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 - [ ] **CORE-06**: Every part has an in-memory implementation, and tests run on a virtual clock
 - [ ] **CORE-07**: `slicecache stats` reports hits, misses, and bytes served from local store and from peers, in text and JSON
 
+### Disk space of worktrees
+
+- [ ] **DISK-01**: `slicecache share-target` shares equal disk blocks between the `target/` folders of worktrees and reports the disk saved
+- [ ] **DISK-02**: It never changes file contents, dates, permissions or hard links, and cargo compiles nothing again because of it
+- [ ] **DISK-03**: It refuses to run during a build, is safe to interrupt, and says so when the file system cannot share blocks
+
 ### sccache front end
 
 - [ ] **SCC-01**: sccache can use slicecache as its storage through a WebDAV route (GET, PUT, HEAD) on localhost
@@ -131,6 +137,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | CORE-05 | Phase 2 | Pending |
 | CORE-06 | Phase 2 | Pending |
 | CORE-07 | Phase 2 | Pending |
+| DISK-01 | Phase 2.1 | Pending |
+| DISK-02 | Phase 2.1 | Pending |
+| DISK-03 | Phase 2.1 | Pending |
 | SCC-01 | Phase 3 | Pending |
 | SCC-02 | Phase 3 | Pending |
 | SCC-03 | Phase 3 | Pending |
@@ -148,8 +157,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SPIKE-04 | Phase 5 | Pending |
 
 **Coverage:**
-- v1 requirements: 28 total
-- Mapped to phases: 28
+- v1 requirements: 31 total
+- Mapped to phases: 31
 - Unmapped: 0 ✓
 
 ---

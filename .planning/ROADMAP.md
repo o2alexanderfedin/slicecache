@@ -15,6 +15,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 1: Aged-Cache Dedup Measurement** - Offline numbers for an aged sccache cache in a SliceFS store, stored as written and with zstd decoded (completed 2026-12-18)
 - [x] **Phase 01.1: Target Folder Sharing Test** - Numbers for sharing `target/` between worktrees without a mount, and what that means for the daemon (INSERTED, completed 2026-12-18)
 - [ ] **Phase 2: Local Cache Daemon** - Daemon from config on the SliceFS store, durable puts, injected parts, in-memory tests, `slicecache stats`
+- [ ] **Phase 02.1: Share Target Command** - `slicecache share-target` shares equal disk blocks between the `target/` folders of worktrees (INSERTED)
 - [ ] **Phase 3: Single-Machine sccache Cache** - sccache stores to slicecache over WebDAV on localhost, gets hits, keeps each chunk one time, fails open
 - [ ] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
 - [ ] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated
@@ -72,6 +73,18 @@ Plans:
   5. `slicecache stats` prints hits, misses, and bytes served from the local store and from peers, in text and in JSON
 **Plans**: TBD
 
+### Phase 02.1: Share Target Command (INSERTED)
+**Goal:** As a developer with several worktrees, I want one command that shares equal disk blocks between their `target/` folders, so that each extra worktree needs much less disk.
+**Mode:** mvp
+**Depends on**: Phase 2
+**Requirements**: DISK-01, DISK-02, DISK-03
+**Success Criteria** (what must be TRUE):
+  1. A first test reports the disk saved with incremental builds on, and for worktrees at different commits, before the command is built
+  2. `slicecache share-target` run on two SliceFS worktrees frees disk space and reports how much; all file contents, dates, permissions and hard links stay the same, and the next `cargo build` compiles nothing
+  3. The command refuses to run while a build uses one of the folders, and an interrupted run leaves every file complete
+  4. On a file system that cannot share blocks, the command says so and changes nothing
+**Plans**: TBD
+
 ### Phase 3: Single-Machine sccache Cache
 **Goal:** As a developer, I want sccache to store its cache in slicecache, so that rebuilds hit and each chunk is kept one time.
 **Mode:** mvp
@@ -113,13 +126,14 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 1.1 → 2 → 3 → 4 → 5
+Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 4 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Aged-Cache Dedup Measurement | 5/5 | Complete    | 2026-12-18 |
 | 1.1. Target Folder Sharing Test | - | Complete | 2026-12-18 |
 | 2. Local Cache Daemon | 0/TBD | Not started | - |
+| 2.1. Share Target Command | 0/TBD | Not started | - |
 | 3. Single-Machine sccache Cache | 0/TBD | Not started | - |
 | 4. libp2p Peer Exchange | 0/TBD | Not started | - |
 | 5. Two-Machine LAN Spike | 0/TBD | Not started | - |
