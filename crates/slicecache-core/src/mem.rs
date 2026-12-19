@@ -36,6 +36,7 @@ struct Shared {
     state: Mutex<StoreState>,
     syncs: Gate,
     reads: Gate,
+    collections: Gate,
 }
 
 #[derive(Default)]
@@ -57,6 +58,7 @@ struct StoreState {
     /// Deleted data keeps its disk space. It has the most that was in use.
     held_space: Option<u64>,
     fail_next_collect: bool,
+    next_root: Option<Root>,
 }
 
 struct MemBlob {
@@ -168,6 +170,25 @@ impl MemStore {
     pub fn hold_space(&self) {
         let used = self.disk_bytes().unwrap();
         self.state().held_space = Some(used);
+    }
+
+    /// The next blob gets this root, as equal bytes do in a real store.
+    pub fn set_next_root(&self, root: Root) {
+        self.state().next_root = Some(root);
+    }
+
+    /// Let each collection wait after it has found the broken blobs.
+    pub fn hold_collections(&self) {
+        self.0.collections.hold();
+    }
+
+    pub fn release_collections(&self) {
+        self.0.collections.release();
+    }
+
+    /// Wait until `n` collections have found the broken blobs.
+    pub async fn collections_looked(&self, n: usize) {
+        self.0.collections.started(n).await;
     }
 
     pub fn fail_next_collect(&self) {
@@ -288,6 +309,9 @@ impl Collection for MemCollection {
         let is_broken = |root: &&Root| !state.blobs.get(*root).is_some_and(whole);
         let broken: Vec<Root> = live.iter().filter(is_broken).copied().collect();
         let live: HashSet<&Root> = live.iter().filter(|root| !broken.contains(root)).collect();
+        drop(state);
+        self.store.0.collections.pass();
+        let mut state = self.store.state();
         let epoch = self.epoch;
         state
             .blobs
@@ -334,6 +358,7 @@ impl BlobWriter for Writer {
         let number = state.finished;
         let mut root = Root([0; 33]);
         root.0[..8].copy_from_slice(&number.to_le_bytes());
+        let root = state.next_root.take().unwrap_or(root);
         // The blob of an earlier opening is lost.
         if state.epoch == epoch {
             let blob = MemBlob {

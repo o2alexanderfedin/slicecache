@@ -591,7 +591,7 @@ async fn a_collection_that_fails_again_and_again_does_not_empty_the_cache() {
     }
     assert_eq!((s.held().len(), s.stats().await.errors), (3, 5));
     s.check_size().await;
-    assert_eq!(s.held(), ["b", "c"].split_at(0).1);
+    assert_eq!(s.held(), ["b", "c"]);
 }
 
 #[tokio::test]
@@ -601,6 +601,21 @@ async fn a_collection_removes_entries_with_lost_data() {
     s.check_size().await;
     assert_eq!(s.held(), ["a", "c"]);
     assert_eq!(s.stats().await.evicted, 0);
+}
+
+#[tokio::test]
+async fn an_entry_that_is_stored_again_during_a_collection_stays() {
+    let s = limited(2500, &["a", "b", "c"]).await;
+    s.store.lose_chunk(&s.entry(&key("b")).root, 0);
+    s.store.hold_collections();
+    s.clock.pending(1).await;
+    s.clock.advance(CHECK_EVERY);
+    s.store.collections_looked(1).await;
+    s.store.set_next_root(s.entry(&key("b")).root);
+    s.put(&key("b"), &data(1000)).await;
+    s.store.release_collections();
+    s.clock.pending(1).await;
+    assert_eq!(s.get(&key("b")).await.unwrap(), data(1000));
 }
 
 #[tokio::test]
@@ -648,7 +663,9 @@ async fn the_cache_does_not_empty_itself_for_space_that_it_cannot_give() {
 /// sccache ends its runtime and never stops the engine.
 #[test]
 fn the_end_of_the_runtime_saves_the_order_of_use() {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
     let s = runtime.block_on(async {
         let s = limited(u64::MAX, &["a", "b"]).await;
         s.get(&key("a")).await.unwrap();

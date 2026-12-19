@@ -105,7 +105,7 @@ max_entry_bytes = 500000000
 - Only your user can open the socket and the store.
 - The cache checks its size once a minute. Over the limit, it removes the entries that were not used for the longest time, down to about 80% of the limit, and then frees the chunks that no entry needs.
 - The limit is not a hard one. The store goes over it until a removal ends, and the removal needs disk space for copies. Set it well below your free disk space.
-- The cache also keeps disk space free for other programs: 10 GiB, or 10% of the disk if that is less. When less is free, the cache removes entries as it does over the limit, but it keeps at least 1 GiB of data. This is always on, also with no limit.
+- The cache also keeps disk space free for other programs: 10 GiB, or 10% of the disk if that is less. When less is free, the cache removes entries as it does over the limit, but a cache below 1 GiB stays as it is. This is always on, also with no limit.
 - Builds go on during a removal. An entry that a build stores at the moment when it begins can be lost, and is a miss the next time.
 - You can delete the store folder when the daemon does not run. You lose only the cache.
 - Use a new folder for the store; the daemon makes it. It refuses a folder that other users can open, and a folder that has other files and is not a slicecache store.

@@ -74,10 +74,14 @@ impl Collection for SliceCollection {
         let tag = format!("live-{:032x}", (store.ids)().map_err(unavailable)?);
         // A bare writer has no index of all chunks. The index is a file, and the disk can be full.
         let names = Writer::open_bare(&store).map_err(unavailable)?;
-        let list = put_list(&names, whole)?;
-        let published = names.publish(&tag, list, K_LIST, b"");
-        published.map_err(unavailable)?;
-        names.close().map_err(unavailable)?; // or the collector would wait for its lease
+        let published = put_list(&names, whole).and_then(|list| {
+            let commit = names.publish(&tag, list, K_LIST, b"");
+            commit.map_err(unavailable)
+        });
+        // Also after an error, or the next collector would wait for its lease.
+        let closed = names.close().map_err(unavailable);
+        published?;
+        closed?;
         for old in store.list_tags("", None, PAGE).map_err(unavailable)? {
             if old != tag {
                 store.delete_tag(&old).map_err(unavailable)?;
