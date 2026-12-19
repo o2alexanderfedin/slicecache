@@ -2,7 +2,14 @@
 
 mod common;
 
-use common::{Sandbox, xorshift};
+use common::{Client, Sandbox, xorshift};
+use std::fs::DirBuilder;
+use std::io::{Read, Write};
+use std::net::Shutdown;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::mpsc;
 
 const MIB: usize = 1024 * 1024;
 
@@ -26,4 +33,189 @@ fn an_unknown_key_is_a_miss_and_writes_no_file() {
     let daemon = sandbox.store("store").start();
     daemon.put("known", b"bytes");
     assert_eq!(daemon.get("unknown"), None);
+}
+
+#[test]
+fn sigkill_after_put_then_restart_returns_the_same_bytes() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.store("store");
+    let bytes = xorshift(1, 3 * MIB);
+    let daemon = store.start();
+    let socket = daemon.socket.clone();
+    daemon.put("key", &bytes);
+    daemon.kill9();
+    assert!(socket.exists(), "SIGKILL leaves the socket file");
+    assert!(store.start().get("key") == Some(bytes));
+}
+
+#[test]
+fn every_acknowledged_put_survives_sigkill_during_puts() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.store("store");
+    let daemon = store.start();
+    let entry = |seed: u64| (format!("key {seed}"), xorshift(seed, 100_000));
+
+    let (ack, acks) = mpsc::channel();
+    let acknowledged: Vec<u64> = std::thread::scope(|threads| {
+        for t in 0..6 {
+            let (ack, store) = (ack.clone(), &store);
+            // Put until the daemon is gone.
+            threads.spawn(move || {
+                for seed in (t..).step_by(6) {
+                    let (key, bytes) = entry(seed);
+                    if store.try_put(&key, &bytes).is_err() {
+                        break;
+                    }
+                    ack.send(seed).unwrap();
+                }
+            });
+        }
+        drop(ack);
+        let mut seeds: Vec<u64> = acks.iter().take(12).collect();
+        daemon.kill9();
+        seeds.extend(acks); // the puts that ended between the 12th one and the kill
+        seeds
+    });
+
+    assert!(acknowledged.len() >= 12, "{acknowledged:?}");
+    let daemon = store.start();
+    for seed in acknowledged {
+        let (key, bytes) = entry(seed);
+        assert!(daemon.get(&key) == Some(bytes), "{key}");
+    }
+}
+
+/// Start a daemon that must refuse. Returns what it says.
+fn refusal(client: &Client) -> String {
+    let out = client.try_start().err().expect("the daemon must refuse");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    stderr
+}
+
+#[test]
+fn second_daemon_on_one_store_is_refused_and_the_first_keeps_working() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.store("store");
+    let first = store.start();
+    let text = refusal(&store);
+    assert!(text.contains("another slicecache daemon"), "{text}");
+    assert!(text.contains(path_text(&sandbox.path("store"))), "{text}");
+    first.put("key", b"bytes");
+    assert_eq!(first.get("key").unwrap(), b"bytes");
+}
+
+#[test]
+fn a_live_socket_of_another_daemon_is_not_removed() {
+    let sandbox = Sandbox::new();
+    let socket = sandbox.path("run/d.sock");
+    let first = sandbox.store("one").socket(&socket).start();
+    let text = refusal(&sandbox.store("two").socket(&socket));
+    assert!(text.contains(path_text(&socket)), "{text}");
+    first.put("key", b"bytes");
+    assert_eq!(first.get("key").unwrap(), b"bytes");
+}
+
+#[test]
+fn a_file_that_is_not_a_socket_is_not_removed() {
+    let sandbox = Sandbox::new();
+    let file = sandbox.path("run/file");
+    make_dir(file.parent().unwrap(), 0o700);
+    std::fs::write(&file, b"my notes").unwrap();
+    let text = refusal(&sandbox.store("store").socket(&file));
+    assert!(text.contains(path_text(&file)), "{text}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"my notes");
+}
+
+#[test]
+fn socket_and_folders_are_private() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.store("store").start();
+    assert_eq!(mode(&daemon.socket), 0o600);
+    assert_eq!(mode(&sandbox.path("store")), 0o700);
+    assert_eq!(mode(&sandbox.path("store/chunks")), 0o700);
+}
+
+#[test]
+fn a_folder_that_others_can_open_is_refused() {
+    let sandbox = Sandbox::new();
+    let open = sandbox.path("open");
+    make_dir(&open, 0o755);
+    let store = sandbox.store("open");
+    let clients = [
+        store.clone(),
+        store.socket(&sandbox.path("run/d.sock")),
+        sandbox.store("other").socket(&open.join("d.sock")),
+    ];
+    for client in clients {
+        let text = refusal(&client);
+        assert!(text.contains("chmod 700"), "{text}");
+        assert!(text.contains(path_text(&open)), "{text}");
+        assert_eq!(mode(&open), 0o755);
+        assert_eq!(std::fs::read_dir(&open).unwrap().count(), 0);
+    }
+    assert!(!sandbox.path("other").exists());
+}
+
+#[test]
+fn a_socket_path_over_103_bytes_is_refused() {
+    let sandbox = Sandbox::new();
+    let dir = sandbox.path("run");
+    let name = |len: usize| dir.join("s".repeat(len - dir.as_os_str().len() - 1));
+    let text = refusal(&sandbox.store("store").socket(&name(104)));
+    for part in ["104", "103", "--socket"] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert!(!sandbox.path("store").exists());
+    sandbox.store("store").socket(&name(103)).start();
+}
+
+#[test]
+fn a_client_that_disconnects_in_a_put_stores_nothing() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.store("store").start();
+    let mut stream = UnixStream::connect(&daemon.socket).unwrap();
+    let key = "6b6579"; // "key"
+    write!(
+        stream,
+        "PUT /entry/test/{key} HTTP/1.1\r\nhost: localhost\r\ncontent-length: 1000000\r\n\r\n"
+    )
+    .unwrap();
+    stream.write_all(&xorshift(1, 300_000)).unwrap();
+    stream.shutdown(Shutdown::Write).unwrap();
+    // The daemon closes its side when it is done with the request.
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(!answer.contains(" 201 "), "{answer}");
+
+    assert_eq!(daemon.get("key"), None);
+    let bytes = xorshift(1, MIB);
+    daemon.put("key", &bytes);
+    assert!(daemon.get("key") == Some(bytes));
+}
+
+#[test]
+fn sigterm_stops_the_daemon_and_removes_the_socket() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.store("store");
+    let daemon = store.start();
+    let socket = daemon.socket.clone();
+    daemon.put("key", b"bytes");
+    assert_eq!(daemon.terminate().code(), Some(0));
+    assert!(!socket.exists());
+    assert_eq!(store.start().get("key").unwrap(), b"bytes");
+}
+
+fn path_text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+fn make_dir(path: &Path, mode: u32) {
+    DirBuilder::new().mode(mode).create(path).unwrap();
+    // The umask can take bits away from the mode of `create`.
+    std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
 }
