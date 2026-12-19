@@ -22,3 +22,8 @@ tokio                    = { version = "1", features = ["macros", "net", "rt-mul
 
 [dev-dependencies]
 tempfile = "3"
+
+# The bans of clippy.toml are for the library crates.
+[lints.clippy]
+disallowed_methods = "allow"
+disallowed_types = "allow"
