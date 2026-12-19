@@ -10,14 +10,14 @@ fail() {
 
 # 1. The core knows only traits: no store, index, HTTP or network crate.
 tree=$(cargo tree -p slicecache-core -e normal --locked --prefix none)
-forbidden='^(chunk-store|object-core|storage|storage-engine|redb|axum|hyper|libp2p) '
+forbidden='^(chunk-store|object-core|storage|storage-engine|redb|axum|hyper|libp2p|sccache) '
 if found=$(grep -E "$forbidden" <<<"$tree"); then
     fail "slicecache-core must not depend on these crates" "$found"
 fi
 
 # 2. No global state: the composition root injects each part.
 dirs=()
-for crate in slicecache-api slicecache-core slicecache-store-slicefs slicecache-index-redb slicecache; do
+for crate in slicecache-api slicecache-core slicecache-store-slicefs slicecache-index-redb slicecache-sccache slicecache; do
     dirs+=("crates/$crate/src")
 done
 global='^[[:space:]]*((pub(\([^)]*\))?[[:space:]]+)?static[[:space:]]|(std::)?thread_local!)'

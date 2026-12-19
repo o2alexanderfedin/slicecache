@@ -2,10 +2,10 @@
 
 mod common;
 
-use common::{Sandbox, xorshift};
+use common::{Sandbox, packs, xorshift};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const MIB: usize = 1024 * 1024;
 
@@ -62,21 +62,4 @@ fn a_damaged_index_file_stops_the_daemon_and_names_the_file() {
     assert_eq!(out.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains(index.to_str().unwrap()), "{stderr}");
     assert!(stderr.contains("delete the store folder"), "{stderr}");
-}
-
-fn packs(sandbox: &Sandbox) -> Vec<PathBuf> {
-    fn files(dir: &Path, out: &mut Vec<PathBuf>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                files(&path, out);
-            } else {
-                out.push(path);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    files(&sandbox.path("store/chunks/pack"), &mut out);
-    assert!(!out.is_empty(), "the store has packs");
-    out
 }
