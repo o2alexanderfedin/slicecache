@@ -45,7 +45,7 @@ Three rules keep this safe:
 2. **A change of size is a format change.** Old entries stay readable, but new entries do not share chunks with them.
 3. **Fix the format first.** Fixed timestamps made the Java store 10 times smaller. No chunk size came close to that.
 
-The `Chunker` is already an injected part, so each front end can be given its own. SliceFS sets one chunk size for each open store, but it also accepts chunks that the caller cut. Mixed sizes in one store look possible and need a test in Phase 2.
+The `Chunker` is already an injected part, so each front end can be given its own. SliceFS sets one chunk size for each open store, but it also accepts chunks that the caller cut. A test shows that one store can hold data cut with different sizes and read it back.
 
 ## Why peer to peer, with no always-on copy
 
@@ -242,6 +242,5 @@ Typical roles:
 |---|---|
 | Is a fetch from a peer faster than a new compile? | Phase 5, two machines on one network |
 | At what group size must the DHT lookup replace asking all peers? | Not planned yet. It needs a test with many simulated nodes |
-| Do mixed chunk sizes work well in one store? | Phase 2 |
 | Does block sharing of `target/` work on Linux, and with incremental builds? | Not planned yet |
 | Is 7 days the right certificate lifetime? | Owner decision, before trust is built |
