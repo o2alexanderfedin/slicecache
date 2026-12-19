@@ -8,6 +8,7 @@ use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -154,6 +155,18 @@ pub trait ActionCache: Send + Sync {
     /// Remove the entry of `key` only when it is still equal to `entry`. True when it was
     /// removed.
     fn remove_if(&self, key: &EntryKey, entry: &Entry) -> Result<bool>;
+}
+
+/// The only source of time.
+pub trait Clock: Send + Sync {
+    /// The time since the clock was made. It only goes up.
+    fn now(&self) -> Duration;
+
+    /// The deadline is `now() + d` at the call, not at the first poll.
+    fn sleep(&self, d: Duration) -> BoxFuture<'static, ()>;
+
+    /// The same for a blocking thread.
+    fn sleep_blocking(&self, d: Duration);
 }
 
 /// The body of an entry in pieces of any size.

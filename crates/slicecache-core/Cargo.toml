@@ -10,4 +10,7 @@ async-trait    = "0.1"
 bytes          = "1"
 futures-util   = "0.3"
 slicecache-api = { path = "../slicecache-api" }
-tokio          = { version = "1", features = ["rt", "sync"] }
+tokio          = { version = "1", features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros"] }
