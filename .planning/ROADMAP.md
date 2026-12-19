@@ -15,7 +15,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 1: Aged-Cache Dedup Measurement** - Offline numbers for an aged sccache cache in a SliceFS store, stored as written and with zstd decoded (completed 2026-12-18)
 - [x] **Phase 01.1: Target Folder Sharing Test** - Numbers for sharing `target/` between worktrees without a mount, and what that means for the daemon (INSERTED, completed 2026-12-18)
 - [x] **Phase 2: Local Cache Daemon** - Daemon from config on the SliceFS store, durable puts, injected parts, in-memory tests, `slicecache stats` (completed 2026-12-19)
-- [ ] **Phase 02.1: Share Target Command** - `slicecache share-target` shares equal disk blocks between the `target/` folders of worktrees (INSERTED)
+- [x] **Phase 02.1: Share Target Command** - `slicecache share-target` shares equal disk blocks between the `target/` folders of worktrees (INSERTED) (completed 2026-12-19)
 - [ ] **Phase 3: Single-Machine sccache Cache** - sccache stores to slicecache over WebDAV on localhost, gets hits, keeps each chunk one time, fails open
 - [ ] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
 - [ ] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated
@@ -96,7 +96,7 @@ Plans:
   2. `slicecache share-target` run on two SliceFS worktrees frees disk space and reports how much; all file contents, dates, permissions and hard links stay the same, and the next `cargo build` compiles nothing
   3. The command refuses to run while a build uses one of the folders, and an interrupted run leaves every file complete
   4. On a file system that cannot share blocks, the command says so and changes nothing
-**Plans**: 1 plan
+**Plans**: 1/1 plans complete
 
 Plans:
 - [x] 02.1-01-PLAN.md — `slicecache share-target`: content matching, cargo locks, clone and compare, tests on APFS and Btrfs
@@ -149,7 +149,7 @@ Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 4 → 5
 | 1. Aged-Cache Dedup Measurement | 5/5 | Complete    | 2026-12-18 |
 | 1.1. Target Folder Sharing Test | - | Complete | 2026-12-18 |
 | 2. Local Cache Daemon | 4/4 | Complete    | 2026-12-19 |
-| 2.1. Share Target Command | 0/TBD | Not started | - |
+| 2.1. Share Target Command | 1/1 | Complete    | 2026-12-19 |
 | 3. Single-Machine sccache Cache | 0/TBD | Not started | - |
 | 4. libp2p Peer Exchange | 0/TBD | Not started | - |
 | 5. Two-Machine LAN Spike | 0/TBD | Not started | - |
