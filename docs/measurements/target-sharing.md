@@ -10,6 +10,31 @@
 
 Block sharing saves disk, not time. Time stays the job of the compile cache.
 
+## Update of 2026-12-19: incremental builds and real worktrees
+
+**Block sharing is good only for a clean copy of the same commit. On the real worktrees it saves almost nothing.**
+
+Equal blocks, when each file is compared with the best file of the same name (without the hash that cargo adds):
+
+| Second folder, compared with the first | Size | Equal blocks |
+|---|---|---|
+| Same commit, incremental on | 6,453 MiB | 5,738 MiB (89%) |
+| 20 commits earlier, incremental on | 6,102 MiB | 1,696 MiB (28%) |
+| Real worktree `slicefs-wt/716` | 3,805 MiB | 639 MiB (17%) |
+| Real worktree `slicefs-wt/bench` | 275 MiB | 208 MiB (75%) |
+
+The main SliceFS folder is included in the two real rows as the first folder. All three real folders together have 31 GB. The two worktrees could give back at most 0.8 GB of it, less than 3%.
+
+**The real cause is old build output.** Cargo does not delete the output of earlier builds:
+
+- The main SliceFS `target/` has 27 GB. A clean build has 6.5 GB.
+- It has 45 versions of the crate `storage_engine`. Files of one day are 18.6 GB.
+- In a test, one `target/` grew from 6.7 GB to 11.2 GB after a change of commit and one build.
+
+Incremental files are 43% of a clean build (2,792 of 6,453 MiB). sccache needs incremental builds off, so Phase 3 removes this part too.
+
+Limits: one project, one machine, one run, macOS. "Equal blocks" is an upper limit; the disk given back was lower in the test of 2026-12-18. Method: `scripts/measure/equal-blocks.py`.
+
 ## Why not share the folder
 
 Cargo compares file dates to decide what to compile. Two worktrees of one project look the same to it. In a test with two small worktrees that differ in one line:
@@ -59,7 +84,7 @@ The last three rows are fast, but they use the unsafe methods above.
 ## Limits
 
 - One project, one machine, one run for each method. Only macOS (APFS) was tested. Linux needs a file system that can share blocks, such as Btrfs or XFS. The usual ext4 cannot.
-- Incremental compilation was off. It is on by default and adds its own files, which were not measured.
-- Worktrees at different commits were not measured with clean builds. A chunk store needs 1,636 MiB for two that are about 10 commits apart.
+- The figures of 2026-12-18 have incremental compilation off. The update above has it on, and has different commits.
+- A chunk store needs 1,636 MiB for two that are about 10 commits apart.
 
 Raw build figures: [builds.csv](target-sharing/builds.csv). `disk_used_mib` is the change in free space. Method: `scripts/measure/share-blocks.py`.
