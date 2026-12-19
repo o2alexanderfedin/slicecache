@@ -10,6 +10,32 @@
 
 Block sharing saves disk, not time. Time stays the job of the compile cache.
 
+## Update of 2026-12-19: the command `slicecache share-target`
+
+**In four SliceFS worktrees the command gave back 14,098 of 26,543 MiB.** Each worktree after the first one then needs about 2 GiB and not 6.5 GiB.
+
+The test follows normal work: a developer changes a few modules, and all other modules stay the same. Each worktree is at a real SliceFS commit, with incremental builds on and `--workspace --all-targets`.
+
+Equal blocks, compared with the first worktree, for a `target/` of 6,452 MiB:
+
+| Modules that differ, of 12 | Equal blocks |
+|---|---|
+| 1 (`slicefs-cli`, 1 file) | 5,704 MiB (88%) |
+| 2 (`slicefs`, `slicefs-cli`, 3 files) | 5,505 MiB (85%) |
+| 5, with the storage core (30 files) | 3,544 MiB (55%) |
+| All 12 (a release changes each version number; 20 commits) | 1,696 MiB (28%) |
+
+After the command:
+
+- All 160,350 files had the same content, date, permissions and number of hard links.
+- `cargo build` compiled nothing in all four worktrees, and a test program from each one passed.
+
+The command took 299 s with one thread. It now uses all cores: 66 s for two folders with 14.5 GiB, on a machine with other builds. A run with nothing new to share took 11 s for the four worktrees.
+
+**Old build output is a separate problem.** Cargo does not delete the output of earlier builds. The main SliceFS `target/` had 27 GB, and a clean build has 6.5 GB. `share-target` does not remove old output; `cargo clean` does.
+
+Limits: one project, one machine, one run for each figure, macOS (APFS). Method: `scripts/measure/equal-blocks.py` and the command.
+
 ## Why not share the folder
 
 Cargo compares file dates to decide what to compile. Two worktrees of one project look the same to it. In a test with two small worktrees that differ in one line:
@@ -59,7 +85,7 @@ The last three rows are fast, but they use the unsafe methods above.
 ## Limits
 
 - One project, one machine, one run for each method. Only macOS (APFS) was tested. Linux needs a file system that can share blocks, such as Btrfs or XFS. The usual ext4 cannot.
-- Incremental compilation was off. It is on by default and adds its own files, which were not measured.
-- Worktrees at different commits were not measured with clean builds. A chunk store needs 1,636 MiB for two that are about 10 commits apart.
+- The figures of 2026-12-18 have incremental compilation off. The update above has it on, and has different commits.
+- A chunk store needs 1,636 MiB for two that are about 10 commits apart.
 
 Raw build figures: [builds.csv](target-sharing/builds.csv). `disk_used_mib` is the change in free space. Method: `scripts/measure/share-blocks.py`.

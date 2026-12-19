@@ -4,6 +4,7 @@ mod client;
 mod config;
 mod daemon;
 mod http;
+mod share_target;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
@@ -48,6 +49,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Share equal disk blocks between cargo target folders. It needs no daemon
+    ShareTarget {
+        /// The target folders [default: of all git worktrees of this repository]
+        folders: Vec<PathBuf>,
+    },
 }
 
 #[derive(Args)]
@@ -73,6 +79,12 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    // Before the settings, because it uses none of them.
+    if let Command::ShareTarget { folders } = cli.command {
+        let report = share_target::run(folders)?;
+        std::io::stdout().write_all(report.as_bytes())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let config = config::resolve(cli.config)?;
     let socket = &config.socket;
     match cli.command {
@@ -93,6 +105,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             std::io::stdout().write_all(text.as_bytes())?;
         }
+        Command::ShareTarget { .. } => unreachable!("it ran above"),
     }
     Ok(ExitCode::SUCCESS)
 }

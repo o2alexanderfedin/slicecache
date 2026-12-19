@@ -28,9 +28,9 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 
 ### Disk space of worktrees
 
-- [ ] **DISK-01**: `slicecache share-target` shares equal disk blocks between the `target/` folders of worktrees and reports the disk saved
-- [ ] **DISK-02**: It never changes file contents, dates, permissions or hard links, and cargo compiles nothing again because of it
-- [ ] **DISK-03**: It refuses to run during a build, is safe to interrupt, and says so when the file system cannot share blocks
+- [x] **DISK-01**: `slicecache share-target` shares equal disk blocks between the `target/` folders of worktrees and reports the disk saved
+- [x] **DISK-02**: It never changes file contents, dates, permissions or hard links, and cargo compiles nothing again because of it
+- [x] **DISK-03**: It refuses to run during a build, is safe to interrupt, and says so when the file system cannot share blocks
 
 ### sccache front end
 
@@ -137,9 +137,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | CORE-05 | Phase 2 | Complete |
 | CORE-06 | Phase 2 | Complete |
 | CORE-07 | Phase 2 | Complete |
-| DISK-01 | Phase 2.1 | Pending |
-| DISK-02 | Phase 2.1 | Pending |
-| DISK-03 | Phase 2.1 | Pending |
+| DISK-01 | Phase 2.1 | Complete |
+| DISK-02 | Phase 2.1 | Complete |
+| DISK-03 | Phase 2.1 | Complete |
 | SCC-01 | Phase 3 | Pending |
 | SCC-02 | Phase 3 | Pending |
 | SCC-03 | Phase 3 | Pending |
