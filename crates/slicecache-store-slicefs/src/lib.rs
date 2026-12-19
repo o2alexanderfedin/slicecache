@@ -4,13 +4,12 @@ mod chunker;
 mod folder;
 
 pub use chunker::FastCdcChunker;
-pub use folder::{StoreFolder, check_private, private_dir};
+pub use folder::{Header, StoreFolder, check_private, private_dir};
 
 use bytes::Bytes;
 use chunk_store::file::{FileReader, FileWriter};
-use chunk_store::{ObjectId, Options, engine};
+use chunk_store::{ObjectId, Options, engine, hasher_by_name};
 use slicecache_api::{Blob, BlobReader, BlobWriter, ChunkStore, Chunker, Error, Result, Root};
-use std::path::Path;
 use std::sync::Arc;
 
 /// The store is opened one time.
@@ -19,9 +18,18 @@ const EPOCH: u64 = 1;
 pub struct SliceStore(Arc<chunk_store::ChunkStore>);
 
 impl SliceStore {
-    pub fn open(chunks_dir: &Path) -> Result<SliceStore> {
-        let store = engine::dir_store(chunks_dir)
-            .and_then(|s| chunk_store::ChunkStore::new(s, Options::default()))
+    pub fn open(folder: &StoreFolder) -> Result<SliceStore> {
+        let Header {
+            hash, zstd_level, ..
+        } = folder.header();
+        let options = Options {
+            zstd_level: *zstd_level,
+            hasher: hasher_by_name(hash)
+                .ok_or_else(|| Error::BadInput(format!("the hash {hash:?} is not known")))?,
+            ..Options::default()
+        };
+        let store = engine::dir_store(&folder.chunks_dir())
+            .and_then(|s| chunk_store::ChunkStore::new(s, options))
             .map_err(error)?;
         store.wait_for_upload_slots().map_err(error)?;
         Ok(SliceStore(Arc::new(store)))
@@ -30,6 +38,12 @@ impl SliceStore {
 
 impl ChunkStore for SliceStore {
     fn begin(&self, chunker: Arc<dyn Chunker>) -> Result<Box<dyn BlobWriter>> {
+        let (longest, limit) = (chunker.max_len(), self.0.profile().max() as usize);
+        if longest > limit {
+            return Err(Error::BadInput(format!(
+                "a chunk can have {longest} bytes, but the store takes at most {limit}"
+            )));
+        }
         Ok(Box::new(Writer {
             store: self.0.clone(),
             chunker,

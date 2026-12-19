@@ -54,7 +54,7 @@ pub fn run(store: &Path, socket: &Path) -> Result<()> {
 }
 
 async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
-    let store = SliceStore::open(&folder.chunks_dir())
+    let store = SliceStore::open(folder)
         .with_context(|| format!("open the store {}", folder.chunks_dir().display()))?;
     let index = RedbIndex::open(&folder.index_path())
         .with_context(|| format!("open the index {}", folder.index_path().display()))?;
