@@ -9,7 +9,7 @@
 use crate::engine::blocking;
 use slicecache_api::{ActionCache, Blob, ChunkStore, Clock, Entry, EntryKey, Error, Result};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
@@ -40,8 +40,13 @@ impl IndexWrites {
         self.ended.load(SeqCst)
     }
 
+    /// The lock guards no data, so a panic of the index in one put must not stop the later ones.
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn put_many(&self, index: &dyn ActionCache, entries: &[(EntryKey, Entry)]) -> Result<()> {
-        let _lock = self.lock.lock().unwrap();
+        let _lock = self.lock();
         let written = index.put_many(entries);
         // After the write: a get that sees the new number also sees the new entries.
         self.ended.fetch_add(1, SeqCst);
@@ -57,7 +62,7 @@ impl IndexWrites {
         entry: &Entry,
         before: u64,
     ) -> Result<()> {
-        let _lock = self.lock.lock().unwrap();
+        let _lock = self.lock();
         if self.ended() == before {
             index.remove_if(key, entry)?;
         }
@@ -302,6 +307,20 @@ mod tests {
         let s = setup();
         s.index.fail_next_commit();
         check_failed_group(&s).await;
+    }
+
+    #[tokio::test]
+    async fn a_panic_in_the_index_does_not_stop_later_puts() {
+        let s = setup();
+        let writes = s.commit.index_writes();
+        let panicked = std::thread::spawn(move || {
+            let _lock = writes.lock();
+            panic!("a test made the index panic");
+        });
+        assert!(panicked.join().is_err());
+        let put = s.submit("key");
+        s.end_wait().await;
+        assert_eq!(put.await, Ok(()));
     }
 
     async fn check_failed_group(s: &Setup) {
