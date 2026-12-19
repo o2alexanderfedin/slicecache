@@ -186,10 +186,13 @@ fn two_equal(sandbox: &Sandbox) -> (PathBuf, PathBuf, PathBuf) {
 fn a_file_with_its_own_attributes_is_left_alone() {
     let sandbox = Sandbox::new();
     let (one, two, copy) = two_equal(&sandbox);
-    let file = File::open(&copy).unwrap();
-    let flags = rustix::fs::XattrFlags::empty();
-    if rustix::fs::fsetxattr(&file, "user.mine", b"1", flags).is_err() {
-        return; // this disk has no attributes
+    // The name is the same, so only the value tells them apart.
+    for (path, value) in [(&one.join("debug/deps/a"), b"1"), (&copy, b"2")] {
+        let file = File::open(path).unwrap();
+        let flags = rustix::fs::XattrFlags::empty();
+        if rustix::fs::fsetxattr(&file, "user.mine", value, flags).is_err() {
+            return; // this disk has no attributes
+        }
     }
     let before = inodes(&two);
     if let Some(report) = shared(share(&sandbox, &[&one, &two])) {

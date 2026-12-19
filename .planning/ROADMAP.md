@@ -87,7 +87,7 @@ Plans:
 - [x] 02-04-PLAN.md — Config from flags, environment and TOML; `slicecache stats` in text and JSON; README
 
 ### Phase 02.1: Share Target Command (INSERTED)
-**Goal:** As a developer with several worktrees, I want one command that shares equal disk blocks between their `target/` folders, so that each extra worktree needs much less disk.
+**Goal:** As a developer with several worktrees, I want to share equal disk blocks between their `target/` folders with one command, so that each extra worktree needs much less disk.
 **Mode:** mvp
 **Depends on**: Phase 2
 **Requirements**: DISK-01, DISK-02, DISK-03

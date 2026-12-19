@@ -6,7 +6,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use rustix::fs::{fgetxattr, flistxattr, fsetxattr, fsync, statvfs};
 use rustix::process::getuid;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, FileTimes, Metadata, Permissions, TryLockError};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
@@ -312,13 +312,20 @@ fn set_mark(file: &File) {
     }
 }
 
-/// The names of the other extended attributes. On Linux they include ACLs and capabilities.
-fn attributes(file: &File) -> std::io::Result<BTreeSet<Vec<u8>>> {
-    let mut names = vec![0; 64 * 1024]; // the limit of Linux
-    let len = flistxattr(file, &mut names[..])?;
-    let names = names[..len].split(|byte| *byte == 0);
-    let others = names.filter(|name| !name.is_empty() && *name != MARK.as_bytes());
-    Ok(others.map(<[u8]>::to_vec).collect())
+/// The other extended attributes. On Linux they include ACLs and capabilities.
+fn attributes(file: &File) -> std::io::Result<BTreeMap<Vec<u8>, Vec<u8>>> {
+    let mut buffer = vec![0; 64 * 1024]; // the limit of Linux for the names and for a value
+    let len = flistxattr(file, &mut buffer[..])?;
+    let names = buffer[..len].to_vec();
+    let mut found = BTreeMap::new();
+    for name in names.split(|byte| *byte == 0) {
+        if !name.is_empty() && name != MARK.as_bytes() {
+            // A value that is too long is an error, and then the file is left alone.
+            let len = fgetxattr(file, name, &mut buffer[..])?;
+            found.insert(name.to_vec(), buffer[..len].to_vec());
+        }
+    }
+    Ok(found)
 }
 
 /// For each file the earlier file with the most equal blocks at equal places, if it has
