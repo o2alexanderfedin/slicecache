@@ -3,7 +3,7 @@
 use crate::http::HttpFrontend;
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
-use slicecache_api::Frontend;
+use slicecache_api::{Clock, Frontend};
 use slicecache_core::{Chunkers, Engine, Limits, Parts, SystemClock};
 use slicecache_index_redb::RedbIndex;
 use slicecache_store_slicefs::{FastCdcChunker, SliceStore, StoreFolder};
@@ -22,6 +22,10 @@ const MAX_ENTRY_BYTES: u64 = 1 << 30;
 /// A sync takes about 100 ms, so this adds at most a tenth to a put.
 const COMMIT_WAIT: Duration = Duration::from_millis(10);
 
+/// The time that open requests have to end after a signal. A client that stalls must not hold
+/// up the stop.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+
 /// Serve the store folder on the socket until SIGTERM or SIGINT.
 ///
 /// The folder is locked before all else and unlocked last, so a second daemon stops before it
@@ -34,8 +38,8 @@ pub fn run(store: &Path, socket: &Path) -> Result<()> {
         .max_blocking_threads(BLOCKING_THREADS)
         .build()?;
     let served = runtime.block_on(serve(&folder, socket));
-    // This waits for the storage calls that still run. After it nothing uses the store, so
-    // another daemon may have the folder.
+    // This ends the requests that are still open and waits for the storage calls that run.
+    // After it nothing uses the store, so another daemon may have the folder.
     drop(runtime);
     drop(folder);
     served
@@ -46,6 +50,7 @@ async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
         .with_context(|| format!("open the store {}", folder.chunks_dir().display()))?;
     let index = RedbIndex::open(&folder.index_path())
         .with_context(|| format!("open the index {}", folder.index_path().display()))?;
+    let clock = Arc::new(SystemClock::default());
     let parts = Parts {
         store: Arc::new(store),
         index: Arc::new(index),
@@ -53,7 +58,7 @@ async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
             default: Arc::new(FastCdcChunker::default()),
             by_namespace: HashMap::new(),
         },
-        clock: Arc::new(SystemClock::default()),
+        clock: clock.clone(),
     };
     let limits = Limits {
         max_entry_bytes: MAX_ENTRY_BYTES,
@@ -70,12 +75,21 @@ async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
             _ = term.recv() => (),
             _ = int.recv() => (),
         }
+    }
+    .shared();
+    let signaled = shutdown.clone();
+    let too_late = async {
+        signaled.await;
+        clock.sleep(STOP_WAIT).await;
     };
 
     let mut stdout = std::io::stdout();
     writeln!(stdout, "ready {}", socket.display())?;
     stdout.flush()?;
-    let served = frontend.serve(engine.clone(), shutdown.boxed()).await;
+    let served = tokio::select! {
+        served = frontend.serve(engine.clone(), shutdown.boxed()) => served,
+        () = too_late => Ok(()),
+    };
     engine.stop().await;
     Ok(served?)
 }

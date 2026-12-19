@@ -10,6 +10,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::mpsc;
+use std::time::Duration;
 
 const MIB: usize = 1024 * 1024;
 
@@ -203,6 +204,35 @@ fn sigterm_stops_the_daemon_and_removes_the_socket() {
     daemon.put("key", b"bytes");
     assert_eq!(daemon.terminate().code(), Some(0));
     assert!(!socket.exists());
+    assert_eq!(store.start().get("key").unwrap(), b"bytes");
+}
+
+/// The daemon gives open requests about 5 s, so this test takes that long.
+#[test]
+fn a_client_that_stalls_in_a_put_does_not_hold_up_the_stop() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.store("store");
+    let daemon = store.start();
+    daemon.put("key", b"bytes");
+    let mut stalled = UnixStream::connect(&daemon.socket).unwrap();
+    write!(
+        stalled,
+        "PUT /entry/test/aa HTTP/1.1\r\nhost: localhost\r\nexpect: 100-continue\r\n\
+         content-length: 1000000\r\n\r\n"
+    )
+    .unwrap();
+    // The daemon asks for the body, so the put is open in the engine.
+    let mut answer = [0; 12];
+    stalled.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 100");
+    stalled.write_all(&xorshift(1, 300_000)).unwrap();
+
+    let (stopped, stop) = mpsc::channel();
+    std::thread::spawn(move || stopped.send(daemon.terminate()));
+    let status = stop.recv_timeout(Duration::from_secs(20));
+    drop(stalled); // lets a daemon end that still waits for it
+    let status = status.expect("the daemon must stop while the client stalls");
+    assert_eq!(status.code(), Some(0));
     assert_eq!(store.start().get("key").unwrap(), b"bytes");
 }
 
