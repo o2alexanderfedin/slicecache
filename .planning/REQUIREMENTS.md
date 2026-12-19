@@ -39,6 +39,7 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 - [ ] **SCC-03**: Any slicecache failure or timeout is a cache miss for sccache, never a build error (fail open)
 - [ ] **SCC-04**: With no peers, slicecache works as a local cache that keeps each chunk one time
 - [ ] **SCC-05**: slicecache is used for the daily builds of slicecache and SliceFS on the owner's machine (dogfooding), with a one-line way to turn it off and `slicecache stats` as the record
+- [ ] **SCC-06**: Test programs and other linked programs come from the cache, but only while every file that the linker read is the same
 
 ### Network (libp2p)
 
@@ -148,6 +149,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SCC-03 | Phase 3 | Pending |
 | SCC-04 | Phase 3 | Pending |
 | SCC-05 | Phase 3 | Pending |
+| SCC-06 | Phase 03.1 | Pending |
 | NET-01 | Phase 4 | Pending |
 | NET-02 | Phase 4 | Pending |
 | NET-05 | Phase 4 | Pending |

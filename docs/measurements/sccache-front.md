@@ -37,3 +37,19 @@ All 320 lookups were hits, but the build still used about 950 s of CPU time, aga
 
 - **Test programs are most of the rest.** Without `--all-targets` the build used about 80 s of CPU time, not about 950 s.
 - **macOS checks each new program at its first start.** A trivial new program took 0.3 s at its first start and 0.00 s at the second. During builds, trivial build scripts took 12 s and more to run, probably because they wait in a queue for this check.
+
+## With test programs in the cache
+
+Measured on 2026-12-19 with phase 03.1, the same project and machine (load 45 to 85). "Off" is `SCCACHE_CACHE_LINKED=0`.
+
+| Clean build | Off | On |
+|---|---|---|
+| Full cache, 3 pairs in alternating order | 71, 64, 68 s | 32, 31, 36 s |
+| CPU time of cargo and rustc | about 950 s | about 56 s |
+| Empty cache | 135 s (the table at the top) | 134 s |
+| Cache on disk | 259 MiB (the table at the top) | 946 MiB |
+
+- **Half the time.** All 552 lookups were hits. sccache still skips 25 of the 582 calls, 13 of them proc macros.
+- **The server works more.** It used about 200 s of CPU time for each build with a full cache, after larger reads and writes brought this down from about 290 s. It reads and checks 3.6 GB of entries.
+- **The store is larger.** The 3.6 GB of entries take 946 MiB.
+- Three later builds with these larger reads and writes took 41, 27 and 28 s.

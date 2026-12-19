@@ -21,7 +21,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::runtime::Handle;
 
-const COMPILE_WITHOUT_SERVER: &str = "SCCACHE_IGNORE_SERVER_IO_ERROR";
+/// Settings of sccache that are on here, unless the user gives them another value.
+const SWITCHED_ON: [&str; 2] = [
+    "SCCACHE_IGNORE_SERVER_IO_ERROR", // compile when there is no server
+    "SCCACHE_CACHE_LINKED",           // cache test programs and other programs
+];
 
 pub fn sccache_main() {
     let socket = server_socket();
@@ -32,8 +36,10 @@ pub fn sccache_main() {
         // Always, because an address that the user set belongs to another sccache. So does the
         // default port.
         std::env::set_var("SCCACHE_SERVER_UDS", socket);
-        if std::env::var_os(COMPILE_WITHOUT_SERVER).is_none() {
-            std::env::set_var(COMPILE_WITHOUT_SERVER, "1");
+        for name in SWITCHED_ON {
+            if std::env::var_os(name).is_none() {
+                std::env::set_var(name, "1");
+            }
         }
     }
     sccache::main_with_storage(Box::new(|settings, runtime| Ok(storage(settings, runtime))))
