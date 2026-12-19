@@ -55,7 +55,7 @@ Plans:
   1. Developer can start the daemon from flags, environment variables and a TOML file; one composition root builds it, with no globals or static state
   2. An entry put under an opaque tool key comes back byte-identical from a get for that key, and its chunks are in a SliceFS store on disk, used as a library pinned to a git tag (no FUSE mount)
   3. After a put returns success, the daemon can be killed and restarted, and a get for the same key still returns the same bytes
-  4. Every part the spike uses (`ChunkStore`, `Chunker`, `Transport`, `Discovery`, `ActionCache`, `Frontend`, `Clock`) is a trait with an injected implementation and an in-memory one, and tests run on a virtual clock
+  4. Every part the spike uses (`ChunkStore`, `Chunker`, `Transport`, `Discovery`, `PeerLookup`, `ActionCache`, `Frontend`, `Clock`) is a trait with an injected implementation and an in-memory one, and tests run on a virtual clock
   5. `slicecache stats` prints hits, misses, and bytes served from the local store and from peers, in text and in JSON
 **Plans**: TBD
 

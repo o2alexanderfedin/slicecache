@@ -4,14 +4,14 @@
 
 **slicecache**
 
-slicecache is a build cache that keeps each piece of data one time (content-defined chunks on the SliceFS chunk store) and shares it peer to peer. It serves many languages and build tools — C/C++, Rust, Go, JVM, JS/TS, .NET, Scala, CUDA and Docker builds — through the cache hooks those tools already have, and later through the Remote Execution API. It is for small groups with no cache service: one developer with several machines, a small team or startup, and open-source projects whose contributors and CI runners help each other.
+slicecache is a build cache that keeps each piece of data one time (content-defined chunks on the SliceFS chunk store) and shares it peer to peer. It serves many languages and build tools — C/C++, Rust, Go, JVM, JS/TS, .NET, Scala, CUDA and Docker builds — through the cache hooks those tools already have, and later through the Remote Execution API. It needs no cache service and is meant for groups of any size: one developer with several machines, a team, a large organisation, and open-source projects whose contributors and CI runners help each other.
 
 **Core Value:** The same bytes are stored and sent one time across builds, versions and machines, with no cache service to run: a machine gets what it lacks from its peers, and every chunk is checked by its hash.
 
 ### Constraints
 
 - **Language**: Rust — SliceFS crates are reused as dependencies
-- **Architecture**: each part is a trait (`ChunkStore`, `Chunker`, `Transport`, `Discovery`, `Backend`, `ActionCache`, `TrustPolicy`, `EvictionPolicy`, `Frontend`, `Clock`) with implementations that one composition root injects from config (flags, env, TOML); no globals, no static state — so parts are swappable and testable
+- **Architecture**: each part is a trait (`ChunkStore`, `Chunker`, `Transport`, `Discovery`, `PeerLookup`, `Backend`, `ActionCache`, `TrustPolicy`, `EvictionPolicy`, `Frontend`, `Clock`) with implementations that one composition root injects from config (flags, env, TOML); no globals, no static state — so parts are swappable and testable
 - **Testing**: in-memory parts and a virtual clock
 - **Reuse**: parts other projects can use (content-addressed chunk exchange, signed action-cache entries, eviction policy) go into small crates with stable traits
 - **Process**: git-flow — feature/bugfix into `develop`, release/hotfix into `main`, all by PR (enforced on GitHub)
