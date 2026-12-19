@@ -48,6 +48,8 @@ fn the_default_store_is_in_the_cache_folder_of_the_user() {
     assert!(store.join("store.json").exists());
     daemon.put("key", b"bytes");
     assert_eq!(daemon.get("key").unwrap(), b"bytes");
+    let stats = daemon.client.command(&["stats"]).output().unwrap();
+    assert!(stats.status.success(), "{stats:?}");
 }
 
 #[test]
