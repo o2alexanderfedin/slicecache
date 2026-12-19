@@ -6,8 +6,8 @@ use slicecache_api::{
     ActionCache, BodyStream, Cache, Entry, EntryKey, Error, Frontend, Namespace, PeerId, Stats,
 };
 use slicecache_core::{
-    AskAllPeers, Chunkers, Engine, FixedChunker, Limits, MemDiscovery, MemFrontend, MemIndex,
-    MemStore, MemTransport, Parts, VirtualClock,
+    AskAllPeers, BLIND_FOR, CHECK_EVERY, Chunkers, Engine, FixedChunker, Limits, LruLimit,
+    MemDiscovery, MemFrontend, MemIndex, MemStore, MemTransport, Parts, VirtualClock,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,6 +37,10 @@ fn setup() -> Setup {
 
 /// The engine has one peer.
 fn start(limits: Limits, store: MemStore) -> Setup {
+    start_with(limits, store, None)
+}
+
+fn start_with(limits: Limits, store: MemStore, max_bytes: Option<u64>) -> Setup {
     let index = Arc::new(MemIndex::default());
     let clock = VirtualClock::new();
     let transport = Arc::new(MemTransport::default());
@@ -51,6 +55,7 @@ fn start(limits: Limits, store: MemStore) -> Setup {
         },
         peers: Arc::new(AskAllPeers::new(Arc::new(discovery), transport.clone())),
         clock: clock.clone(),
+        eviction: max_bytes.map(|max_bytes| Arc::new(policy(max_bytes)) as _),
     };
     Setup {
         engine: Engine::start(parts, limits),
@@ -456,6 +461,7 @@ async fn the_counters_tell_what_happened() {
         misses: 2,
         puts: 3,
         errors: 2,
+        evicted: 0,
         bytes_served_local: 3 * MIB as u64 + 5,
         bytes_served_peers: 0,
         uptime_seconds: 0,
@@ -506,4 +512,150 @@ async fn the_in_memory_front_end_serves_the_engine() {
     assert!(!serve.is_finished());
     stop.send(()).unwrap();
     assert_eq!(serve.await.unwrap(), Ok(()));
+}
+
+/// The disk must have 1000 bytes free, and 2000 bytes of entries may always stay.
+fn policy(max_bytes: u64) -> LruLimit {
+    LruLimit {
+        max_bytes,
+        free_bytes: 1000,
+        floor_bytes: 2000,
+    }
+}
+
+/// An engine with a size limit that holds entries of 1000 bytes.
+async fn limited(max_bytes: u64, names: &[&str]) -> Setup {
+    let s = start_with(NO_LIMITS, MemStore::default(), Some(max_bytes));
+    for name in names {
+        s.put(&key(name), &data(1000)).await;
+    }
+    s
+}
+
+impl Setup {
+    /// Let the engine look at the size one time, to the end.
+    async fn check_size(&self) {
+        self.clock.pending(1).await;
+        self.clock.advance(CHECK_EVERY);
+        self.clock.pending(1).await;
+    }
+
+    fn held(&self) -> Vec<String> {
+        let entries = self.index.by_last_use().unwrap().into_iter();
+        entries
+            .map(|(key, _)| String::from_utf8(key.key().to_vec()).unwrap())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn over_the_limit_the_least_recently_used_entries_go() {
+    let s = limited(4500, &["a", "b", "c", "d", "e"]).await;
+    s.get(&key("a")).await.unwrap();
+    s.check_size().await;
+    // 80% of the limit is 3600 bytes.
+    assert_eq!(s.held(), ["d", "e", "a"]);
+    let stats = s.stats().await;
+    assert_eq!(
+        (stats.evicted, stats.disk_bytes, stats.errors),
+        (2, 3000, 0)
+    );
+    assert_eq!(s.get(&key("b")).await, None);
+    assert_eq!(s.get(&key("a")).await.unwrap(), data(1000));
+    s.put(&key("b"), &data(1000)).await;
+    assert_eq!(s.get(&key("b")).await.unwrap(), data(1000));
+}
+
+#[tokio::test]
+async fn at_the_limit_nothing_is_collected() {
+    let s = limited(2000, &["a", "b"]).await;
+    s.check_size().await;
+    assert_eq!((s.held().len(), s.store.collects()), (2, 0));
+}
+
+#[tokio::test]
+async fn garbage_goes_before_any_entry() {
+    // The second put of a key leaves the data of the first one.
+    let s = limited(2500, &["a", "a", "b"]).await;
+    s.check_size().await;
+    assert_eq!(s.held(), ["a", "b"]);
+    assert_eq!((s.stats().await.disk_bytes, s.store.collects()), (2000, 1));
+}
+
+#[tokio::test]
+async fn a_collection_that_fails_again_and_again_does_not_empty_the_cache() {
+    let s = limited(2500, &["a", "b", "c"]).await;
+    for _ in 0..5 {
+        s.store.fail_next_collect();
+        s.check_size().await;
+    }
+    assert_eq!((s.held().len(), s.stats().await.errors), (3, 5));
+    s.check_size().await;
+    assert_eq!(s.held(), ["b", "c"].split_at(0).1);
+}
+
+#[tokio::test]
+async fn a_collection_removes_entries_with_lost_data() {
+    let s = limited(2500, &["a", "b", "c"]).await;
+    s.store.lose_chunk(&s.entry(&key("b")).root, 0);
+    s.check_size().await;
+    assert_eq!(s.held(), ["a", "c"]);
+    assert_eq!(s.stats().await.evicted, 0);
+}
+
+#[tokio::test]
+async fn the_stop_saves_the_order_of_use() {
+    let s = limited(u64::MAX, &["a", "b"]).await;
+    s.get(&key("a")).await.unwrap();
+    assert_eq!(s.held(), ["a", "b"]);
+    s.engine.stop().await;
+    assert_eq!(s.held(), ["b", "a"]);
+}
+
+#[tokio::test]
+async fn a_disk_that_gets_full_makes_the_cache_smaller() {
+    let s = limited(u64::MAX, &["a", "b", "c", "d", "e"]).await;
+    s.store.set_disk(100_000, 94_000); // 1000 bytes are free
+    s.check_size().await;
+    assert_eq!(s.held().len(), 5);
+    s.store.set_disk(100_000, 95_000);
+    s.check_size().await;
+    // The room is 4000 bytes, and 80% of it is 3200.
+    assert_eq!(s.held(), ["c", "d", "e"]);
+    // Other programs take all the space. The cache keeps its floor.
+    s.store.set_disk(100_000, 100_000);
+    for _ in 0..5 {
+        s.check_size().await;
+        s.clock.advance(BLIND_FOR);
+    }
+    assert_eq!(s.held(), ["e"]);
+}
+
+#[tokio::test]
+async fn the_cache_does_not_empty_itself_for_space_that_it_cannot_give() {
+    let s = limited(u64::MAX, &["a", "b", "c", "d", "e"]).await;
+    s.store.set_disk(100_000, 95_000);
+    s.store.hold_space();
+    for _ in 0..10 {
+        s.check_size().await;
+    }
+    assert_eq!(s.held(), ["c", "d", "e"]);
+    s.clock.advance(BLIND_FOR);
+    s.check_size().await;
+    assert!(s.held().len() < 3);
+}
+
+/// sccache ends its runtime and never stops the engine.
+#[test]
+fn the_end_of_the_runtime_saves_the_order_of_use() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let s = runtime.block_on(async {
+        let s = limited(u64::MAX, &["a", "b"]).await;
+        s.get(&key("a")).await.unwrap();
+        s.clock.pending(1).await; // the loop has begun
+        s
+    });
+    assert_eq!(s.held(), ["a", "b"]);
+    drop(runtime);
+    assert_eq!(s.held(), ["b", "a"]);
 }

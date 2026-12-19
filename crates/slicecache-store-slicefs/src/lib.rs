@@ -12,6 +12,7 @@
 
 mod chunker;
 mod clock;
+mod collect;
 mod folder;
 
 pub use chunker::FastCdcChunker;
@@ -22,13 +23,14 @@ use chunk_store::file::{FileReader, FileWriter};
 use chunk_store::{ChunkStore as SliceFs, ObjectId, Options, engine, hasher_by_name};
 use clock::SliceClock;
 use slicecache_api::{
-    Blob, BlobReader, BlobWriter, ChunkStore, Chunker, Clock, Error, Result, Root,
+    Blob, BlobReader, BlobWriter, ChunkStore, Chunker, Clock, Collection, Error, Result, Root,
+    Volume,
 };
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 /// How many damaged roots a store remembers.
@@ -44,6 +46,8 @@ pub struct SliceStore {
     options: Options,
     clock: Arc<dyn Clock>,
     current: RwLock<Arc<Handle>>,
+    /// The handles that opened since the begin of the collection that runs.
+    collecting: Mutex<Weak<collect::Handles>>,
     damaged: Arc<Damaged>,
     /// Runs one time in the next sync, between the choice of the handle and the flush.
     #[cfg(test)]
@@ -122,6 +126,7 @@ impl SliceStore {
             ..Options::default()
         };
         let chunks_dir = folder.chunks_dir();
+        collect::clean_up_after_a_kill(&chunks_dir, &options, &clock)?;
         let first = Handle {
             store: open_slicefs(&chunks_dir, &options, &clock)?,
             epoch: 1,
@@ -132,6 +137,7 @@ impl SliceStore {
             options,
             clock,
             current: RwLock::new(Arc::new(first)),
+            collecting: Mutex::default(),
             damaged: Arc::default(),
             #[cfg(test)]
             before_flush: Mutex::default(),
@@ -160,24 +166,52 @@ impl SliceStore {
         let Some(reason) = current.stale() else {
             return Ok(current.clone()); // another call was faster
         };
+        tracing::warn!("the store opens again: {reason}");
+        self.reopen(&mut current)
+    }
+
+    /// Put a new handle in place. The old one stays when this fails.
+    fn reopen(&self, current: &mut Arc<Handle>) -> Result<Arc<Handle>> {
         let store = open_slicefs(&self.chunks_dir, &self.options, &self.clock)?;
         #[cfg(test)]
         tests::run(&self.before_swap);
         let epoch = current.epoch + 1;
-        tracing::warn!("the store was opened again, epoch {epoch}: {reason}");
+        tracing::info!("the store was opened again, epoch {epoch}");
         *current = Arc::new(Handle {
             store,
             epoch,
             stale: Mutex::default(),
         });
+        if let Some(opened) = self.collecting.lock().unwrap().upgrade() {
+            opened.lock().unwrap().push(current.clone());
+        }
         Ok(current.clone())
     }
 }
 
-/// `dir_store` gives a new SliceFS folder handle when an fsync of the old one failed.
+/// With less free space than this, the temporary data of SliceFS stays in memory. Its files need
+/// about 1 % of the size of the store, and without them no collection can free space.
+const TIGHT_BYTES: u64 = 1 << 30;
+
+/// The index entries that stay in memory then: at most about 400 MB.
+const TIGHT_INDEX_IN_RAM: usize = 4 << 20;
+
+fn is_tight(dir: &Path) -> bool {
+    collect::volume(dir).is_ok_and(|disk| disk.free < TIGHT_BYTES)
+}
+
+/// It gives a new SliceFS folder handle when an fsync of the old one failed.
+fn dir_store(dir: &Path) -> chunk_store::Result<storage_engine::Store> {
+    let mut store = engine::dir_store(dir)?;
+    if is_tight(dir) {
+        store.t.index_in_ram = TIGHT_INDEX_IN_RAM;
+    }
+    Ok(store)
+}
+
 fn open_slicefs(dir: &Path, options: &Options, clock: &Arc<dyn Clock>) -> Result<SliceFs> {
     let open = || {
-        let mut store = engine::dir_store(dir)?;
+        let mut store = dir_store(dir)?;
         // SliceFs keeps the clock that the store has now.
         store.clock = Arc::new(SliceClock(clock.clone()));
         let store = SliceFs::new(store, options.clone())?;
@@ -241,6 +275,30 @@ impl ChunkStore for SliceStore {
             let dir = self.chunks_dir.display();
             Error::Unavailable(format!("read the size of {dir}: {e}"))
         })
+    }
+
+    fn volume(&self) -> Result<Volume> {
+        collect::volume(&self.chunks_dir)
+    }
+
+    /// The new epoch has a writer of its own, which never commits. So SliceFS keeps all that it
+    /// stores, and all old data that its puts find, for as long as it is open.
+    fn begin_collect(&self) -> Result<Box<dyn Collection>> {
+        // As in `writable`: the last drop of the old handle must come after the lock.
+        let old = self.current();
+        let opened = Arc::default();
+        {
+            let mut current = self.current.write().unwrap();
+            *self.collecting.lock().unwrap() = Arc::downgrade(&opened);
+            self.reopen(&mut current)?;
+        }
+        Ok(Box::new(collect::SliceCollection {
+            chunks_dir: self.chunks_dir.clone(),
+            options: self.options.clone(),
+            clock: self.clock.clone(),
+            old: Arc::downgrade(&old),
+            opened,
+        }))
     }
 
     fn maintain_every(&self) -> Option<Duration> {
@@ -420,6 +478,24 @@ mod tests {
         store.current().make_stale(&Error::Damaged("a test".into()));
         drop(store.begin(Arc::new(FastCdcChunker::default())).unwrap());
         assert_eq!(store.current().epoch, epoch + 1);
+    }
+
+    /// Each epoch has a lease of its own, and no list of live roots has these puts.
+    #[test]
+    fn puts_stay_when_the_store_opens_again_two_times_during_a_collection() {
+        let s = setup();
+        let collection = s.store.begin_collect().unwrap();
+        reopen(&s.store);
+        let blob = put(&s.store, &data());
+        s.store.sync().unwrap();
+        reopen(&s.store);
+        let run = std::thread::spawn(move || collection.run(&[], &Arc::default()));
+        while !run.is_finished() {
+            s.clock.advance(Duration::from_millis(100));
+            std::thread::yield_now();
+        }
+        assert_eq!(run.join().unwrap(), Ok(vec![]));
+        assert!(s.store.open(&blob.root).is_ok());
     }
 
     #[test]

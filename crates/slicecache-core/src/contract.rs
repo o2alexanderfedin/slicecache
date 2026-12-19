@@ -124,6 +124,31 @@ pub fn check_action_cache(index: &dyn ActionCache) {
     assert_eq!(totals(), fewer, "a removed entry does not count");
     assert!(!remove(&a, entry(5)), "the entry is gone already");
     assert_eq!(get(&other), Some(entry(6)), "only one entry was removed");
+
+    let held = || index.by_last_use().expect("the entries");
+    let order = || held().into_iter().map(|(key, _)| key).collect::<Vec<_>>();
+    index.remove_many(&held()).expect("a remove of all");
+    assert_eq!(totals(), (0, 0), "all entries were removed");
+    let [c, d, e] = [b"c", b"d", b"e"].map(|bytes| key("one", bytes));
+    put(&[(c.clone(), entry(1)), (d.clone(), entry(2))]);
+    put(&[(e.clone(), entry(3))]);
+    assert_eq!(
+        order(),
+        [c.clone(), d.clone(), e.clone()],
+        "the order of puts"
+    );
+    let touch = |keys: &[EntryKey]| index.touch(keys).expect("a touch");
+    touch(&[d.clone(), a.clone(), c.clone(), d.clone()]);
+    assert_eq!(
+        order(),
+        [e.clone(), c.clone(), d.clone()],
+        "the last use counts"
+    );
+    put(&[(e.clone(), entry(4))]);
+    assert_eq!(order(), [c.clone(), d.clone(), e.clone()], "a put is a use");
+    let removed = [(c.clone(), entry(1)), (d.clone(), entry(9))];
+    index.remove_many(&removed).expect("a remove");
+    assert_eq!(held(), [(d, entry(2)), (e, entry(4))], "only equal ones go");
 }
 
 /// Notes the length of each window and the cut in it.

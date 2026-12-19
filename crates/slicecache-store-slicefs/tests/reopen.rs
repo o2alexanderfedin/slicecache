@@ -43,6 +43,7 @@ fn setup() -> Setup {
         },
         peers: Arc::new(peers),
         clock: opened.clock.clone(),
+        eviction: None,
     };
     let limits = Limits {
         max_entry_bytes: u64::MAX,

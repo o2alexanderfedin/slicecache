@@ -1,13 +1,14 @@
 use crate::commit::GroupCommit;
+use crate::evict::{Evictor, Uses};
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{
     ActionCache, BlobReader, BodyStream, Cache, ChunkStore, Chunker, Clock, Entry, EntryKey, Error,
-    Hit, Namespace, PeerLookup, Result, Stats,
+    EvictionPolicy, Hit, Namespace, PeerLookup, Result, Stats,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -38,6 +39,8 @@ pub struct Parts {
     pub chunkers: Chunkers,
     pub peers: Arc<dyn PeerLookup>,
     pub clock: Arc<dyn Clock>,
+    /// `None`: the cache only grows.
+    pub eviction: Option<Arc<dyn EvictionPolicy>>,
 }
 
 pub struct Limits {
@@ -52,7 +55,10 @@ pub struct Engine {
     parts: Parts,
     limits: Limits,
     commit: GroupCommit,
-    maintenance: Mutex<Option<JoinHandle<()>>>,
+    /// The loops that run until the stop.
+    loops: Mutex<Vec<JoinHandle<()>>>,
+    /// `None` when nothing is ever evicted.
+    uses: Option<Arc<Uses>>,
     counters: Arc<Counters>,
     /// The time of the clock at the start.
     started: Duration,
@@ -60,11 +66,12 @@ pub struct Engine {
 
 /// See [`Stats`].
 #[derive(Default)]
-struct Counters {
+pub(crate) struct Counters {
     hits: AtomicU64,
     misses: AtomicU64,
     puts: AtomicU64,
-    errors: AtomicU64,
+    pub(crate) errors: AtomicU64,
+    pub(crate) evicted: AtomicU64,
     bytes_served_local: AtomicU64,
 }
 
@@ -78,25 +85,46 @@ impl Engine {
             limits.commit_wait,
         );
         let counters = Arc::new(Counters::default());
-        let maintenance = parts.store.maintain_every().map(|every| {
+        let mut loops = Vec::new();
+        if let Some(every) = parts.store.maintain_every() {
             let (store, clock) = (parts.store.clone(), parts.clock.clone());
-            tokio::spawn(maintain(store, clock, every, counters.clone()))
+            loops.push(tokio::spawn(maintain(
+                store,
+                clock,
+                every,
+                counters.clone(),
+            )));
+        }
+        let uses = parts.eviction.clone().map(|policy| {
+            let uses = Arc::new(Uses::default());
+            let evictor = Evictor {
+                policy,
+                store: parts.store.clone(),
+                index: parts.index.clone(),
+                writes: commit.index_writes(),
+                uses: uses.clone(),
+                stopping: Arc::new(AtomicBool::new(false)),
+                counters: counters.clone(),
+            };
+            loops.push(tokio::spawn(evictor.run(parts.clock.clone())));
+            uses
         });
         Arc::new(Engine {
             started: parts.clock.now(),
             parts,
             limits,
             commit,
-            maintenance: Mutex::new(maintenance),
+            loops: Mutex::new(loops),
+            uses,
             counters,
         })
     }
 
-    /// End the maintenance loop and wait until the queued puts are answered. Each later put
-    /// is an error.
+    /// End the loops and wait until the queued puts are answered. Each later put is an error.
+    /// A collection that runs ends soon after.
     pub async fn stop(&self) {
-        let maintenance = self.maintenance.lock().unwrap().take();
-        if let Some(task) = maintenance {
+        let loops = std::mem::take(&mut *self.loops.lock().unwrap());
+        for task in loops {
             task.abort();
             let _ = task.await; // it says only that the task was aborted
         }
@@ -107,12 +135,15 @@ impl Engine {
     async fn find(&self, key: &EntryKey) -> Result<Option<Hit>> {
         let (store, index) = (self.parts.store.clone(), self.parts.index.clone());
         let writes = self.commit.index_writes();
-        let key = key.clone();
+        let (key, uses) = (key.clone(), self.uses.clone());
         let found = blocking(move || {
             let before = writes.ended();
             let Some(entry) = index.get(&key)? else {
                 return Ok(None);
             };
+            if let Some(uses) = uses {
+                uses.note(&key);
+            }
             let checked = open_checked(&*store, &entry);
             if let Err(Error::Missing | Error::Damaged(_)) = checked {
                 // Only this entry: a put may have stored a new one meanwhile.
@@ -208,6 +239,7 @@ impl Cache for Engine {
             misses: counters.misses.load(Relaxed),
             puts: counters.puts.load(Relaxed),
             errors: counters.errors.load(Relaxed),
+            evicted: counters.evicted.load(Relaxed),
             bytes_served_local: counters.bytes_served_local.load(Relaxed),
             bytes_served_peers: 0, // nothing comes from a peer before Phase 4
             uptime_seconds: uptime.as_secs(),
@@ -218,7 +250,7 @@ impl Cache for Engine {
     }
 }
 
-fn add(counter: &AtomicU64, n: u64) {
+pub(crate) fn add(counter: &AtomicU64, n: u64) {
     counter.fetch_add(n, Relaxed);
 }
 

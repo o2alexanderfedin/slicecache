@@ -6,7 +6,8 @@ use bytes::Bytes;
 use common::{Sandbox, files, open, xorshift};
 use futures_util::{StreamExt, stream};
 use slicecache_api::{
-    BlobReader, BlobWriter, Cache, ChunkStore, Chunker, EntryKey, Namespace, Result, Root,
+    BlobReader, BlobWriter, Cache, ChunkStore, Chunker, Collection, EntryKey, Namespace, Result,
+    Root, Volume,
 };
 use slicecache_core::{
     AskAllPeers, Chunkers, Engine, Limits, MemDiscovery, MemIndex, MemTransport, Parts,
@@ -45,6 +46,14 @@ impl ChunkStore for SlowToFail {
     fn disk_bytes(&self) -> Result<u64> {
         self.store.disk_bytes()
     }
+
+    fn volume(&self) -> Result<Volume> {
+        self.store.volume()
+    }
+
+    fn begin_collect(&self) -> Result<Box<dyn Collection>> {
+        self.store.begin_collect()
+    }
 }
 
 /// Build A finds that the entry is lost. Before it removes the entry from the index, build B
@@ -74,6 +83,7 @@ async fn a_slow_get_does_not_remove_an_entry_that_was_stored_again() {
             },
             peers: Arc::new(peers),
             clock: opened.clock.clone(),
+            eviction: None,
         };
         let limits = Limits {
             max_entry_bytes: u64::MAX,

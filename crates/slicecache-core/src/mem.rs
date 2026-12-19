@@ -5,10 +5,11 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures_util::future::BoxFuture;
 use slicecache_api::{
-    ActionCache, Blob, BlobReader, BlobWriter, Cache, ChunkStore, Chunker, Discovery, Entry,
-    EntryKey, Error, Frontend, PeerId, Result, Root, Totals, Transport,
+    ActionCache, Blob, BlobReader, BlobWriter, Cache, ChunkStore, Chunker, Collection, Discovery,
+    Entry, EntryKey, Error, Frontend, PeerId, Result, Root, Totals, Transport, Volume,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -50,6 +51,12 @@ struct StoreState {
     maintain_every: Option<Duration>,
     maintains: usize,
     fail_next_maintain: bool,
+    collects: usize,
+    /// The size of the disk, and what other programs use of it.
+    disk: Option<(u64, u64)>,
+    /// Deleted data keeps its disk space. It has the most that was in use.
+    held_space: Option<u64>,
+    fail_next_collect: bool,
 }
 
 struct MemBlob {
@@ -152,6 +159,26 @@ impl MemStore {
         self.state().fail_next_maintain = true;
     }
 
+    /// The store is on a disk of this size, and other programs use `others` of it.
+    pub fn set_disk(&self, total: u64, others: u64) {
+        self.state().disk = Some((total, others));
+    }
+
+    /// From now on a delete does not make the disk more free.
+    pub fn hold_space(&self) {
+        let used = self.disk_bytes().unwrap();
+        self.state().held_space = Some(used);
+    }
+
+    pub fn fail_next_collect(&self) {
+        self.state().fail_next_collect = true;
+    }
+
+    /// The number of collections that ended well.
+    pub fn collects(&self) -> usize {
+        self.state().collects
+    }
+
     /// The number of `maintain` calls.
     pub fn maintains(&self) -> usize {
         self.state().maintains
@@ -211,6 +238,25 @@ impl ChunkStore for MemStore {
         Ok(chunks.map(|chunk| chunk.bytes.len() as u64).sum())
     }
 
+    fn volume(&self) -> Result<Volume> {
+        let used = self.disk_bytes()?;
+        let state = self.state();
+        let (total, others) = state.disk.unwrap_or((u64::MAX, 0));
+        let used = used.max(state.held_space.unwrap_or(0));
+        Ok(Volume {
+            free: total.saturating_sub(others + used),
+            total,
+        })
+    }
+
+    fn begin_collect(&self) -> Result<Box<dyn Collection>> {
+        self.reopen();
+        Ok(Box::new(MemCollection {
+            store: self.clone(),
+            epoch: self.state().epoch,
+        }))
+    }
+
     fn maintain_every(&self) -> Option<Duration> {
         self.state().maintain_every
     }
@@ -224,6 +270,30 @@ impl ChunkStore for MemStore {
             ));
         }
         Ok(())
+    }
+}
+
+struct MemCollection {
+    store: MemStore,
+    epoch: u64,
+}
+
+impl Collection for MemCollection {
+    fn run(self: Box<Self>, live: &[Root], stop: &Arc<AtomicBool>) -> Result<Vec<Root>> {
+        let mut state = self.store.state();
+        if std::mem::take(&mut state.fail_next_collect) || stop.load(SeqCst) {
+            return Err(Error::Unavailable("the collection stopped".into()));
+        }
+        let whole = |blob: &MemBlob| blob.chunks.iter().all(|chunk| chunk.fault.is_none());
+        let is_broken = |root: &&Root| !state.blobs.get(*root).is_some_and(whole);
+        let broken: Vec<Root> = live.iter().filter(is_broken).copied().collect();
+        let live: HashSet<&Root> = live.iter().filter(|root| !broken.contains(root)).collect();
+        let epoch = self.epoch;
+        state
+            .blobs
+            .retain(|root, blob| blob.epoch >= epoch || live.contains(root));
+        state.collects += 1;
+        Ok(broken)
     }
 }
 
@@ -355,6 +425,8 @@ pub struct MemIndex(Mutex<IndexState>);
 #[derive(Default)]
 struct IndexState {
     entries: HashMap<EntryKey, Entry>,
+    /// The keys in the order of their use. A key can be there more than one time.
+    uses: Vec<EntryKey>,
     commits: usize,
     fail_next_commit: bool,
     fail_next_get: bool,
@@ -400,6 +472,8 @@ impl ActionCache for MemIndex {
             return Err(Error::Unavailable("a test made the commit fail".into()));
         }
         state.entries.extend(entries.iter().cloned());
+        let keys = entries.iter().map(|(key, _)| key.clone());
+        state.uses.extend(keys);
         state.commits += 1;
         Ok(())
     }
@@ -411,6 +485,28 @@ impl ActionCache for MemIndex {
             state.entries.remove(key);
         }
         Ok(same)
+    }
+
+    fn remove_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()> {
+        for (key, entry) in entries {
+            self.remove_if(key, entry)?;
+        }
+        Ok(())
+    }
+
+    fn touch(&self, keys: &[EntryKey]) -> Result<()> {
+        self.state().uses.extend_from_slice(keys);
+        Ok(())
+    }
+
+    fn by_last_use(&self) -> Result<Vec<(EntryKey, Entry)>> {
+        let state = self.state();
+        let mut seen = HashSet::new();
+        let last_first = state.uses.iter().rev().filter(|key| seen.insert(*key));
+        let entry = |key: &EntryKey| Some((key.clone(), *state.entries.get(key)?));
+        let mut entries: Vec<_> = last_first.filter_map(entry).collect();
+        entries.reverse();
+        Ok(entries)
     }
 
     fn totals(&self) -> Result<Totals> {

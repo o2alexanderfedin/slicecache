@@ -8,7 +8,7 @@ use futures_util::FutureExt;
 use rustix::process::{Resource, getrlimit, setrlimit};
 use slicecache_api::{Clock, Frontend};
 use slicecache_core::{
-    AskAllPeers, Chunkers, Engine, Limits, MemDiscovery, MemTransport, Parts, SystemClock,
+    AskAllPeers, Chunkers, Engine, Limits, LruLimit, MemDiscovery, MemTransport, Parts, SystemClock,
 };
 use slicecache_index_redb::RedbIndex;
 use slicecache_store_slicefs::{FastCdcChunker, SliceStore, StoreFolder};
@@ -27,6 +27,13 @@ const COMMIT_WAIT: Duration = Duration::from_millis(10);
 /// The time that open requests have to end after a signal. A client that stalls must not hold
 /// up the stop.
 const STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// The cache gets smaller when the disk has less free space than this, or than a tenth of its
+/// size. A collection also needs some of it for copies.
+const FREE_BYTES: u64 = 10 << 30;
+
+/// A full disk does not make the cache smaller than this.
+const FLOOR_BYTES: u64 = 1 << 30;
 
 /// Each client needs an open file. macOS gives a process only 256 unless it asks for more.
 const OPEN_FILES: u64 = 10_240;
@@ -103,6 +110,11 @@ pub fn engine(
         },
         peers: Arc::new(peers),
         clock,
+        eviction: Some(Arc::new(LruLimit {
+            max_bytes: config.max_store_bytes.unwrap_or(u64::MAX),
+            free_bytes: FREE_BYTES,
+            floor_bytes: FLOOR_BYTES,
+        })),
     };
     let limits = Limits {
         max_entry_bytes: config.max_entry_bytes,

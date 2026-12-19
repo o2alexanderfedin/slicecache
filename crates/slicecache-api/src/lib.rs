@@ -9,6 +9,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -131,6 +132,16 @@ pub trait ChunkStore: Send + Sync {
     /// The disk space that the store uses now.
     fn disk_bytes(&self) -> Result<u64>;
 
+    /// The space of the disk that has the store.
+    fn volume(&self) -> Result<Volume>;
+
+    /// Start to free disk space. This begins a new epoch, so a put that is open now fails at
+    /// its [`sync`](Self::sync).
+    ///
+    /// No index write of an earlier epoch may come after the caller reads the list of live
+    /// roots: the collection does not know such a blob and deletes it.
+    fn begin_collect(&self) -> Result<Box<dyn Collection>>;
+
     /// How often the store needs [`maintain`](Self::maintain). `None` means never.
     fn maintain_every(&self) -> Option<Duration> {
         None
@@ -140,6 +151,24 @@ pub trait ChunkStore: Send + Sync {
     fn maintain(&self) -> Result<()> {
         Ok(())
     }
+}
+
+/// The space of a disk, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Volume {
+    /// What a program of this user can still write.
+    pub free: u64,
+    pub total: u64,
+}
+
+/// A collection that has begun.
+pub trait Collection: Send {
+    /// Free the space of each blob that is not in `live`. The blobs of the epoch that began
+    /// with this collection, and of later ones, stay. Reads and puts go on meanwhile.
+    ///
+    /// It returns the roots of `live` that cannot be read as a whole. Their data is not kept.
+    /// When `stop` is set it ends early with an error, and no blob of `live` is hurt.
+    fn run(self: Box<Self>, live: &[Root], stop: &Arc<AtomicBool>) -> Result<Vec<Root>>;
 }
 
 /// Takes the bytes of one blob. Drop it before `finish` to give up the blob.
@@ -163,12 +192,23 @@ pub trait BlobReader: Send {
 pub trait ActionCache: Send + Sync {
     fn get(&self, key: &EntryKey) -> Result<Option<Entry>>;
 
-    /// Store all entries in one durable commit. The last one wins for equal keys.
+    /// Store all entries in one durable commit. The last one wins for equal keys. This is a
+    /// use of each entry.
     fn put_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()>;
 
     /// Remove the entry of `key` only when it is still equal to `entry`. True when it was
     /// removed.
     fn remove_if(&self, key: &EntryKey, entry: &Entry) -> Result<bool>;
+
+    /// The same for many entries in one durable commit.
+    fn remove_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()>;
+
+    /// Note that these entries were used, the last one most recently. A key with no entry is
+    /// ignored.
+    fn touch(&self, keys: &[EntryKey]) -> Result<()>;
+
+    /// All entries, the least recently used first.
+    fn by_last_use(&self) -> Result<Vec<(EntryKey, Entry)>>;
 
     fn totals(&self) -> Result<Totals>;
 }
@@ -181,6 +221,17 @@ pub struct Totals {
     pub entry_bytes: u64,
     /// The disk space of the index itself.
     pub disk_bytes: u64,
+}
+
+/// Decides when the cache is too large and how much of it must go.
+pub trait EvictionPolicy: Send + Sync {
+    /// `used` is the disk space of the cache.
+    fn is_over(&self, used: u64, volume: &Volume) -> bool;
+
+    /// How many entries must go. `lens` has the length of each entry, the least recently used
+    /// first, and they go in this order. Entries share chunks, so nobody knows how much disk
+    /// space one of them frees.
+    fn evict(&self, lens: &[u64], used: u64, volume: &Volume) -> usize;
 }
 
 /// The only source of time.
@@ -242,6 +293,8 @@ pub struct Stats {
     /// Since the start: puts that were not stored, gets that a fault made a miss, and failed
     /// maintenance runs.
     pub errors: u64,
+    /// Since the start: entries that were removed to keep the size limit.
+    pub evicted: u64,
     /// Since the start: body bytes from the local store that went to the front end.
     pub bytes_served_local: u64,
     /// Since the start: body bytes that came from a peer.
