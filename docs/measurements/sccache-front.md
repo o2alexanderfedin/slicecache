@@ -8,7 +8,7 @@ Measured on 2026-12-19 with `scripts/measure/sccache-front.sh`: `cargo build --w
 | Clean build after a change of commit, 3 commits | | 79, 78, 85 s | 71, 65, 76 s |
 | Clean build, full cache, 3 builds | | 66, 79, 69 s | 73, 71, 60 s |
 | The same in alternating order, 4 pairs | | 74, 63, 71, 87 s | 64, 62, 74, 89 s |
-| CPU time of one server, 4 pairs and the build before them | | 61 s | 48 s |
+| CPU time of the server for these 4 builds | | 61 s | 48 s |
 | Cache on disk, 329 entries | | 259 MiB | 304 MiB |
 
 **slicecache is as fast as sccache here, and not faster.** The four commits are almost equal, so there is little for the chunk store to share.
