@@ -17,12 +17,12 @@ provides:
 affects: [phase-02.1, phase-03, phase-04]
 
 actuals:
-  tokens: 14917
+  tokens: 14947
   tasks: 3
-  commits: 4
+  commits: 6
 
 plan_head_before: 20114dbbe033c2a9139c7e0f7a37f97bf00fd3d9
-plan_head_after: b936b015e109d26ea7bcfdd20fef2283bc50ef86
+plan_head_after: e7ebcf202e565ab5772f15731738840ba7ece4f7
 
 tech-stack:
   added: [toml 1 (parse only), clap feature env, "direct use of serde and serde_json, which were in Cargo.lock already"]
@@ -79,6 +79,8 @@ completed: 2026-12-19
 | 1 | `0763eae` | `config.rs`, default folders, message when no daemon listens |
 | 2 | `a79f695` | `totals`, `disk_bytes`, `GET /stats`, `slicecache stats [--json]` |
 | 3 | `b936b01` | README and the status line of `docs/why.md` |
+| Docs | `98e1c50` | The first version of this summary |
+| 1 (test) | `e7ebcf2` | `stats` finds the daemon with no setting too |
 
 ## Verify results
 
@@ -95,7 +97,7 @@ completed: 2026-12-19
 
 The 157 tests: `slicecache` 28 (config 8, daemon 13, damage 3, stats 4), core 43 (lib 15, contract 2, engine 26), index 5, store 25, `slicecache-measure` 56.
 
-CI itself did not run, because the branch is not pushed. So the Linux default folders were not tested: all runs were on macOS.
+CI itself did not run, because the branch is not pushed. All runs were on macOS. So the default folders of Linux and the bounds of the disk size in the stats test were not tried on Linux.
 
 ## Can the tests fail?
 
@@ -130,11 +132,13 @@ After these runs one sentence about the store folder changed (the mode of the fo
 
 **3. [Docs] The README says two things more than the plan asks for**, as the orchestrator asked: no build tool uses the cache yet, and a changed byte on disk is a lasting miss. It also says which folders the daemon refuses.
 
-**4. [Commits] Task 2 is one commit**, because its tests and its traits do not compile apart from each other.
+**4. [Commits] Task 2 is one commit.** The stats tests failed before the code, but they were committed together with it.
 
 **5. [TDD] There is no RED evidence record**, for the same reason as in plan 02-01: `gsd_run check tdd-red-evidence` does not read the output of `cargo test`.
 
 New packages in `Cargo.lock`: `toml`, `toml_datetime`, `toml_parser`, `toml_writer`, `serde_spanned` and `winnow`. `toml` is in the audit table of plan 02-01 (verdict OK); the other five are its own dependencies and have no row there.
+
+**6. [Behavior] A client needs a store folder now, also with `--socket`.** After plan 02-01 `slicecache --socket PATH get KEY` worked with no store. Now it is an error when there is no `--store`, no `store` in the file and no `HOME`, because `Config.store` is always set. This matters only for a process with no `HOME`.
 
 No Rule 4 change, no auth gate, no stub.
 
@@ -155,9 +159,9 @@ The code review and the verification of the phase are still to do.
 - **Phase 3:** `stats --json` has the keys `hits`, `misses`, `puts`, `errors`, `bytes_served_local`, `bytes_served_peers`, `uptime_seconds`, `entries`, `entry_bytes` and `disk_bytes`. The first six start at zero with each daemon.
 - **Phase 3:** The counters are for all namespaces together.
 - **Phase 3:** Each `stats` call reads the whole index and lists all packs. A tool must not call it many times per second on a large store.
-- **All:** A client with `--socket` and no `HOME` and no `--store` is an error, because `resolve` always needs a store folder.
+- **Phase 3:** A client with no `HOME` needs `--store`, also when it has `--socket` (deviation 6).
 - **All:** An empty variable, for example `SLICECACHE_STORE=`, is an error of clap and does not mean "not set".
 
 ## Self-Check: PASSED
 
-All files of the list exist, and all four commits are in the branch.
+All files of the list exist, and all commits of the table are in the branch.
