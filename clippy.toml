@@ -1,0 +1,25 @@
+# Time, environment and global state come in from outside, so that each part can be tested.
+# The bans do not hold in the binary (the composition root) and in slicecache-measure: see
+# [lints.clippy] in their manifests.
+
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "use the injected Clock" },
+    { path = "std::time::Instant::elapsed", reason = "use the injected Clock" },
+    { path = "std::time::SystemTime::now", reason = "use the injected Clock" },
+    { path = "std::time::SystemTime::elapsed", reason = "use the injected Clock" },
+    { path = "std::thread::sleep", reason = "use the injected Clock" },
+    { path = "tokio::time::sleep", reason = "use the injected Clock" },
+    { path = "tokio::time::sleep_until", reason = "use the injected Clock" },
+    { path = "tokio::time::timeout", reason = "use the injected Clock" },
+    { path = "tokio::time::interval", reason = "use the injected Clock" },
+    { path = "tokio::time::Instant::now", reason = "use the injected Clock" },
+    { path = "std::env::var", reason = "only the binary reads the environment" },
+    { path = "std::env::var_os", reason = "only the binary reads the environment" },
+    { path = "std::env::vars", reason = "only the binary reads the environment" },
+    { path = "std::env::vars_os", reason = "only the binary reads the environment" },
+]
+
+disallowed-types = [
+    { path = "std::sync::OnceLock", reason = "no global state: inject the value" },
+    { path = "std::sync::LazyLock", reason = "no global state: inject the value" },
+]

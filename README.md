@@ -2,7 +2,7 @@
 
 A build cache that keeps each piece of data one time and shares it peer to peer.
 
-**Status: design.** There is no code yet. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
+**Status: early.** The local daemon works: it stores and returns entries on one machine. There is no front end for sccache or any other build tool yet, and machines do not exchange data yet. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
 
 The reasons for the main design choices are in [Why slicecache](docs/why.md).
 
@@ -15,6 +15,76 @@ slicecache is for groups of any size that want to share build results without ru
 - an open-source project whose contributors and CI runners help each other.
 
 Each machine keeps a local cache. Machines that run slicecache find each other and send each other the data that they do not have. An object store (S3 or a compatible store) is optional. You can add one as an always-on copy.
+
+## Try the local daemon
+
+You can store and get files by hand now. No build tool uses the cache yet.
+
+Build it. You need `rustup`, which reads the Rust version from `rust-toolchain.toml`:
+
+```sh
+cargo build --release -p slicecache
+```
+
+Start the daemon. It prints `ready` and the path of its socket, and it runs until you press Ctrl-C:
+
+```sh
+target/release/slicecache daemon
+```
+
+In a second terminal, store a file under a key, get it back, and look at the numbers:
+
+```sh
+target/release/slicecache put my-key README.md
+target/release/slicecache get my-key --output /tmp/copy.md
+target/release/slicecache stats
+```
+
+A `get` of a key that the cache does not have prints `miss` and has exit code 1. `slicecache stats` prints, for example:
+
+```text
+Since the daemon started (0 s)
+  hits                    1
+  misses                  0
+  puts                    1
+  errors                  0
+  served from local store 6522
+  served from peers       0
+Store
+  entries                 1
+  entry bytes             6522
+  bytes on disk           81920
+```
+
+The first group starts at zero each time the daemon starts. The second group describes the store as it is now. `slicecache stats --json` gives the same numbers as one JSON object.
+
+### Settings
+
+A flag wins over a variable, a variable wins over the config file, and the config file wins over the default.
+
+| Setting | Flag | Variable | Key in the file | Default |
+|---|---|---|---|---|
+| Config file | `--config FILE` | `SLICECACHE_CONFIG` | - | `$XDG_CONFIG_HOME/slicecache/config.toml`, or `~/.config/slicecache/config.toml` |
+| Store folder | `--store DIR` | `SLICECACHE_STORE` | `store` | macOS: `~/Library/Caches/slicecache`. Other systems: `$XDG_CACHE_HOME/slicecache`, or `~/.cache/slicecache` |
+| Socket | `--socket PATH` | `SLICECACHE_SOCKET` | `socket` | `daemon.sock` in the store folder |
+| Largest entry in bytes | `--max-entry-bytes N` | `SLICECACHE_MAX_ENTRY_BYTES` | `max_entry_bytes` | 1073741824 (1 GiB) |
+
+The config file is TOML. Paths in it must be absolute, and `~` does not work there:
+
+```toml
+store = "/Users/me/slicecache-store"
+max_entry_bytes = 500000000
+```
+
+`put`, `get` and `stats` need the same store or socket setting as the daemon, or they do not find it.
+
+### What to know
+
+- Only your user can open the socket and the store.
+- The daemon deletes no old entries yet, so the store only grows.
+- You can delete the store folder when the daemon does not run. You lose only the cache.
+- Use a new folder for the store; the daemon makes it. It refuses a folder that other users can open, and a folder that has other files and is not a slicecache store.
+- If a byte of the stored data changes on disk, each entry that uses it is a miss, also after you store the entry again. This lasts until you delete the store folder. You never get wrong bytes.
 
 ## How it works
 

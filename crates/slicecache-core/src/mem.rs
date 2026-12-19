@@ -1,0 +1,512 @@
+//! In-memory parts for tests. They follow the rules of the traits, and a test can make them
+//! fail or hold a call.
+
+use async_trait::async_trait;
+use bytes::{Bytes, BytesMut};
+use futures_util::future::BoxFuture;
+use slicecache_api::{
+    ActionCache, Blob, BlobReader, BlobWriter, Cache, ChunkStore, Chunker, Discovery, Entry,
+    EntryKey, Error, Frontend, PeerId, Result, Root, Totals, Transport,
+};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::watch;
+
+/// Cuts at a fixed size, which is at least 1.
+pub struct FixedChunker(pub usize);
+
+impl Chunker for FixedChunker {
+    fn max_len(&self) -> usize {
+        self.0
+    }
+
+    fn first_len(&self, window: &[u8]) -> usize {
+        window.len().min(self.0)
+    }
+}
+
+/// A [`ChunkStore`] in memory. Each blob gets a root of its own, also for equal bytes.
+#[derive(Clone, Default)]
+pub struct MemStore(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<StoreState>,
+    syncs: Gate,
+    reads: Gate,
+}
+
+#[derive(Default)]
+struct StoreState {
+    blobs: HashMap<Root, MemBlob>,
+    /// The number of blobs that were finished. It is also the root of the last one.
+    finished: u64,
+    epoch: u64,
+    accepted_bytes: u64,
+    read_bytes: u64,
+    fail_next_sync: bool,
+    fail_reads: usize,
+    maintain_every: Option<Duration>,
+    maintains: usize,
+    fail_next_maintain: bool,
+}
+
+struct MemBlob {
+    chunks: Vec<Chunk>,
+    len: u64,
+    number: u64,
+    epoch: u64,
+    durable: bool,
+}
+
+#[derive(Clone)]
+struct Chunk {
+    bytes: Bytes,
+    /// What a read of this chunk gives in place of the bytes.
+    fault: Option<Error>,
+}
+
+impl MemStore {
+    fn state(&self) -> MutexGuard<'_, StoreState> {
+        self.0.state.lock().unwrap()
+    }
+
+    /// Act like a store that is opened again: blobs that are not durable are gone.
+    pub fn reopen(&self) {
+        let mut state = self.state();
+        state.epoch += 1;
+        state.blobs.retain(|_, blob| blob.durable);
+    }
+
+    pub fn lose_chunk(&self, root: &Root, i: usize) {
+        self.spoil_chunk(root, i, Error::Missing);
+    }
+
+    pub fn damage_chunk(&self, root: &Root, i: usize) {
+        self.spoil_chunk(root, i, Error::Damaged("a test damaged the chunk".into()));
+    }
+
+    fn spoil_chunk(&self, root: &Root, i: usize, fault: Error) {
+        self.state().blobs.get_mut(root).unwrap().chunks[i].fault = Some(fault);
+    }
+
+    /// The next `n` reads give [`Error::Unavailable`].
+    pub fn fail_reads(&self, n: usize) {
+        self.state().fail_reads = n;
+    }
+
+    pub fn fail_next_sync(&self) {
+        self.state().fail_next_sync = true;
+    }
+
+    /// Each sync waits at its start until [`release_syncs`](Self::release_syncs).
+    pub fn hold_syncs(&self) {
+        self.0.syncs.hold();
+    }
+
+    pub fn release_syncs(&self) {
+        self.0.syncs.release();
+    }
+
+    /// Wait until `n` syncs have started since the store was made.
+    pub async fn sync_started(&self, n: usize) {
+        self.0.syncs.started(n).await;
+    }
+
+    /// Each read waits at its start until [`release_reads`](Self::release_reads).
+    pub fn hold_reads(&self) {
+        self.0.reads.hold();
+    }
+
+    pub fn release_reads(&self) {
+        self.0.reads.release();
+    }
+
+    /// Wait until `n` reads have started since the store was made.
+    pub async fn read_started(&self, n: usize) {
+        self.0.reads.started(n).await;
+    }
+
+    /// The number of syncs that have started.
+    pub fn syncs(&self) -> usize {
+        *self.0.syncs.started.borrow()
+    }
+
+    /// The bytes that all writers took.
+    pub fn accepted_bytes(&self) -> u64 {
+        self.state().accepted_bytes
+    }
+
+    /// The bytes that all reads returned.
+    pub fn read_bytes(&self) -> u64 {
+        self.state().read_bytes
+    }
+
+    /// Ask for maintenance. An engine reads this when it starts.
+    pub fn set_maintain_every(&self, every: Duration) {
+        self.state().maintain_every = Some(every);
+    }
+
+    pub fn fail_next_maintain(&self) {
+        self.state().fail_next_maintain = true;
+    }
+
+    /// The number of `maintain` calls.
+    pub fn maintains(&self) -> usize {
+        self.state().maintains
+    }
+
+    pub fn chunk_lens(&self, root: &Root) -> Vec<usize> {
+        let state = self.state();
+        let chunks = state.blobs[root].chunks.iter();
+        chunks.map(|chunk| chunk.bytes.len()).collect()
+    }
+}
+
+impl ChunkStore for MemStore {
+    fn begin(&self, chunker: Arc<dyn Chunker>) -> Result<Box<dyn BlobWriter>> {
+        Ok(Box::new(Writer {
+            store: self.clone(),
+            chunker,
+            epoch: self.state().epoch,
+            uncut: BytesMut::new(),
+            chunks: Vec::new(),
+        }))
+    }
+
+    fn sync(&self) -> Result<u64> {
+        let (epoch, finished) = {
+            let state = self.state();
+            (state.epoch, state.finished)
+        };
+        self.0.syncs.pass();
+        let mut state = self.state();
+        if std::mem::take(&mut state.fail_next_sync) {
+            return Err(Error::Unavailable("a test made the sync fail".into()));
+        }
+        if state.epoch != epoch {
+            return Err(Error::Unavailable("the store was opened again".into()));
+        }
+        // A blob that was finished after this call began is not covered.
+        for blob in state.blobs.values_mut() {
+            blob.durable |= blob.epoch == epoch && blob.number <= finished;
+        }
+        Ok(epoch)
+    }
+
+    fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>> {
+        let len = self.state().blobs.get(root).ok_or(Error::Missing)?.len;
+        Ok(Box::new(Reader {
+            store: self.clone(),
+            root: *root,
+            len,
+        }))
+    }
+
+    /// The sum of the lengths of all chunks.
+    fn disk_bytes(&self) -> Result<u64> {
+        let state = self.state();
+        let chunks = state.blobs.values().flat_map(|blob| &blob.chunks);
+        Ok(chunks.map(|chunk| chunk.bytes.len() as u64).sum())
+    }
+
+    fn maintain_every(&self) -> Option<Duration> {
+        self.state().maintain_every
+    }
+
+    fn maintain(&self) -> Result<()> {
+        let mut state = self.state();
+        state.maintains += 1;
+        if std::mem::take(&mut state.fail_next_maintain) {
+            return Err(Error::Unavailable(
+                "a test made the maintenance fail".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+struct Writer {
+    store: MemStore,
+    chunker: Arc<dyn Chunker>,
+    epoch: u64,
+    uncut: BytesMut,
+    chunks: Vec<Chunk>,
+}
+
+impl Writer {
+    fn cut(&mut self, at_end: bool) {
+        let max = self.chunker.max_len();
+        while !self.uncut.is_empty() && (at_end || self.uncut.len() >= max) {
+            let window = &self.uncut[..self.uncut.len().min(max)];
+            let len = self.chunker.first_len(window);
+            let bytes = self.uncut.split_to(len).freeze();
+            self.chunks.push(Chunk { bytes, fault: None });
+        }
+    }
+}
+
+impl BlobWriter for Writer {
+    fn write(&mut self, data: &[u8]) -> Result<()> {
+        self.uncut.extend_from_slice(data);
+        self.cut(false);
+        self.store.state().accepted_bytes += data.len() as u64;
+        Ok(())
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<Blob> {
+        self.cut(true);
+        let len = self.chunks.iter().map(|c| c.bytes.len() as u64).sum();
+        let epoch = self.epoch;
+        let mut state = self.store.state();
+        state.finished += 1;
+        let number = state.finished;
+        let mut root = Root([0; 33]);
+        root.0[..8].copy_from_slice(&number.to_le_bytes());
+        // The blob of an earlier opening is lost.
+        if state.epoch == epoch {
+            let blob = MemBlob {
+                chunks: std::mem::take(&mut self.chunks),
+                len,
+                number,
+                epoch,
+                durable: false,
+            };
+            state.blobs.insert(root, blob);
+        }
+        Ok(Blob { root, len, epoch })
+    }
+}
+
+struct Reader {
+    store: MemStore,
+    root: Root,
+    len: u64,
+}
+
+impl BlobReader for Reader {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn read_at(&mut self, offset: u64, max: usize) -> Result<Bytes> {
+        self.store.0.reads.pass();
+        let mut state = self.store.state();
+        if state.fail_reads > 0 {
+            state.fail_reads -= 1;
+            return Err(Error::Unavailable("a test made the read fail".into()));
+        }
+        let blob = state.blobs.get(&self.root).ok_or(Error::Missing)?;
+        let mut out = BytesMut::new();
+        let mut start = 0; // of the chunk
+        for chunk in &blob.chunks {
+            let end = start + chunk.bytes.len() as u64;
+            let at = offset + out.len() as u64;
+            if start <= at && at < end && out.len() < max {
+                if let Some(fault) = &chunk.fault {
+                    return Err(fault.clone());
+                }
+                let rest = &chunk.bytes[(at - start) as usize..];
+                out.extend_from_slice(&rest[..rest.len().min(max - out.len())]);
+            }
+            start = end;
+        }
+        state.read_bytes += out.len() as u64;
+        Ok(out.freeze())
+    }
+}
+
+/// Counts calls and can hold them.
+#[derive(Default)]
+struct Gate {
+    held: Mutex<bool>,
+    released: Condvar,
+    started: watch::Sender<usize>,
+}
+
+impl Gate {
+    fn pass(&self) {
+        self.started.send_modify(|n| *n += 1);
+        let held = self.held.lock().unwrap();
+        drop(self.released.wait_while(held, |held| *held).unwrap());
+    }
+
+    fn hold(&self) {
+        *self.held.lock().unwrap() = true;
+    }
+
+    fn release(&self) {
+        *self.held.lock().unwrap() = false;
+        self.released.notify_all();
+    }
+
+    async fn started(&self, n: usize) {
+        let mut started = self.started.subscribe();
+        let enough = started.wait_for(|now| *now >= n).await;
+        enough.expect("the gate has the sender");
+    }
+}
+
+/// An [`ActionCache`] in memory.
+#[derive(Default)]
+pub struct MemIndex(Mutex<IndexState>);
+
+#[derive(Default)]
+struct IndexState {
+    entries: HashMap<EntryKey, Entry>,
+    commits: usize,
+    fail_next_commit: bool,
+    fail_next_get: bool,
+}
+
+impl MemIndex {
+    fn state(&self) -> MutexGuard<'_, IndexState> {
+        self.0.lock().unwrap()
+    }
+
+    pub fn fail_next_commit(&self) {
+        self.state().fail_next_commit = true;
+    }
+
+    pub fn fail_next_get(&self) {
+        self.state().fail_next_get = true;
+    }
+
+    /// The number of `put_many` calls that stored their entries.
+    pub fn commits(&self) -> usize {
+        self.state().commits
+    }
+
+    /// The number of entries.
+    #[allow(clippy::len_without_is_empty)] // tests compare the number
+    pub fn len(&self) -> usize {
+        self.state().entries.len()
+    }
+}
+
+impl ActionCache for MemIndex {
+    fn get(&self, key: &EntryKey) -> Result<Option<Entry>> {
+        let mut state = self.state();
+        if std::mem::take(&mut state.fail_next_get) {
+            return Err(Error::Unavailable("a test made the index fail".into()));
+        }
+        Ok(state.entries.get(key).copied())
+    }
+
+    fn put_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()> {
+        let mut state = self.state();
+        if std::mem::take(&mut state.fail_next_commit) {
+            return Err(Error::Unavailable("a test made the commit fail".into()));
+        }
+        state.entries.extend(entries.iter().cloned());
+        state.commits += 1;
+        Ok(())
+    }
+
+    fn remove_if(&self, key: &EntryKey, entry: &Entry) -> Result<bool> {
+        let mut state = self.state();
+        let same = state.entries.get(key) == Some(entry);
+        if same {
+            state.entries.remove(key);
+        }
+        Ok(same)
+    }
+
+    fn totals(&self) -> Result<Totals> {
+        let state = self.state();
+        Ok(Totals {
+            entries: state.entries.len() as u64,
+            entry_bytes: state.entries.values().map(|entry| entry.len).sum(),
+            disk_bytes: 0,
+        })
+    }
+}
+
+/// A fixed list of peers.
+pub struct MemDiscovery(pub Vec<PeerId>);
+
+impl Discovery for MemDiscovery {
+    fn peers(&self) -> Vec<PeerId> {
+        self.0.clone()
+    }
+}
+
+/// A [`Transport`] to peers that are only a list of entries.
+#[derive(Default)]
+pub struct MemTransport(Mutex<TransportState>);
+
+#[derive(Default)]
+struct TransportState {
+    entries: HashSet<(PeerId, EntryKey)>,
+    failing: HashSet<PeerId>,
+    calls: usize,
+}
+
+impl MemTransport {
+    fn state(&self) -> MutexGuard<'_, TransportState> {
+        self.0.lock().unwrap()
+    }
+
+    /// From now on `peer` has the entry.
+    pub fn add_entry(&self, peer: PeerId, key: EntryKey) {
+        self.state().entries.insert((peer, key));
+    }
+
+    /// From now on each call to `peer` is an error.
+    pub fn fail_peer(&self, peer: PeerId) {
+        self.state().failing.insert(peer);
+    }
+
+    /// The number of calls to all peers.
+    pub fn calls(&self) -> usize {
+        self.state().calls
+    }
+}
+
+#[async_trait]
+impl Transport for MemTransport {
+    async fn has_entry(&self, peer: &PeerId, key: &EntryKey) -> Result<bool> {
+        let mut state = self.state();
+        state.calls += 1;
+        if state.failing.contains(peer) {
+            return Err(Error::Unavailable("a test made the peer fail".into()));
+        }
+        Ok(state.entries.contains(&(peer.clone(), key.clone())))
+    }
+}
+
+type Served = Option<Arc<dyn Cache>>;
+
+/// A [`Frontend`] with no protocol: it gives the cache to its [`MemClient`].
+pub struct MemFrontend(watch::Sender<Served>);
+
+/// The client side of a [`MemFrontend`].
+pub struct MemClient(watch::Receiver<Served>);
+
+impl MemFrontend {
+    pub fn new() -> (MemFrontend, MemClient) {
+        let (served, client) = watch::channel(None);
+        (MemFrontend(served), MemClient(client))
+    }
+}
+
+impl MemClient {
+    /// Wait until the front end serves and get its cache.
+    pub async fn cache(&self) -> Arc<dyn Cache> {
+        let mut served = self.0.clone();
+        let cache = served.wait_for(Option::is_some).await;
+        let cache = cache.expect("the front end is gone");
+        cache.clone().expect("the wait was for a cache")
+    }
+}
+
+#[async_trait]
+impl Frontend for MemFrontend {
+    async fn serve(&self, cache: Arc<dyn Cache>, shutdown: BoxFuture<'static, ()>) -> Result<()> {
+        self.0.send_replace(Some(cache));
+        shutdown.await;
+        self.0.send_replace(None);
+        Ok(())
+    }
+}

@@ -1,20 +1,20 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 2
-current_phase_name: Local Cache Daemon
+current_phase: "02.1"
+current_phase_name: Share Target Command
 current_plan: Not started
 status: planning
-stopped_at: Phase 1 complete, ready to plan Phase 2
-last_updated: "2026-12-19T05:43:14.281Z"
-last_activity: 2026-12-18
-last_activity_desc: Phase 1.1 complete (target folder sharing test), ready to plan Phase 2
-state_head: 6c0316baabc08a2a6174b38f59fae06eb113fc5d
+stopped_at: Phase 2 complete, ready to plan Phase 02.1
+last_updated: "2026-12-19T09:22:04.529Z"
+last_activity: 2026-12-19
+last_activity_desc: Phase 2 complete, transitioned to Phase 02.1
+state_head: 0157ff696636685d91b90a6dc0a3601a463292c5
 progress:
-  total_phases: 5
-  completed_phases: 1
-  total_plans: 5
-  completed_plans: 5
-  percent: 20
+  total_phases: 7
+  completed_phases: 3
+  total_plans: 9
+  completed_plans: 9
+  percent: 43
 ---
 
 # Project State
@@ -24,23 +24,23 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-17)
 
 **Core value:** The same bytes are stored and sent one time across builds, versions and machines, with no cache service to run: a machine gets what it lacks from its peers, and every chunk is checked by its hash.
-**Current focus:** Phase 1 - Aged-Cache Dedup Measurement
+**Current focus:** Phase 02 — Local Cache Daemon
 
 ## Current Position
 
-Phase: 2 — Local Cache Daemon
-Plan: 5 of 5 in current phase
+Phase: 02.1 — Share Target Command
+Plan: 4 of 4
 Current Plan: Not started
-Total Plans in Phase: 5
+Total Plans in Phase: 4
 Status: Ready to plan
-Last activity: 2026-12-18 — Phase 1.1 complete (target folder sharing test), ready to plan Phase 2
+Last activity: 2026-12-19 — Phase 2 complete, transitioned to Phase 02.1
 
-Progress: [██░░░░░░░░] 20%
+Progress: [████░░░░░░] 43%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 5
+- Total plans completed: 9
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -49,6 +49,7 @@ Progress: [██░░░░░░░░] 20%
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 1 | 5 | - | - |
+| 2 | 4 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -64,6 +65,10 @@ Progress: [██░░░░░░░░] 20%
 | Phase 1 P03 | 20 min | 2 tasks | 5 files |
 | Phase 1 P04 | 15 min | 2 tasks | 5 files |
 | Phase 1 P05 | 40 min | 3 tasks | 20 files |
+| Phase 02 P01 | 12 min | 3 tasks | 24 files |
+| Phase 02 P02 | 18 min | 3 tasks | 14 files |
+| Phase 02 P03 | 25 min | 3 tasks | 18 files |
+| Phase 02 P04 | 12 min | 3 tasks | 22 files |
 
 ## Accumulated Context
 
@@ -86,6 +91,18 @@ Recent decisions affecting current work:
 - [Phase 1]: Aged matrix runs used --jobs 2; fresh runs used 4. parallel_jobs is recorded in each run file.
 - [Phase 1]: tool_tree is identical in all 13 runs (9e4c7f73); tool_git_sha differs between fresh (8afa9f2) and aged (b931141) because only scripts and JSON were committed between them.
 - [Phase 1]: Phase 1 result: decoded mode is 19.1% smaller than raw on the aged cache and 10.9% smaller on the fresh cache at 4/8/32; 4/8/32 is within 1.2% of the smallest profile in all four cases.
+- [Phase 02]: StoreFolder::default_socket takes a path, because a client finds the socket without a lock on the folder
+- [Phase 02]: The daemon checks the socket path and its folder before it makes anything (check_private)
+- [Phase 02]: CORE-01 and CORE-02 stay open after 02-01: Clock and network traits come in 02-02, environment and TOML in 02-04
+- [Phase 02]: Group commit: one task takes all queued puts, then syncs, then writes the index; an item of another store epoch is an error
+- [Phase 02]: A get reads the whole entry one time before the first byte, so a late fault is a miss; entries over 1 MiB are read two times
+- [Phase 02]: After SIGTERM open requests have 5 s on the injected clock, then the daemon ends them
+- [Phase 02]: A store sync counts only when its handle is still in use after the flush; a reopen holds the lock from the pack list to the swap
+- [Phase 02]: Each write, sync or renewal error makes the store open again on the next write; each damaged root does it at most one time
+- [Phase 02]: store.json is format 1; a folder with other files and no header is refused and not changed
+- [Phase 02]: The whole config file must be valid, also when a flag or a variable replaces the wrong value
+- [Phase 02]: An empty or relative HOME counts as absent, like the XDG variables
+- [Phase 02]: Bytes on disk in the stats is the allocated space of chunks/ and index.redb, read at each call
 
 ### Pending Todos
 
@@ -110,6 +127,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-18T09:51:03.931Z
-Stopped at: Phase 1 complete, ready to plan Phase 2
+Last session: 2026-12-19T08:22:51.814Z
+Stopped at: Phase 2 complete, ready to plan Phase 02.1
 Resume file: None

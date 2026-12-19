@@ -1,0 +1,13 @@
+[package]
+name = "slicecache-api"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# The core sees every dependency of this crate, so it must not name a SliceFS crate.
+[dependencies]
+async-trait  = "0.1"
+bytes        = "1"
+futures-util = "0.3"
+serde        = { version = "1", features = ["derive"] }
+thiserror    = "2"

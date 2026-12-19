@@ -18,13 +18,19 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 
 ### Core
 
-- [ ] **CORE-01**: One composition root builds the daemon from flags, environment and a TOML file; no globals or static state
-- [ ] **CORE-02**: The parts the spike uses are traits with injected implementations: `ChunkStore`, `Chunker`, `Transport`, `Discovery`, `PeerLookup` (which peers have an entry; the first version asks all connected peers), `ActionCache`, `Frontend`, `Clock`
-- [ ] **CORE-03**: `ChunkStore` is backed by the SliceFS chunk store as a library (git dependency pinned to a tag), not a FUSE mount
-- [ ] **CORE-04**: An action-cache index maps an opaque tool key to the stored entry's root object
-- [ ] **CORE-05**: A put that returned success survives a daemon restart (durability test)
-- [ ] **CORE-06**: Every part has an in-memory implementation, and tests run on a virtual clock
-- [ ] **CORE-07**: `slicecache stats` reports hits, misses, and bytes served from local store and from peers, in text and JSON
+- [x] **CORE-01**: One composition root builds the daemon from flags, environment and a TOML file; no globals or static state
+- [x] **CORE-02**: The parts the spike uses are traits with injected implementations: `ChunkStore`, `Chunker`, `Transport`, `Discovery`, `PeerLookup` (which peers have an entry; the first version asks all connected peers), `ActionCache`, `Frontend`, `Clock`
+- [x] **CORE-03**: `ChunkStore` is backed by the SliceFS chunk store as a library (git dependency pinned to a tag), not a FUSE mount
+- [x] **CORE-04**: An action-cache index maps an opaque tool key to the stored entry's root object
+- [x] **CORE-05**: A put that returned success survives a daemon restart (durability test)
+- [x] **CORE-06**: Every part has an in-memory implementation, and tests run on a virtual clock
+- [x] **CORE-07**: `slicecache stats` reports hits, misses, and bytes served from local store and from peers, in text and JSON
+
+### Disk space of worktrees
+
+- [ ] **DISK-01**: `slicecache share-target` shares equal disk blocks between the `target/` folders of worktrees and reports the disk saved
+- [ ] **DISK-02**: It never changes file contents, dates, permissions or hard links, and cargo compiles nothing again because of it
+- [ ] **DISK-03**: It refuses to run during a build, is safe to interrupt, and says so when the file system cannot share blocks
 
 ### sccache front end
 
@@ -124,13 +130,16 @@ Which phases cover which requirements. Updated during roadmap creation.
 | MEAS-04 | Phase 1 | Complete |
 | MEAS-05 | Phase 1.1 | Complete |
 | MEAS-06 | Phase 1.1 | Complete |
-| CORE-01 | Phase 2 | Pending |
-| CORE-02 | Phase 2 | Pending |
-| CORE-03 | Phase 2 | Pending |
-| CORE-04 | Phase 2 | Pending |
-| CORE-05 | Phase 2 | Pending |
-| CORE-06 | Phase 2 | Pending |
-| CORE-07 | Phase 2 | Pending |
+| CORE-01 | Phase 2 | Complete |
+| CORE-02 | Phase 2 | Complete |
+| CORE-03 | Phase 2 | Complete |
+| CORE-04 | Phase 2 | Complete |
+| CORE-05 | Phase 2 | Complete |
+| CORE-06 | Phase 2 | Complete |
+| CORE-07 | Phase 2 | Complete |
+| DISK-01 | Phase 2.1 | Pending |
+| DISK-02 | Phase 2.1 | Pending |
+| DISK-03 | Phase 2.1 | Pending |
 | SCC-01 | Phase 3 | Pending |
 | SCC-02 | Phase 3 | Pending |
 | SCC-03 | Phase 3 | Pending |
@@ -148,8 +157,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SPIKE-04 | Phase 5 | Pending |
 
 **Coverage:**
-- v1 requirements: 28 total
-- Mapped to phases: 28
+- v1 requirements: 31 total
+- Mapped to phases: 31
 - Unmapped: 0 ✓
 
 ---
