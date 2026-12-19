@@ -191,9 +191,13 @@ mod tests {
     #[tokio::test]
     async fn puts_submitted_together_share_one_sync_and_one_index_commit() {
         let s = setup();
-        let puts: Vec<_> = (0..8).map(|i| s.submit(&format!("key {i}"))).collect();
+        let first = s.submit("first");
+        let others: Vec<_> = (1..8).map(|i| s.submit(&format!("key {i}"))).collect();
         s.end_wait().await;
-        assert_eq!(join_all(puts).await, vec![Ok(()); 8]);
+        assert_eq!(first.await, Ok(()));
+        // One group is answered in one go, so the others do not have to wait.
+        let others = join_all(others).now_or_never();
+        assert_eq!(others, Some(vec![Ok(()); 7]));
         assert_eq!((s.store.syncs(), s.index.commits()), (1, 1));
         assert_eq!(s.index.len(), 8);
     }
