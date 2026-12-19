@@ -4,11 +4,13 @@
 //! crates use them.
 
 mod clock;
+mod commit;
 mod engine;
 mod mem;
 mod virtual_clock;
 
 pub use clock::SystemClock;
+pub use commit::GroupCommit;
 pub use engine::{Chunkers, Engine, Limits, Parts};
 pub use mem::{FixedChunker, MemIndex, MemStore};
 pub use virtual_clock::VirtualClock;

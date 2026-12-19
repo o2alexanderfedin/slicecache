@@ -4,19 +4,23 @@ use crate::http::HttpFrontend;
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
 use slicecache_api::Frontend;
-use slicecache_core::{Chunkers, Engine, Limits, Parts};
+use slicecache_core::{Chunkers, Engine, Limits, Parts, SystemClock};
 use slicecache_index_redb::RedbIndex;
 use slicecache_store_slicefs::{FastCdcChunker, SliceStore, StoreFolder};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
 
 /// Storage calls that run at the same time.
 const BLOCKING_THREADS: usize = 32;
 
 const MAX_ENTRY_BYTES: u64 = 1 << 30;
+
+/// A sync takes about 100 ms, so this adds at most a tenth to a put.
+const COMMIT_WAIT: Duration = Duration::from_millis(10);
 
 /// Serve the store folder on the socket until SIGTERM or SIGINT.
 ///
@@ -49,9 +53,11 @@ async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
             default: Arc::new(FastCdcChunker::default()),
             by_namespace: HashMap::new(),
         },
+        clock: Arc::new(SystemClock::default()),
     };
     let limits = Limits {
         max_entry_bytes: MAX_ENTRY_BYTES,
+        commit_wait: COMMIT_WAIT,
     };
     let engine = Engine::start(parts, limits);
 
@@ -69,5 +75,7 @@ async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
     let mut stdout = std::io::stdout();
     writeln!(stdout, "ready {}", socket.display())?;
     stdout.flush()?;
-    Ok(frontend.serve(engine, shutdown.boxed()).await?)
+    let served = frontend.serve(engine.clone(), shutdown.boxed()).await;
+    engine.stop().await;
+    Ok(served?)
 }

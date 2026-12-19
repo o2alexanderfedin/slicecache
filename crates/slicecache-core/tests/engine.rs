@@ -1,12 +1,15 @@
 //! The rules of the engine, on in-memory parts.
 
 use bytes::Bytes;
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use slicecache_api::{ActionCache, BodyStream, Cache, Entry, EntryKey, Error, Namespace};
-use slicecache_core::{Chunkers, Engine, FixedChunker, Limits, MemIndex, MemStore, Parts};
+use slicecache_core::{
+    Chunkers, Engine, FixedChunker, Limits, MemIndex, MemStore, Parts, VirtualClock,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::Duration;
 
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
@@ -16,15 +19,20 @@ struct Setup {
     engine: Arc<Engine>,
     store: MemStore,
     index: Arc<MemIndex>,
+    clock: Arc<VirtualClock>,
 }
 
 fn setup() -> Setup {
-    with_limit(u64::MAX)
+    with_limits(Limits {
+        max_entry_bytes: u64::MAX,
+        commit_wait: Duration::ZERO,
+    })
 }
 
-fn with_limit(max_entry_bytes: u64) -> Setup {
+fn with_limits(limits: Limits) -> Setup {
     let store = MemStore::default();
     let index = Arc::new(MemIndex::default());
+    let clock = VirtualClock::new();
     let go = Arc::new(FixedChunker(4096));
     let parts = Parts {
         store: Arc::new(store.clone()),
@@ -33,11 +41,13 @@ fn with_limit(max_entry_bytes: u64) -> Setup {
             default: Arc::new(FixedChunker(8192)),
             by_namespace: HashMap::from([("go".to_owned(), go as _)]),
         },
+        clock: clock.clone(),
     };
     Setup {
-        engine: Engine::start(parts, Limits { max_entry_bytes }),
+        engine: Engine::start(parts, limits),
         store,
         index,
+        clock,
     }
 }
 
@@ -217,7 +227,10 @@ async fn an_incomplete_body_stores_nothing() {
 
 #[tokio::test]
 async fn a_body_over_the_limit_is_refused_and_stores_nothing() {
-    let s = with_limit(MIB as u64);
+    let s = with_limits(Limits {
+        max_entry_bytes: MIB as u64,
+        commit_wait: Duration::ZERO,
+    });
     let too_large = Err(Error::TooLarge { limit: MIB as u64 });
     let put = s.engine.put(&key("key"), body(&data(MIB + 1))).await;
     assert_eq!(put, too_large);
@@ -292,4 +305,46 @@ async fn the_chunker_is_chosen_by_namespace() {
         s.put(&key, &data(10_000)).await;
         assert_eq!(s.store.chunk_lens(&s.entry(&key).root), lens);
     }
+}
+
+#[tokio::test]
+async fn stop_answers_the_puts_that_are_queued() {
+    let wait = Duration::from_millis(10);
+    let s = with_limits(Limits {
+        max_entry_bytes: u64::MAX,
+        commit_wait: wait,
+    });
+    let engine = s.engine.clone();
+    let put = tokio::spawn(async move { engine.put(&key("key"), body(b"bytes")).await });
+    s.clock.pending(1).await; // the put is in the queue
+    let mut stop = s.engine.stop().boxed();
+    assert!((&mut stop).now_or_never().is_none());
+    s.clock.advance(wait);
+    stop.await;
+    assert_eq!(put.await.unwrap(), Ok(()));
+    assert_eq!(s.get(&key("key")).await.unwrap(), b"bytes");
+
+    let late = s.engine.put(&key("late"), body(b"bytes")).await;
+    assert!(matches!(late, Err(Error::Unavailable(_))));
+}
+
+#[tokio::test]
+async fn a_client_that_goes_away_after_its_last_byte_does_not_hurt_the_group() {
+    let s = setup();
+    let put = |name: &'static str| {
+        let engine = s.engine.clone();
+        tokio::spawn(async move { engine.put(&key(name), body(b"bytes")).await })
+    };
+    s.store.hold_syncs();
+    let gone = put("gone");
+    s.store.sync_started(1).await; // all of its bytes are in the store
+    gone.abort();
+    let gone = gone.await;
+    let others = [put("one"), put("two")];
+    s.store.release_syncs();
+    assert!(gone.unwrap_err().is_cancelled());
+    for other in others {
+        assert_eq!(other.await.unwrap(), Ok(()));
+    }
+    assert_eq!(s.index.len(), 3, "its entry is stored too");
 }

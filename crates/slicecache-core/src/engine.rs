@@ -1,12 +1,14 @@
+use crate::commit::GroupCommit;
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, stream};
 use slicecache_api::{
-    ActionCache, BlobReader, BodyStream, Cache, ChunkStore, Chunker, Entry, EntryKey, Error, Hit,
-    Namespace, Result,
+    ActionCache, BlobReader, BodyStream, Cache, ChunkStore, Chunker, Clock, Entry, EntryKey, Error,
+    Hit, Namespace, Result,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// A put hands its bytes to the store each time it holds this many.
 const PIECE: usize = 256 * 1024;
@@ -32,23 +34,42 @@ pub struct Parts {
     pub store: Arc<dyn ChunkStore>,
     pub index: Arc<dyn ActionCache>,
     pub chunkers: Chunkers,
+    pub clock: Arc<dyn Clock>,
 }
 
 pub struct Limits {
     /// A put with more bytes is refused.
     pub max_entry_bytes: u64,
+    /// How long a put waits for other puts that can share its sync.
+    pub commit_wait: Duration,
 }
 
 /// The cache over the injected parts.
 pub struct Engine {
     parts: Parts,
     limits: Limits,
+    commit: GroupCommit,
 }
 
 impl Engine {
     /// Call it inside a tokio runtime.
     pub fn start(parts: Parts, limits: Limits) -> Arc<Engine> {
-        Arc::new(Engine { parts, limits })
+        let commit = GroupCommit::start(
+            parts.store.clone(),
+            parts.index.clone(),
+            parts.clock.clone(),
+            limits.commit_wait,
+        );
+        Arc::new(Engine {
+            parts,
+            limits,
+            commit,
+        })
+    }
+
+    /// Wait until the queued puts are answered. Each later put is an error.
+    pub async fn stop(&self) {
+        self.commit.stop().await;
     }
 
     /// `Ok(None)` when the index does not have the key.
@@ -82,8 +103,6 @@ impl Cache for Engine {
         self.find(key).await.unwrap_or(None)
     }
 
-    /// The order is: chunks, sync, index entry, success. So an index entry never points to
-    /// data that is not durable.
     async fn put(&self, key: &EntryKey, mut body: BodyStream) -> Result<()> {
         let store = self.parts.store.clone();
         let chunker = self.parts.chunkers.for_namespace(key.namespace());
@@ -109,20 +128,11 @@ impl Cache for Engine {
             }
         }
 
-        let (store, index) = (self.parts.store.clone(), self.parts.index.clone());
-        let key = key.clone();
-        blocking(move || {
+        let blob = blocking(move || {
             writer.write(&held)?;
-            let blob = writer.finish()?;
-            if store.sync()? != blob.epoch {
-                return Err(Error::Unavailable(
-                    "the store was opened again during the put".into(),
-                ));
-            }
-            let (root, len) = (blob.root, blob.len);
-            index.put_many(&[(key, Entry { root, len })])
-        })
-        .await
+            writer.finish()
+        });
+        self.commit.submit(key.clone(), blob.await?).await
     }
 }
 
@@ -170,7 +180,7 @@ fn read_window(reader: &mut dyn BlobReader, offset: u64) -> Result<Bytes> {
 }
 
 /// Run a call of the store or the index off the async threads. A panic in it is an error.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     call: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     tokio::task::spawn_blocking(call)
