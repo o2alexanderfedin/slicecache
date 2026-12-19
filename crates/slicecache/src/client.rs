@@ -106,9 +106,16 @@ where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: std::error::Error + Send + Sync,
 {
-    let stream = UnixStream::connect(socket)
-        .await
-        .with_context(|| format!("connect to the daemon at {}", socket.display()))?;
+    let name = socket.display();
+    let stream = UnixStream::connect(socket).await.map_err(|e| {
+        use std::io::ErrorKind::{ConnectionRefused, NotFound};
+        match e.kind() {
+            NotFound | ConnectionRefused => {
+                anyhow!("no slicecache daemon listens on {name}; start one with: slicecache daemon")
+            }
+            _ => anyhow!("connect to the daemon at {name}: {e}"),
+        }
+    })?;
     let (mut sender, connection) =
         hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
     // An error of the connection also ends the request below, so it is not lost.

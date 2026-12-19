@@ -1,27 +1,24 @@
 //! slicecache: a build cache that stores each piece of data one time.
 
 mod client;
+mod config;
 mod daemon;
 mod http;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
+use config::ConfigArgs;
 use slicecache_api::{EntryKey, Namespace};
-use slicecache_store_slicefs::StoreFolder;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
-    /// The folder of the cache
-    #[arg(long, global = true, value_name = "DIR")]
-    store: Option<PathBuf>,
-    /// The socket of the daemon [default: daemon.sock in the store folder]
-    #[arg(long, global = true, value_name = "PATH")]
-    socket: Option<PathBuf>,
+    #[command(flatten)]
+    config: ConfigArgs,
     #[command(subcommand)]
     command: Command,
 }
@@ -61,23 +58,6 @@ impl KeyArgs {
     }
 }
 
-impl Cli {
-    fn store(&self) -> Result<PathBuf> {
-        absolute(self.store.as_deref().context("--store DIR is missing")?)
-    }
-
-    fn socket(&self) -> Result<PathBuf> {
-        match &self.socket {
-            Some(path) => absolute(path),
-            None => Ok(StoreFolder::default_socket(&self.store()?)),
-        }
-    }
-}
-
-fn absolute(path: &Path) -> Result<PathBuf> {
-    std::path::absolute(path).with_context(|| format!("the path {path:?}"))
-}
-
 fn main() -> ExitCode {
     run(Cli::parse()).unwrap_or_else(|e| {
         eprintln!("slicecache: {e:#}");
@@ -86,12 +66,13 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
-    let socket = cli.socket()?;
+    let config = config::resolve(cli.config)?;
+    let socket = &config.socket;
     match cli.command {
-        Command::Daemon => daemon::run(&cli.store()?, &socket)?,
-        Command::Put { key, file } => client::put(&socket, &key.parse()?, &file)?,
+        Command::Daemon => daemon::run(&config)?,
+        Command::Put { key, file } => client::put(socket, &key.parse()?, &file)?,
         Command::Get { key, output } => {
-            if !client::get(&socket, &key.parse()?, output.as_deref())? {
+            if !client::get(socket, &key.parse()?, output.as_deref())? {
                 eprintln!("miss");
                 return Ok(ExitCode::from(1));
             }

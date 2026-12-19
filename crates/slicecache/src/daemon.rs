@@ -1,5 +1,6 @@
 //! The one composition root: it makes each part and injects it.
 
+use crate::config::Config;
 use crate::http::HttpFrontend;
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
@@ -11,15 +12,12 @@ use slicecache_index_redb::RedbIndex;
 use slicecache_store_slicefs::{FastCdcChunker, SliceStore, StoreFolder};
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
 
 /// Storage calls that run at the same time.
 const BLOCKING_THREADS: usize = 32;
-
-const MAX_ENTRY_BYTES: u64 = 1 << 30;
 
 /// A sync takes about 100 ms, so this adds at most a tenth to a put.
 const COMMIT_WAIT: Duration = Duration::from_millis(10);
@@ -28,24 +26,24 @@ const COMMIT_WAIT: Duration = Duration::from_millis(10);
 /// up the stop.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
-/// Serve the store folder on the socket until SIGTERM or SIGINT.
+/// Serve the store folder of `config` on its socket until SIGTERM or SIGINT.
 ///
 /// The folder is locked before all else and unlocked last, so a second daemon stops before it
 /// touches the socket or the store.
-pub fn run(store: &Path, socket: &Path) -> Result<()> {
+pub fn run(config: &Config) -> Result<()> {
     // Stdout has the ready line only.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_max_level(tracing::Level::INFO)
         .with_ansi(false)
         .init();
-    HttpFrontend::check_path(socket)?;
-    let folder = StoreFolder::open(store)?;
+    HttpFrontend::check_path(&config.socket)?;
+    let folder = StoreFolder::open(&config.store)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .max_blocking_threads(BLOCKING_THREADS)
         .build()?;
-    let served = runtime.block_on(serve(&folder, socket));
+    let served = runtime.block_on(serve(&folder, config));
     // This ends the requests that are still open and waits for the storage calls that run.
     // After it nothing uses the store, so another daemon may have the folder.
     drop(runtime);
@@ -53,7 +51,7 @@ pub fn run(store: &Path, socket: &Path) -> Result<()> {
     served
 }
 
-async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
+async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
     let clock = Arc::new(SystemClock::default());
     let store = SliceStore::open(folder, clock.clone())
         .with_context(|| format!("open the store {}", folder.chunks_dir().display()))?;
@@ -80,12 +78,12 @@ async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
         clock: clock.clone(),
     };
     let limits = Limits {
-        max_entry_bytes: MAX_ENTRY_BYTES,
+        max_entry_bytes: config.max_entry_bytes,
         commit_wait: COMMIT_WAIT,
     };
     let engine = Engine::start(parts, limits);
 
-    let frontend = HttpFrontend::bind(socket)?;
+    let frontend = HttpFrontend::bind(&config.socket)?;
     // Before the ready line, so that a signal right after it ends the daemon in order.
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
@@ -103,7 +101,7 @@ async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
     };
 
     let mut stdout = std::io::stdout();
-    writeln!(stdout, "ready {}", socket.display())?;
+    writeln!(stdout, "ready {}", config.socket.display())?;
     stdout.flush()?;
     let served = tokio::select! {
         served = frontend.serve(engine.clone(), shutdown.boxed()) => served,
