@@ -996,10 +996,15 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "chunk-store",
+ "futures-util",
  "serde",
  "serde_json",
  "slicecache-api",
+ "slicecache-core",
+ "storage-engine",
  "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

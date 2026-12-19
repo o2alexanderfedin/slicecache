@@ -4,17 +4,11 @@ mod common;
 
 use chunk_store::file::FileWriter;
 use chunk_store::{ChunkStore as SliceFs, Options};
-use common::{Sandbox, files, put, read, write, xorshift};
+use common::{Sandbox, files, open, put, read, write, xorshift};
 use slicecache_api::{ChunkStore, Error};
-use slicecache_store_slicefs::{FastCdcChunker, SliceStore, StoreFolder};
+use slicecache_store_slicefs::{FastCdcChunker, StoreFolder};
 use std::path::Path;
 use std::sync::Arc;
-
-fn open(sandbox: &Sandbox) -> (StoreFolder, SliceStore) {
-    let folder = StoreFolder::open(&sandbox.store()).unwrap();
-    let store = SliceStore::open(&folder).unwrap();
-    (folder, store)
-}
 
 #[test]
 fn the_zstd_level_comes_from_the_header() {
@@ -44,9 +38,9 @@ fn the_zstd_level_comes_from_the_header() {
         drop(StoreFolder::open(&sandbox.store()).unwrap());
         let header = format!(r#"{{"format":1,"hash":"blake3-256","zstd_level":{level}}}"#);
         std::fs::write(sandbox.store().join("store.json"), header).unwrap();
-        let (_folder, store) = open(&sandbox);
-        put(&store, text.as_bytes()).unwrap();
-        store.sync().unwrap();
+        let opened = open(&sandbox);
+        put(&*opened.store, text.as_bytes()).unwrap();
+        opened.store.sync().unwrap();
         assert_eq!(pack_bytes(&sandbox.store().join("chunks")), slicefs(level));
     }
 }
@@ -55,27 +49,29 @@ fn the_zstd_level_comes_from_the_header() {
 fn entries_cut_with_different_sizes_live_in_one_store() {
     let sandbox = Sandbox::new();
     let bytes = xorshift(1, 1 << 20);
-    let (folder, store) = open(&sandbox);
+    let opened = open(&sandbox);
     let roots = [(2, 4, 16), (4, 8, 32)].map(|(min, avg, max)| {
         let chunker = FastCdcChunker::new(min, avg, max).unwrap();
-        write(&store, Arc::new(chunker), &bytes).unwrap().root
+        write(&*opened.store, Arc::new(chunker), &bytes)
+            .unwrap()
+            .root
     });
-    store.sync().unwrap();
+    opened.store.sync().unwrap();
     assert_ne!(roots[0], roots[1]);
-    drop((store, folder));
-    let (_folder, store) = open(&sandbox);
+    drop(opened);
+    let opened = open(&sandbox);
     for root in roots {
-        assert!(read(&store, &root).unwrap() == bytes);
+        assert!(read(&*opened.store, &root).unwrap() == bytes);
     }
 }
 
 #[test]
 fn a_chunker_over_the_store_maximum_is_refused() {
     let sandbox = Sandbox::new();
-    let (_folder, store) = open(&sandbox);
+    let opened = open(&sandbox);
     let begin = |min, avg, max| {
         let chunker = FastCdcChunker::new(min, avg, max).unwrap();
-        store.begin(Arc::new(chunker)).map(drop)
+        opened.store.begin(Arc::new(chunker)).map(drop)
     };
     assert!(matches!(begin(8, 16, 64), Err(Error::BadInput(_))));
     assert_eq!(begin(8, 16, 32), Ok(()));
@@ -92,11 +88,11 @@ fn sizes_that_fastcdc_cannot_cut_are_refused() {
 #[test]
 fn our_cut_gives_the_same_root_as_the_slicefs_writer() {
     let (ours, theirs) = (Sandbox::new(), Sandbox::new());
-    let (_folder, store) = open(&ours);
+    let opened = open(&ours);
     let slicefs = SliceFs::open(&theirs.store(), Options::default()).unwrap();
     for len in [0, 1, 5000, 32768, 3_000_000] {
         let bytes = xorshift(len as u64, len);
-        let blob = put(&store, &bytes).unwrap();
+        let blob = put(&*opened.store, &bytes).unwrap();
         let mut file = FileWriter::new();
         file.write(&slicefs, &bytes).unwrap();
         assert_eq!(blob.root.0, file.finish(&slicefs).unwrap().0, "{len} bytes");

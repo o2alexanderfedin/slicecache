@@ -3,7 +3,8 @@
 #![allow(dead_code)] // each test target uses a part of this file
 
 use slicecache_api::{Blob, ChunkStore, Chunker, Result, Root};
-use slicecache_store_slicefs::FastCdcChunker;
+use slicecache_core::VirtualClock;
+use slicecache_store_slicefs::{FastCdcChunker, SliceStore, StoreFolder};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -18,6 +19,23 @@ impl Sandbox {
 
     pub fn store(&self) -> PathBuf {
         self.0.path().join("store")
+    }
+}
+
+/// An open store. Drop it to open the folder again.
+pub struct Opened {
+    pub store: Arc<SliceStore>,
+    pub clock: Arc<VirtualClock>,
+    _folder: StoreFolder,
+}
+
+pub fn open(sandbox: &Sandbox) -> Opened {
+    let folder = StoreFolder::open(&sandbox.store()).unwrap();
+    let clock = VirtualClock::new();
+    Opened {
+        store: Arc::new(SliceStore::open(&folder, clock.clone()).unwrap()),
+        clock,
+        _folder: folder,
     }
 }
 

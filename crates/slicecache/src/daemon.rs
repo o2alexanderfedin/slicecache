@@ -54,11 +54,11 @@ pub fn run(store: &Path, socket: &Path) -> Result<()> {
 }
 
 async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
-    let store = SliceStore::open(folder)
+    let clock = Arc::new(SystemClock::default());
+    let store = SliceStore::open(folder, clock.clone())
         .with_context(|| format!("open the store {}", folder.chunks_dir().display()))?;
     let index = RedbIndex::open(&folder.index_path())
         .with_context(|| format!("open the index {}", folder.index_path().display()))?;
-    let clock = Arc::new(SystemClock::default());
     // There is no network yet, so the list of peers is empty and nothing is ever asked.
     let peers = AskAllPeers::new(
         Arc::new(MemDiscovery(Vec::new())),
