@@ -146,6 +146,8 @@ impl SliceStore {
     /// A handle that can write. It opens the store again when the current one is stale. When
     /// that fails the old handle stays, so reads go on, and the next call tries again.
     fn writable(&self) -> Result<Arc<Handle>> {
+        // After a reopen this is the old handle. Its last drop flushes it, so it must live
+        // longer than the lock below, or the flush holds up all reads.
         let handle = self.current();
         if handle.stale().is_none() {
             return Ok(handle);
