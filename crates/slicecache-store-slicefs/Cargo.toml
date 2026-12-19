@@ -1,0 +1,10 @@
+[package]
+name = "slicecache-store-slicefs"
+version = "0.1.0"
+edition = "2024"
+publish = false            # a git dependency cannot be published
+
+[dependencies]
+bytes          = "1"
+chunk-store    = { git = "https://github.com/o2alexanderfedin/slicefs", tag = "v2.7.0" }
+slicecache-api = { path = "../slicecache-api" }

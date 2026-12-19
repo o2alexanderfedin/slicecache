@@ -1,3 +1,10 @@
 [workspace]
-members = ["crates/slicecache-measure"]
+members = [
+    "crates/slicecache",
+    "crates/slicecache-api",
+    "crates/slicecache-core",
+    "crates/slicecache-index-redb",
+    "crates/slicecache-measure",
+    "crates/slicecache-store-slicefs",
+]
 resolver = "3"

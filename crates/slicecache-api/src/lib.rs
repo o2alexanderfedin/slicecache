@@ -1,0 +1,185 @@
+//! The traits and plain types that the parts of slicecache share.
+//!
+//! This crate names no SliceFS type, so that the core and the front ends do not depend on
+//! the store that a build uses.
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
+use std::sync::Arc;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    /// The store does not have the data.
+    #[error("the data is not in the store")]
+    Missing,
+    /// The data is there, but it is not what was stored.
+    #[error("damaged data: {0}")]
+    Damaged(String),
+    #[error("the entry is too large: the limit is {limit} bytes")]
+    TooLarge { limit: u64 },
+    /// The caller gave a value that is not allowed.
+    #[error("{0}")]
+    BadInput(String),
+    /// The body of a put did not arrive to its end.
+    #[error("the body is incomplete: {0}")]
+    Incomplete(String),
+    /// A fault that says nothing about the data, for example an I/O error.
+    #[error("{0}")]
+    Unavailable(String),
+}
+
+/// The id of the top manifest node of a blob. Only the store knows what the bytes mean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Root(pub [u8; 33]);
+
+/// The kind of entry, for example `sccache`. It chooses the [`Chunker`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Namespace(String);
+
+impl Namespace {
+    /// 1 to 32 characters of a-z, 0-9, '-' and '_'.
+    pub fn parse(text: &str) -> Result<Self> {
+        let allowed = |b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_');
+        if !(1..=32).contains(&text.len()) || !text.bytes().all(allowed) {
+            return Err(Error::BadInput(format!(
+                "the namespace {text:?} is not 1 to 32 characters of a-z, 0-9, '-' and '_'"
+            )));
+        }
+        Ok(Namespace(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The name of an entry: a namespace and the opaque key of the tool.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EntryKey {
+    ns: Namespace,
+    key: Vec<u8>,
+}
+
+impl EntryKey {
+    /// `key` is 1 to 1024 bytes of any value.
+    pub fn new(ns: Namespace, key: Vec<u8>) -> Result<Self> {
+        if !(1..=1024).contains(&key.len()) {
+            return Err(Error::BadInput(format!(
+                "a key has 1 to 1024 bytes, this one has {}",
+                key.len()
+            )));
+        }
+        Ok(EntryKey { ns, key })
+    }
+
+    pub fn namespace(&self) -> &Namespace {
+        &self.ns
+    }
+
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
+}
+
+/// What the index holds for a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub root: Root,
+    pub len: u64,
+}
+
+/// A finished blob. It may not be durable yet: see [`ChunkStore::sync`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Blob {
+    pub root: Root,
+    pub len: u64,
+    /// The opening of the store that took the blob.
+    pub epoch: u64,
+}
+
+/// Decides where a blob is cut.
+pub trait Chunker: Send + Sync {
+    /// The length of the longest chunk.
+    fn max_len(&self) -> usize;
+
+    /// The length of the first chunk of `window`, at least 1. The window holds
+    /// [`max_len`](Self::max_len) bytes, or fewer when the data ends there. It is not empty.
+    fn first_len(&self, window: &[u8]) -> usize;
+}
+
+/// Content-addressed storage of blobs. All calls block.
+pub trait ChunkStore: Send + Sync {
+    /// Start a blob that `chunker` cuts.
+    fn begin(&self, chunker: Arc<dyn Chunker>) -> Result<Box<dyn BlobWriter>>;
+
+    /// Make blobs durable and return an epoch.
+    ///
+    /// Each blob of that epoch whose `finish` returned before this call began is durable,
+    /// and [`open`](Self::open) finds it from then on. A blob of another epoch is not
+    /// covered. When the store was opened again while the call ran, the call gives
+    /// [`Error::Unavailable`].
+    fn sync(&self) -> Result<u64>;
+
+    fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>>;
+}
+
+/// Takes the bytes of one blob. Drop it before `finish` to give up the blob.
+pub trait BlobWriter: Send {
+    fn write(&mut self, data: &[u8]) -> Result<()>;
+
+    fn finish(self: Box<Self>) -> Result<Blob>;
+}
+
+/// Reads one blob.
+#[allow(clippy::len_without_is_empty)] // a blob is no collection
+pub trait BlobReader: Send {
+    fn len(&self) -> u64;
+
+    /// Up to `max` bytes from `offset`, fewer only at the end of the blob. Each byte that
+    /// it returns passed the hash check.
+    fn read_at(&mut self, offset: u64, max: usize) -> Result<Bytes>;
+}
+
+/// The index: which blob belongs to a key. All calls block.
+pub trait ActionCache: Send + Sync {
+    fn get(&self, key: &EntryKey) -> Result<Option<Entry>>;
+
+    /// Store all entries in one durable commit. The last one wins for equal keys.
+    fn put_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()>;
+
+    /// Remove the entry of `key` only when it is still equal to `entry`. True when it was
+    /// removed.
+    fn remove_if(&self, key: &EntryKey, entry: &Entry) -> Result<bool>;
+}
+
+/// The body of an entry in pieces of any size.
+pub type BodyStream = BoxStream<'static, std::io::Result<Bytes>>;
+
+/// An entry that was found.
+pub struct Hit {
+    pub len: u64,
+    /// An error in the body means that the rest cannot be read. The body never has wrong
+    /// bytes.
+    pub body: BodyStream,
+}
+
+/// The cache as a front end sees it.
+#[async_trait]
+pub trait Cache: Send + Sync {
+    /// `None` is a miss. There is no error, because each fault is a miss for the tool.
+    async fn get(&self, key: &EntryKey) -> Option<Hit>;
+
+    /// Store an entry. `Ok` means that the entry is durable.
+    async fn put(&self, key: &EntryKey, body: BodyStream) -> Result<()>;
+}
+
+/// A protocol that tools use to reach the cache.
+#[async_trait]
+pub trait Frontend: Send + Sync {
+    /// Serve `cache` until `shutdown` ends.
+    async fn serve(&self, cache: Arc<dyn Cache>, shutdown: BoxFuture<'static, ()>) -> Result<()>;
+}

@@ -1,0 +1,184 @@
+//! Runs the built `slicecache` binary in a temp folder of its own.
+
+#![allow(dead_code)] // each test target uses a part of this file
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio};
+use tempfile::TempDir;
+
+pub fn xorshift(seed: u64, len: usize) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut out = Vec::with_capacity(len + 8);
+    while out.len() < len {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
+/// A temp folder that holds all that a test makes: stores, sockets, files and HOME.
+pub struct Sandbox(TempDir);
+
+impl Sandbox {
+    pub fn new() -> Self {
+        // Below /tmp, because the path of a socket has a limit of 103 bytes.
+        let dir = tempfile::Builder::new().prefix("slc-").tempdir_in("/tmp");
+        Sandbox(dir.unwrap())
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+
+    /// The flags `--store <name>`, with the default socket in that store folder.
+    pub fn store(&self, name: &str) -> Client {
+        Client {
+            sandbox: self.0.path().to_path_buf(),
+            flags: vec!["--store".into(), self.path(name).into()],
+        }
+    }
+}
+
+/// The global flags of one daemon. It starts the daemon and talks to it.
+#[derive(Clone)]
+pub struct Client {
+    sandbox: PathBuf,
+    flags: Vec<OsString>,
+}
+
+impl Client {
+    pub fn socket(mut self, path: &Path) -> Self {
+        self.flags.extend(["--socket".into(), path.into()]);
+        self
+    }
+
+    /// The binary with these flags. The environment holds only folders of the sandbox, so
+    /// a test cannot reach the real cache folder of the user.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_slicecache"));
+        c.env_clear()
+            .env("HOME", self.sandbox.join("home"))
+            .env("XDG_CACHE_HOME", self.sandbox.join("home/cache"))
+            .env("XDG_CONFIG_HOME", self.sandbox.join("home/config"))
+            .args(&self.flags)
+            .args(args);
+        c
+    }
+
+    /// Start a daemon and wait until it is ready. `Err` when it stops before that.
+    pub fn try_start(&self) -> Result<Daemon, Output> {
+        // A file and not a pipe, so that a daemon never waits for a reader of its log.
+        let log = tempfile::NamedTempFile::new_in(&self.sandbox).unwrap();
+        let mut child = self
+            .command(&["daemon"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(File::create(log.path()).unwrap())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        if let Some(socket) = line.strip_prefix("ready ") {
+            return Ok(Daemon {
+                socket: socket.trim_end().into(),
+                client: self.clone(),
+                child,
+                _stdout: stdout,
+            });
+        }
+        Err(Output {
+            status: child.wait().unwrap(),
+            stdout: line.into_bytes(),
+            stderr: std::fs::read(log.path()).unwrap(),
+        })
+    }
+
+    pub fn start(&self) -> Daemon {
+        self.try_start().unwrap_or_else(|out| panic!("{out:?}"))
+    }
+
+    /// Run `slicecache put`. `Ok` is an acknowledged put.
+    pub fn try_put(&self, key: &str, bytes: &[u8]) -> Result<(), Output> {
+        let file = tempfile::NamedTempFile::new_in(&self.sandbox).unwrap();
+        std::fs::write(file.path(), bytes).unwrap();
+        let mut c = self.command(&["put", "--namespace", "test", key]);
+        let out = c.arg(file.path()).output().unwrap();
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(out)
+        }
+    }
+
+    pub fn put(&self, key: &str, bytes: &[u8]) {
+        self.try_put(key, bytes)
+            .unwrap_or_else(|out| panic!("put {key}: {out:?}"));
+    }
+
+    /// Run `slicecache get --output`. `None` is a miss that left no file behind.
+    pub fn get(&self, key: &str) -> Option<Vec<u8>> {
+        let dir = tempfile::tempdir_in(&self.sandbox).unwrap();
+        let file = dir.path().join("out");
+        let mut c = self.command(&["get", "--namespace", "test", key, "--output"]);
+        let out = c.arg(&file).output().unwrap();
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        match out.status.code() {
+            Some(0) => {
+                assert_eq!(files, 1, "a get writes one file");
+                Some(std::fs::read(&file).unwrap())
+            }
+            Some(1) => {
+                assert_eq!(files, 0, "a miss writes no file");
+                assert_eq!(out.stderr, b"miss\n");
+                None
+            }
+            _ => panic!("get {key}: {out:?}"),
+        }
+    }
+}
+
+/// A running daemon. Drop kills it, so no test leaves a process behind.
+pub struct Daemon {
+    pub socket: PathBuf,
+    pub client: Client,
+    child: Child,
+    _stdout: BufReader<ChildStdout>,
+}
+
+impl Daemon {
+    pub fn put(&self, key: &str, bytes: &[u8]) {
+        self.client.put(key, bytes);
+    }
+
+    pub fn get(&self, key: &str) -> Option<Vec<u8>> {
+        self.client.get(key)
+    }
+
+    /// SIGKILL, and wait until the process is gone.
+    pub fn kill9(self) {
+        drop(self);
+    }
+
+    /// SIGTERM, and wait until the process ends.
+    pub fn terminate(mut self) -> ExitStatus {
+        let pid = self.child.id().to_string();
+        let sent = Command::new("kill").args(["-TERM", &pid]).status();
+        assert!(sent.unwrap().success());
+        self.child.wait().unwrap()
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        // Both fail only when the process has ended already.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

@@ -1,0 +1,64 @@
+//! The one composition root: it makes each part and injects it.
+
+use crate::http::HttpFrontend;
+use anyhow::{Context, Result};
+use futures_util::FutureExt;
+use slicecache_api::Frontend;
+use slicecache_core::{Chunkers, Engine, Limits, Parts};
+use slicecache_index_redb::RedbIndex;
+use slicecache_store_slicefs::{FastCdcChunker, SliceStore, StoreFolder};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::Path;
+use std::sync::Arc;
+use tokio::signal::unix::{SignalKind, signal};
+
+/// Storage calls that run at the same time.
+const BLOCKING_THREADS: usize = 32;
+
+const MAX_ENTRY_BYTES: u64 = 1 << 30;
+
+/// Serve the store folder on the socket until SIGTERM or SIGINT.
+pub fn run(store: &Path, socket: &Path) -> Result<()> {
+    let folder = StoreFolder::open(store)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .max_blocking_threads(BLOCKING_THREADS)
+        .build()?;
+    runtime.block_on(serve(&folder, socket))
+}
+
+async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
+    let store = SliceStore::open(&folder.chunks_dir())
+        .with_context(|| format!("open the store {}", folder.chunks_dir().display()))?;
+    let index = RedbIndex::open(&folder.index_path())
+        .with_context(|| format!("open the index {}", folder.index_path().display()))?;
+    let parts = Parts {
+        store: Arc::new(store),
+        index: Arc::new(index),
+        chunkers: Chunkers {
+            default: Arc::new(FastCdcChunker::default()),
+            by_namespace: HashMap::new(),
+        },
+    };
+    let limits = Limits {
+        max_entry_bytes: MAX_ENTRY_BYTES,
+    };
+    let engine = Engine::start(parts, limits);
+
+    let frontend = HttpFrontend::bind(socket)?;
+    // Before the ready line, so that a signal right after it ends the daemon in order.
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    let shutdown = async move {
+        tokio::select! {
+            _ = term.recv() => (),
+            _ = int.recv() => (),
+        }
+    };
+
+    let mut stdout = std::io::stdout();
+    writeln!(stdout, "ready {}", socket.display())?;
+    stdout.flush()?;
+    Ok(frontend.serve(engine, shutdown.boxed()).await?)
+}

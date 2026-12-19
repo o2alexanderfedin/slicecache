@@ -1,0 +1,24 @@
+[package]
+name = "slicecache"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow                   = "1"
+async-trait              = "0.1"
+axum                     = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+clap                     = { version = "4", features = ["derive"] }
+futures-util             = "0.3"
+hex                      = "0.4"
+http-body-util           = "0.1"
+hyper                    = { version = "1", features = ["client", "http1"] }
+hyper-util               = { version = "0.1", features = ["tokio"] }
+slicecache-api           = { path = "../slicecache-api" }
+slicecache-core          = { path = "../slicecache-core" }
+slicecache-index-redb    = { path = "../slicecache-index-redb" }
+slicecache-store-slicefs = { path = "../slicecache-store-slicefs" }
+tokio                    = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+
+[dev-dependencies]
+tempfile = "3"
