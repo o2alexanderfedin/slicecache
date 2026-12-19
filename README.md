@@ -4,6 +4,8 @@ A build cache that keeps each piece of data one time and shares it peer to peer.
 
 **Status: design.** There is no code yet. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
 
+The reasons for the main design choices are in [Why slicecache](docs/why.md).
+
 ## What it is for
 
 slicecache is for small groups that have no cache service:
