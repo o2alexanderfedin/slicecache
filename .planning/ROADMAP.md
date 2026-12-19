@@ -71,7 +71,7 @@ Plans:
   3. After a put returns success, the daemon can be killed and restarted, and a get for the same key still returns the same bytes
   4. Every part the spike uses (`ChunkStore`, `Chunker`, `Transport`, `Discovery`, `PeerLookup`, `ActionCache`, `Frontend`, `Clock`) is a trait with an injected implementation and an in-memory one, and tests run on a virtual clock
   5. `slicecache stats` prints hits, misses, and bytes served from the local store and from peers, in text and in JSON
-**Plans**: 3/4 plans executed
+**Plans**: 4/4 plans executed
 
 Plans:
 **Wave 1**
@@ -84,7 +84,7 @@ Plans:
 - [x] 02-03-PLAN.md — SliceFS adapter: store header, chunk sizes by namespace, lease renewal and reopen, lost and damaged packs, the index opens again after an I/O error, one contract for both implementations of a part
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 02-04-PLAN.md — Config from flags, environment and TOML; `slicecache stats` in text and JSON; README
+- [x] 02-04-PLAN.md — Config from flags, environment and TOML; `slicecache stats` in text and JSON; README
 
 ### Phase 02.1: Share Target Command (INSERTED)
 **Goal:** As a developer with several worktrees, I want one command that shares equal disk blocks between their `target/` folders, so that each extra worktree needs much less disk.
@@ -145,7 +145,7 @@ Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 4 → 5
 |-------|----------------|--------|-----------|
 | 1. Aged-Cache Dedup Measurement | 5/5 | Complete    | 2026-12-18 |
 | 1.1. Target Folder Sharing Test | - | Complete | 2026-12-18 |
-| 2. Local Cache Daemon | 3/4 | In Progress | - |
+| 2. Local Cache Daemon | 4/4 | In Progress | - |
 | 2.1. Share Target Command | 0/TBD | Not started | - |
 | 3. Single-Machine sccache Cache | 0/TBD | Not started | - |
 | 4. libp2p Peer Exchange | 0/TBD | Not started | - |

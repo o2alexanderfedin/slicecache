@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 current_phase: 02
 current_phase_name: Local Cache Daemon
 current_plan: 4
-status: executing
-stopped_at: Completed 02-03-PLAN.md
-last_updated: "2026-12-19T07:54:02.131Z"
+status: verifying
+stopped_at: Completed 02-04-PLAN.md
+last_updated: "2026-12-19T08:22:51.893Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 02 execution started
-state_head: eefb796fca26a314886b39b2f7bbc182e736694b
+state_head: b936b015e109d26ea7bcfdd20fef2283bc50ef86
 progress:
   total_phases: 7
   completed_phases: 2
   total_plans: 9
-  completed_plans: 8
+  completed_plans: 9
   percent: 29
 ---
 
@@ -32,7 +32,7 @@ Phase: 02 (Local Cache Daemon) — EXECUTING
 Plan: 4 of 4
 Current Plan: 4
 Total Plans in Phase: 4
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-18 — Phase 02 execution started
 
 Progress: [███░░░░░░░] 29%
@@ -67,6 +67,7 @@ Progress: [███░░░░░░░] 29%
 | Phase 02 P01 | 12 min | 3 tasks | 24 files |
 | Phase 02 P02 | 18 min | 3 tasks | 14 files |
 | Phase 02 P03 | 25 min | 3 tasks | 18 files |
+| Phase 02 P04 | 12 min | 3 tasks | 22 files |
 
 ## Accumulated Context
 
@@ -98,6 +99,9 @@ Recent decisions affecting current work:
 - [Phase 02]: A store sync counts only when its handle is still in use after the flush; a reopen holds the lock from the pack list to the swap
 - [Phase 02]: Each write, sync or renewal error makes the store open again on the next write; each damaged root does it at most one time
 - [Phase 02]: store.json is format 1; a folder with other files and no header is refused and not changed
+- [Phase 02]: The whole config file must be valid, also when a flag or a variable replaces the wrong value
+- [Phase 02]: An empty or relative HOME counts as absent, like the XDG variables
+- [Phase 02]: Bytes on disk in the stats is the allocated space of chunks/ and index.redb, read at each call
 
 ### Pending Todos
 
@@ -122,6 +126,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T07:54:02.040Z
-Stopped at: Completed 02-03-PLAN.md
+Last session: 2026-12-19T08:22:51.814Z
+Stopped at: Completed 02-04-PLAN.md
 Resume file: None
