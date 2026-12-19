@@ -18,12 +18,12 @@ provides:
 affects: [02-03, 02-04, phase-03, phase-04]
 
 actuals:
-  tokens: 18336
+  tokens: 18389
   tasks: 3
-  commits: 5
+  commits: 7
 
 plan_head_before: fe10ba40252edcb8268ce0d3ecf1525c14e5ace8
-plan_head_after: cc081d12fbca9a282374d6a9310b1b8ccbacba47
+plan_head_after: 535a3d0fe09613c095445644209cfd0c4628e249
 
 tech-stack:
   added: [tracing 0.1, tracing-subscriber 0.3]
@@ -74,6 +74,8 @@ completed: 2026-12-18
 | 2 | `effe0e6` | `GroupCommit`, `Engine::stop` |
 | Addition | `8fa70e6` | A client that stalls does not hold up the stop |
 | 3 | `cc081d1` | Peers, maintenance loop, counters, log to stderr |
+| Docs | `bbfd9fc` | The first version of this summary |
+| 2 (test) | `535a3d0` | A put with a sync of its own now fails a named test |
 
 ## Verify results
 
@@ -85,7 +87,7 @@ completed: 2026-12-18
 | `--test daemon sigkill` | 2 passed |
 | Task 3: architecture, clippy `-D warnings`, `cargo test --workspace --locked` | all clean; 109 passed, 0 failed (lib 15, engine 25, daemon 13, `slicecache-measure` 56) |
 | `grep` acceptance criteria of all tasks | as expected |
-| Repeated runs | core 30 of 30 passed, daemon 4 of 4 passed |
+| Repeated runs | core 30 of 30 passed, and 20 of 20 after the last test change; daemon 4 of 4 passed |
 | Daemon processes and `/tmp/slc-*` folders after the tests | none |
 
 CI itself did not run, because the branch is not pushed.
@@ -100,7 +102,7 @@ The code of `commit.rs` was broken on purpose after its commit, and then restore
 | Take items after the sync started | `a_put_that_arrives_during_a_sync_gets_the_next_sync` |
 | No epoch check at all, only in the answer, or only in the index | `a_put_from_an_old_epoch_is_not_acknowledged`, each time |
 | Index entry before the sync | `a_put_is_not_acknowledged_before_its_sync_ends`, `a_failed_sync_fails_every_put_in_the_group_and_the_next_group_works` |
-| One sync for each put | No test fails with a message: the test run hangs, because the second group waits for the clock |
+| One sync for each put | `puts_submitted_together_share_one_sync_and_one_index_commit`, since `535a3d0`. Other tests hang under this break, because a second group waits for the clock |
 
 Failing runs before the code was written:
 
@@ -144,4 +146,4 @@ No Rule 4 change, no package outside the audit table, no auth gate, no stub.
 
 ## Self-Check: PASSED
 
-All files of the list exist, and all five commits are in the branch.
+All files of the list exist, and all commits of the table are in the branch.
