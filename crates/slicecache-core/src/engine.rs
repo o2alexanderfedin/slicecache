@@ -59,13 +59,12 @@ impl Engine {
             let Some(entry) = index.get(&key)? else {
                 return Ok(None);
             };
-            let mut reader = store.open(&entry.root)?;
-            if reader.len() != entry.len {
-                return Err(Error::Damaged("the entry has another length".into()));
+            let checked = open_checked(&*store, &entry);
+            if let Err(Error::Missing | Error::Damaged(_)) = checked {
+                // Only this entry: a put may have stored a new one meanwhile.
+                index.remove_if(&key, &entry)?;
             }
-            // Read before the answer, so that a fault here is still a miss.
-            let first = read_window(&mut *reader, 0)?;
-            Ok(Some((reader, first)))
+            checked.map(Some)
         });
         let Some((reader, first)) = found.await? else {
             return Ok(None);
@@ -125,6 +124,21 @@ impl Cache for Engine {
         })
         .await
     }
+}
+
+/// Open the blob of `entry` and read all of it one time, because a fault must be a miss and
+/// an answer that has started cannot become a miss. This returns the first window.
+fn open_checked(store: &dyn ChunkStore, entry: &Entry) -> Result<(Box<dyn BlobReader>, Bytes)> {
+    let mut reader = store.open(&entry.root)?;
+    if reader.len() != entry.len {
+        return Err(Error::Damaged("the entry has another length".into()));
+    }
+    let first = read_window(&mut *reader, 0)?;
+    let mut checked = first.len() as u64;
+    while checked < entry.len {
+        checked += read_window(&mut *reader, checked)?.len() as u64;
+    }
+    Ok((reader, first))
 }
 
 /// The first window, then the rest of the blob, one window at a time when it is asked for.
