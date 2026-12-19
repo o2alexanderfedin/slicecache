@@ -2,7 +2,7 @@
 
 A build cache that keeps each piece of data one time and shares it peer to peer.
 
-**Status: early.** The local daemon works: it stores and returns entries on one machine. There is no front end for sccache or any other build tool yet, and machines do not exchange data yet. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
+**Status: early.** On one machine, slicecache works as the cache of cargo builds through sccache. Machines do not exchange data yet. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
 
 The reasons for the main design choices are in [Why slicecache](docs/why.md).
 
@@ -16,15 +16,32 @@ slicecache is for groups of any size that want to share build results without ru
 
 Each machine keeps a local cache. Machines that run slicecache find each other and send each other the data that they do not have. An object store (S3 or a compatible store) is optional. You can add one as an always-on copy.
 
+## Use it for cargo builds
+
+slicecache is the storage layer inside [sccache](https://github.com/mozilla/sccache). The build makes a program `sccache` that has both. Build it as the next section shows, with `cargo build --release`. Then set two variables for your builds:
+
+```sh
+export RUSTC_WRAPPER=/path/to/slicecache/target/release/sccache
+export CARGO_INCREMENTAL=0
+```
+
+To turn it off, unset `RUSTC_WRAPPER`.
+
+- The first build starts a server in the background. `slicecache stats` shows its numbers. sccache ends the server after 10 minutes with no build; the store stays.
+- `CARGO_INCREMENTAL=0` is necessary for the crates of your own workspace, because sccache does not cache incremental builds. Small changes to one crate can then compile more slowly.
+- sccache does not cache the link step of programs and tests.
+- If slicecache cannot start, the build goes on without a cache. `sccache --show-stats` then says why, in the line `Cache location`.
+- Do not run `slicecache daemon` on the same store. Only one process can have the store, so the other one has no cache.
+
 ## Try the local daemon
 
-You can store and get files by hand now. No build tool uses the cache yet.
+You can also store and get files by hand.
 
 Build it. You need `rustup`, which reads the Rust version from `rust-toolchain.toml`:
 
 ```sh
 git submodule update --init      # our fork of sccache, in third_party/sccache
-cargo build --release -p slicecache
+cargo build --release -p slicecache    # makes the programs slicecache and sccache
 ```
 
 Start the daemon. It prints `ready` and the path of its socket, and it runs until you press Ctrl-C:
@@ -115,7 +132,7 @@ slicecache share-target one/target two/target    # or the folders that you name
 
 slicecache does not replace your build tools. It gives them a cache in the forms that they already use:
 
-- [sccache](https://github.com/mozilla/sccache), as a storage backend;
+- [sccache](https://github.com/mozilla/sccache), as its storage layer, in one process;
 - the cache of the [Remote Execution API](https://github.com/bazelbuild/remote-apis), for Bazel, Buck2 and other clients;
 - other tools later (for example Gradle or ccache), if there is a need.
 

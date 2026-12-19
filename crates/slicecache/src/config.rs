@@ -3,7 +3,7 @@
 //! Only this file reads the environment.
 
 use anyhow::{Context, Result, bail};
-use clap::Args;
+use clap::{Args, Parser};
 use serde::Deserialize;
 use slicecache_store_slicefs::StoreFolder;
 use std::io::ErrorKind;
@@ -48,6 +48,16 @@ struct FileConfig {
     store: Option<PathBuf>,
     socket: Option<PathBuf>,
     max_entry_bytes: Option<u64>,
+}
+
+/// The settings of a program that has no flags of slicecache.
+pub fn from_environment() -> Result<Config> {
+    #[derive(Parser)]
+    struct NoFlags {
+        #[command(flatten)]
+        config: ConfigArgs,
+    }
+    resolve(NoFlags::try_parse_from(["slicecache"])?.config)
 }
 
 /// Make the settings complete. This reads the config file and makes nothing.
