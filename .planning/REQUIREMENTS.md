@@ -17,7 +17,7 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 ### Core
 
 - [ ] **CORE-01**: One composition root builds the daemon from flags, environment and a TOML file; no globals or static state
-- [ ] **CORE-02**: The parts the spike uses are traits with injected implementations: `ChunkStore`, `Chunker`, `Transport`, `Discovery`, `ActionCache`, `Frontend`, `Clock`
+- [ ] **CORE-02**: The parts the spike uses are traits with injected implementations: `ChunkStore`, `Chunker`, `Transport`, `Discovery`, `PeerLookup` (which peers have an entry; the first version asks all connected peers), `ActionCache`, `Frontend`, `Clock`
 - [ ] **CORE-03**: `ChunkStore` is backed by the SliceFS chunk store as a library (git dependency pinned to a tag), not a FUSE mount
 - [ ] **CORE-04**: An action-cache index maps an opaque tool key to the stored entry's root object
 - [ ] **CORE-05**: A put that returned success survives a daemon restart (durability test)
@@ -95,8 +95,8 @@ Deferred to later milestones, after the spike numbers. Tracked but not in the cu
 
 | Feature | Reason |
 |---------|--------|
-| Remote execution | A scheduler and workers are a service to run; the target groups have none |
-| Hosted service, accounts, RBAC, web dashboard | Needs a platform team; CLI stats and config files fit groups of 2 to 10 |
+| Remote execution | A scheduler and workers are a service to run; slicecache must need none |
+| Hosted service, accounts, RBAC, web dashboard | Needs a service to run; CLI stats, config files and certificates do the job |
 | FUSE mount on the hot path | Measured about 11% slower than direct disk |
 | A new cache protocol | Every tool already has a hook; reuse it |
 | Computing cache keys for tools, wrap-any-command caching | Key correctness is each tool's job; wrong keys give wrong builds that look fine |
@@ -145,4 +145,4 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 ---
 *Requirements defined: 2026-12-17*
-*Last updated: 2026-12-17 after roadmap creation*
+*Last updated: 2026-12-18: no group size limit; `PeerLookup` added to CORE-02*

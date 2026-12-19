@@ -8,10 +8,10 @@ The reasons for the main design choices are in [Why slicecache](docs/why.md).
 
 ## What it is for
 
-slicecache is for small groups that have no cache service:
+slicecache is for groups of any size that want to share build results without running a cache service:
 
 - one developer with several machines (a laptop, a desktop, a build box);
-- a small team or a startup;
+- a team, a startup or a large organisation;
 - an open-source project whose contributors and CI runners help each other.
 
 Each machine keeps a local cache. Machines that run slicecache find each other and send each other the data that they do not have. An object store (S3 or a compatible store) is optional. You can add one as an always-on copy.
@@ -34,7 +34,7 @@ slicecache does not replace your build tools. It gives them a cache in the forms
 
 ## Design rules
 
-- Each part is a trait with implementations that one composition root injects: the chunk store, the chunker, the transport, the peer discovery, the object store, the action cache, the trust policy, the eviction policy, the front end of each tool, and the clock. There are no globals.
+- Each part is a trait with implementations that one composition root injects: the chunk store, the chunker, the transport, the peer discovery, the lookup of entries among peers, the object store, the action cache, the trust policy, the eviction policy, the front end of each tool, and the clock. There are no globals.
 - Tests use in-memory parts and a virtual clock.
 - The parts that other projects can use (the exchange of chunks by content ID, signed cache entries, the eviction policy) go into small crates with stable traits.
 - slicecache uses the SliceFS crates as dependencies, not as copies. It uses existing protocols and libraries where they fit.

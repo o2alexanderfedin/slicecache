@@ -157,7 +157,7 @@ Four things do depend on the number, and each has a known answer. None of this i
 
 The sizes are estimates. Two facts help large groups: machines only share results for code that they both build, so a group splits by project in a natural way, and each lookup has a deadline, so a slow lookup is a miss.
 
-The first version asks all peers. The lookup must therefore be an injected part, like discovery, so that the DHT lookup can replace it without a change to the rest.
+The first version asks all peers. The lookup is an injected part of its own (`PeerLookup`), like discovery, so a DHT lookup can replace it without a change to the rest.
 
 ## How a node proves who it is
 

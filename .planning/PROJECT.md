@@ -2,7 +2,7 @@
 
 ## What This Is
 
-slicecache is a build cache that keeps each piece of data one time (content-defined chunks on the SliceFS chunk store) and shares it peer to peer. It serves many languages and build tools — C/C++, Rust, Go, JVM, JS/TS, .NET, Scala, CUDA and Docker builds — through the cache hooks those tools already have, and later through the Remote Execution API. It is for small groups with no cache service: one developer with several machines, a small team or startup, and open-source projects whose contributors and CI runners help each other.
+slicecache is a build cache that keeps each piece of data one time (content-defined chunks on the SliceFS chunk store) and shares it peer to peer. It serves many languages and build tools — C/C++, Rust, Go, JVM, JS/TS, .NET, Scala, CUDA and Docker builds — through the cache hooks those tools already have, and later through the Remote Execution API. It needs no cache service and is meant for groups of any size: one developer with several machines, a team, a large organisation, and open-source projects whose contributors and CI runners help each other.
 
 ## Core Value
 
@@ -36,7 +36,7 @@ Milestone 1 is a measurement spike; the rest are hypotheses for later milestones
 - A FUSE mount on the hot path — measured about 11% slower than direct disk; slicecache uses the chunk store as a library
 - Replacing build tools or inventing new cache protocols where one exists — reuse sccache, REAPI, Gradle, Turborepo/Nx, BuildKit protocols
 - Copying SliceFS code — use its crates as dependencies; generic missing parts go into SliceFS
-- A hosted cache service — the target groups have no platform team and no budget for one
+- A hosted cache service — slicecache must work with no service to run or pay for
 
 ## Context
 
@@ -54,7 +54,7 @@ Milestone 1 is a measurement spike; the rest are hypotheses for later milestones
 ## Constraints
 
 - **Language**: Rust — SliceFS crates are reused as dependencies
-- **Architecture**: each part is a trait (`ChunkStore`, `Chunker`, `Transport`, `Discovery`, `Backend`, `ActionCache`, `TrustPolicy`, `EvictionPolicy`, `Frontend`, `Clock`) with implementations that one composition root injects from config (flags, env, TOML); no globals, no static state — so parts are swappable and testable
+- **Architecture**: each part is a trait (`ChunkStore`, `Chunker`, `Transport`, `Discovery`, `PeerLookup`, `Backend`, `ActionCache`, `TrustPolicy`, `EvictionPolicy`, `Frontend`, `Clock`) with implementations that one composition root injects from config (flags, env, TOML); no globals, no static state — so parts are swappable and testable
 - **Testing**: in-memory parts and a virtual clock
 - **Reuse**: parts other projects can use (content-addressed chunk exchange, signed action-cache entries, eviction policy) go into small crates with stable traits
 - **Process**: git-flow — feature/bugfix into `develop`, release/hotfix into `main`, all by PR (enforced on GitHub)
@@ -63,13 +63,14 @@ Milestone 1 is a measurement spike; the rest are hypotheses for later milestones
 
 | Decision | Rationale | Outcome |
 |----------|-----------|---------|
-| P2P is the main transport; S3 optional | Target groups have no cache service | — Pending |
+| P2P is the main transport; S3 optional | No cache service to run or pay for | — Pending |
 | Chunk store used as a library, not a FUSE mount | FUSE measured about 11% slower | — Pending |
-| Support a wide range of languages, Docker builds included | User goal: one cache for every build a small group runs | — Pending |
+| Support a wide range of languages, Docker builds included | User goal: one cache for every build a group runs | — Pending |
 | Reach languages through native hooks first, REAPI later, in phases | Reuse what tools already speak; REAPI then covers Bazel/Buck2/Pants languages | — Pending |
 | Path for languages with no native hook decided per language | Effort and fit differ by ecosystem | — Pending |
 | Milestone 1 is the LAN spike plus the aged-cache measurement, with no fixed pass bar | Decide the full design from real numbers | — Pending |
 | libp2p is the peer layer from v1, with mDNS, rendezvous and Kademlia discovery, each behind the `Discovery` trait | User choice: node registration and discovery from the start; libp2p covers all three (research had proposed TCP, then iroh) | — Pending |
+| No group size limit; the lookup of entries among peers is a part of its own (`PeerLookup`) | User choice. The first version asks all peers; a DHT lookup can replace it for large groups | — Pending |
 
 ## Evolution
 
