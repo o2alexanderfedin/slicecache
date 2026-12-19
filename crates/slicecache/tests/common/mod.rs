@@ -36,25 +36,47 @@ impl Sandbox {
         self.0.path().join(name)
     }
 
-    /// The flags `--store <name>`, with the default socket in that store folder.
-    pub fn store(&self, name: &str) -> Client {
+    /// No flags, so each setting has its default.
+    pub fn client(&self) -> Client {
         Client {
             sandbox: self.0.path().to_path_buf(),
-            flags: vec!["--store".into(), self.path(name).into()],
+            flags: Vec::new(),
+            env: Vec::new(),
         }
+    }
+
+    /// The flags `--store <name>`, with the default socket in that store folder.
+    pub fn store(&self, name: &str) -> Client {
+        self.client().flag("--store", self.path(name))
     }
 }
 
-/// The global flags of one daemon. It starts the daemon and talks to it.
+/// The global flags and the environment of one daemon. It starts the daemon and talks to it.
 #[derive(Clone)]
 pub struct Client {
     sandbox: PathBuf,
     flags: Vec<OsString>,
+    /// Changes to the environment of the sandbox. `None` removes a variable.
+    env: Vec<(&'static str, Option<OsString>)>,
 }
 
 impl Client {
-    pub fn socket(mut self, path: &Path) -> Self {
-        self.flags.extend(["--socket".into(), path.into()]);
+    pub fn flag(mut self, name: &str, value: impl Into<OsString>) -> Self {
+        self.flags.extend([name.into(), value.into()]);
+        self
+    }
+
+    pub fn socket(self, path: &Path) -> Self {
+        self.flag("--socket", path)
+    }
+
+    pub fn env(mut self, name: &'static str, value: impl Into<OsString>) -> Self {
+        self.env.push((name, Some(value.into())));
+        self
+    }
+
+    pub fn without_env(mut self, name: &'static str) -> Self {
+        self.env.push((name, None));
         self
     }
 
@@ -68,6 +90,12 @@ impl Client {
             .env("XDG_CONFIG_HOME", self.sandbox.join("home/config"))
             .args(&self.flags)
             .args(args);
+        for (name, value) in &self.env {
+            match value {
+                Some(value) => c.env(name, value),
+                None => c.env_remove(name),
+            };
+        }
         c
     }
 
@@ -102,6 +130,14 @@ impl Client {
 
     pub fn start(&self) -> Daemon {
         self.try_start().unwrap_or_else(|out| panic!("{out:?}"))
+    }
+
+    /// Start a daemon that must refuse. Returns what it says.
+    pub fn refusal(&self) -> String {
+        let out = self.try_start().err().expect("the daemon must refuse");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        stderr
     }
 
     /// Run `slicecache put`. `Ok` is an acknowledged put.

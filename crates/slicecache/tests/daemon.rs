@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Client, Sandbox, xorshift};
+use common::{Sandbox, xorshift};
 use std::fs::DirBuilder;
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -86,20 +86,12 @@ fn every_acknowledged_put_survives_sigkill_during_puts() {
     }
 }
 
-/// Start a daemon that must refuse. Returns what it says.
-fn refusal(client: &Client) -> String {
-    let out = client.try_start().err().expect("the daemon must refuse");
-    let stderr = String::from_utf8(out.stderr).unwrap();
-    assert_eq!(out.status.code(), Some(2), "{stderr}");
-    stderr
-}
-
 #[test]
 fn second_daemon_on_one_store_is_refused_and_the_first_keeps_working() {
     let sandbox = Sandbox::new();
     let store = sandbox.store("store");
     let first = store.start();
-    let text = refusal(&store);
+    let text = store.refusal();
     assert!(text.contains("another slicecache daemon"), "{text}");
     assert!(text.contains(path_text(&sandbox.path("store"))), "{text}");
     first.put("key", b"bytes");
@@ -111,7 +103,7 @@ fn a_live_socket_of_another_daemon_is_not_removed() {
     let sandbox = Sandbox::new();
     let socket = sandbox.path("run/d.sock");
     let first = sandbox.store("one").socket(&socket).start();
-    let text = refusal(&sandbox.store("two").socket(&socket));
+    let text = sandbox.store("two").socket(&socket).refusal();
     assert!(text.contains(path_text(&socket)), "{text}");
     first.put("key", b"bytes");
     assert_eq!(first.get("key").unwrap(), b"bytes");
@@ -123,7 +115,7 @@ fn a_file_that_is_not_a_socket_is_not_removed() {
     let file = sandbox.path("run/file");
     make_dir(file.parent().unwrap(), 0o700);
     std::fs::write(&file, b"my notes").unwrap();
-    let text = refusal(&sandbox.store("store").socket(&file));
+    let text = sandbox.store("store").socket(&file).refusal();
     assert!(text.contains(path_text(&file)), "{text}");
     assert_eq!(std::fs::read(&file).unwrap(), b"my notes");
 }
@@ -149,7 +141,7 @@ fn a_folder_that_others_can_open_is_refused() {
         sandbox.store("other").socket(&open.join("d.sock")),
     ];
     for client in clients {
-        let text = refusal(&client);
+        let text = client.refusal();
         assert!(text.contains("chmod 700"), "{text}");
         assert!(text.contains(path_text(&open)), "{text}");
         assert_eq!(mode(&open), 0o755);
@@ -163,7 +155,7 @@ fn a_socket_path_over_103_bytes_is_refused() {
     let sandbox = Sandbox::new();
     let dir = sandbox.path("run");
     let name = |len: usize| dir.join("s".repeat(len - dir.as_os_str().len() - 1));
-    let text = refusal(&sandbox.store("store").socket(&name(104)));
+    let text = sandbox.store("store").socket(&name(104)).refusal();
     for part in ["104", "103", "--socket"] {
         assert!(text.contains(part), "{text}");
     }
