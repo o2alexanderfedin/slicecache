@@ -15,8 +15,6 @@ const LOCK: &str = "daemon.lock";
 const HEADER: &str = "store.json";
 const NEW_HEADER: &str = "store.json.tmp";
 
-const SCCACHE_SOCKET: &str = "sccache.sock";
-
 /// What `store.json` says about the store. It is written one time, with the new folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,11 +83,6 @@ impl StoreFolder {
     pub fn default_socket(path: &Path) -> PathBuf {
         path.join("daemon.sock")
     }
-
-    /// The socket of the sccache server on the store folder `path`.
-    pub fn sccache_socket(path: &Path) -> PathBuf {
-        path.join(SCCACHE_SOCKET)
-    }
 }
 
 /// The name of something in the folder that a new store does not have. A daemon that stopped
@@ -98,11 +91,7 @@ fn foreign_name(folder: &Path) -> Result<Option<String>> {
     let fault = |e| Error::Unavailable(format!("list the folder {}: {e}", folder.display()));
     for entry in std::fs::read_dir(folder).map_err(fault)? {
         let name = entry.map_err(fault)?.file_name();
-        // The sccache server makes its socket and `sccache.sock.lock` also when the store fails.
-        let sccache = name
-            .as_encoded_bytes()
-            .starts_with(SCCACHE_SOCKET.as_bytes());
-        if name != LOCK && name != NEW_HEADER && !sccache {
+        if name != LOCK && name != NEW_HEADER {
             return Ok(Some(name.to_string_lossy().into_owned()));
         }
     }

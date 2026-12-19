@@ -23,7 +23,7 @@ slicecache-core          = { path = "../slicecache-core" }
 slicecache-index-redb    = { path = "../slicecache-index-redb" }
 slicecache-sccache       = { path = "../slicecache-sccache" }
 slicecache-store-slicefs = { path = "../slicecache-store-slicefs" }
-tokio                    = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tokio                    = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml                     = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tracing                  = { version = "0.1", default-features = false, features = ["log", "std"] }
 tracing-appender         = "0.2"
@@ -31,6 +31,7 @@ tracing-subscriber       = { version = "0.3", default-features = false, features
 
 [dev-dependencies]
 tempfile = "3"
+tokio    = { version = "1", features = ["test-util"] }
 
 # The bans of clippy.toml are for the library crates.
 [lints.clippy]

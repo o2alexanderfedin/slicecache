@@ -20,6 +20,9 @@ struct Project {
 impl Drop for Project {
     fn drop(&mut self) {
         let _ = self.sccache("--stop-server");
+        if std::thread::panicking() {
+            return; // the server can be one of other settings, and would hold the lock
+        }
         if let Ok(lock) = File::open(self.sandbox.path("store/daemon.lock")) {
             let _ = lock.lock(); // the server has it to its end
         }
@@ -175,13 +178,126 @@ fn a_killed_server_does_not_stop_a_build() {
     let project = Project::new();
     project.clean_build();
     project.stats("puts", 2);
-    let socket = project.sandbox.path("store/sccache.sock");
+    let socket = project.sandbox.path("store/daemon.sock");
     let killed = Command::new("sh")
         .args(["-c", "kill -9 $(lsof -t \"$0\")", &text(&socket)])
         .status();
     assert!(killed.unwrap().success());
     project.clean_build();
     project.stats("hits", 2);
+}
+
+/// Build with a store or settings that cannot work. `--show-stats` must give the reason.
+fn builds_without_a_cache(project: &Project, reason: &str) {
+    project.clean_build();
+    let stats = project.show_stats();
+    let wanted = "slicecache: none, because";
+    assert!(stats.contains(wanted) && stats.contains(reason), "{stats}");
+}
+
+#[test]
+fn wrong_settings_do_not_stop_a_build() {
+    let mut project = Project::new();
+    project
+        .env
+        .push(("SLICECACHE_MAX_ENTRY_BYTES", "1G".into()));
+    builds_without_a_cache(&project, "1G");
+    let _ = project.sccache("--stop-server");
+    project.env.pop();
+    project.env[0].1 = "relative".into();
+    builds_without_a_cache(&project, "absolute");
+}
+
+#[test]
+fn a_store_that_others_can_open_is_not_used_until_its_mode_is_right() {
+    let project = Project::new();
+    let store = project.sandbox.path("store");
+    std::fs::create_dir(&store).unwrap();
+    std::fs::set_permissions(&store, PermissionsExt::from_mode(0o755)).unwrap();
+    builds_without_a_cache(&project, "chmod 700");
+    std::fs::set_permissions(&store, PermissionsExt::from_mode(0o700)).unwrap();
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if store.join("daemon.sock").exists() {
+            break;
+        }
+    }
+    project.clean_build();
+    project.stats("puts", 2);
+}
+
+#[test]
+fn a_store_path_that_is_too_long_for_a_socket_works() {
+    let mut project = Project::new();
+    project.env[0].1 = text(&project.sandbox.path(&"long".repeat(40)));
+    project.clean_build();
+    project.clean_build();
+    let stats = project.show_stats();
+    let hits = stats.lines().find(|l| l.starts_with("Cache hits  "));
+    assert!(hits.unwrap().ends_with(" 2"), "{stats}");
+}
+
+#[test]
+fn a_damaged_index_does_not_stop_a_build() {
+    let project = Project::new();
+    project.clean_build();
+    project.stats("puts", 2);
+    assert!(project.sccache("--stop-server").status.success());
+    let lock = File::open(project.sandbox.path("store/daemon.lock")).unwrap();
+    lock.lock().unwrap();
+    let index = project.sandbox.path("store/index.redb");
+    let mut bytes = std::fs::read(&index).unwrap();
+    bytes[4096..].fill(0xA5); // the header stays
+    std::fs::write(&index, bytes).unwrap();
+    drop(lock);
+    project.clean_build();
+}
+
+#[test]
+fn the_server_of_another_sccache_is_never_used() {
+    let mut project = Project::new();
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    other.set_nonblocking(true).unwrap();
+    let port = other.local_addr().unwrap().port().to_string();
+    project.env.push(("SCCACHE_SERVER_PORT", port));
+    project.clean_build();
+    project.stats("puts", 2);
+    project
+        .env
+        .push(("SLICECACHE_CONFIG", "/no/such/file".into()));
+    builds_without_a_cache(&project, "/no/such/file");
+    let _ = project.sccache("--stop-server");
+    let error = other.accept().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    project.env.pop();
+}
+
+#[test]
+fn a_build_compiles_when_no_server_can_start() {
+    let mut project = Project::new();
+    // sccache makes a socket in the temp folder to wait for its server.
+    project.env.push(("TMPDIR", "/no/such/folder".into()));
+    let mut rustc = project.command(env!("CARGO_BIN_EXE_sccache"));
+    rustc.args([
+        "rustc",
+        "--crate-type=lib",
+        "--crate-name=two",
+        "--emit=metadata",
+    ]);
+    rustc.args(["--out-dir", "."]).arg("two/src/lib.rs");
+    let out = rustc.output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("compiling locally"), "{stderr}");
+}
+
+#[test]
+fn the_read_only_mode_of_sccache_stores_nothing() {
+    let mut project = Project::new();
+    project
+        .env
+        .push(("SCCACHE_LOCAL_RW_MODE", "READ_ONLY".into()));
+    project.clean_build();
+    assert_eq!(project.stats("misses", 2)["entries"], 0);
 }
 
 #[test]

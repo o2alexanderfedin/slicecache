@@ -4,6 +4,7 @@ mod client;
 mod config;
 mod daemon;
 mod http;
+mod late_cache;
 mod sccache_main;
 mod share_target;
 

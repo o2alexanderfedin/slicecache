@@ -4,9 +4,9 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use sccache::cache::{
-    Cache as Lookup, CacheRead, CacheStorage, CacheWrite, PreprocessorCacheStorage,
+    Cache as Lookup, CacheMode, CacheRead, CacheStorage, CacheWrite, PreprocessorCacheStorage,
 };
-use slicecache_api::{BodyStream, Cache, EntryKey, Error, Hit, Namespace, Result, Stats};
+use slicecache_api::{Cache, EntryKey, Namespace, Result};
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,20 +19,33 @@ const PLAIN: &str = "sccache-plain";
 /// namespace, and a mix-up can only be a miss.
 const ZSTD: &str = "sccache-zstd";
 
+/// The size of the pieces of a put. The engine copies each piece, so it must not get all bytes
+/// in one.
+const PIECE: usize = 256 * 1024;
+
+pub type Location = Box<dyn Fn() -> String + Send + Sync>;
+
 pub struct SccacheStorage {
     cache: Arc<dyn Cache>,
-    /// What `sccache --show-stats` says about the place of the cache.
-    location: String,
+    /// What `sccache --show-stats` says about the cache.
+    location: Location,
     /// The folders that sccache cuts from paths, so that two worktrees can share entries.
     basedirs: Vec<Vec<u8>>,
+    mode: CacheMode,
 }
 
 impl SccacheStorage {
-    pub fn new(cache: Arc<dyn Cache>, location: String, basedirs: Vec<Vec<u8>>) -> Self {
+    pub fn new(
+        cache: Arc<dyn Cache>,
+        location: Location,
+        basedirs: Vec<Vec<u8>>,
+        mode: CacheMode,
+    ) -> Self {
         SccacheStorage {
             cache,
             location,
             basedirs,
+            mode,
         }
     }
 
@@ -50,8 +63,12 @@ impl SccacheStorage {
         Ok(Some(bytes.freeze()))
     }
 
-    async fn save(&self, form: &str, key: &str, bytes: Bytes) -> anyhow::Result<Duration> {
-        let body = stream::iter([Ok(bytes)]).boxed();
+    async fn save(&self, form: &str, key: &str, mut bytes: Bytes) -> anyhow::Result<Duration> {
+        let pieces = std::iter::from_fn(move || {
+            let piece = bytes.split_to(bytes.len().min(PIECE));
+            (!piece.is_empty()).then_some(Ok(piece))
+        });
+        let body = stream::iter(pieces).boxed();
         self.cache.put(&entry_key(form, key)?, body).await?;
         Ok(Duration::ZERO) // sccache measures the time itself
     }
@@ -68,6 +85,10 @@ impl CacheStorage for SccacheStorage {
             Some(bytes) => Lookup::Hit(CacheRead::from_plain(Cursor::new(bytes))?),
             None => Lookup::Miss,
         })
+    }
+
+    async fn check(&self) -> anyhow::Result<CacheMode> {
+        Ok(self.mode)
     }
 
     fn plain_entries(&self) -> bool {
@@ -87,7 +108,7 @@ impl CacheStorage for SccacheStorage {
     }
 
     fn location(&self) -> String {
-        self.location.clone()
+        (self.location)()
     }
 
     fn cache_type_name(&self) -> &'static str {
@@ -110,27 +131,3 @@ impl CacheStorage for SccacheStorage {
 
 // sccache keeps these entries of C and C++ only on a local disk, so each lookup is a miss.
 impl PreprocessorCacheStorage for SccacheStorage {}
-
-/// The cache when the real one cannot start: each get is a miss and nothing is stored. sccache
-/// then compiles as if there were no cache. Without a storage its server would not start, and
-/// each build would fail.
-pub struct NoCache;
-
-#[async_trait]
-impl Cache for NoCache {
-    async fn get(&self, _: &EntryKey) -> Option<Hit> {
-        None
-    }
-
-    async fn put(&self, _: &EntryKey, _: BodyStream) -> Result<()> {
-        Err(off())
-    }
-
-    async fn stats(&self) -> Result<Stats> {
-        Err(off())
-    }
-}
-
-fn off() -> Error {
-    Error::Unavailable("slicecache did not start".into())
-}

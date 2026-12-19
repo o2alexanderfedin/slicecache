@@ -57,7 +57,17 @@ pub fn from_environment() -> Result<Config> {
         #[command(flatten)]
         config: ConfigArgs,
     }
-    resolve(NoFlags::try_parse_from(["slicecache"])?.config)
+    let args = NoFlags::try_parse_from(["slicecache"])?.config;
+    // cargo starts this program in many folders, and the server runs in another one.
+    for path in [&args.config, &args.store, &args.socket]
+        .into_iter()
+        .flatten()
+    {
+        if !path.is_absolute() {
+            bail!("the path {path:?} in the environment must be absolute");
+        }
+    }
+    resolve(args)
 }
 
 /// Make the settings complete. This reads the config file and makes nothing.
