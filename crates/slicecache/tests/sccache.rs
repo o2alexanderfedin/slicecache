@@ -55,7 +55,11 @@ impl Project {
             "pub fn text() -> String { \"ab\".into() }",
         );
         std::fs::create_dir_all(sandbox.path("home")).unwrap();
-        let env = vec![("SLICECACHE_STORE", text(&sandbox.path("store")))];
+        let env = vec![
+            ("SLICECACHE_STORE", text(&sandbox.path("store"))),
+            // Only libraries, so the counts are the same on each system.
+            ("SCCACHE_CACHE_LINKED", "0".into()),
+        ];
         Project { sandbox, env }
     }
 
@@ -335,4 +339,143 @@ fn the_client_side_mode_of_sccache_works_and_its_entries_stay_apart() {
     project.env.pop();
     project.clean_build();
     project.stats("hits", 4);
+}
+
+/// `cargo test` with a clean target folder: the program, a unit test in `two`, and an integration
+/// test in `app` that uses `two` only through `one`.
+#[cfg(target_os = "macos")]
+mod linked {
+    use super::*;
+
+    impl Project {
+        fn with_tests() -> Project {
+            let mut project = Project::new();
+            project.env.pop(); // the default is to cache programs
+            project.write(
+                "tests/it.rs",
+                "#[test] fn it() { assert_eq!(one::text(), \"abab\") }",
+            );
+            project
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            let path = self.sandbox.path("src").join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        /// Returns if the tests passed, and what cargo wrote.
+        fn clean_test(&self) -> (bool, String) {
+            let _ = std::fs::remove_dir_all(self.sandbox.path("src/target"));
+            let mut c = self.command(env!("CARGO"));
+            let out = c.args(["test", "--workspace"]).env("RUST_BACKTRACE", "1");
+            let out = out.output().unwrap();
+            let all = [out.stdout, out.stderr].concat();
+            (out.status.success(), String::from_utf8(all).unwrap())
+        }
+
+        fn passes(&self) {
+            let (passed, text) = self.clean_test();
+            assert!(passed && text.contains("test it ... ok"), "{text}");
+        }
+    }
+
+    /// Two libraries, the program, the integration test, and the unit tests of three packages.
+    const ALL: u64 = 7;
+
+    #[test]
+    fn test_programs_come_from_slicecache_and_run() {
+        let project = Project::with_tests();
+        project.passes();
+        assert_eq!(project.stats("puts", ALL)["hits"], 0);
+        project.passes();
+        let stats = project.stats("hits", ALL);
+        assert_eq!((&stats["puts"], &stats["errors"]), (&ALL.into(), &0.into()));
+    }
+
+    #[test]
+    fn a_change_deep_in_the_dependencies_reaches_the_test_program() {
+        let project = Project::with_tests();
+        project.passes();
+        project.stats("puts", ALL);
+        project.write(
+            "two/src/lib.rs",
+            "pub fn text() -> String { \"xy\".into() }",
+        );
+        let (passed, text) = project.clean_test();
+        assert!(!passed && text.contains("xyxy"), "{text}");
+        project.write(
+            "two/src/lib.rs",
+            "pub fn text() -> String { \"ab\".into() }",
+        );
+        project.passes();
+    }
+
+    /// Only the linker knows this library, so nothing but its report can show the change.
+    #[test]
+    fn a_change_of_a_native_library_reaches_the_test_program() {
+        let project = Project::with_tests();
+        let native = project.sandbox.path("native");
+        std::fs::create_dir(&native).unwrap();
+        let library = |folder: &Path, number: u32| {
+            std::fs::create_dir_all(folder).unwrap();
+            let script = format!(
+                "echo 'int number(void) {{ return {number}; }}' | cc -x c -c - -o n.o && \
+                 rm -f libnumber.a && ar rc libnumber.a n.o && rm n.o"
+            );
+            let mut shell = Command::new("sh");
+            let made = shell.args(["-c", &script]).current_dir(folder);
+            assert!(made.status().unwrap().success());
+        };
+        let (first, second) = (native.join("first"), native.join("second"));
+        std::fs::create_dir(&first).unwrap();
+        library(&second, 1);
+        let build = format!(
+            "fn main() {{ for d in [{first:?}, {second:?}] {{ println!(\"cargo:rustc-link-search=native={{d}}\") }} println!(\"cargo:rustc-link-arg=-Wl,-rpath,/usr/local/lib\") }}"
+        );
+        project.write("build.rs", &build);
+        let test = |number: u32| {
+            let text = format!(
+                "#[link(name = \"number\")] unsafe extern \"C\" {{ fn number() -> u32; }}
+                 #[test] fn it() {{ println!(\"number {{}}\", unsafe {{ number() }}); assert_eq!(one::text(), \"abab\"); assert!({number} > 0) }}"
+            );
+            project.write("tests/it.rs", &text);
+        };
+        test(1);
+        let number = || {
+            let _ = std::fs::remove_dir_all(project.sandbox.path("src/target"));
+            let mut c = project.command(env!("CARGO"));
+            let out = c
+                .args(["test", "--test", "it", "--", "--nocapture"])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let after = text.split("number ").nth(1).expect(&text).to_owned();
+            after.lines().next().unwrap().to_owned()
+        };
+        assert_eq!(number(), "1");
+        // Two libraries, the build script, the program and the test.
+        project.stats("puts", 5);
+        assert_eq!(number(), "1");
+        project.stats("hits", 5);
+        library(&second, 2); // the file that the linker read changes
+        assert_eq!(number(), "2");
+        library(&first, 3); // a file appears where the linker looks first
+        assert_eq!(number(), "3");
+    }
+
+    #[test]
+    fn a_failure_in_a_cached_test_program_names_its_line() {
+        let project = Project::with_tests();
+        let text = "#[test] fn it() {\n    inner()\n}\n#[inline(never)]\nfn inner() {\n    Option::<u8>::None.unwrap();\n}";
+        project.write("tests/it.rs", text);
+        for hits in [0, ALL] {
+            let (passed, text) = project.clean_test();
+            assert!(!passed, "{text}");
+            project.stats("hits", hits);
+            project.stats("puts", ALL);
+            // Line 2 is only in the debug info, which is in files next to the program.
+            assert!(text.contains("tests/it.rs:2:"), "{hits} hits: {text}");
+        }
+    }
 }

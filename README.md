@@ -29,7 +29,7 @@ To turn it off, unset `RUSTC_WRAPPER`.
 
 - The first build starts a server in the background. `slicecache stats` shows its numbers. sccache ends the server after 10 minutes with no build; the store stays.
 - `CARGO_INCREMENTAL=0` is necessary for the crates of your own workspace, because sccache does not cache incremental builds. Small changes to one crate can then compile more slowly.
-- sccache does not cache the link step of programs and tests.
+- On macOS, test programs and other programs are cached too. A program comes from the cache only if each file that the linker read is still the same. It needs the same folder, so another worktree links its own. Your tests still run each time. `SCCACHE_CACHE_LINKED=0` turns this off. On other systems, sccache does not cache programs.
 - If slicecache cannot start, the build goes on without a cache, and the server tries again every 10 seconds. While the server runs, `sccache --show-stats` says why, in the line `Cache location`. With no server, that line shows the folder of a normal sccache, which this program does not use.
 - Do not run `slicecache daemon` on the same store. Only one process can have the store, so the other one has no cache.
 - You can keep your normal sccache. This program has its own server and ignores `SCCACHE_SERVER_PORT` and `SCCACHE_SERVER_UDS`.

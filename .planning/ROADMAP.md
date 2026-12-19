@@ -17,6 +17,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 2: Local Cache Daemon** - Daemon from config on the SliceFS store, durable puts, injected parts, in-memory tests, `slicecache stats` (completed 2026-12-19)
 - [x] **Phase 02.1: Share Target Command** - `slicecache share-target` shares equal disk blocks between the `target/` folders of worktrees (INSERTED) (completed 2026-12-19)
 - [ ] **Phase 3: Single-Machine sccache Cache** - slicecache is the storage layer inside sccache, with no HTTP and no sccache compression; it gets hits, keeps each chunk one time, fails open
+- [ ] **Phase 03.1: Cache Test Programs** - Test programs and other linked programs come from the cache, when the linker reports all files it read (INSERTED)
 - [ ] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
 - [ ] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated
 
@@ -113,6 +114,21 @@ Plans:
   4. When slicecache fails or times out during a build, the sccache build still finishes by compiling locally; the failure is a cache miss, never a build error
   5. slicecache and SliceFS are built through slicecache every day on the owner's machine, one setting turns it off, and `slicecache stats` shows the hits and bytes saved
 **Plans**: TBD
+
+### Phase 03.1: Cache Test Programs (INSERTED)
+**Goal:** As a developer, I want test programs to come from the cache, so that a clean build with all tests does not link each of them again.
+**Mode:** mvp
+**Depends on**: Phase 3
+**Requirements**: SCC-06
+**Success Criteria** (what must be TRUE):
+  1. After a clean, `cargo test` gets its test programs from slicecache, and they run and pass
+  2. A change of any file that the linker read, or a new file where it looked and found none, gives a new link and never an old program
+  3. A failure in a cached test program still shows its line numbers
+  4. The time of a clean SliceFS build with a full cache and the size of the store are measured with this on and off
+**Plans**: 1 plan
+
+Plans:
+- [x] 03.1-01-PLAN.md — The linker's report as part of the cache entry, in our fork of sccache
 
 ### Phase 4: libp2p Peer Exchange
 **Goal:** As a developer, I want nodes to find peers over libp2p and fetch only missing, verified chunks, so that a miss is served by a peer.
