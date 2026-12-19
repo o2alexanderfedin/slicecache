@@ -69,6 +69,7 @@ Since the daemon started (0 s)
   puts                    1
   errors                  0
   evicted entries         0
+  not stored (full)       0
   served from local store 6522
   served from peers       0
 Store
@@ -103,8 +104,10 @@ max_entry_bytes = 500000000
 ### What to know
 
 - Only your user can open the socket and the store.
-- The cache checks its size once a minute. Over the limit, it removes the entries that were not used for the longest time, down to about 80% of the limit, and then frees the chunks that no entry needs.
-- The limit is not a hard one. The store goes over it until a removal ends, and the removal needs disk space for copies. Set it well below your free disk space.
+- At 90% of the limit, the cache starts to remove the entries that were not used for the longest time, down to about 80%, and then frees the chunks that no entry needs. Builds go on meanwhile.
+- Each new entry takes its space before it is written. When there is none, the entry is not stored, and the build goes on as without a cache. `slicecache stats` counts these entries as "not stored (full)".
+- Entries that were stored or used in the last hour stay. So if the limit is smaller than one build, the cache keeps the first entries of the build, and the next build finds them.
+- If the cache is already over the limit, for example after you set a lower one, it stays over it until the removal ends.
 - The cache also keeps disk space free for other programs: 10 GiB, or 10% of the disk if that is less. When less is free, the cache removes entries as it does over the limit, but a cache below 1 GiB stays as it is. This is always on, also with no limit.
 - Builds go on during a removal. An entry that a build stores at the moment when it begins can be lost, and is a miss the next time.
 - You can delete the store folder when the daemon does not run. You lose only the cache.

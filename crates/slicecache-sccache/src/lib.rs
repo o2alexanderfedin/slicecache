@@ -6,7 +6,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use sccache::cache::{
     Cache as Lookup, CacheMode, CacheRead, CacheStorage, CacheWrite, PreprocessorCacheStorage,
 };
-use slicecache_api::{Cache, EntryKey, Namespace, Result};
+use slicecache_api::{Cache, EntryKey, Error, Namespace, Result};
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,12 +64,17 @@ impl SccacheStorage {
     }
 
     async fn save(&self, form: &str, key: &str, mut bytes: Bytes) -> anyhow::Result<Duration> {
+        let len = Some(bytes.len() as u64);
         let pieces = std::iter::from_fn(move || {
             let piece = bytes.split_to(bytes.len().min(PIECE));
             (!piece.is_empty()).then_some(Ok(piece))
         });
         let body = stream::iter(pieces).boxed();
-        self.cache.put(&entry_key(form, key)?, body).await?;
+        match self.cache.put(&entry_key(form, key)?, len, body).await {
+            // A full cache is no fault. An error would be one in the statistics of sccache.
+            Ok(()) | Err(Error::Full) => (),
+            Err(e) => return Err(e.into()),
+        }
         Ok(Duration::ZERO) // sccache measures the time itself
     }
 }

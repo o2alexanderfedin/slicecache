@@ -300,7 +300,7 @@ struct MemCollection {
 }
 
 impl Collection for MemCollection {
-    fn run(self: Box<Self>, live: &[Root], stop: &Arc<AtomicBool>) -> Result<Vec<Root>> {
+    fn run(self: Box<Self>, live: &[Root], _: u64, stop: &Arc<AtomicBool>) -> Result<Vec<Root>> {
         let mut state = self.store.state();
         if std::mem::take(&mut state.fail_next_collect) || stop.load(SeqCst) {
             return Err(Error::Unavailable("the collection stopped".into()));

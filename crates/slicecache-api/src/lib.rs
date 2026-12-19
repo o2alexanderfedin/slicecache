@@ -24,6 +24,9 @@ pub enum Error {
     Damaged(String),
     #[error("the entry is too large: the limit is {limit} bytes")]
     TooLarge { limit: u64 },
+    /// The cache has no room for the entry, and what it holds is in use. This is no fault.
+    #[error("the cache is full")]
+    Full,
     /// The caller gave a value that is not allowed.
     #[error("{0}")]
     BadInput(String),
@@ -168,7 +171,10 @@ pub trait Collection: Send {
     ///
     /// It returns the roots of `live` that cannot be read as a whole. Their data is not kept.
     /// When `stop` is set it ends early with an error, and no blob of `live` is hurt.
-    fn run(self: Box<Self>, live: &[Root], stop: &Arc<AtomicBool>) -> Result<Vec<Root>>;
+    ///
+    /// The collection can need disk space for copies before it frees any. It tries to use no
+    /// more than `room` bytes at a time.
+    fn run(self: Box<Self>, live: &[Root], room: u64, stop: &Arc<AtomicBool>) -> Result<Vec<Root>>;
 }
 
 /// Takes the bytes of one blob. Drop it before `finish` to give up the blob.
@@ -223,15 +229,15 @@ pub struct Totals {
     pub disk_bytes: u64,
 }
 
-/// Decides when the cache is too large and how much of it must go.
+/// Decides how large the cache may be and how much of it must go.
 pub trait EvictionPolicy: Send + Sync {
-    /// `used` is the disk space of the cache.
-    fn is_over(&self, used: u64, volume: &Volume) -> bool;
+    /// The most disk space for the cache. It uses `used` now.
+    fn limit(&self, used: u64, volume: &Volume) -> u64;
 
-    /// How many entries must go. `lens` has the length of each entry, the least recently used
+    /// How many entries must go, so that the cache is well below `limit`. `lens` has the length of each entry, the least recently used
     /// first, and they go in this order. Entries share chunks, so nobody knows how much disk
     /// space one of them frees.
-    fn evict(&self, lens: &[u64], used: u64, volume: &Volume) -> usize;
+    fn evict(&self, lens: &[u64], used: u64, limit: u64) -> usize;
 }
 
 /// The only source of time.
@@ -290,11 +296,13 @@ pub struct Stats {
     pub misses: u64,
     /// Since the start: puts that were acknowledged.
     pub puts: u64,
-    /// Since the start: puts that were not stored, gets that a fault made a miss, and failed
+    /// Since the start: puts that a fault stopped, gets that a fault made a miss, and failed
     /// maintenance runs.
     pub errors: u64,
     /// Since the start: entries that were removed to keep the size limit.
     pub evicted: u64,
+    /// Since the start: puts that were not stored because the cache was full.
+    pub refused: u64,
     /// Since the start: body bytes from the local store that went to the front end.
     pub bytes_served_local: u64,
     /// Since the start: body bytes that came from a peer.
@@ -315,8 +323,9 @@ pub trait Cache: Send + Sync {
     /// `None` is a miss. There is no error, because each fault is a miss for the tool.
     async fn get(&self, key: &EntryKey) -> Option<Hit>;
 
-    /// Store an entry. `Ok` means that the entry is durable.
-    async fn put(&self, key: &EntryKey, body: BodyStream) -> Result<()>;
+    /// Store an entry. `Ok` means that the entry is durable. `len` is the length of the body if
+    /// the caller knows it: then a full cache refuses the entry before it writes a part of it.
+    async fn put(&self, key: &EntryKey, len: Option<u64>, body: BodyStream) -> Result<()>;
 
     async fn stats(&self) -> Result<Stats>;
 }

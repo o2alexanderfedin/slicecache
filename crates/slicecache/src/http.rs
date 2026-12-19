@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, HttpBody};
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
@@ -160,8 +160,9 @@ async fn put_entry(
     UrlPath((ns, key)): UrlPath<(String, String)>,
     body: Body,
 ) -> Response {
+    let len = HttpBody::size_hint(&body).exact();
     let body = body.into_data_stream().map_err(std::io::Error::other);
-    let put = async { cache.put(&entry_key(&ns, &key)?, Box::pin(body)).await };
+    let put = async { cache.put(&entry_key(&ns, &key)?, len, Box::pin(body)).await };
     match put.await {
         Ok(()) => StatusCode::CREATED.into_response(),
         Err(e) => error_response(e),
@@ -188,6 +189,7 @@ fn error_response(e: Error) -> Response {
     let status = match e {
         Error::BadInput(_) | Error::Incomplete(_) => StatusCode::BAD_REQUEST,
         Error::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+        Error::Full => StatusCode::INSUFFICIENT_STORAGE,
         Error::Missing | Error::Damaged(_) | Error::Unavailable(_) => {
             StatusCode::INTERNAL_SERVER_ERROR
         }

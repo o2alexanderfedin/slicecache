@@ -124,6 +124,7 @@ fn stats_text(stats: &Stats) -> String {
         line("puts", stats.puts),
         line("errors", stats.errors),
         line("evicted entries", stats.evicted),
+        line("not stored (full)", stats.refused),
         line("served from local store", stats.bytes_served_local),
         line("served from peers", stats.bytes_served_peers),
         "Store\n".to_owned(),

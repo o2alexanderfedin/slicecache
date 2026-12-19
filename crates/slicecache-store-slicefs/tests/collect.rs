@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
 
 const MIB: usize = 1024 * 1024;
+/// Enough space for all copies.
+const ROOM: u64 = u64::MAX;
 
 /// Moves the clock until it is dropped, and only while somebody sleeps. So the time that passes is
 /// the time that the collector waits.
@@ -47,7 +49,10 @@ fn not_stopped() -> Arc<AtomicBool> {
 fn collect(opened: &Opened, live: &[&Blob]) -> Result<Vec<Root>> {
     let _ticking = tick(&opened.clock);
     let live: Vec<Root> = live.iter().map(|blob| blob.root).collect();
-    opened.store.begin_collect()?.run(&live, &not_stopped())
+    opened
+        .store
+        .begin_collect()?
+        .run(&live, ROOM, &not_stopped())
 }
 
 /// Store the blobs and open the store again.
@@ -108,7 +113,9 @@ fn a_put_after_the_begin_stays_also_when_it_shares_dead_chunks() {
     );
     {
         let _ticking = tick(&opened.clock);
-        collection.run(&[live_blob.root], &not_stopped()).unwrap();
+        collection
+            .run(&[live_blob.root], ROOM, &not_stopped())
+            .unwrap();
     }
     for _ in 0..2 {
         same(&opened, &again, &old);
@@ -159,7 +166,7 @@ fn reads_and_puts_go_on_during_a_collection() {
         {
             let _ticking = tick(&opened.clock);
             let roots = live.map(|blob| blob.root);
-            assert_eq!(collection.run(&roots, &not_stopped()), Ok(vec![]));
+            assert_eq!(collection.run(&roots, ROOM, &not_stopped()), Ok(vec![]));
         }
         ended.store(true, SeqCst);
         reads.join().unwrap();
@@ -197,7 +204,7 @@ fn a_collection_that_is_stopped_hurts_nothing_and_the_next_one_works() {
         let _ticking = tick(&opened.clock);
         let stopped = Arc::new(AtomicBool::new(true));
         let collection = opened.store.begin_collect().unwrap();
-        collection.run(&[blob.root], &stopped).unwrap_err();
+        collection.run(&[blob.root], ROOM, &stopped).unwrap_err();
     }
     same(&opened, &blob, &good);
     collect(&opened, &[&blob]).unwrap();
@@ -231,7 +238,7 @@ fn a_collection_does_not_wait_for_a_killed_collection() {
     std::thread::scope(|threads| {
         let collection = opened.store.begin_collect().unwrap();
         let roots = [blob.root];
-        let run = threads.spawn(move || collection.run(&roots, &not_stopped()));
+        let run = threads.spawn(move || collection.run(&roots, ROOM, &not_stopped()));
         // Its first sleep is in a round. What is on disk now is what a kill leaves.
         while opened.clock.pending(1).now_or_never().is_none() {
             std::thread::yield_now();
@@ -267,7 +274,7 @@ fn a_kill_during_a_collection_loses_no_put() {
     opened.store.sync().unwrap();
     assert_eq!(again.root, blob.root);
 
-    let run = std::thread::spawn(move || collection.run(&[live_blob.root], &not_stopped()));
+    let run = std::thread::spawn(move || collection.run(&[live_blob.root], ROOM, &not_stopped()));
     let mut kills = Vec::new();
     while !run.is_finished() {
         if opened.clock.pending(1).now_or_never().is_some() {
@@ -286,5 +293,49 @@ fn a_kill_during_a_collection_loses_no_put() {
             let read = read(&*opened.store, &blob.root);
             assert!(read.as_ref() == Ok(bytes), "kill {i}: {:?}", read.err());
         }
+    }
+}
+
+/// The copies of a collection take at most the space that it was given.
+#[test]
+fn a_collection_with_little_room_copies_in_small_parts() {
+    let sandbox = Sandbox::new();
+    let opened = open(&sandbox);
+    let mut live = Vec::new();
+    // Each pack has one half that stays and one that goes.
+    for seed in 0..40 {
+        let bytes = xorshift(1000 + seed, MIB);
+        live.push((put(&*opened.store, &bytes).unwrap(), bytes));
+        put(&*opened.store, &xorshift(2000 + seed, MIB)).unwrap();
+        opened.store.sync().unwrap();
+    }
+    drop(opened);
+    let opened = open(&sandbox);
+    let before = opened.store.disk_bytes().unwrap();
+    let most = {
+        let ended = AtomicBool::new(false);
+        let collection = opened.store.begin_collect().unwrap();
+        std::thread::scope(|threads| {
+            let most = threads.spawn(|| {
+                let mut most = 0;
+                while !ended.load(SeqCst) {
+                    most = most.max(opened.store.disk_bytes().unwrap());
+                }
+                most
+            });
+            let _ticking = tick(&opened.clock);
+            let roots: Vec<Root> = live.iter().map(|(blob, _)| blob.root).collect();
+            collection
+                .run(&roots, 20 * MIB as u64, &not_stopped())
+                .unwrap();
+            ended.store(true, SeqCst);
+            most.join().unwrap()
+        })
+    };
+    assert!(most < before + 21 * MIB as u64, "{before} {most}");
+    let after = opened.store.disk_bytes().unwrap();
+    assert!(after < before * 6 / 10, "{before} {after}");
+    for (blob, bytes) in &live {
+        same(&opened, blob, bytes);
     }
 }

@@ -26,7 +26,7 @@ use slicecache_api::{
     Blob, BlobReader, BlobWriter, ChunkStore, Chunker, Clock, Collection, Error, Result, Root,
     Volume,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -314,24 +314,30 @@ impl ChunkStore for SliceStore {
     }
 }
 
-/// The disk space of all files below `dir`. SliceFS renames and deletes files meanwhile, so
-/// one that is gone does not count.
+/// The disk space of all files below `dir`. SliceFS renames and deletes files meanwhile, so one
+/// that is gone does not count, and one that is there under two names counts one time.
 fn allocated(dir: &Path) -> std::io::Result<u64> {
-    let mut sum = 0;
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let size = if entry.file_type()?.is_dir() {
-            allocated(&entry.path())
-        } else {
-            entry.metadata().map(|meta| meta.blocks() * 512)
+    let mut files = HashMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(below) = dirs.pop() {
+        let entries = match std::fs::read_dir(&below) {
+            Err(e) if e.kind() == ErrorKind::NotFound && below != dir => continue,
+            entries => entries?,
         };
-        match size {
-            Ok(size) => sum += size,
-            Err(e) if e.kind() == ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                dirs.push(entry.path());
+                continue;
+            }
+            match entry.metadata() {
+                Ok(meta) => _ = files.insert(meta.ino(), meta.blocks() * 512),
+                Err(e) if e.kind() == ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
         }
     }
-    Ok(sum)
+    Ok(files.values().sum())
 }
 
 struct Writer {
@@ -489,7 +495,7 @@ mod tests {
         let blob = put(&s.store, &data());
         s.store.sync().unwrap();
         reopen(&s.store);
-        let run = std::thread::spawn(move || collection.run(&[], &Arc::default()));
+        let run = std::thread::spawn(move || collection.run(&[], u64::MAX, &Arc::default()));
         while !run.is_finished() {
             s.clock.advance(Duration::from_millis(100));
             std::thread::yield_now();

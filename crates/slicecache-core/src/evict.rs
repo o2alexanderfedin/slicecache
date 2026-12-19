@@ -7,10 +7,13 @@
 
 use crate::commit::IndexWrites;
 use crate::engine::{Counters, add, blocking};
+use crate::room::{Room, start_of_eviction};
+use futures_util::future::select;
 use slicecache_api::{
-    ActionCache, ChunkStore, Clock, EntryKey, Error, EvictionPolicy, Result, Root, Volume,
+    ActionCache, ChunkStore, Clock, Entry, EntryKey, Error, EvictionPolicy, Result, Root, Volume,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,6 +21,13 @@ use std::time::Duration;
 /// The time between two looks at the size. It is also the most that a crash loses of the order
 /// of use.
 pub const CHECK_EVERY: Duration = Duration::from_secs(60);
+
+/// A put that fills the cache starts a check at once, but two checks have at least this time
+/// between them.
+const CHECK_GAP: Duration = Duration::from_secs(5);
+
+/// An entry that was used in this time is in use, and no put can take its place.
+pub const KEEP_FOR: Duration = Duration::from_secs(60 * 60);
 
 /// After an eviction that did not make the disk more free, the time in which only the size limit
 /// counts. On macOS, snapshots can hold deleted data, and the cache must not empty itself for
@@ -36,28 +46,18 @@ pub struct LruLimit {
     pub floor_bytes: u64,
 }
 
-impl LruLimit {
+impl EvictionPolicy for LruLimit {
     fn limit(&self, used: u64, volume: &Volume) -> u64 {
         let keep_free = self.free_bytes.min(volume.total / 10);
         let room = used.saturating_add(volume.free).saturating_sub(keep_free);
         self.max_bytes.min(room.max(self.floor_bytes))
     }
-}
-
-impl EvictionPolicy for LruLimit {
-    fn is_over(&self, used: u64, volume: &Volume) -> bool {
-        used > self.limit(used, volume)
-    }
 
     /// The estimate is that each byte of an entry needs the same disk space. When it is wrong,
-    /// the cache is still over the limit and more entries go.
-    fn evict(&self, lens: &[u64], used: u64, volume: &Volume) -> usize {
-        if !self.is_over(used, volume) {
-            return 0;
-        }
-        let limit = self.limit(used, volume);
+    /// the cache is still too large and more entries go.
+    fn evict(&self, lens: &[u64], used: u64, limit: u64) -> usize {
         let mut left: u128 = lens.iter().map(|len| u128::from(*len)).sum();
-        let wanted = left * u128::from(limit) * 4 / 5 / u128::from(used);
+        let wanted = left * u128::from(limit) * 4 / 5 / u128::from(used.max(1));
         let too_much = lens.iter().take_while(|len| {
             let over = left > wanted;
             left -= u128::from(**len);
@@ -67,22 +67,47 @@ impl EvictionPolicy for LruLimit {
     }
 }
 
-/// The uses that the index does not know yet, in their order. A get must not wait for a disk
-/// write.
+/// When entries were used.
 #[derive(Default)]
-pub(crate) struct Uses(Mutex<Vec<EntryKey>>);
+pub(crate) struct Uses(Mutex<UseState>);
+
+#[derive(Default)]
+struct UseState {
+    /// The uses that the index does not know yet, in their order. A get must not wait for a disk
+    /// write.
+    unsaved: Vec<EntryKey>,
+    /// The entries that were used in the last [`KEEP_FOR`], and some older ones.
+    recent: HashMap<EntryKey, Duration>,
+}
 
 impl Uses {
-    pub(crate) fn note(&self, key: &EntryKey) {
-        self.0.lock().unwrap().push(key.clone());
+    pub(crate) fn hit(&self, key: &EntryKey, now: Duration) {
+        let mut state = self.0.lock().unwrap();
+        state.unsaved.push(key.clone());
+        state.recent.insert(key.clone(), now);
     }
 
-    pub(crate) fn save(&self, index: &dyn ActionCache) -> Result<()> {
-        let keys = std::mem::take(&mut *self.0.lock().unwrap());
+    /// The index notes the use itself.
+    pub(crate) fn stored(&self, key: &EntryKey, now: Duration) {
+        self.0.lock().unwrap().recent.insert(key.clone(), now);
+    }
+
+    fn save(&self, index: &dyn ActionCache) -> Result<()> {
+        let keys = std::mem::take(&mut self.0.lock().unwrap().unsaved);
         if keys.is_empty() {
             return Ok(());
         }
         index.touch(&keys)
+    }
+
+    /// How many entries from the first one on were not used in the last [`KEEP_FOR`].
+    fn not_recent(&self, entries: &[(EntryKey, Entry)], now: Duration) -> usize {
+        let mut state = self.0.lock().unwrap();
+        state.recent.retain(|_, used| now - *used < KEEP_FOR);
+        let old = entries
+            .iter()
+            .take_while(|(key, _)| !state.recent.contains_key(key));
+        old.count()
     }
 }
 
@@ -91,10 +116,14 @@ pub(crate) struct Evictor {
     pub policy: Arc<dyn EvictionPolicy>,
     pub store: Arc<dyn ChunkStore>,
     pub index: Arc<dyn ActionCache>,
+    pub clock: Arc<dyn Clock>,
     pub writes: Arc<IndexWrites>,
+    pub room: Arc<Room>,
     pub uses: Arc<Uses>,
     pub stopping: Arc<AtomicBool>,
     pub counters: Arc<Counters>,
+    /// The last collection that came to its end.
+    pub collected: Arc<Mutex<Option<Duration>>>,
 }
 
 /// When the loop ends, also because its runtime ends, a collection that runs must end too, and
@@ -110,13 +139,30 @@ impl Drop for AtEnd {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Usage {
+    used: u64,
+    free: u64,
+    limit: u64,
+    refused: bool,
+}
+
+impl Usage {
+    fn is_near_the_limit(&self) -> bool {
+        self.used > start_of_eviction(self.limit, self.refused)
+    }
+}
+
 impl Evictor {
-    pub(crate) async fn run(self, clock: Arc<dyn Clock>) {
+    pub(crate) async fn run(self) {
         let this = AtEnd(self);
+        let clock = this.0.clock.clone();
         // Until this time the free space does not count.
         let mut blind_until = Duration::ZERO;
         loop {
-            clock.sleep(CHECK_EVERY).await;
+            let next_check = clock.sleep(CHECK_EVERY);
+            clock.sleep(CHECK_GAP).await;
+            select(next_check, pin!(this.0.room.wake.notified())).await;
             let evictor = this.0.clone();
             let blind = clock.now() < blind_until;
             match blocking(move || evictor.shrink(blind)).await {
@@ -134,45 +180,72 @@ impl Evictor {
     /// False when the cache shrank for a disk that is nearly full, and that did not help.
     fn shrink(&self, blind: bool) -> Result<bool> {
         self.uses.save(&*self.index)?;
-        let before = self.usage(blind)?;
-        if !self.policy.is_over(before.0, &before.1) {
+        let refused = self.room.take_refused();
+        let before = self.usage(blind, refused)?;
+        if !before.is_near_the_limit() {
             return Ok(true);
         }
-        self.collect(None)?;
-        let now = self.usage(blind)?;
-        if self.policy.is_over(now.0, &now.1) {
+        let last = *self.collected.lock().unwrap();
+        let has_garbage = last.is_none_or(|last| self.clock.now() - last >= KEEP_FOR);
+        let mut now = before;
+        if has_garbage {
+            self.collect(None)?;
+            now = self.usage(blind, refused)?;
+        }
+        if now.is_near_the_limit() {
             if self.stopping.load(SeqCst) {
                 return Err(Error::Unavailable("the cache stops".into()));
             }
-            self.collect(Some(now))?;
+            if self.to_evict(&self.index.by_last_use()?, now) > 0 {
+                self.collect(Some(now))?;
+            } else if !has_garbage {
+                return Ok(true); // all that it holds is in use
+            }
         }
-        if self.policy.is_over(before.0, &NO_PRESSURE) {
+        let without_pressure = Usage {
+            limit: self.policy.limit(before.used, &NO_PRESSURE),
+            ..before
+        };
+        if without_pressure.is_near_the_limit() {
             return Ok(true);
         }
-        let after = self.usage(blind)?;
-        let given = before.0.saturating_sub(after.0);
-        let seen = after.1.free.saturating_sub(before.1.free);
-        Ok(seen > given / 2)
+        let after = self.usage(blind, refused)?;
+        let given = before.used.saturating_sub(after.used);
+        let seen = after.free.saturating_sub(before.free);
+        Ok(given == 0 || seen > given / 2)
     }
 
-    /// The disk space of the cache, and its disk.
-    fn usage(&self, blind: bool) -> Result<(u64, Volume)> {
-        let used = self.store.disk_bytes()? + self.index.totals()?.disk_bytes;
-        let volume = match blind {
-            true => NO_PRESSURE,
-            false => self.store.volume()?,
-        };
-        Ok((used, volume))
+    fn usage(&self, blind: bool, refused: bool) -> Result<Usage> {
+        let (used, volume) = self.room.measure()?;
+        let counts = if blind { &NO_PRESSURE } else { &volume };
+        Ok(Usage {
+            used,
+            free: volume.free,
+            limit: self.policy.limit(used, counts),
+            refused,
+        })
     }
 
-    /// Free what no entry needs. With the disk space that is in use, evict entries first.
-    fn collect(&self, usage: Option<(u64, Volume)>) -> Result<()> {
+    /// How many of the entries must go. Those in use stay: a build that needs more space than the
+    /// limit would remove its own entries, and the next build would find none of them. But well
+    /// over the limit, where only other programs or a new limit bring the cache, all can go.
+    fn to_evict(&self, entries: &[(EntryKey, Entry)], now: Usage) -> usize {
+        let lens: Vec<u64> = entries.iter().map(|(_, entry)| entry.len).collect();
+        let count = self.policy.evict(&lens, now.used, now.limit);
+        if now.used > now.limit.saturating_add(now.limit / 20) {
+            return count;
+        }
+        count.min(self.uses.not_recent(entries, self.clock.now()))
+    }
+
+    /// Free what no entry needs. With `evict`, entries go first.
+    fn collect(&self, evict: Option<Usage>) -> Result<()> {
+        *self.collected.lock().unwrap() = None;
         let (collection, kept, evicted, writes) = self.writes.between_puts(|| {
             let collection = self.store.begin_collect()?;
             self.uses.save(&*self.index)?;
             let mut old = self.index.by_last_use()?;
-            let lens: Vec<u64> = old.iter().map(|(_, entry)| entry.len).collect();
-            let count = usage.map_or(0, |(used, volume)| self.policy.evict(&lens, used, &volume));
+            let count = evict.map_or(0, |now| self.to_evict(&old, now));
             let kept = old.split_off(count);
             if !old.is_empty() {
                 self.index.remove_many(&old)?;
@@ -183,7 +256,9 @@ impl Evictor {
 
         let live: HashSet<Root> = kept.iter().map(|(_, entry)| entry.root).collect();
         let live: Vec<Root> = live.into_iter().collect();
-        let broken = collection.run(&live, &self.stopping)?;
+        let held = self.room.for_collection();
+        let broken = collection.run(&live, held.bytes, &self.stopping)?;
+        drop(held);
         if !broken.is_empty() {
             let broken: HashSet<Root> = broken.into_iter().collect();
             let mut lost = kept;
@@ -196,6 +271,7 @@ impl Evictor {
                     false => Ok(()), // a get or the next collection removes them
                 })?;
         }
+        *self.collected.lock().unwrap() = Some(self.clock.now());
         tracing::info!("the cache was collected, and {evicted} old entries are removed");
         Ok(())
     }
@@ -219,12 +295,14 @@ mod tests {
 
     /// How many of ten equal entries go.
     fn evicted(used: u64, free: u64, total: u64) -> usize {
-        POLICY.evict(&[7; 10], used, &Volume { free, total })
+        let limit = POLICY.limit(used, &Volume { free, total });
+        POLICY.evict(&[7; 10], used, limit)
     }
 
     #[test]
     fn the_stricter_of_the_two_limits_counts() {
-        assert_eq!(evicted(1000, 100, 5000), 0);
+        assert_eq!(evicted(800, 5000, 9000), 0);
+        assert_eq!(evicted(1000, 100, 5000), 2); // to 800
         assert_eq!(evicted(2000, 5000, 9000), 6); // to 800
         assert_eq!(evicted(500, 99, 5000), 3); // to 80% of 499
         assert_eq!(evicted(500, 0, 5000), 4); // to 80% of 400
@@ -232,13 +310,13 @@ mod tests {
 
     #[test]
     fn a_small_disk_needs_a_tenth_free() {
-        assert_eq!(evicted(500, 60, 600), 0);
-        assert_eq!(evicted(500, 59, 600), 3);
+        assert_eq!(evicted(500, 600, 600), 0);
+        assert_eq!(evicted(500, 59, 600), 3); // to 80% of 499
     }
 
     #[test]
     fn a_full_disk_leaves_the_cache_its_floor() {
-        assert_eq!(evicted(50, 0, 5000), 0);
+        assert_eq!(evicted(40, 0, 5000), 0);
         assert_eq!(evicted(60, 0, 5000), 4); // to 80% of 50
     }
 }

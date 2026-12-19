@@ -27,9 +27,13 @@ const LIST_IDS: usize = 30_000;
 /// a stop has to wait for them.
 const ROUND_PACKS: usize = 1024;
 
-/// The same when the disk is nearly full: the copies of a round need space before its old packs
-/// go.
-const ROUND_PACKS_TIGHT: usize = 64;
+/// The packs of a round when there is no room at all for copies. With one at a time, a collection
+/// would have no end.
+const NO_ROOM_PACKS: usize = 8;
+
+fn min_packs(room: u64) -> usize {
+    if room == 0 { NO_ROOM_PACKS } else { 1 }
+}
 
 /// The memory of one sort when the disk is nearly full. A sort that needs more writes a file.
 const TIGHT_SORT_BYTES: usize = 64 << 20;
@@ -57,7 +61,7 @@ pub(crate) struct SliceCollection {
 pub(crate) type Handles = Mutex<Vec<Arc<Handle>>>;
 
 impl Collection for SliceCollection {
-    fn run(self: Box<Self>, live: &[Root], stop: &Arc<AtomicBool>) -> Result<Vec<Root>> {
+    fn run(self: Box<Self>, live: &[Root], room: u64, stop: &Arc<AtomicBool>) -> Result<Vec<Root>> {
         let (whole, broken) = self.sort(live, stop)?;
 
         let ended = Arc::new(AtomicBool::new(false));
@@ -99,9 +103,10 @@ impl Collection for SliceCollection {
             how.sort_bytes = TIGHT_SORT_BYTES;
         }
         end_old_collection(&mut store, &how)?;
-        let used = crate::allocated(&self.chunks_dir).map_err(unavailable)?;
-        if volume(&self.chunks_dir)?.free > used {
-            rounds(&store, &how, &ended)?;
+        let room = room.min(volume(&self.chunks_dir)?.free / 2);
+        let fitting = fitting_packs(&self.chunks_dir, room).map_err(unavailable)?;
+        if fitting >= ROUND_PACKS {
+            rounds(&store, &how, room, &ended)?;
             return Ok(broken);
         }
         // First the packs that have only dead data: they go with no copy.
@@ -110,9 +115,9 @@ impl Collection for SliceCollection {
             small_packs: usize::MAX,
             ..how.clone()
         };
-        rounds(&store, &no_copies, &ended)?;
-        how.max_packs = ROUND_PACKS_TIGHT;
-        if let Err(e) = rounds(&store, &how, &ended) {
+        rounds(&store, &no_copies, room, &ended)?;
+        how.max_packs = fitting;
+        if let Err(e) = rounds(&store, &how, room, &ended) {
             if ended.load(SeqCst) {
                 return Err(e);
             }
@@ -123,16 +128,46 @@ impl Collection for SliceCollection {
     }
 }
 
-/// Collect until there is not much left to do.
-fn rounds(store: &Store, how: &CollectOptions, ended: &AtomicBool) -> Result<()> {
+/// How many packs can be copied into `room` bytes, also when they are the largest ones. At least
+/// a fifth of such a pack is dead.
+fn fitting_packs(chunks_dir: &Path, room: u64) -> std::io::Result<usize> {
+    let mut lens = Vec::new();
+    for folder in std::fs::read_dir(chunks_dir.join("pack"))? {
+        for pack in std::fs::read_dir(folder?.path())? {
+            lens.push(pack?.metadata()?.len());
+        }
+    }
+    lens.sort_unstable_by(|a, b| b.cmp(a));
+    let mut left = room;
+    let fit = lens.iter().take_while(|len| {
+        let copy = *len / 5 * 4;
+        let fits = copy <= left;
+        left = left.saturating_sub(copy);
+        fits
+    });
+    let fit = fit.count();
+    let packs = if fit == lens.len() { ROUND_PACKS } else { fit };
+    Ok(packs.clamp(min_packs(room), ROUND_PACKS))
+}
+
+/// Collect until there is not much left to do. The copies of each round need about `room` bytes
+/// at most.
+fn rounds(store: &Store, how: &CollectOptions, room: u64, ended: &AtomicBool) -> Result<()> {
+    let mut how = how.clone();
     for _ in 0..MAX_ROUNDS {
-        let round = storage_engine::collect_until(store, &ListRefs, how, ended);
+        let round = storage_engine::collect_until(store, &ListRefs, &how, ended);
         let round = round.map_err(unavailable)?;
         tracing::info!("a collection round: {round:?}");
         // A new name makes a round skip its deletes. A round that did nearly all that it may do
         // left work for the next one.
-        if round.skipped == 0 && round.packs < how.max_packs as u64 / 2 {
+        if round.skipped == 0 && round.packs < (how.max_packs as u64).div_ceil(2) {
             break;
+        }
+        if let Some(copy) = round.copied.checked_div(round.packs) {
+            // Most packs are smaller than the largest ones, and more of them is dead.
+            let fit = usize::try_from(room / copy.max(1) / 2).unwrap_or(usize::MAX);
+            let fit = fit.min(how.max_packs * 4);
+            how.max_packs = fit.clamp(min_packs(room), ROUND_PACKS);
         }
     }
     Ok(())
@@ -357,6 +392,8 @@ fn unavailable(e: impl std::fmt::Display) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chunk_store::file::FileWriter;
+    use storage::mem_shared::MemShared;
 
     /// All blob roots that the list leads to.
     fn roots(store: &SliceFs, list: ObjectId) -> Vec<ObjectId> {
@@ -414,7 +451,38 @@ mod tests {
             max_packs: 8,
             ..CollectOptions::default()
         };
-        rounds(&store, &how, &AtomicBool::new(false)).unwrap();
+        rounds(&store, &how, 0, &AtomicBool::new(false)).unwrap();
         assert!(before >= 30 && packs() < 4, "{before} {}", packs());
+    }
+
+    /// The disk gives an error that says nothing about the data.
+    #[test]
+    fn an_error_of_the_disk_is_not_lost_data() {
+        let mem = Arc::new(MemShared::new());
+        let writer = SliceFs::on_mem(mem.clone(), Options::default()).unwrap();
+        let mut file = FileWriter::new();
+        file.write(&writer, &[7; 100_000]).unwrap();
+        let root = file.finish(&writer).unwrap();
+        writer.sync().unwrap();
+        let reader = SliceFs::on_mem(mem.clone(), Options::default()).unwrap();
+        let handle = Arc::new(Handle {
+            store: reader,
+            epoch: 1,
+            stale: Mutex::default(),
+        });
+        let collection = SliceCollection {
+            chunks_dir: PathBuf::new(),
+            options: Options::default(),
+            clock: slicecache_core::VirtualClock::new(),
+            old: Weak::new(),
+            opened: Arc::new(Mutex::new(vec![handle])),
+        };
+        let root = Root(root.0);
+        mem.fail_reads(true);
+        let failed = collection.sort(&[root], &AtomicBool::new(false));
+        assert!(matches!(failed, Err(Error::Unavailable(_))), "{failed:?}");
+        mem.fail_reads(false);
+        let whole = collection.sort(&[root], &AtomicBool::new(false));
+        assert_eq!(whole, Ok((vec![ObjectId(root.0)], vec![])));
     }
 }

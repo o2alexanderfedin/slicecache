@@ -54,6 +54,7 @@ fn stats_count_hits_misses_puts_and_bytes() {
         "puts": 2,
         "errors": 0,
         "evicted": 0,
+        "refused": 0,
         "bytes_served_local": 2 * MIB,
         "bytes_served_peers": 0,
         "entries": 2,
@@ -84,6 +85,7 @@ fn the_text_has_the_same_numbers_as_the_json() {
         ("puts", "puts"),
         ("errors", "errors"),
         ("evicted entries", "evicted"),
+        ("not stored (full)", "refused"),
         ("served from local store", "bytes_served_local"),
         ("served from peers", "bytes_served_peers"),
         ("Store", ""),
@@ -117,6 +119,7 @@ fn counters_start_at_zero_after_a_restart_and_the_store_totals_stay() {
         "puts",
         "errors",
         "evicted",
+        "refused",
         "bytes_served_local",
         "bytes_served_peers",
     ] {

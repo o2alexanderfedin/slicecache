@@ -94,7 +94,7 @@ async fn a_slow_get_does_not_remove_an_entry_that_was_stored_again() {
 
     let opened = open(&sandbox);
     let (engine, store) = start(&opened);
-    engine.put(&key, body()).await.unwrap();
+    engine.put(&key, None, body()).await.unwrap();
     engine.stop().await;
     drop((engine, store, opened));
     for pack in files(&sandbox.store().join("chunks/pack")) {
@@ -105,7 +105,7 @@ async fn a_slow_get_does_not_remove_an_entry_that_was_stored_again() {
     let (engine, store) = start(&opened);
     let put = {
         let (engine, key, body) = (engine.clone(), key.clone(), body());
-        async move { engine.put(&key, body).await.unwrap() }
+        async move { engine.put(&key, None, body).await.unwrap() }
     };
     let runtime = tokio::runtime::Handle::current();
     *store.call.lock().unwrap() = Some(Box::new(move || runtime.block_on(put)));
