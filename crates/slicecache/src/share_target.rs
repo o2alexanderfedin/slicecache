@@ -1,0 +1,457 @@
+//! `slicecache share-target`: equal disk blocks of cargo build folders use the disk one time.
+//!
+//! Each file becomes a clone of an earlier file, and only the blocks that differ are written.
+//! The files stay separate files, so a build that changes one does not change the other.
+
+use anyhow::{Context, Result, anyhow, bail};
+use rustix::fs::{fgetxattr, fsetxattr, fsync, statvfs};
+use rustix::process::getuid;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{File, FileTimes, Metadata, Permissions, TryLockError};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+/// The block size of APFS, and the usual one of Btrfs and XFS.
+const BLOCK: usize = 4096;
+/// Bytes that are compared in one go.
+const WINDOW: usize = 256 * BLOCK;
+/// Fewer equal blocks are not worth a new file.
+const MIN_BLOCKS: usize = 4;
+/// The files that one block remembers. Some blocks, such as zeros, are in most files.
+const REMEMBERED: usize = 4;
+
+/// Cargo makes it in each profile folder, such as `target/debug`, and locks it in each build.
+const CARGO_LOCK: &str = ".cargo-lock";
+const TEMP: &str = ".slicecache-share-temp";
+/// Files with this attribute were shared before. A build makes new files without it.
+const MARK: &str = "user.slicecache.shared";
+
+/// Share the blocks of `folders`, or of the `target` folders of all worktrees of the git
+/// repository here. Returns the report.
+pub fn run(folders: Vec<PathBuf>) -> Result<String> {
+    let folders = if folders.is_empty() {
+        worktree_targets()?
+    } else {
+        folders
+    };
+    let mut profiles = Vec::new();
+    for folder in &folders {
+        let path = folder.canonicalize();
+        let path = path.with_context(|| folder.display().to_string())?;
+        let before = profiles.len();
+        find_profiles(&path, &mut profiles)?;
+        if profiles.len() == before {
+            bail!("{} has no cargo build in it", folder.display());
+        }
+    }
+    let mut seen = HashSet::new();
+    profiles.retain(|path| seen.insert(path.clone()));
+
+    // They are held to the end, so a build that starts now waits.
+    let _locks = lock(&profiles)?;
+    check_clones(&profiles)?;
+
+    let free = free_bytes(&profiles)?;
+    let mut files = list(&profiles)?;
+    // A file can use only files before it, and those do not change any more.
+    files.sort_by_key(|f| (!f.marked, f.profile, f.meta.mtime(), f.meta.mtime_nsec()));
+    let total: u64 = files.iter().map(|f| f.meta.len()).sum();
+    let sources = find_sources(&files);
+
+    let (mut shared, mut changed) = (0, 0);
+    for (file, source) in files.iter().zip(sources) {
+        let Some(source) = source else { continue };
+        let source = &files[source];
+        let path = &file.names[0];
+        let bytes = share(file, source).with_context(|| {
+            format!(
+                "share {} (all files are complete, and a new run goes on)",
+                path.display()
+            )
+        })?;
+        if bytes > 0 {
+            shared += bytes;
+            changed += 1;
+        }
+    }
+    let gained = free_bytes(&profiles)? as i128 - free as i128;
+    Ok(format!(
+        "shared {} of {} MiB in {changed} files of {} build folders\n\
+         free disk space changed by {} MiB (other programs change it too)\n",
+        shared >> 20,
+        total >> 20,
+        profiles.len(),
+        gained / (1 << 20),
+    ))
+}
+
+fn worktree_targets() -> Result<Vec<PathBuf>> {
+    let out = Command::new("git")
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .output()
+        .context("run git")?;
+    if !out.status.success() {
+        bail!("no git repository here; give the target folders as arguments");
+    }
+    use std::os::unix::ffi::OsStrExt;
+    let targets: Vec<_> = out
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|line| line.strip_prefix(b"worktree "))
+        .map(|path| Path::new(std::ffi::OsStr::from_bytes(path)).join("target"))
+        .filter(|target| target.is_dir())
+        .collect();
+    if targets.is_empty() {
+        bail!("no worktree of this repository has a target folder");
+    }
+    Ok(targets)
+}
+
+/// The folders below `path` that cargo locks.
+fn find_profiles(path: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
+    if path.join(CARGO_LOCK).is_file() {
+        found.push(path.to_path_buf());
+        return Ok(());
+    }
+    let entries = path.read_dir();
+    for entry in entries.with_context(|| path.display().to_string())? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            find_profiles(&entry.path(), found)?;
+        }
+    }
+    Ok(())
+}
+
+/// Take all locks that a build can hold.
+fn lock(profiles: &[PathBuf]) -> Result<Vec<File>> {
+    let mut locks = Vec::new();
+    for profile in profiles {
+        for name in [CARGO_LOCK, ".cargo-build-lock", ".cargo-artifact-lock"] {
+            let path = profile.join(name);
+            if !path.exists() {
+                continue; // an older cargo has only the first one
+            }
+            let file = File::open(&path).with_context(|| path.display().to_string())?;
+            match file.try_lock() {
+                Ok(()) => locks.push(file),
+                Err(TryLockError::WouldBlock) => {
+                    bail!("a build uses {}; nothing was changed", profile.display())
+                }
+                Err(TryLockError::Error(e)) => {
+                    return Err(e).with_context(|| format!("lock {}", path.display()));
+                }
+            }
+        }
+    }
+    Ok(locks)
+}
+
+/// Clone a small file from the first folder to each folder.
+fn check_clones(profiles: &[PathBuf]) -> Result<()> {
+    let source = profiles[0].join(CARGO_LOCK);
+    for profile in profiles {
+        let temp = profile.join(TEMP);
+        remove(&temp)?;
+        let cloned = clone(&File::open(&source)?, &temp);
+        remove(&temp)?;
+        cloned.map_err(|e| {
+            anyhow!(
+                "the file system cannot share blocks between {} and {} ({e}); nothing was \
+                 changed. It works on APFS, and on Btrfs and XFS, inside one volume",
+                profiles[0].display(),
+                profile.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Make the new file `to`, which shares all blocks of `from`.
+fn clone(from: &File, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    rustix::fs::fclonefileat(from, rustix::fs::CWD, to, rustix::fs::CloneFlags::empty())?;
+    #[cfg(target_os = "linux")]
+    rustix::fs::ioctl_ficlone(File::create_new(to)?, from)?;
+    Ok(())
+}
+
+fn remove(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("remove {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn free_bytes(profiles: &[PathBuf]) -> Result<u64> {
+    let fs = statvfs(&profiles[0])?;
+    Ok(fs.f_bavail * fs.f_frsize)
+}
+
+/// One file, which can have more than one name.
+struct Shareable {
+    names: Vec<PathBuf>,
+    meta: Metadata,
+    profile: usize,
+    marked: bool,
+}
+
+fn list(profiles: &[PathBuf]) -> Result<Vec<Shareable>> {
+    let mut files = BTreeMap::new();
+    for (i, profile) in profiles.iter().enumerate() {
+        list_folder(profile, i, &mut files)?;
+    }
+    let user = getuid().as_raw();
+    // A name that is not in these folders would keep the old blocks.
+    let complete = |f: &Shareable| f.names.len() as u64 == f.meta.nlink() && f.meta.uid() == user;
+    let mut files: Vec<_> = files.into_values().filter(complete).collect();
+    for file in &mut files {
+        file.marked = is_marked(file);
+    }
+    Ok(files)
+}
+
+fn list_folder(
+    folder: &Path,
+    profile: usize,
+    files: &mut BTreeMap<(u64, u64), Shareable>,
+) -> Result<()> {
+    for entry in folder
+        .read_dir()
+        .with_context(|| folder.display().to_string())?
+    {
+        let entry = entry?;
+        let (path, kind) = (entry.path(), entry.file_type()?);
+        if kind.is_dir() {
+            list_folder(&path, profile, files)?;
+        } else if entry.file_name() == TEMP {
+            remove(&path)?; // of a run that was interrupted
+        } else if kind.is_file() {
+            let meta = entry.metadata()?;
+            if meta.len() >= (MIN_BLOCKS * BLOCK) as u64 {
+                let file = files.entry((meta.dev(), meta.ino())).or_insert(Shareable {
+                    names: Vec::new(),
+                    meta,
+                    profile,
+                    marked: false,
+                });
+                file.names.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A file that was written again in place has another size or date than its mark.
+fn mark(meta: &Metadata) -> String {
+    format!("{} {}.{}", meta.len(), meta.mtime(), meta.mtime_nsec())
+}
+
+fn is_marked(file: &Shareable) -> bool {
+    let mut value = [0; 64];
+    File::open(&file.names[0])
+        .ok()
+        .and_then(|f| fgetxattr(f, MARK, &mut value[..]).ok())
+        .is_some_and(|len| value[..len] == *mark(&file.meta).as_bytes())
+}
+
+/// Without a mark the next run only does the work again, so a failure is no error.
+fn set_mark(file: &File, meta: &Metadata) {
+    let flags = rustix::fs::XattrFlags::empty();
+    let _ = fsetxattr(file, MARK, mark(meta).as_bytes(), flags);
+}
+
+/// For each file the earlier file with the most equal blocks at equal places, if it has
+/// enough of them. This compares hashes only; [`share`] compares the bytes.
+fn find_sources(files: &[Shareable]) -> Vec<Option<usize>> {
+    let hashes = hash_all(files);
+    let mut seen: HashMap<u64, [u32; REMEMBERED]> = HashMap::new();
+    let mut sources = Vec::with_capacity(files.len());
+    for (i, hashes) in hashes.iter().enumerate() {
+        let mut equal: HashMap<u32, usize> = HashMap::new();
+        if !files[i].marked {
+            for hash in hashes {
+                for file in seen.get(hash).into_iter().flatten() {
+                    if *file != u32::MAX {
+                        *equal.entry(*file).or_default() += 1;
+                    }
+                }
+            }
+        }
+        // With equal counts the first file wins, so that all copies use one source.
+        let best = equal
+            .into_iter()
+            .max_by_key(|(file, n)| (*n, std::cmp::Reverse(*file)));
+        let enough = MIN_BLOCKS.max(hashes.len() / 4);
+        sources.push(best.filter(|(_, n)| *n >= enough).map(|(f, _)| f as usize));
+        for hash in hashes {
+            let files = seen.entry(*hash).or_insert([u32::MAX; REMEMBERED]);
+            files.rotate_right(1);
+            files[0] = i as u32;
+        }
+    }
+    sources
+}
+
+/// The hash of each block and its place. A file that cannot be read has none.
+fn hash_all(files: &[Shareable]) -> Vec<Vec<u64>> {
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let mut hashes = vec![Vec::new(); files.len()];
+    std::thread::scope(|scope| {
+        let work = || {
+            let mut done = Vec::new();
+            loop {
+                let i = next.fetch_add(1, Relaxed);
+                let Some(file) = files.get(i) else {
+                    return done;
+                };
+                done.push((i, hash_file(&file.names[0]).unwrap_or_default()));
+            }
+        };
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        for worker in workers {
+            for (i, file) in worker.join().expect("a hash thread has no panic") {
+                hashes[i] = file;
+            }
+        }
+    });
+    hashes
+}
+
+fn hash_file(path: &Path) -> std::io::Result<Vec<u64>> {
+    let file = File::open(path)?;
+    let mut window = vec![0; WINDOW];
+    let mut hashes = Vec::new();
+    loop {
+        let offset = hashes.len() * BLOCK;
+        let len = read_window(&file, &mut window, offset as u64)?;
+        for block in window[..len].chunks(BLOCK) {
+            let mut hasher = DefaultHasher::new();
+            (hashes.len(), block).hash(&mut hasher);
+            hashes.push(hasher.finish());
+        }
+        if len < WINDOW {
+            return Ok(hashes);
+        }
+    }
+}
+
+/// Fill `window` from `offset`. It is shorter only at the end of the file.
+fn read_window(file: &File, window: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    let mut len = 0;
+    while len < window.len() {
+        match file.read_at(&mut window[len..], offset + len as u64)? {
+            0 => break,
+            n => len += n,
+        }
+    }
+    Ok(len)
+}
+
+/// Replace `file` with a clone of `source` that has the bytes of `file`. Returns the bytes
+/// that are shared now, or 0 when the file is left as it is.
+fn share(file: &Shareable, source: &Shareable) -> Result<u64> {
+    let path = &file.names[0];
+    let temp = path.with_file_name(TEMP);
+    let shared = replace(file, source, &temp);
+    if !matches!(shared, Ok(n) if n > 0) {
+        remove(&temp)?;
+    }
+    shared
+}
+
+fn replace(file: &Shareable, source: &Shareable, temp: &Path) -> Result<u64> {
+    let path = &file.names[0];
+    let meta = &file.meta;
+    let old = File::open(path)?;
+    let from = File::open(&source.names[0])?;
+    clone(&from, temp)?;
+    // The clone has the mode of the source, which can be read-only.
+    std::fs::set_permissions(temp, Permissions::from_mode(0o600))?;
+    let new = File::options().read(true).write(true).open(temp)?;
+
+    let shared = write_difference(&old, &new, meta.len())?;
+    if shared == 0 || !equal(&old, &new)? {
+        return Ok(0);
+    }
+    set_mark(&new, meta);
+    new.set_permissions(Permissions::from_mode(meta.mode() & 0o7777))?;
+    new.set_times(
+        FileTimes::new()
+            .set_accessed(meta.accessed()?)
+            .set_modified(meta.modified()?),
+    )?;
+    fsync(&new)?;
+
+    // A program, such as a test, may have written the file after it was read.
+    let now = std::fs::symlink_metadata(path)?;
+    let id = |m: &Metadata| {
+        (
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.nlink(),
+        )
+    };
+    if id(&now) != id(meta) {
+        return Ok(0);
+    }
+    std::fs::rename(temp, path)?;
+    for name in &file.names[1..] {
+        let temp = name.with_file_name(TEMP);
+        std::fs::hard_link(path, &temp)?;
+        std::fs::rename(&temp, name)?;
+    }
+    set_mark(&from, &source.meta);
+    Ok(shared)
+}
+
+/// Make the bytes of `new` those of `old`, and write only blocks that differ. Returns the
+/// bytes that were equal before.
+fn write_difference(old: &File, new: &File, len: u64) -> Result<u64> {
+    let (mut want, mut have) = (vec![0; WINDOW], vec![0; WINDOW]);
+    let (mut offset, mut shared) = (0, 0);
+    loop {
+        let n = read_window(old, &mut want, offset)?;
+        let m = read_window(new, &mut have, offset)?;
+        for (i, block) in want[..n].chunks(BLOCK).enumerate() {
+            let start = i * BLOCK;
+            let end = start + block.len();
+            if end <= m && have[start..end] == *block {
+                shared += block.len() as u64;
+            } else {
+                new.write_all_at(block, offset + start as u64)?;
+            }
+        }
+        offset += n as u64;
+        if n < WINDOW {
+            break;
+        }
+    }
+    new.set_len(len)?;
+    Ok(shared)
+}
+
+fn equal(a: &File, b: &File) -> std::io::Result<bool> {
+    let (mut x, mut y) = (vec![0; WINDOW], vec![0; WINDOW]);
+    let mut offset = 0;
+    loop {
+        let n = read_window(a, &mut x, offset)?;
+        let m = read_window(b, &mut y, offset)?;
+        if x[..n] != y[..m] {
+            return Ok(false);
+        }
+        if n < WINDOW {
+            return Ok(true);
+        }
+        offset += n as u64;
+    }
+}

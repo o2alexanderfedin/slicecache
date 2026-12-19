@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Measurement script, read only: How much of target folders can share 4 KiB blocks, under different ways to pair files?
+# With GROUPS=file.json ({"crate_or_test_name": "group"}) it counts by group; a name that is not in it is third-party.
 # usage: equal-blocks.py NAME=TARGET ...   (the first one is the reference; later ones may use all before them)
-import os,sys,re,hashlib,time
+import json,os,sys,re,hashlib,time
 from collections import defaultdict,Counter
 from multiprocessing import Pool
 B=4096
@@ -24,6 +25,16 @@ def stem(rel):
     m=re.match(r'(.+?)\.(.+\.rcgu\.o)$',n)
     if m: n=m[1]+'.'+re.sub(r'^[0-9a-z]+','*',m[2])+'' 
     return n
+def crate(rel):
+    parts=rel.split(os.sep)
+    for d in ('incremental','build'):
+        if d in parts[:-1]: return parts[parts.index(d)+1].rsplit('-',1)[0].replace('-','_')
+    n=re.sub(r'-[0-9a-f]{16}.*','',parts[-1]).split('.')[0].replace('-','_')
+    return n
+GROUPS=json.load(open(os.environ['GROUPS'])) if 'GROUPS' in os.environ else None
+def group(rel):
+    c=crate(rel)
+    return GROUPS.get(c) or (GROUPS.get(c[3:]) if c.startswith('lib') else None) or 'third-party'
 def main():
     seen=set(); files=[]
     for a in sys.argv[1:]:
@@ -44,6 +55,7 @@ def main():
         h=H[q]
         if h is None: continue
         kind='incremental' if 'incremental' in rel.split(os.sep) else 'other'
+        if GROUPS: kind=('inc ' if kind=='incremental' else '')+group(rel)
         R=res[(name,kind)]; R['files']+=1; R['total']+=size
         # same path as the reference
         g=byrel.get(rel)
@@ -64,8 +76,8 @@ def main():
             else: allb.add(x)
         if name==sys.argv[1].split('=',1)[0] or rel not in byrel: byrel.setdefault(rel,q)
         if time.time()-mt>7*86400: R['older_7d']+=size
-    print(f"{'folder':10}{'kind':13}{'files':>7}{'MiB':>8}{'same path':>11}{'best by name':>14}{'any block':>11}{'>7 days old':>13}")
+    print(f"{'folder':10}{'kind':20}{'files':>7}{'MiB':>8}{'same path':>11}{'best by name':>14}{'any block':>11}{'>7 days old':>13}")
     for (n,k),R in res.items():
         M=1<<20; f=lambda x:f"{R[x]//M} ({100*R[x]//max(1,R['total'])}%)"
-        print(f"{n:10}{k:13}{R['files']:>7}{R['total']//M:>8}{f('same_path'):>11}{f('stem'):>14}{f('any'):>11}{f('older_7d'):>13}")
+        print(f"{n:10}{k:20}{R['files']:>7}{R['total']//M:>8}{f('same_path'):>11}{f('stem'):>14}{f('any'):>11}{f('older_7d'):>13}")
 if __name__=='__main__': main()
