@@ -2,7 +2,7 @@
 
 slicecache is a build cache that keeps each piece of data one time. Machines share it directly with each other, with no cache service to run. It is meant to work for one person with two machines and for an organisation with many thousands. This document gives the reasons for the main design choices.
 
-**Status:** design. Only the measurement tool exists today. Numbers come from [the dedup report](measurements/phase-01-dedup.md) and [the sharing and chunk size tests](measurements/sharing-and-chunk-size.md), unless the text says "estimate" or "not measured".
+**Status:** design. The measurement tool and the local daemon exist today. Numbers come from [the dedup report](measurements/phase-01-dedup.md) and [the sharing and chunk size tests](measurements/sharing-and-chunk-size.md), unless the text says "estimate" or "not measured".
 
 | Question | Answer |
 |---|---|
