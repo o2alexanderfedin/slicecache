@@ -1,20 +1,20 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 2
+current_phase: 02
 current_phase_name: Local Cache Daemon
-current_plan: Not started
-status: planning
-stopped_at: Phase 1 complete, ready to plan Phase 2
-last_updated: "2026-12-19T05:43:14.281Z"
+current_plan: 2
+status: executing
+stopped_at: Completed 02-01-PLAN.md
+last_updated: "2026-12-19T06:52:34.295Z"
 last_activity: 2026-12-18
-last_activity_desc: Phase 1.1 complete (target folder sharing test), ready to plan Phase 2
-state_head: 6c0316baabc08a2a6174b38f59fae06eb113fc5d
+last_activity_desc: Phase 02 execution started
+state_head: fc0b58a45cc72c397411300c4e52b8b01ea69a1e
 progress:
-  total_phases: 5
-  completed_phases: 1
-  total_plans: 5
-  completed_plans: 5
-  percent: 20
+  total_phases: 7
+  completed_phases: 2
+  total_plans: 9
+  completed_plans: 6
+  percent: 29
 ---
 
 # Project State
@@ -24,18 +24,18 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-17)
 
 **Core value:** The same bytes are stored and sent one time across builds, versions and machines, with no cache service to run: a machine gets what it lacks from its peers, and every chunk is checked by its hash.
-**Current focus:** Phase 1 - Aged-Cache Dedup Measurement
+**Current focus:** Phase 02 — Local Cache Daemon
 
 ## Current Position
 
-Phase: 2 — Local Cache Daemon
-Plan: 5 of 5 in current phase
-Current Plan: Not started
-Total Plans in Phase: 5
-Status: Ready to plan
-Last activity: 2026-12-18 — Phase 1.1 complete (target folder sharing test), ready to plan Phase 2
+Phase: 02 (Local Cache Daemon) — EXECUTING
+Plan: 2 of 4
+Current Plan: 2
+Total Plans in Phase: 4
+Status: Executing Phase 02
+Last activity: 2026-12-18 — Phase 02 execution started
 
-Progress: [██░░░░░░░░] 20%
+Progress: [███░░░░░░░] 29%
 
 ## Performance Metrics
 
@@ -64,6 +64,7 @@ Progress: [██░░░░░░░░] 20%
 | Phase 1 P03 | 20 min | 2 tasks | 5 files |
 | Phase 1 P04 | 15 min | 2 tasks | 5 files |
 | Phase 1 P05 | 40 min | 3 tasks | 20 files |
+| Phase 02 P01 | 12 min | 3 tasks | 24 files |
 
 ## Accumulated Context
 
@@ -86,6 +87,9 @@ Recent decisions affecting current work:
 - [Phase 1]: Aged matrix runs used --jobs 2; fresh runs used 4. parallel_jobs is recorded in each run file.
 - [Phase 1]: tool_tree is identical in all 13 runs (9e4c7f73); tool_git_sha differs between fresh (8afa9f2) and aged (b931141) because only scripts and JSON were committed between them.
 - [Phase 1]: Phase 1 result: decoded mode is 19.1% smaller than raw on the aged cache and 10.9% smaller on the fresh cache at 4/8/32; 4/8/32 is within 1.2% of the smallest profile in all four cases.
+- [Phase 02]: StoreFolder::default_socket takes a path, because a client finds the socket without a lock on the folder
+- [Phase 02]: The daemon checks the socket path and its folder before it makes anything (check_private)
+- [Phase 02]: CORE-01 and CORE-02 stay open after 02-01: Clock and network traits come in 02-02, environment and TOML in 02-04
 
 ### Pending Todos
 
@@ -110,6 +114,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-18T09:51:03.931Z
-Stopped at: Phase 1 complete, ready to plan Phase 2
+Last session: 2026-12-19T06:52:16.249Z
+Stopped at: Completed 02-01-PLAN.md
 Resume file: None

@@ -20,9 +20,9 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 
 - [ ] **CORE-01**: One composition root builds the daemon from flags, environment and a TOML file; no globals or static state
 - [ ] **CORE-02**: The parts the spike uses are traits with injected implementations: `ChunkStore`, `Chunker`, `Transport`, `Discovery`, `PeerLookup` (which peers have an entry; the first version asks all connected peers), `ActionCache`, `Frontend`, `Clock`
-- [ ] **CORE-03**: `ChunkStore` is backed by the SliceFS chunk store as a library (git dependency pinned to a tag), not a FUSE mount
-- [ ] **CORE-04**: An action-cache index maps an opaque tool key to the stored entry's root object
-- [ ] **CORE-05**: A put that returned success survives a daemon restart (durability test)
+- [x] **CORE-03**: `ChunkStore` is backed by the SliceFS chunk store as a library (git dependency pinned to a tag), not a FUSE mount
+- [x] **CORE-04**: An action-cache index maps an opaque tool key to the stored entry's root object
+- [x] **CORE-05**: A put that returned success survives a daemon restart (durability test)
 - [ ] **CORE-06**: Every part has an in-memory implementation, and tests run on a virtual clock
 - [ ] **CORE-07**: `slicecache stats` reports hits, misses, and bytes served from local store and from peers, in text and JSON
 
@@ -132,9 +132,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | MEAS-06 | Phase 1.1 | Complete |
 | CORE-01 | Phase 2 | Pending |
 | CORE-02 | Phase 2 | Pending |
-| CORE-03 | Phase 2 | Pending |
-| CORE-04 | Phase 2 | Pending |
-| CORE-05 | Phase 2 | Pending |
+| CORE-03 | Phase 2 | Complete |
+| CORE-04 | Phase 2 | Complete |
+| CORE-05 | Phase 2 | Complete |
 | CORE-06 | Phase 2 | Pending |
 | CORE-07 | Phase 2 | Pending |
 | DISK-01 | Phase 2.1 | Pending |
