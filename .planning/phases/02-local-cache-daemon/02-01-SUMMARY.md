@@ -103,6 +103,13 @@ CI itself did not run, because the branch is not pushed.
 ## Manual checks (release build)
 
 - 600 MB of random bytes: put 6.8 s, get 4.4 s, identical. The daemon used 5 MB before, 111 MB after the put and 153 MB after the get.
+- Memory of a new daemon (resident set) for one entry of random bytes, in MiB. For an entry ten times larger it grows by about half, so it does not follow the entry size, but it is not constant. The cause was not looked for. Plan 02-02 has the tests for the engine; the part of SliceFS stays open.
+
+| Entry | Start | After put | After get | After second get |
+|-------|-------|-----------|-----------|------------------|
+| 100 MB | 3 | 88 | 112 | 121 |
+| 300 MB | 3 | 92 | 122 | 131 |
+| 1000 MB | 3 | 126 | 170 | 175 |
 - A file of 1025 MiB: the client says "the entry is too large: the limit is 1073741824 bytes", and the key is a miss.
 - `put KEY /dev/stdin` and `get KEY` to stdout work.
 
@@ -117,6 +124,8 @@ CI itself did not run, because the branch is not pushed.
 **4. [Requirements] CORE-01 and CORE-02 are not marked complete**, although the plan lists them. See the decisions.
 
 **5. [State] STATE.md still had "Plan: 5 of 5" of Phase 1**, so `state.advance-plan` declined. `state.begin-phase` was run in its place. It records Phase 2 with four plans and points at plan 2.
+
+**6. [TDD] There is no RED evidence record for Task 2.** `tdd_mode` is false, and the formats that `tdd.md` lists for `gsd_run check tdd-red-evidence` do not include `cargo test`. The RED run was assessed by hand before the code was written: eight of ten tests failed for the planned reasons (see above). The failing tests are in `9db1d30`.
 
 No Rule 4 change, no new package outside the audit table, no auth gate, no stub.
 
