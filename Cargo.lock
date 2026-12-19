@@ -973,6 +973,8 @@ version = "0.1.0"
 dependencies = [
  "redb",
  "slicecache-api",
+ "slicecache-core",
+ "tempfile",
 ]
 
 [[package]]

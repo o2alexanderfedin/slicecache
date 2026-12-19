@@ -1,4 +1,14 @@
 //! The [`ChunkStore`] on SliceFS.
+//!
+//! SliceFS checks the hash of each chunk, so a read never gives wrong bytes. Two kinds of
+//! damage last longer than one put:
+//!
+//! - One changed byte in the data of a pack. The table of the pack is still good, so SliceFS
+//!   takes a new put of the chunk as a duplicate of the damaged one, also after a reopen.
+//!   Each entry with this chunk is a miss until the pack is gone. The repair belongs in
+//!   SliceFS.
+//! - A pack that somebody deletes while SliceFS has its file open. The data can be read until
+//!   the store opens again, and until then a new put of it is a duplicate that is not stored.
 
 mod chunker;
 mod clock;

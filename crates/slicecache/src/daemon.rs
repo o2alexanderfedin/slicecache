@@ -57,8 +57,13 @@ async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
     let clock = Arc::new(SystemClock::default());
     let store = SliceStore::open(folder, clock.clone())
         .with_context(|| format!("open the store {}", folder.chunks_dir().display()))?;
-    let index = RedbIndex::open(&folder.index_path())
-        .with_context(|| format!("open the index {}", folder.index_path().display()))?;
+    let index = RedbIndex::open(&folder.index_path()).with_context(|| {
+        let path = folder.index_path();
+        format!(
+            "open the index {}; a cache can be built again, so you can delete the store folder",
+            path.display()
+        )
+    })?;
     // There is no network yet, so the list of peers is empty and nothing is ever asked.
     let peers = AskAllPeers::new(
         Arc::new(MemDiscovery(Vec::new())),

@@ -1,8 +1,9 @@
 //! The [`ActionCache`] on redb: one file, one table.
 
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, DatabaseError, ReadableDatabase, ReadableTable, TableDefinition};
 use slicecache_api::{ActionCache, Entry, EntryKey, Error, Result, Root};
 use std::path::Path;
+use std::sync::RwLock;
 
 /// Namespace and key.
 type Key<'a> = (&'a str, &'a [u8]);
@@ -11,65 +12,118 @@ type Row<'a> = (&'a [u8], u64);
 
 const ENTRIES: TableDefinition<Key, Row> = TableDefinition::new("entries");
 
-pub struct RedbIndex(Database);
+type RedbResult<T, E = redb::Error> = std::result::Result<T, E>;
+type OpenFile = dyn Fn() -> RedbResult<Database, DatabaseError> + Send + Sync;
+
+/// redb refuses all work after one I/O error, until its file is opened again. So an error
+/// closes the file here, and the next call opens it.
+pub struct RedbIndex {
+    open_file: Box<OpenFile>,
+    /// `None` after an error.
+    db: RwLock<Option<Database>>,
+}
 
 impl RedbIndex {
     pub fn open(path: &Path) -> Result<RedbIndex> {
-        let db = Database::create(path).map_err(error)?;
-        // Make the table now, so that a read never finds it absent.
-        let tx = db.begin_write().map_err(error)?;
-        tx.open_table(ENTRIES).map_err(error)?;
-        tx.commit().map_err(error)?;
-        Ok(RedbIndex(db))
+        let path = path.to_owned();
+        Self::with(Box::new(move || Database::create(&path)))
     }
+
+    fn with(open_file: Box<OpenFile>) -> Result<RedbIndex> {
+        let index = RedbIndex {
+            open_file,
+            db: RwLock::new(None),
+        };
+        index.open_again()?;
+        Ok(index)
+    }
+
+    fn open_again(&self) -> Result<()> {
+        let mut db = self.db.write().unwrap();
+        if db.is_none() {
+            *db = Some(open_table(&self.open_file).map_err(error)?);
+        }
+        Ok(())
+    }
+
+    /// Run one transaction. The lock is held to its end, because the old `Database` must be
+    /// gone before the file can be opened again. A failed call is not tried again: the next
+    /// one is.
+    fn run<T>(&self, call: impl FnOnce(&Database) -> RedbResult<T>) -> Result<T> {
+        let done = loop {
+            let db = self.db.read().unwrap();
+            if let Some(db) = &*db {
+                break call(db);
+            }
+            drop(db);
+            self.open_again()?;
+        };
+        done.map_err(|e| {
+            *self.db.write().unwrap() = None;
+            error(e)
+        })
+    }
+}
+
+/// Make the table now, so that a read never finds it absent.
+fn open_table(open_file: &OpenFile) -> RedbResult<Database> {
+    let db = open_file()?;
+    let tx = db.begin_write()?;
+    tx.open_table(ENTRIES)?;
+    tx.commit()?;
+    Ok(db)
 }
 
 impl ActionCache for RedbIndex {
     fn get(&self, key: &EntryKey) -> Result<Option<Entry>> {
-        let tx = self.0.begin_read().map_err(error)?;
-        let table = tx.open_table(ENTRIES).map_err(error)?;
-        let Some(row) = table.get(table_key(key)).map_err(error)? else {
-            return Ok(None);
-        };
-        let (root, len) = row.value();
-        let root = root
-            .try_into()
-            .map_err(|_| Error::Damaged(format!("a root of {} bytes in the index", root.len())))?;
-        Ok(Some(Entry {
-            root: Root(root),
-            len,
-        }))
+        self.run(|db| {
+            let table = db.begin_read()?.open_table(ENTRIES)?;
+            let row = table.get(table_key(key))?;
+            Ok(row.map(|row| entry(row.value())).transpose())
+        })?
     }
 
     fn put_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()> {
-        let tx = self.0.begin_write().map_err(error)?;
-        {
-            let mut table = tx.open_table(ENTRIES).map_err(error)?;
-            for (key, entry) in entries {
-                table
-                    .insert(table_key(key), (&entry.root.0[..], entry.len))
-                    .map_err(error)?;
+        self.run(|db| {
+            let tx = db.begin_write()?;
+            {
+                let mut table = tx.open_table(ENTRIES)?;
+                for (key, entry) in entries {
+                    table.insert(table_key(key), (&entry.root.0[..], entry.len))?;
+                }
             }
-        }
-        tx.commit().map_err(error)
+            Ok(tx.commit()?)
+        })
     }
 
     fn remove_if(&self, key: &EntryKey, entry: &Entry) -> Result<bool> {
-        let tx = self.0.begin_write().map_err(error)?;
-        let same = {
-            let mut table = tx.open_table(ENTRIES).map_err(error)?;
-            let row = table.get(table_key(key)).map_err(error)?;
-            let same = row.is_some_and(|r| r.value() == (&entry.root.0[..], entry.len));
+        self.run(|db| {
+            let tx = db.begin_write()?;
+            let same = {
+                let mut table = tx.open_table(ENTRIES)?;
+                let row = table.get(table_key(key))?;
+                let same = row.is_some_and(|r| r.value() == (&entry.root.0[..], entry.len));
+                if same {
+                    table.remove(table_key(key))?;
+                }
+                same
+            };
             if same {
-                table.remove(table_key(key)).map_err(error)?;
+                tx.commit()?;
             }
-            same
-        };
-        if same {
-            tx.commit().map_err(error)?;
-        }
-        Ok(same)
+            Ok(same)
+        })
     }
+}
+
+fn entry((root, len): Row) -> Result<Entry> {
+    let root = root
+        .try_into()
+        .map_err(|_| Error::Damaged(format!("a root of {} bytes in the index", root.len())))?;
+    Ok(Entry {
+        root: Root(root),
+        len,
+    })
 }
 
 fn table_key(key: &EntryKey) -> Key<'_> {
@@ -78,4 +132,148 @@ fn table_key(key: &EntryKey) -> Key<'_> {
 
 fn error(e: impl std::fmt::Display) -> Error {
     Error::Unavailable(format!("the index: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use redb::backends::FileBackend;
+    use redb::{BackendError, StorageBackend};
+    use slicecache_api::Namespace;
+    use std::io::ErrorKind;
+    use std::ops::Bound;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use tempfile::TempDir;
+
+    /// What the file does wrong.
+    #[derive(Debug, Default)]
+    struct Faults {
+        one_sync: AtomicBool,
+        one_read: AtomicBool,
+        all_writes: AtomicBool,
+    }
+
+    #[derive(Debug)]
+    struct FaultyFile {
+        file: FileBackend,
+        faults: Arc<Faults>,
+    }
+
+    type Done<T> = RedbResult<T, BackendError>;
+
+    fn fail_if(fault: bool) -> Done<()> {
+        if fault {
+            return Err(std::io::Error::from(ErrorKind::StorageFull).into());
+        }
+        Ok(())
+    }
+
+    impl StorageBackend for FaultyFile {
+        fn len(&self) -> Done<u64> {
+            self.file.len()
+        }
+
+        fn read(&self, offset: u64, out: &mut [u8]) -> Done<()> {
+            fail_if(self.faults.one_read.swap(false, SeqCst))?;
+            self.file.read(offset, out)
+        }
+
+        fn set_len(&self, len: u64) -> Done<()> {
+            fail_if(self.faults.all_writes.load(SeqCst))?;
+            self.file.set_len(len)
+        }
+
+        fn sync_data(&self) -> Done<()> {
+            fail_if(self.faults.one_sync.swap(false, SeqCst))?;
+            self.file.sync_data()
+        }
+
+        fn write(&self, offset: u64, data: &[u8]) -> Done<()> {
+            fail_if(self.faults.all_writes.load(SeqCst))?;
+            self.file.write(offset, data)
+        }
+
+        fn close(&self) -> Done<()> {
+            self.file.close()
+        }
+
+        // With the locks a second open fails while the first one lives, as on the real file.
+        fn try_lock_range(&self, start: Bound<u64>, end: Bound<u64>) -> Done<bool> {
+            self.file.try_lock_range(start, end)
+        }
+
+        fn unlock_range(&self, start: Bound<u64>, end: Bound<u64>) -> Done<()> {
+            self.file.unlock_range(start, end)
+        }
+    }
+
+    fn index() -> (RedbIndex, Arc<Faults>, TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.redb");
+        let faults = Arc::new(Faults::default());
+        let for_file = faults.clone();
+        let open_file = move || {
+            let mut options = std::fs::File::options();
+            let options = options.read(true).write(true).create(true).truncate(false);
+            let backend = FaultyFile {
+                file: FileBackend::new(options.open(&path)?),
+                faults: for_file.clone(),
+            };
+            // No page cache, so that each get reads the file.
+            let mut builder = Database::builder();
+            builder.set_cache_size(0).create_with_backend(backend)
+        };
+        let index = RedbIndex::with(Box::new(open_file)).unwrap();
+        (index, faults, dir)
+    }
+
+    fn key(name: &str) -> EntryKey {
+        EntryKey::new(Namespace::parse("test").unwrap(), name.into()).unwrap()
+    }
+
+    const ENTRY: Entry = Entry {
+        root: Root([7; 33]),
+        len: 9,
+    };
+
+    fn put(index: &RedbIndex, name: &str) -> Result<()> {
+        index.put_many(&[(key(name), ENTRY)])
+    }
+
+    fn unavailable<T>(result: Result<T>) -> bool {
+        matches!(result, Err(Error::Unavailable(_)))
+    }
+
+    #[test]
+    fn a_failed_commit_does_not_stop_the_next_one() {
+        let (index, faults, _dir) = index();
+        put(&index, "a").unwrap();
+        faults.one_sync.store(true, SeqCst);
+        assert!(unavailable(put(&index, "b")));
+        put(&index, "c").unwrap();
+        assert_eq!(index.get(&key("a")), Ok(Some(ENTRY)));
+        assert_eq!(index.get(&key("c")), Ok(Some(ENTRY)));
+    }
+
+    #[test]
+    fn a_failed_read_does_not_stop_the_next_one() {
+        let (index, faults, _dir) = index();
+        put(&index, "a").unwrap();
+        faults.one_read.store(true, SeqCst);
+        assert!(unavailable(index.get(&key("a"))));
+        assert_eq!(index.get(&key("a")), Ok(Some(ENTRY)));
+    }
+
+    #[test]
+    fn a_full_disk_gives_errors_until_there_is_space() {
+        let (index, faults, _dir) = index();
+        put(&index, "a").unwrap();
+        faults.all_writes.store(true, SeqCst);
+        assert!(unavailable(put(&index, "b")));
+        assert!(unavailable(index.get(&key("a"))));
+        faults.all_writes.store(false, SeqCst);
+        assert_eq!(index.get(&key("a")), Ok(Some(ENTRY)));
+        put(&index, "b").unwrap();
+    }
 }

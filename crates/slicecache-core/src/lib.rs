@@ -5,6 +5,7 @@
 
 mod clock;
 mod commit;
+pub mod contract;
 mod engine;
 mod mem;
 mod peers;

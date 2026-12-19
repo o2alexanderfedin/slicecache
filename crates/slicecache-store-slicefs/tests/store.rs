@@ -6,6 +6,7 @@ use chunk_store::file::FileWriter;
 use chunk_store::{ChunkStore as SliceFs, Options};
 use common::{Sandbox, files, open, put, read, write, xorshift};
 use slicecache_api::{ChunkStore, Error};
+use slicecache_core::contract::check_chunk_store;
 use slicecache_store_slicefs::{FastCdcChunker, StoreFolder};
 use std::path::Path;
 use std::sync::Arc;
@@ -98,4 +99,29 @@ fn our_cut_gives_the_same_root_as_the_slicefs_writer() {
         assert_eq!(blob.root.0, file.finish(&slicefs).unwrap().0, "{len} bytes");
         assert_eq!(blob.len, len as u64);
     }
+}
+
+#[test]
+fn the_slicefs_store_follows_the_contract() {
+    let sandbox = Sandbox::new();
+    let opened = open(&sandbox);
+    check_chunk_store(&*opened.store, Arc::new(FastCdcChunker::default()));
+}
+
+#[test]
+fn a_pack_that_is_cut_short_is_healed_by_the_next_put() {
+    let sandbox = Sandbox::new();
+    let bytes = xorshift(1, 3 << 20);
+    let opened = open(&sandbox);
+    let store = &*opened.store;
+    let root = put(store, &bytes).unwrap().root;
+    store.sync().unwrap();
+    for pack in files(&sandbox.store().join("chunks/pack")) {
+        let file = std::fs::File::options().write(true).open(pack).unwrap();
+        file.set_len(file.metadata().unwrap().len() / 2).unwrap();
+    }
+    assert!(matches!(read(store, &root), Err(Error::Damaged(_))));
+    put(store, &bytes).unwrap();
+    store.sync().unwrap();
+    assert!(read(store, &root).unwrap() == bytes);
 }
