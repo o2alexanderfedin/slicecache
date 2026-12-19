@@ -2,9 +2,12 @@
 
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
-use slicecache_api::{ActionCache, BodyStream, Cache, Entry, EntryKey, Error, Namespace};
+use slicecache_api::{
+    ActionCache, BodyStream, Cache, Entry, EntryKey, Error, Frontend, Namespace, PeerId, Stats,
+};
 use slicecache_core::{
-    Chunkers, Engine, FixedChunker, Limits, MemIndex, MemStore, Parts, VirtualClock,
+    AskAllPeers, Chunkers, Engine, FixedChunker, Limits, MemDiscovery, MemFrontend, MemIndex,
+    MemStore, MemTransport, Parts, VirtualClock,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,19 +23,24 @@ struct Setup {
     store: MemStore,
     index: Arc<MemIndex>,
     clock: Arc<VirtualClock>,
+    transport: Arc<MemTransport>,
 }
+
+const NO_LIMITS: Limits = Limits {
+    max_entry_bytes: u64::MAX,
+    commit_wait: Duration::ZERO,
+};
 
 fn setup() -> Setup {
-    with_limits(Limits {
-        max_entry_bytes: u64::MAX,
-        commit_wait: Duration::ZERO,
-    })
+    start(NO_LIMITS, MemStore::default())
 }
 
-fn with_limits(limits: Limits) -> Setup {
-    let store = MemStore::default();
+/// The engine has one peer.
+fn start(limits: Limits, store: MemStore) -> Setup {
     let index = Arc::new(MemIndex::default());
     let clock = VirtualClock::new();
+    let transport = Arc::new(MemTransport::default());
+    let discovery = MemDiscovery(vec![peer()]);
     let go = Arc::new(FixedChunker(4096));
     let parts = Parts {
         store: Arc::new(store.clone()),
@@ -41,6 +49,7 @@ fn with_limits(limits: Limits) -> Setup {
             default: Arc::new(FixedChunker(8192)),
             by_namespace: HashMap::from([("go".to_owned(), go as _)]),
         },
+        peers: Arc::new(AskAllPeers::new(Arc::new(discovery), transport.clone())),
         clock: clock.clone(),
     };
     Setup {
@@ -48,6 +57,7 @@ fn with_limits(limits: Limits) -> Setup {
         store,
         index,
         clock,
+        transport,
     }
 }
 
@@ -68,10 +78,18 @@ impl Setup {
         self.index.get(key).unwrap().expect("the key is stored")
     }
 
+    async fn stats(&self) -> Stats {
+        self.engine.stats().await.unwrap()
+    }
+
     /// The number of the last chunk of an entry.
     fn last_chunk(&self, entry: &Entry) -> usize {
         self.store.chunk_lens(&entry.root).len() - 1
     }
+}
+
+fn peer() -> PeerId {
+    PeerId("peer".into())
 }
 
 fn key(text: &str) -> EntryKey {
@@ -227,10 +245,11 @@ async fn an_incomplete_body_stores_nothing() {
 
 #[tokio::test]
 async fn a_body_over_the_limit_is_refused_and_stores_nothing() {
-    let s = with_limits(Limits {
+    let limits = Limits {
         max_entry_bytes: MIB as u64,
-        commit_wait: Duration::ZERO,
-    });
+        ..NO_LIMITS
+    };
+    let s = start(limits, MemStore::default());
     let too_large = Err(Error::TooLarge { limit: MIB as u64 });
     let put = s.engine.put(&key("key"), body(&data(MIB + 1))).await;
     assert_eq!(put, too_large);
@@ -310,10 +329,11 @@ async fn the_chunker_is_chosen_by_namespace() {
 #[tokio::test]
 async fn stop_answers_the_puts_that_are_queued() {
     let wait = Duration::from_millis(10);
-    let s = with_limits(Limits {
-        max_entry_bytes: u64::MAX,
+    let limits = Limits {
         commit_wait: wait,
-    });
+        ..NO_LIMITS
+    };
+    let s = start(limits, MemStore::default());
     let engine = s.engine.clone();
     let put = tokio::spawn(async move { engine.put(&key("key"), body(b"bytes")).await });
     s.clock.pending(1).await; // the put is in the queue
@@ -347,4 +367,131 @@ async fn a_client_that_goes_away_after_its_last_byte_does_not_hurt_the_group() {
         assert_eq!(other.await.unwrap(), Ok(()));
     }
     assert_eq!(s.index.len(), 3, "its entry is stored too");
+}
+
+#[tokio::test]
+async fn a_local_miss_asks_the_peers_and_a_hit_does_not() {
+    let s = setup();
+    s.put(&key("key"), b"bytes").await;
+    s.get(&key("key")).await.unwrap();
+    assert_eq!(s.transport.calls(), 0);
+
+    // To fetch the entry from the peer comes in Phase 4, so this is still a miss.
+    s.transport.add_entry(peer(), key("other"));
+    assert_eq!(s.get(&key("other")).await, None);
+    assert_eq!(s.transport.calls(), 1);
+}
+
+#[tokio::test]
+async fn a_damaged_entry_asks_the_peers_too() {
+    let s = setup();
+    s.put(&key("key"), b"bytes").await;
+    s.store.damage_chunk(&s.entry(&key("key")).root, 0);
+    assert_eq!(s.get(&key("key")).await, None);
+    assert_eq!(s.transport.calls(), 1);
+}
+
+const EVERY: Duration = Duration::from_secs(15);
+
+fn with_maintenance() -> Setup {
+    let store = MemStore::default();
+    store.set_maintain_every(EVERY);
+    start(NO_LIMITS, store)
+}
+
+#[tokio::test]
+async fn maintenance_runs_on_the_injected_clock() {
+    let s = with_maintenance();
+    for runs in 0..3 {
+        // The loop sleeps again when a run has ended.
+        s.clock.pending(1).await;
+        assert_eq!(s.store.maintains(), runs);
+        s.clock.advance(EVERY);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_maintenance_run_does_not_end_the_loop() {
+    let s = with_maintenance();
+    s.store.fail_next_maintain();
+    for runs in 0..3 {
+        s.clock.pending(1).await;
+        assert_eq!(s.store.maintains(), runs);
+        assert_eq!(s.stats().await.errors, runs.min(1) as u64);
+        s.clock.advance(EVERY);
+    }
+}
+
+#[tokio::test]
+async fn stop_ends_the_maintenance_loop() {
+    let s = with_maintenance();
+    s.clock.pending(1).await;
+    s.engine.stop().await;
+    assert!(s.clock.pending(1).now_or_never().is_none());
+}
+
+#[tokio::test]
+async fn the_counters_tell_what_happened() {
+    let limits = Limits {
+        max_entry_bytes: 3 * MIB as u64,
+        ..NO_LIMITS
+    };
+    let s = start(limits, MemStore::default());
+    s.put(&key("small"), b"bytes").await;
+    s.put(&key("large"), &data(3 * MIB)).await;
+    s.put(&key("damaged"), b"bytes").await;
+    let refused = s
+        .engine
+        .put(&key("refused"), body(&data(3 * MIB + 1)))
+        .await;
+    refused.unwrap_err();
+    s.get(&key("small")).await.unwrap();
+    s.get(&key("large")).await.unwrap();
+    s.store.damage_chunk(&s.entry(&key("damaged")).root, 0);
+    assert_eq!(s.get(&key("damaged")).await, None);
+    assert_eq!(s.get(&key("unknown")).await, None);
+
+    let expected = Stats {
+        hits: 2,
+        misses: 2,
+        puts: 3,
+        errors: 2,
+        bytes_served_local: 3 * MIB as u64 + 5,
+        bytes_served_peers: 0,
+    };
+    assert_eq!(s.stats().await, expected);
+
+    // Only the bytes that the front end took are counted.
+    let mut hit = s.engine.get(&key("large")).await.unwrap();
+    let window = hit.body.next().await.unwrap().unwrap();
+    drop(hit);
+    let more = s.stats().await.bytes_served_local - expected.bytes_served_local;
+    assert_eq!(more, window.len() as u64);
+}
+
+#[tokio::test]
+async fn two_engines_do_not_share_counters() {
+    let (one, two) = (setup(), setup());
+    one.put(&key("key"), b"bytes").await;
+    two.get(&key("key")).await;
+    assert_eq!((one.stats().await.puts, one.stats().await.misses), (1, 0));
+    assert_eq!((two.stats().await.puts, two.stats().await.misses), (0, 1));
+}
+
+#[tokio::test]
+async fn the_in_memory_front_end_serves_the_engine() {
+    let s = setup();
+    let (frontend, client) = MemFrontend::new();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let engine = s.engine.clone();
+    let shutdown = stopped.map(|_| ()).boxed();
+    let serve = tokio::spawn(async move { frontend.serve(engine, shutdown).await });
+
+    let cache = client.cache().await;
+    cache.put(&key("key"), body(b"bytes")).await.unwrap();
+    let hit = cache.get(&key("key")).await.unwrap();
+    assert_eq!(read(hit.body).await.unwrap(), b"bytes");
+    assert!(!serve.is_finished());
+    stop.send(()).unwrap();
+    assert_eq!(serve.await.unwrap(), Ok(()));
 }

@@ -126,6 +126,16 @@ pub trait ChunkStore: Send + Sync {
     fn sync(&self) -> Result<u64>;
 
     fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>>;
+
+    /// How often the store needs [`maintain`](Self::maintain). `None` means never.
+    fn maintain_every(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Work that keeps the open store usable, for example the renewal of a lease.
+    fn maintain(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Takes the bytes of one blob. Drop it before `finish` to give up the blob.
@@ -169,6 +179,29 @@ pub trait Clock: Send + Sync {
     fn sleep_blocking(&self, d: Duration);
 }
 
+/// The name of a peer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PeerId(pub String);
+
+/// Unstable: Phase 4 may change this trait. Tells which peers have an entry. The answer is a
+/// hint and never data.
+#[async_trait]
+pub trait PeerLookup: Send + Sync {
+    async fn peers_with(&self, key: &EntryKey) -> Vec<PeerId>;
+}
+
+/// Unstable: Phase 4 may change this trait. Finds the peers.
+pub trait Discovery: Send + Sync {
+    /// The peers that are known now.
+    fn peers(&self) -> Vec<PeerId>;
+}
+
+/// Unstable: Phase 4 may change this trait. Talks to one peer.
+#[async_trait]
+pub trait Transport: Send + Sync {
+    async fn has_entry(&self, peer: &PeerId, key: &EntryKey) -> Result<bool>;
+}
+
 /// The body of an entry in pieces of any size.
 pub type BodyStream = BoxStream<'static, std::io::Result<Bytes>>;
 
@@ -180,6 +213,22 @@ pub struct Hit {
     pub body: BodyStream,
 }
 
+/// What the cache did since it was started.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stats {
+    pub hits: u64,
+    /// Gets with no answer, also because of a fault.
+    pub misses: u64,
+    /// Puts that were acknowledged.
+    pub puts: u64,
+    /// Puts that were not stored, gets that a fault made a miss, and failed maintenance runs.
+    pub errors: u64,
+    /// Body bytes from the local store that went to the front end.
+    pub bytes_served_local: u64,
+    /// Body bytes that came from a peer.
+    pub bytes_served_peers: u64,
+}
+
 /// The cache as a front end sees it.
 #[async_trait]
 pub trait Cache: Send + Sync {
@@ -188,6 +237,8 @@ pub trait Cache: Send + Sync {
 
     /// Store an entry. `Ok` means that the entry is durable.
     async fn put(&self, key: &EntryKey, body: BodyStream) -> Result<()>;
+
+    async fn stats(&self) -> Result<Stats>;
 }
 
 /// A protocol that tools use to reach the cache.

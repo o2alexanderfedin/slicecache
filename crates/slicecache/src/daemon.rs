@@ -4,7 +4,9 @@ use crate::http::HttpFrontend;
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
 use slicecache_api::{Clock, Frontend};
-use slicecache_core::{Chunkers, Engine, Limits, Parts, SystemClock};
+use slicecache_core::{
+    AskAllPeers, Chunkers, Engine, Limits, MemDiscovery, MemTransport, Parts, SystemClock,
+};
 use slicecache_index_redb::RedbIndex;
 use slicecache_store_slicefs::{FastCdcChunker, SliceStore, StoreFolder};
 use std::collections::HashMap;
@@ -31,6 +33,12 @@ const STOP_WAIT: Duration = Duration::from_secs(5);
 /// The folder is locked before all else and unlocked last, so a second daemon stops before it
 /// touches the socket or the store.
 pub fn run(store: &Path, socket: &Path) -> Result<()> {
+    // Stdout has the ready line only.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .init();
     HttpFrontend::check_path(socket)?;
     let folder = StoreFolder::open(store)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -51,6 +59,11 @@ async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
     let index = RedbIndex::open(&folder.index_path())
         .with_context(|| format!("open the index {}", folder.index_path().display()))?;
     let clock = Arc::new(SystemClock::default());
+    // There is no network yet, so the list of peers is empty and nothing is ever asked.
+    let peers = AskAllPeers::new(
+        Arc::new(MemDiscovery(Vec::new())),
+        Arc::new(MemTransport::default()),
+    );
     let parts = Parts {
         store: Arc::new(store),
         index: Arc::new(index),
@@ -58,6 +71,7 @@ async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
             default: Arc::new(FastCdcChunker::default()),
             by_namespace: HashMap::new(),
         },
+        peers: Arc::new(peers),
         clock: clock.clone(),
     };
     let limits = Limits {
@@ -88,7 +102,10 @@ async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {
     stdout.flush()?;
     let served = tokio::select! {
         served = frontend.serve(engine.clone(), shutdown.boxed()) => served,
-        () = too_late => Ok(()),
+        () = too_late => {
+            tracing::warn!("the daemon stops while requests are still open");
+            Ok(())
+        }
     };
     engine.stop().await;
     Ok(served?)

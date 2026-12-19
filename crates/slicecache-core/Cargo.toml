@@ -11,6 +11,7 @@ bytes          = "1"
 futures-util   = "0.3"
 slicecache-api = { path = "../slicecache-api" }
 tokio          = { version = "1", features = ["rt", "sync", "time"] }
+tracing        = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros"] }

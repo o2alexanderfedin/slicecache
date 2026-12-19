@@ -1,14 +1,16 @@
 use crate::commit::GroupCommit;
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{
     ActionCache, BlobReader, BodyStream, Cache, ChunkStore, Chunker, Clock, Entry, EntryKey, Error,
-    Hit, Namespace, Result,
+    Hit, Namespace, PeerLookup, Result, Stats,
 };
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::task::JoinHandle;
 
 /// A put hands its bytes to the store each time it holds this many.
 const PIECE: usize = 256 * 1024;
@@ -34,6 +36,7 @@ pub struct Parts {
     pub store: Arc<dyn ChunkStore>,
     pub index: Arc<dyn ActionCache>,
     pub chunkers: Chunkers,
+    pub peers: Arc<dyn PeerLookup>,
     pub clock: Arc<dyn Clock>,
 }
 
@@ -49,10 +52,22 @@ pub struct Engine {
     parts: Parts,
     limits: Limits,
     commit: GroupCommit,
+    maintenance: Mutex<Option<JoinHandle<()>>>,
+    counters: Arc<Counters>,
+}
+
+/// See [`Stats`].
+#[derive(Default)]
+struct Counters {
+    hits: AtomicU64,
+    misses: AtomicU64,
+    puts: AtomicU64,
+    errors: AtomicU64,
+    bytes_served_local: AtomicU64,
 }
 
 impl Engine {
-    /// Call it inside a tokio runtime.
+    /// Call it inside a tokio runtime, and [`stop`](Self::stop) at the end.
     pub fn start(parts: Parts, limits: Limits) -> Arc<Engine> {
         let commit = GroupCommit::start(
             parts.store.clone(),
@@ -60,15 +75,28 @@ impl Engine {
             parts.clock.clone(),
             limits.commit_wait,
         );
+        let counters = Arc::new(Counters::default());
+        let maintenance = parts.store.maintain_every().map(|every| {
+            let (store, clock) = (parts.store.clone(), parts.clock.clone());
+            tokio::spawn(maintain(store, clock, every, counters.clone()))
+        });
         Arc::new(Engine {
             parts,
             limits,
             commit,
+            maintenance: Mutex::new(maintenance),
+            counters,
         })
     }
 
-    /// Wait until the queued puts are answered. Each later put is an error.
+    /// End the maintenance loop and wait until the queued puts are answered. Each later put
+    /// is an error.
     pub async fn stop(&self) {
+        let maintenance = self.maintenance.lock().unwrap().take();
+        if let Some(task) = maintenance {
+            task.abort();
+            let _ = task.await; // it says only that the task was aborted
+        }
         self.commit.stop().await;
     }
 
@@ -90,20 +118,16 @@ impl Engine {
         let Some((reader, first)) = found.await? else {
             return Ok(None);
         };
+        let len = reader.len();
+        let counters = self.counters.clone();
+        let count = move |piece: &Bytes| add(&counters.bytes_served_local, piece.len() as u64);
         Ok(Some(Hit {
-            len: reader.len(),
-            body: body(reader, first),
+            len,
+            body: body(reader, first).inspect_ok(count).boxed(),
         }))
     }
-}
 
-#[async_trait]
-impl Cache for Engine {
-    async fn get(&self, key: &EntryKey) -> Option<Hit> {
-        self.find(key).await.unwrap_or(None)
-    }
-
-    async fn put(&self, key: &EntryKey, mut body: BodyStream) -> Result<()> {
+    async fn store(&self, key: &EntryKey, mut body: BodyStream) -> Result<()> {
         let store = self.parts.store.clone();
         let chunker = self.parts.chunkers.for_namespace(key.namespace());
         let mut writer = blocking(move || store.begin(chunker)).await?;
@@ -136,6 +160,72 @@ impl Cache for Engine {
     }
 }
 
+#[async_trait]
+impl Cache for Engine {
+    async fn get(&self, key: &EntryKey) -> Option<Hit> {
+        match self.find(key).await {
+            Ok(Some(hit)) => {
+                add(&self.counters.hits, 1);
+                return Some(hit);
+            }
+            Ok(None) => (),
+            Err(e) => {
+                tracing::warn!("an entry is a miss because of a fault: {e}");
+                add(&self.counters.errors, 1);
+            }
+        }
+        add(&self.counters.misses, 1);
+        // The get is a miss also when a peer has the entry: to fetch it comes in Phase 4.
+        self.parts.peers.peers_with(key).await;
+        None
+    }
+
+    async fn put(&self, key: &EntryKey, body: BodyStream) -> Result<()> {
+        let stored = self.store(key, body).await;
+        match &stored {
+            Ok(()) => add(&self.counters.puts, 1),
+            Err(e) => {
+                tracing::warn!("a put was not stored: {e}");
+                add(&self.counters.errors, 1);
+            }
+        }
+        stored
+    }
+
+    async fn stats(&self) -> Result<Stats> {
+        let counters = &self.counters;
+        Ok(Stats {
+            hits: counters.hits.load(Relaxed),
+            misses: counters.misses.load(Relaxed),
+            puts: counters.puts.load(Relaxed),
+            errors: counters.errors.load(Relaxed),
+            bytes_served_local: counters.bytes_served_local.load(Relaxed),
+            bytes_served_peers: 0, // nothing comes from a peer before Phase 4
+        })
+    }
+}
+
+fn add(counter: &AtomicU64, n: u64) {
+    counter.fetch_add(n, Relaxed);
+}
+
+/// Maintain the store again and again. It holds no `Engine`, so it does not keep one alive.
+async fn maintain(
+    store: Arc<dyn ChunkStore>,
+    clock: Arc<dyn Clock>,
+    every: Duration,
+    counters: Arc<Counters>,
+) {
+    loop {
+        clock.sleep(every).await;
+        let store = store.clone();
+        if let Err(e) = blocking(move || store.maintain()).await {
+            tracing::warn!("the maintenance of the store failed: {e}");
+            add(&counters.errors, 1);
+        }
+    }
+}
+
 /// Open the blob of `entry` and read all of it one time, because a fault must be a miss and
 /// an answer that has started cannot become a miss. This returns the first window.
 fn open_checked(store: &dyn ChunkStore, entry: &Entry) -> Result<(Box<dyn BlobReader>, Bytes)> {
@@ -162,7 +252,10 @@ fn body(reader: Box<dyn BlobReader>, first: Bytes) -> BodyStream {
             let window = read_window(&mut *reader, offset)?;
             Ok((reader, window))
         });
-        let (reader, window) = read.await.map_err(std::io::Error::other)?;
+        let (reader, window) = read.await.map_err(|e| {
+            tracing::warn!("an answer breaks off because of a fault: {e}");
+            std::io::Error::other(e)
+        })?;
         let next = offset + window.len() as u64;
         Ok(Some((window, (reader, next))))
     });

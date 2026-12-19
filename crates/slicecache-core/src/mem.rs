@@ -1,13 +1,16 @@
 //! In-memory parts for tests. They follow the rules of the traits, and a test can make them
 //! fail or hold a call.
 
+use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
+use futures_util::future::BoxFuture;
 use slicecache_api::{
-    ActionCache, Blob, BlobReader, BlobWriter, ChunkStore, Chunker, Entry, EntryKey, Error, Result,
-    Root,
+    ActionCache, Blob, BlobReader, BlobWriter, Cache, ChunkStore, Chunker, Discovery, Entry,
+    EntryKey, Error, Frontend, PeerId, Result, Root, Transport,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 use tokio::sync::watch;
 
 /// Cuts at a fixed size, which is at least 1.
@@ -44,6 +47,9 @@ struct StoreState {
     read_bytes: u64,
     fail_next_sync: bool,
     fail_reads: usize,
+    maintain_every: Option<Duration>,
+    maintains: usize,
+    fail_next_maintain: bool,
 }
 
 struct MemBlob {
@@ -137,6 +143,20 @@ impl MemStore {
         self.state().read_bytes
     }
 
+    /// Ask for maintenance. An engine reads this when it starts.
+    pub fn set_maintain_every(&self, every: Duration) {
+        self.state().maintain_every = Some(every);
+    }
+
+    pub fn fail_next_maintain(&self) {
+        self.state().fail_next_maintain = true;
+    }
+
+    /// The number of `maintain` calls.
+    pub fn maintains(&self) -> usize {
+        self.state().maintains
+    }
+
     pub fn chunk_lens(&self, root: &Root) -> Vec<usize> {
         let state = self.state();
         let chunks = state.blobs[root].chunks.iter();
@@ -182,6 +202,21 @@ impl ChunkStore for MemStore {
             root: *root,
             len,
         }))
+    }
+
+    fn maintain_every(&self) -> Option<Duration> {
+        self.state().maintain_every
+    }
+
+    fn maintain(&self) -> Result<()> {
+        let mut state = self.state();
+        state.maintains += 1;
+        if std::mem::take(&mut state.fail_next_maintain) {
+            return Err(Error::Unavailable(
+                "a test made the maintenance fail".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -369,5 +404,93 @@ impl ActionCache for MemIndex {
             state.entries.remove(key);
         }
         Ok(same)
+    }
+}
+
+/// A fixed list of peers.
+pub struct MemDiscovery(pub Vec<PeerId>);
+
+impl Discovery for MemDiscovery {
+    fn peers(&self) -> Vec<PeerId> {
+        self.0.clone()
+    }
+}
+
+/// A [`Transport`] to peers that are only a list of entries.
+#[derive(Default)]
+pub struct MemTransport(Mutex<TransportState>);
+
+#[derive(Default)]
+struct TransportState {
+    entries: HashSet<(PeerId, EntryKey)>,
+    failing: HashSet<PeerId>,
+    calls: usize,
+}
+
+impl MemTransport {
+    fn state(&self) -> MutexGuard<'_, TransportState> {
+        self.0.lock().unwrap()
+    }
+
+    /// From now on `peer` has the entry.
+    pub fn add_entry(&self, peer: PeerId, key: EntryKey) {
+        self.state().entries.insert((peer, key));
+    }
+
+    /// From now on each call to `peer` is an error.
+    pub fn fail_peer(&self, peer: PeerId) {
+        self.state().failing.insert(peer);
+    }
+
+    /// The number of calls to all peers.
+    pub fn calls(&self) -> usize {
+        self.state().calls
+    }
+}
+
+#[async_trait]
+impl Transport for MemTransport {
+    async fn has_entry(&self, peer: &PeerId, key: &EntryKey) -> Result<bool> {
+        let mut state = self.state();
+        state.calls += 1;
+        if state.failing.contains(peer) {
+            return Err(Error::Unavailable("a test made the peer fail".into()));
+        }
+        Ok(state.entries.contains(&(peer.clone(), key.clone())))
+    }
+}
+
+type Served = Option<Arc<dyn Cache>>;
+
+/// A [`Frontend`] with no protocol: it gives the cache to its [`MemClient`].
+pub struct MemFrontend(watch::Sender<Served>);
+
+/// The client side of a [`MemFrontend`].
+pub struct MemClient(watch::Receiver<Served>);
+
+impl MemFrontend {
+    pub fn new() -> (MemFrontend, MemClient) {
+        let (served, client) = watch::channel(None);
+        (MemFrontend(served), MemClient(client))
+    }
+}
+
+impl MemClient {
+    /// Wait until the front end serves and get its cache.
+    pub async fn cache(&self) -> Arc<dyn Cache> {
+        let mut served = self.0.clone();
+        let cache = served.wait_for(Option::is_some).await;
+        let cache = cache.expect("the front end is gone");
+        cache.clone().expect("the wait was for a cache")
+    }
+}
+
+#[async_trait]
+impl Frontend for MemFrontend {
+    async fn serve(&self, cache: Arc<dyn Cache>, shutdown: BoxFuture<'static, ()>) -> Result<()> {
+        self.0.send_replace(Some(cache));
+        shutdown.await;
+        self.0.send_replace(None);
+        Ok(())
     }
 }
