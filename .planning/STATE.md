@@ -2,18 +2,18 @@
 gsd_state_version: "1.0"
 current_phase: 02
 current_phase_name: Local Cache Daemon
-current_plan: 3
+current_plan: 4
 status: executing
-stopped_at: Completed 02-02-PLAN.md
-last_updated: "2026-12-19T07:16:08.785Z"
+stopped_at: Completed 02-03-PLAN.md
+last_updated: "2026-12-19T07:54:02.131Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 02 execution started
-state_head: cc081d12fbca9a282374d6a9310b1b8ccbacba47
+state_head: eefb796fca26a314886b39b2f7bbc182e736694b
 progress:
   total_phases: 7
   completed_phases: 2
   total_plans: 9
-  completed_plans: 7
+  completed_plans: 8
   percent: 29
 ---
 
@@ -29,8 +29,8 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 02 (Local Cache Daemon) — EXECUTING
-Plan: 3 of 4
-Current Plan: 3
+Plan: 4 of 4
+Current Plan: 4
 Total Plans in Phase: 4
 Status: Ready to execute
 Last activity: 2026-12-18 — Phase 02 execution started
@@ -66,6 +66,7 @@ Progress: [███░░░░░░░] 29%
 | Phase 1 P05 | 40 min | 3 tasks | 20 files |
 | Phase 02 P01 | 12 min | 3 tasks | 24 files |
 | Phase 02 P02 | 18 min | 3 tasks | 14 files |
+| Phase 02 P03 | 25 min | 3 tasks | 18 files |
 
 ## Accumulated Context
 
@@ -94,6 +95,9 @@ Recent decisions affecting current work:
 - [Phase 02]: Group commit: one task takes all queued puts, then syncs, then writes the index; an item of another store epoch is an error
 - [Phase 02]: A get reads the whole entry one time before the first byte, so a late fault is a miss; entries over 1 MiB are read two times
 - [Phase 02]: After SIGTERM open requests have 5 s on the injected clock, then the daemon ends them
+- [Phase 02]: A store sync counts only when its handle is still in use after the flush; a reopen holds the lock from the pack list to the swap
+- [Phase 02]: Each write, sync or renewal error makes the store open again on the next write; each damaged root does it at most one time
+- [Phase 02]: store.json is format 1; a folder with other files and no header is refused and not changed
 
 ### Pending Todos
 
@@ -118,6 +122,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T07:16:08.711Z
-Stopped at: Completed 02-02-PLAN.md
+Last session: 2026-12-19T07:54:02.040Z
+Stopped at: Completed 02-03-PLAN.md
 Resume file: None
