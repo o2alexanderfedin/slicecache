@@ -4,7 +4,7 @@ mod chunker;
 mod folder;
 
 pub use chunker::FastCdcChunker;
-pub use folder::{StoreFolder, private_dir};
+pub use folder::{StoreFolder, check_private, private_dir};
 
 use bytes::Bytes;
 use chunk_store::file::{FileReader, FileWriter};

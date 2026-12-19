@@ -19,13 +19,22 @@ const BLOCKING_THREADS: usize = 32;
 const MAX_ENTRY_BYTES: u64 = 1 << 30;
 
 /// Serve the store folder on the socket until SIGTERM or SIGINT.
+///
+/// The folder is locked before all else and unlocked last, so a second daemon stops before it
+/// touches the socket or the store.
 pub fn run(store: &Path, socket: &Path) -> Result<()> {
+    HttpFrontend::check_path(socket)?;
     let folder = StoreFolder::open(store)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .max_blocking_threads(BLOCKING_THREADS)
         .build()?;
-    runtime.block_on(serve(&folder, socket))
+    let served = runtime.block_on(serve(&folder, socket));
+    // This waits for the storage calls that still run. After it nothing uses the store, so
+    // another daemon may have the folder.
+    drop(runtime);
+    drop(folder);
+    served
 }
 
 async fn serve(folder: &StoreFolder, socket: &Path) -> Result<()> {

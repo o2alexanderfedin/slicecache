@@ -12,23 +12,95 @@ use axum::routing::get;
 use futures_util::TryStreamExt;
 use futures_util::future::BoxFuture;
 use slicecache_api::{Cache, EntryKey, Error, Frontend, Namespace, Result};
-use std::os::unix::net::UnixListener;
-use std::path::Path;
+use slicecache_store_slicefs::{check_private, private_dir};
+use std::fs::Permissions;
+use std::io::ErrorKind;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The limit of macOS. Linux allows a few bytes more, but one limit is simpler.
+const MAX_SOCKET_PATH: usize = 103;
+
+/// Drop removes the socket file.
 pub struct HttpFrontend {
     listener: UnixListener,
+    path: PathBuf,
 }
 
 impl HttpFrontend {
+    /// Check the path of a socket and the mode of its folder, if it exists. This makes
+    /// nothing, so a daemon can call it before it makes its store folder.
+    pub fn check_path(path: &Path) -> Result<()> {
+        let len = path.as_os_str().len();
+        if len > MAX_SOCKET_PATH {
+            return Err(Error::BadInput(format!(
+                "the socket path {} has {len} bytes, the limit is {MAX_SOCKET_PATH}; \
+                 give a shorter one with --socket",
+                path.display()
+            )));
+        }
+        let folder = folder_of(path)?;
+        if folder.exists() {
+            check_private(folder)?;
+        }
+        Ok(())
+    }
+
+    /// Listen on `path`. A socket file that a dead daemon left there is replaced.
     pub fn bind(path: &Path) -> Result<HttpFrontend> {
-        let listen = || {
-            let listener = UnixListener::bind(path)?;
-            listener.set_nonblocking(true)?; // tokio needs it
-            Ok(listener)
+        Self::check_path(path)?;
+        // No other user can open the folder, so nobody can connect before the mode is set.
+        private_dir(folder_of(path)?)?;
+        remove_stale(path)?;
+        let listener = UnixListener::bind(path).map_err(|e| io_error(path, e))?;
+        let frontend = HttpFrontend {
+            listener,
+            path: path.to_path_buf(),
         };
-        let listener = listen().map_err(|e| io_error(path, e))?;
-        Ok(HttpFrontend { listener })
+        std::fs::set_permissions(path, Permissions::from_mode(0o600))
+            .and_then(|()| frontend.listener.set_nonblocking(true)) // tokio needs it
+            .map_err(|e| io_error(path, e))?;
+        Ok(frontend)
+    }
+}
+
+impl Drop for HttpFrontend {
+    fn drop(&mut self) {
+        // When it fails, the next daemon finds a stale socket and replaces it.
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn folder_of(path: &Path) -> Result<&Path> {
+    path.parent()
+        .ok_or_else(|| Error::BadInput(format!("{} is not a socket path", path.display())))
+}
+
+/// Remove the socket file of a dead process. Each other thing at `path` is an error and
+/// stays.
+fn remove_stale(path: &Path) -> Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_error(path, e)),
+    };
+    if !meta.file_type().is_socket() {
+        return Err(Error::BadInput(format!(
+            "{} exists and is not a socket",
+            path.display()
+        )));
+    }
+    match UnixStream::connect(path) {
+        Ok(_) => Err(Error::Unavailable(format!(
+            "another process listens on {}",
+            path.display()
+        ))),
+        Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
+            std::fs::remove_file(path).map_err(|e| io_error(path, e))
+        }
+        Err(e) => Err(io_error(path, e)),
     }
 }
 
