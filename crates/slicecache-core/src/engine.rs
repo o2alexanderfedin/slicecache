@@ -106,15 +106,17 @@ impl Engine {
     /// `Ok(None)` when the index does not have the key.
     async fn find(&self, key: &EntryKey) -> Result<Option<Hit>> {
         let (store, index) = (self.parts.store.clone(), self.parts.index.clone());
+        let writes = self.commit.index_writes();
         let key = key.clone();
         let found = blocking(move || {
+            let before = writes.ended();
             let Some(entry) = index.get(&key)? else {
                 return Ok(None);
             };
             let checked = open_checked(&*store, &entry);
             if let Err(Error::Missing | Error::Damaged(_)) = checked {
                 // Only this entry: a put may have stored a new one meanwhile.
-                index.remove_if(&key, &entry)?;
+                writes.remove(&*index, &key, &entry, before)?;
             }
             checked.map(Some)
         });

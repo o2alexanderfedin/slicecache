@@ -8,7 +8,8 @@
 
 use crate::engine::blocking;
 use slicecache_api::{ActionCache, Blob, ChunkStore, Clock, Entry, EntryKey, Error, Result};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
@@ -16,6 +17,52 @@ use tokio::sync::{mpsc, oneshot};
 /// and belongs to one open request.
 pub struct GroupCommit {
     queue: mpsc::UnboundedSender<Message>,
+    writes: Arc<IndexWrites>,
+}
+
+/// Keeps the removal of a bad index entry away from the puts.
+///
+/// Equal bytes have the same root, so an entry that was stored again is equal to the bad one,
+/// and the index cannot tell them apart. So a removal counts only when no put wrote the index
+/// since the bad entry was read.
+#[derive(Default)]
+pub struct IndexWrites {
+    /// Held during each write of a put and each removal.
+    lock: Mutex<()>,
+    /// The number of writes that have ended. A get reads it without the lock, so it does not
+    /// wait for a write.
+    ended: AtomicU64,
+}
+
+impl IndexWrites {
+    /// Read this before the entry.
+    pub fn ended(&self) -> u64 {
+        self.ended.load(SeqCst)
+    }
+
+    fn put_many(&self, index: &dyn ActionCache, entries: &[(EntryKey, Entry)]) -> Result<()> {
+        let _lock = self.lock.lock().unwrap();
+        let written = index.put_many(entries);
+        // After the write: a get that sees the new number also sees the new entries.
+        self.ended.fetch_add(1, SeqCst);
+        written
+    }
+
+    /// Remove the bad `entry`, if no write ended since `before`. If one did, the next get
+    /// finds the entry again when it is still bad.
+    pub fn remove(
+        &self,
+        index: &dyn ActionCache,
+        key: &EntryKey,
+        entry: &Entry,
+        before: u64,
+    ) -> Result<()> {
+        let _lock = self.lock.lock().unwrap();
+        if self.ended() == before {
+            index.remove_if(key, entry)?;
+        }
+        Ok(())
+    }
 }
 
 enum Message {
@@ -39,8 +86,13 @@ impl GroupCommit {
         wait: Duration,
     ) -> GroupCommit {
         let (queue, messages) = mpsc::unbounded_channel();
-        tokio::spawn(run(messages, store, index, clock, wait));
-        GroupCommit { queue }
+        let writes = Arc::new(IndexWrites::default());
+        tokio::spawn(run(messages, store, index, writes.clone(), clock, wait));
+        GroupCommit { queue, writes }
+    }
+
+    pub fn index_writes(&self) -> Arc<IndexWrites> {
+        self.writes.clone()
     }
 
     /// Put a finished blob in the queue, before this returns. The future ends when the blob
@@ -70,6 +122,7 @@ async fn run(
     mut messages: mpsc::UnboundedReceiver<Message>,
     store: Arc<dyn ChunkStore>,
     index: Arc<dyn ActionCache>,
+    writes: Arc<IndexWrites>,
     clock: Arc<dyn Clock>,
     wait: Duration,
 ) {
@@ -93,8 +146,8 @@ async fn run(
         }
 
         let blobs = group.iter().map(|i| (i.key.clone(), i.blob)).collect();
-        let (store, index) = (store.clone(), index.clone());
-        let synced = blocking(move || commit(&*store, &*index, blobs)).await;
+        let (store, index, writes) = (store.clone(), index.clone(), writes.clone());
+        let synced = blocking(move || commit(&*store, &*index, &writes, blobs)).await;
         for Item { blob, answer, .. } in group {
             let result = match &synced {
                 Ok(epoch) if *epoch == blob.epoch => Ok(()),
@@ -114,6 +167,7 @@ async fn run(
 fn commit(
     store: &dyn ChunkStore,
     index: &dyn ActionCache,
+    writes: &IndexWrites,
     blobs: Vec<(EntryKey, Blob)>,
 ) -> Result<u64> {
     let epoch = store.sync()?;
@@ -122,7 +176,7 @@ fn commit(
         .map(|(key, Blob { root, len, .. })| (key, Entry { root, len }))
         .collect();
     if !entries.is_empty() {
-        index.put_many(&entries)?;
+        writes.put_many(index, &entries)?;
     }
     Ok(epoch)
 }
