@@ -16,7 +16,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 01.1: Target Folder Sharing Test** - Numbers for sharing `target/` between worktrees without a mount, and what that means for the daemon (INSERTED, completed 2026-12-18)
 - [x] **Phase 2: Local Cache Daemon** - Daemon from config on the SliceFS store, durable puts, injected parts, in-memory tests, `slicecache stats` (completed 2026-12-19)
 - [x] **Phase 02.1: Share Target Command** - `slicecache share-target` shares equal disk blocks between the `target/` folders of worktrees (INSERTED) (completed 2026-12-19)
-- [ ] **Phase 3: Single-Machine sccache Cache** - sccache stores to slicecache over WebDAV on localhost, gets hits, keeps each chunk one time, fails open
+- [ ] **Phase 3: Single-Machine sccache Cache** - slicecache is the storage layer inside sccache, with no HTTP and no sccache compression; it gets hits, keeps each chunk one time, fails open
 - [ ] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
 - [ ] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated
 
@@ -107,8 +107,8 @@ Plans:
 **Depends on**: Phase 2
 **Requirements**: SCC-01, SCC-02, SCC-03, SCC-04, SCC-05
 **Success Criteria** (what must be TRUE):
-  1. With sccache set to slicecache's WebDAV route on localhost (GET, PUT, HEAD) and sccache's own disk cache off, a second clean build of the same commit gets cache hits from slicecache
-  2. With zstd decoding on, slicecache decodes each entry before chunking and re-encodes it on a get, and sccache reads every re-encoded entry as a valid hit
+  1. One process runs the sccache server with slicecache as its injected storage, and sccache's own disk cache is off; a second clean build of the same commit gets cache hits from slicecache
+  2. sccache passes uncompressed entries to slicecache and gets them back uncompressed (its zip is only a container); the time of a warm build is measured before and after this change, and with incremental builds on and off
   3. With no peer and no backend configured, slicecache works as a local cache: putting an entry whose chunks are already stored adds no new chunk data
   4. When slicecache fails or times out during a build, the sccache build still finishes by compiling locally; the failure is a cache miss, never a build error
   5. slicecache and SliceFS are built through slicecache every day on the owner's machine, one setting turns it off, and `slicecache stats` shows the hits and bytes saved
