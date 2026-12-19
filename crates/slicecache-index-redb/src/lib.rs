@@ -1,8 +1,9 @@
 //! The [`ActionCache`] on redb: one file, one table.
 
 use redb::{Database, DatabaseError, ReadableDatabase, ReadableTable, TableDefinition};
-use slicecache_api::{ActionCache, Entry, EntryKey, Error, Result, Root};
-use std::path::Path;
+use slicecache_api::{ActionCache, Entry, EntryKey, Error, Result, Root, Totals};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 /// Namespace and key.
@@ -18,6 +19,7 @@ type OpenFile = dyn Fn() -> RedbResult<Database, DatabaseError> + Send + Sync;
 /// redb refuses all work after one I/O error, until its file is opened again. So an error
 /// closes the file here, and the next call opens it.
 pub struct RedbIndex {
+    path: PathBuf,
     open_file: Box<OpenFile>,
     /// `None` after an error.
     db: RwLock<Option<Database>>,
@@ -25,12 +27,13 @@ pub struct RedbIndex {
 
 impl RedbIndex {
     pub fn open(path: &Path) -> Result<RedbIndex> {
-        let path = path.to_owned();
-        Self::with(Box::new(move || Database::create(&path)))
+        let file = path.to_owned();
+        Self::with(path, Box::new(move || Database::create(&file)))
     }
 
-    fn with(open_file: Box<OpenFile>) -> Result<RedbIndex> {
+    fn with(path: &Path, open_file: Box<OpenFile>) -> Result<RedbIndex> {
         let index = RedbIndex {
+            path: path.to_owned(),
             open_file,
             db: RwLock::new(None),
         };
@@ -112,6 +115,24 @@ impl ActionCache for RedbIndex {
                 tx.commit()?;
             }
             Ok(same)
+        })
+    }
+
+    /// This reads the whole table, because a sum that is kept beside it could be wrong.
+    fn totals(&self) -> Result<Totals> {
+        let file = std::fs::metadata(&self.path).map_err(error)?;
+        self.run(|db| {
+            let mut totals = Totals {
+                entries: 0,
+                entry_bytes: 0,
+                disk_bytes: file.blocks() * 512,
+            };
+            for row in db.begin_read()?.open_table(ENTRIES)?.iter()? {
+                let (_, len) = row?.1.value();
+                totals.entries += 1;
+                totals.entry_bytes += len;
+            }
+            Ok(totals)
         })
     }
 }
@@ -212,19 +233,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("index.redb");
         let faults = Arc::new(Faults::default());
-        let for_file = faults.clone();
+        let (for_file, file) = (faults.clone(), path.clone());
         let open_file = move || {
             let mut options = std::fs::File::options();
             let options = options.read(true).write(true).create(true).truncate(false);
             let backend = FaultyFile {
-                file: FileBackend::new(options.open(&path)?),
+                file: FileBackend::new(options.open(&file)?),
                 faults: for_file.clone(),
             };
             // No page cache, so that each get reads the file.
             let mut builder = Database::builder();
             builder.set_cache_size(0).create_with_backend(backend)
         };
-        let index = RedbIndex::with(Box::new(open_file)).unwrap();
+        let index = RedbIndex::with(&path, Box::new(open_file)).unwrap();
         (index, faults, dir)
     }
 

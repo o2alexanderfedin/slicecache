@@ -945,6 +945,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "serde",
+ "serde_json",
  "slicecache-api",
  "slicecache-core",
  "slicecache-index-redb",
@@ -963,6 +964,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures-util",
+ "serde",
  "thiserror",
 ]
 

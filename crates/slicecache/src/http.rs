@@ -1,12 +1,12 @@
 //! HTTP over a Unix socket: `PUT` and `GET /entry/{ns}/{key}`, where `{key}` is the key in
-//! lowercase hex.
+//! lowercase hex, and `GET /stats`.
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
-use axum::http::header::CONTENT_LENGTH;
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::TryStreamExt;
@@ -109,6 +109,7 @@ impl Frontend for HttpFrontend {
     async fn serve(&self, cache: Arc<dyn Cache>, shutdown: BoxFuture<'static, ()>) -> Result<()> {
         let app = Router::new()
             .route("/entry/{ns}/{key}", get(get_entry).put(put_entry))
+            .route("/stats", get(get_stats))
             .with_state(cache);
         let run = async {
             let listener = tokio::net::UnixListener::from_std(self.listener.try_clone()?)?;
@@ -144,6 +145,17 @@ async fn put_entry(
     let put = async { cache.put(&entry_key(&ns, &key)?, Box::pin(body)).await };
     match put.await {
         Ok(()) => StatusCode::CREATED.into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+async fn get_stats(State(cache): State<Arc<dyn Cache>>) -> Response {
+    let json = async {
+        let stats = cache.stats().await?;
+        serde_json::to_string(&stats).map_err(|e| Error::Unavailable(e.to_string()))
+    };
+    match json.await {
+        Ok(json) => ([(CONTENT_TYPE, "application/json")], json).into_response(),
         Err(e) => error_response(e),
     }
 }

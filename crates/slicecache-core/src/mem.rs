@@ -6,7 +6,7 @@ use bytes::{Bytes, BytesMut};
 use futures_util::future::BoxFuture;
 use slicecache_api::{
     ActionCache, Blob, BlobReader, BlobWriter, Cache, ChunkStore, Chunker, Discovery, Entry,
-    EntryKey, Error, Frontend, PeerId, Result, Root, Transport,
+    EntryKey, Error, Frontend, PeerId, Result, Root, Totals, Transport,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -202,6 +202,13 @@ impl ChunkStore for MemStore {
             root: *root,
             len,
         }))
+    }
+
+    /// The sum of the lengths of all chunks.
+    fn disk_bytes(&self) -> Result<u64> {
+        let state = self.state();
+        let chunks = state.blobs.values().flat_map(|blob| &blob.chunks);
+        Ok(chunks.map(|chunk| chunk.bytes.len() as u64).sum())
     }
 
     fn maintain_every(&self) -> Option<Duration> {
@@ -404,6 +411,15 @@ impl ActionCache for MemIndex {
             state.entries.remove(key);
         }
         Ok(same)
+    }
+
+    fn totals(&self) -> Result<Totals> {
+        let state = self.state();
+        Ok(Totals {
+            entries: state.entries.len() as u64,
+            entry_bytes: state.entries.values().map(|entry| entry.len).sum(),
+            disk_bytes: 0,
+        })
     }
 }
 

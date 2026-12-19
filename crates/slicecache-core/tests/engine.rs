@@ -458,6 +458,10 @@ async fn the_counters_tell_what_happened() {
         errors: 2,
         bytes_served_local: 3 * MIB as u64 + 5,
         bytes_served_peers: 0,
+        uptime_seconds: 0,
+        entries: 2, // the damaged one was removed
+        entry_bytes: 3 * MIB as u64 + 5,
+        disk_bytes: 3 * MIB as u64 + 10, // nothing deletes its data yet
     };
     assert_eq!(s.stats().await, expected);
 
@@ -467,6 +471,14 @@ async fn the_counters_tell_what_happened() {
     drop(hit);
     let more = s.stats().await.bytes_served_local - expected.bytes_served_local;
     assert_eq!(more, window.len() as u64);
+}
+
+#[tokio::test]
+async fn uptime_comes_from_the_injected_clock() {
+    let s = setup();
+    assert_eq!(s.stats().await.uptime_seconds, 0);
+    s.clock.advance(Duration::from_secs(90));
+    assert_eq!(s.stats().await.uptime_seconds, 90);
 }
 
 #[tokio::test]

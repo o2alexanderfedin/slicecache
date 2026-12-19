@@ -7,6 +7,7 @@ fn the_redb_index_follows_the_contract() {
     let dir = tempfile::tempdir().unwrap();
     let index = RedbIndex::open(&dir.path().join("index.redb")).unwrap();
     check_action_cache(&index);
+    assert!(index.totals().unwrap().disk_bytes > 0);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! The client side of `slicecache put` and `slicecache get`.
+//! The client side of `slicecache put`, `get` and `stats`.
 //!
 //! One command is one request, so plain blocking file calls are enough here.
 
@@ -9,7 +9,7 @@ use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::header::{CONTENT_LENGTH, HOST};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use slicecache_api::EntryKey;
+use slicecache_api::{EntryKey, Stats};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ pub fn put(socket: &Path, key: &EntryKey, file: &Path) -> Result<()> {
     let name = || file.display().to_string();
     let mut source = File::open(file).with_context(name)?;
     let meta = source.metadata().with_context(name)?;
-    let mut request = request(Method::PUT, key);
+    let mut request = request(Method::PUT, &entry_uri(key));
     if meta.is_file() {
         // The daemon then refuses a file that becomes shorter while it is read.
         request = request.header(CONTENT_LENGTH, meta.len());
@@ -48,7 +48,7 @@ pub fn put(socket: &Path, key: &EntryKey, file: &Path) -> Result<()> {
 
 /// Write the entry to `output` or to stdout. `Ok(false)` is a miss.
 pub fn get(socket: &Path, key: &EntryKey, output: Option<&Path>) -> Result<bool> {
-    let request = request(Method::GET, key).body(Empty::<Bytes>::new())?;
+    let request = request(Method::GET, &entry_uri(key)).body(Empty::<Bytes>::new())?;
     run(async {
         let response = send(socket, request).await?;
         match response.status() {
@@ -69,6 +69,19 @@ pub fn get(socket: &Path, key: &EntryKey, output: Option<&Path>) -> Result<bool>
             }
         }
         Ok(true)
+    })
+}
+
+pub fn stats(socket: &Path) -> Result<Stats> {
+    let request = request(Method::GET, "/stats").body(Empty::<Bytes>::new())?;
+    run(async {
+        let response = send(socket, request).await?;
+        match response.status() {
+            StatusCode::OK => (),
+            _ => return Err(refused(response).await),
+        }
+        let body = response.into_body().collect().await?.to_bytes();
+        serde_json::from_slice(&body).context("read the stats")
     })
 }
 
@@ -93,11 +106,15 @@ async fn copy(mut body: Incoming, to: &mut impl Write) -> Result<()> {
     Ok(to.flush()?)
 }
 
-fn request(method: Method, key: &EntryKey) -> hyper::http::request::Builder {
+fn entry_uri(key: &EntryKey) -> String {
     let (ns, key) = (key.namespace().as_str(), hex::encode(key.key()));
+    format!("/entry/{ns}/{key}")
+}
+
+fn request(method: Method, uri: &str) -> hyper::http::request::Builder {
     Request::builder()
         .method(method)
-        .uri(format!("/entry/{ns}/{key}"))
+        .uri(uri)
         .header(HOST, "localhost")
 }
 

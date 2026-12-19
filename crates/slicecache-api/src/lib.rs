@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -127,6 +128,9 @@ pub trait ChunkStore: Send + Sync {
 
     fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>>;
 
+    /// The disk space that the store uses now.
+    fn disk_bytes(&self) -> Result<u64>;
+
     /// How often the store needs [`maintain`](Self::maintain). `None` means never.
     fn maintain_every(&self) -> Option<Duration> {
         None
@@ -165,6 +169,18 @@ pub trait ActionCache: Send + Sync {
     /// Remove the entry of `key` only when it is still equal to `entry`. True when it was
     /// removed.
     fn remove_if(&self, key: &EntryKey, entry: &Entry) -> Result<bool>;
+
+    fn totals(&self) -> Result<Totals>;
+}
+
+/// What an index holds now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Totals {
+    pub entries: u64,
+    /// The sum of the lengths of all entries.
+    pub entry_bytes: u64,
+    /// The disk space of the index itself.
+    pub disk_bytes: u64,
 }
 
 /// The only source of time.
@@ -213,20 +229,31 @@ pub struct Hit {
     pub body: BodyStream,
 }
 
-/// What the cache did since it was started.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// What the cache did since the daemon started, and what the store holds now. The names of
+/// the fields are the keys of the JSON form.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stats {
+    /// Since the start: gets that gave an entry.
     pub hits: u64,
-    /// Gets with no answer, also because of a fault.
+    /// Since the start: gets with no answer, also because of a fault.
     pub misses: u64,
-    /// Puts that were acknowledged.
+    /// Since the start: puts that were acknowledged.
     pub puts: u64,
-    /// Puts that were not stored, gets that a fault made a miss, and failed maintenance runs.
+    /// Since the start: puts that were not stored, gets that a fault made a miss, and failed
+    /// maintenance runs.
     pub errors: u64,
-    /// Body bytes from the local store that went to the front end.
+    /// Since the start: body bytes from the local store that went to the front end.
     pub bytes_served_local: u64,
-    /// Body bytes that came from a peer.
+    /// Since the start: body bytes that came from a peer.
     pub bytes_served_peers: u64,
+    /// The time since the start.
+    pub uptime_seconds: u64,
+    /// Now: the number of entries.
+    pub entries: u64,
+    /// Now: the sum of the lengths of all entries.
+    pub entry_bytes: u64,
+    /// Now: the disk space of the chunks and the index.
+    pub disk_bytes: u64,
 }
 
 /// The cache as a front end sees it.

@@ -25,6 +25,8 @@ use slicecache_api::{
     Blob, BlobReader, BlobWriter, ChunkStore, Chunker, Clock, Error, Result, Root,
 };
 use std::collections::HashSet;
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -234,6 +236,13 @@ impl ChunkStore for SliceStore {
         }))
     }
 
+    fn disk_bytes(&self) -> Result<u64> {
+        allocated(&self.chunks_dir).map_err(|e| {
+            let dir = self.chunks_dir.display();
+            Error::Unavailable(format!("read the size of {dir}: {e}"))
+        })
+    }
+
     fn maintain_every(&self) -> Option<Duration> {
         Some(self.current().store.tuning().renew_every())
     }
@@ -245,6 +254,26 @@ impl ChunkStore for SliceStore {
         }
         Ok(())
     }
+}
+
+/// The disk space of all files below `dir`. SliceFS renames and deletes files meanwhile, so
+/// one that is gone does not count.
+fn allocated(dir: &Path) -> std::io::Result<u64> {
+    let mut sum = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let size = if entry.file_type()?.is_dir() {
+            allocated(&entry.path())
+        } else {
+            entry.metadata().map(|meta| meta.blocks() * 512)
+        };
+        match size {
+            Ok(size) => sum += size,
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(sum)
 }
 
 struct Writer {

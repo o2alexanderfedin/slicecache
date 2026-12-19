@@ -71,15 +71,23 @@ pub fn check_action_cache(index: &dyn ActionCache) {
     };
     let get = |key: &EntryKey| index.get(key).expect("a get");
     let put = |entries: &[(EntryKey, Entry)]| index.put_many(entries).expect("a put");
+    // The number of entries and the sum of their lengths.
+    let totals = || {
+        let totals = index.totals().expect("the totals");
+        (totals.entries, totals.entry_bytes)
+    };
 
     let (a, b) = (key("one", b"a"), key("one", b"b"));
     assert_eq!(get(&a), None, "an unknown key");
-    put(&[(a.clone(), entry(1)), (b.clone(), entry(2))]);
-    assert_eq!(get(&a), Some(entry(1)));
-    assert_eq!(get(&b), Some(entry(2)));
+    assert_eq!(totals(), (0, 0), "an empty index");
+    put(&[(a.clone(), entry(10)), (b.clone(), entry(20))]);
+    assert_eq!(get(&a), Some(entry(10)));
+    assert_eq!(get(&b), Some(entry(20)));
+    assert_eq!(totals(), (2, 30));
 
     put(&[(a.clone(), entry(3))]);
     assert_eq!(get(&a), Some(entry(3)), "the last of two calls wins");
+    assert_eq!(totals(), (2, 23), "a replaced entry does not count");
     put(&[(a.clone(), entry(4)), (a.clone(), entry(5))]);
     assert_eq!(get(&a), Some(entry(5)), "the last in one call wins");
 
@@ -109,8 +117,11 @@ pub fn check_action_cache(index: &dyn ActionCache) {
     assert!(!remove(&a, entry(1)), "another entry is stored");
     assert!(!remove(&a, other_len), "an entry with another length");
     assert_eq!(get(&a), Some(entry(5)), "nothing was removed");
+    let (entries, entry_bytes) = totals();
     assert!(remove(&a, entry(5)), "the stored entry");
     assert_eq!(get(&a), None, "the entry was removed");
+    let fewer = (entries - 1, entry_bytes - 5);
+    assert_eq!(totals(), fewer, "a removed entry does not count");
     assert!(!remove(&a, entry(5)), "the entry is gone already");
     assert_eq!(get(&other), Some(entry(6)), "only one entry was removed");
 }

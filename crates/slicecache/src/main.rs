@@ -8,8 +8,9 @@ mod http;
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use config::ConfigArgs;
-use slicecache_api::{EntryKey, Namespace};
+use slicecache_api::{EntryKey, Namespace, Stats};
 use std::ffi::OsString;
+use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -40,6 +41,12 @@ enum Command {
         /// Write to this file and not to stdout
         #[arg(long, value_name = "FILE")]
         output: Option<PathBuf>,
+    },
+    /// Show what the cache did since the daemon started and what it holds now
+    Stats {
+        /// Print one JSON object on one line
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -77,6 +84,33 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::from(1));
             }
         }
+        Command::Stats { json } => {
+            let stats = client::stats(socket)?;
+            let text = if json {
+                serde_json::to_string(&stats)? + "\n"
+            } else {
+                stats_text(&stats)
+            };
+            std::io::stdout().write_all(text.as_bytes())?;
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn stats_text(stats: &Stats) -> String {
+    let line = |label: &str, number: u64| format!("  {label:<24}{number}\n");
+    [
+        format!("Since the daemon started ({} s)\n", stats.uptime_seconds),
+        line("hits", stats.hits),
+        line("misses", stats.misses),
+        line("puts", stats.puts),
+        line("errors", stats.errors),
+        line("served from local store", stats.bytes_served_local),
+        line("served from peers", stats.bytes_served_peers),
+        "Store\n".to_owned(),
+        line("entries", stats.entries),
+        line("entry bytes", stats.entry_bytes),
+        line("bytes on disk", stats.disk_bytes),
+    ]
+    .concat()
 }

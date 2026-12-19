@@ -9,4 +9,5 @@ publish = false
 async-trait  = "0.1"
 bytes        = "1"
 futures-util = "0.3"
+serde        = { version = "1", features = ["derive"] }
 thiserror    = "2"

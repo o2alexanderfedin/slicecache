@@ -54,6 +54,8 @@ pub struct Engine {
     commit: GroupCommit,
     maintenance: Mutex<Option<JoinHandle<()>>>,
     counters: Arc<Counters>,
+    /// The time of the clock at the start.
+    started: Duration,
 }
 
 /// See [`Stats`].
@@ -81,6 +83,7 @@ impl Engine {
             tokio::spawn(maintain(store, clock, every, counters.clone()))
         });
         Arc::new(Engine {
+            started: parts.clock.now(),
             parts,
             limits,
             commit,
@@ -193,6 +196,10 @@ impl Cache for Engine {
     }
 
     async fn stats(&self) -> Result<Stats> {
+        let (store, index) = (self.parts.store.clone(), self.parts.index.clone());
+        let read = blocking(move || Ok((index.totals()?, store.disk_bytes()?)));
+        let (totals, chunk_bytes) = read.await?;
+        let uptime = self.parts.clock.now() - self.started;
         let counters = &self.counters;
         Ok(Stats {
             hits: counters.hits.load(Relaxed),
@@ -201,6 +208,10 @@ impl Cache for Engine {
             errors: counters.errors.load(Relaxed),
             bytes_served_local: counters.bytes_served_local.load(Relaxed),
             bytes_served_peers: 0, // nothing comes from a peer before Phase 4
+            uptime_seconds: uptime.as_secs(),
+            entries: totals.entries,
+            entry_bytes: totals.entry_bytes,
+            disk_bytes: totals.disk_bytes + chunk_bytes,
         })
     }
 }
