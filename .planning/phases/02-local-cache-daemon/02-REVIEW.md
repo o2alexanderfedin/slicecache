@@ -51,7 +51,7 @@ findings:
   info: 2
   total: 7
   necessity: 0
-status: issues_found
+status: fixed
 ---
 
 # Phase 2: Code Review Report
@@ -206,3 +206,12 @@ Not tested: a real power loss, a real full disk, Linux.
 _Reviewed: 2026-12-19T08:49:33Z_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: deep_
+
+## Outcome
+
+Fixed on 2026-12-19, each with a test that failed before the fix: CR-01, WR-01, WR-02, WR-03, WR-04.
+
+- CR-01 and WR-01 have one fix, `tracing_appender::non_blocking`.
+- WR-02 differs from the proposal: the number of index writes goes up after the write, and a get reads it without the lock. So a get does not wait for the index write of a put.
+
+Not changed: IN-01 (about 60 ms, at most one time for each reopen) and IN-02 (only a power loss on an unusual file system).
