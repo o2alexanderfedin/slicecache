@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use tempfile::TempDir;
 
 pub fn xorshift(seed: u64, len: usize) -> Vec<u8> {
@@ -103,11 +103,21 @@ impl Client {
     pub fn try_start(&self) -> Result<Daemon, Output> {
         // A file and not a pipe, so that a daemon never waits for a reader of its log.
         let log = tempfile::NamedTempFile::new_in(&self.sandbox).unwrap();
-        let mut child = self
-            .command(&["daemon"])
+        let mut daemon = self.command(&["daemon"]);
+        daemon.stderr(File::create(log.path()).unwrap());
+        self.start_command(daemon).map_err(|(status, line)| Output {
+            status,
+            stdout: line.into_bytes(),
+            stderr: std::fs::read(log.path()).unwrap(),
+        })
+    }
+
+    /// Start a daemon from a command that the test changed. `Err` has the exit status and
+    /// the first line of stdout.
+    pub fn start_command(&self, mut daemon: Command) -> Result<Daemon, (ExitStatus, String)> {
+        let mut child = daemon
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(File::create(log.path()).unwrap())
             .spawn()
             .unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
@@ -121,11 +131,7 @@ impl Client {
                 _stdout: stdout,
             });
         }
-        Err(Output {
-            status: child.wait().unwrap(),
-            stdout: line.into_bytes(),
-            stderr: std::fs::read(log.path()).unwrap(),
-        })
+        Err((child.wait().unwrap(), line))
     }
 
     pub fn start(&self) -> Daemon {
@@ -195,6 +201,11 @@ impl Daemon {
 
     pub fn get(&self, key: &str) -> Option<Vec<u8>> {
         self.client.get(key)
+    }
+
+    /// The reader of a piped stderr.
+    pub fn stderr(&mut self) -> ChildStderr {
+        self.child.stderr.take().unwrap()
     }
 
     /// SIGKILL, and wait until the process is gone.

@@ -4,6 +4,7 @@ use crate::config::Config;
 use crate::http::HttpFrontend;
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
+use rustix::process::{Resource, getrlimit, setrlimit};
 use slicecache_api::{Clock, Frontend};
 use slicecache_core::{
     AskAllPeers, Chunkers, Engine, Limits, MemDiscovery, MemTransport, Parts, SystemClock,
@@ -26,17 +27,23 @@ const COMMIT_WAIT: Duration = Duration::from_millis(10);
 /// up the stop.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
+/// Each client needs an open file. macOS gives a process only 256 unless it asks for more.
+const OPEN_FILES: u64 = 10_240;
+
 /// Serve the store folder of `config` on its socket until SIGTERM or SIGINT.
 ///
 /// The folder is locked before all else and unlocked last, so a second daemon stops before it
 /// touches the socket or the store.
 pub fn run(config: &Config) -> Result<()> {
-    // Stdout has the ready line only.
+    // Stdout has the ready line only. A thread of its own writes the log, and drops lines when
+    // it is too slow. So a stderr that is closed or that nobody reads cannot hurt the cache.
+    let (log, _log_thread) = tracing_appender::non_blocking(std::io::stderr());
     tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+        .with_writer(log)
         .with_max_level(tracing::Level::INFO)
         .with_ansi(false)
         .init();
+    raise_open_files();
     HttpFrontend::check_path(&config.socket)?;
     let folder = StoreFolder::open(&config.store)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -49,6 +56,21 @@ pub fn run(config: &Config) -> Result<()> {
     drop(runtime);
     drop(folder);
     served
+}
+
+/// Raise the soft limit of open files up to [`OPEN_FILES`], as far as the hard limit allows.
+fn raise_open_files() {
+    let mut limit = getrlimit(Resource::Nofile);
+    let wanted = limit
+        .maximum
+        .map_or(OPEN_FILES, |hard| hard.min(OPEN_FILES));
+    if limit.current.is_none_or(|soft| soft >= wanted) {
+        return;
+    }
+    limit.current = Some(wanted);
+    if let Err(e) = setrlimit(Resource::Nofile, limit) {
+        tracing::warn!("the limit of open files stays low: {e}");
+    }
 }
 
 async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {

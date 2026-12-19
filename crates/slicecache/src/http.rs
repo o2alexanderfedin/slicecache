@@ -13,7 +13,7 @@ use futures_util::TryStreamExt;
 use futures_util::future::BoxFuture;
 use slicecache_api::{Cache, EntryKey, Error, Frontend, Namespace, Result};
 use slicecache_store_slicefs::{check_private, private_dir};
-use std::fs::Permissions;
+use std::fs::{File, Permissions, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -23,10 +23,11 @@ use std::sync::Arc;
 /// The limit of macOS. Linux allows a few bytes more, but one limit is simpler.
 const MAX_SOCKET_PATH: usize = 103;
 
-/// Drop removes the socket file.
+/// Drop removes the socket file and then gives the lock back.
 pub struct HttpFrontend {
     listener: UnixListener,
     path: PathBuf,
+    _lock: File,
 }
 
 impl HttpFrontend {
@@ -53,11 +54,13 @@ impl HttpFrontend {
         Self::check_path(path)?;
         // No other user can open the folder, so nobody can connect before the mode is set.
         private_dir(folder_of(path)?)?;
+        let lock = lock(path)?;
         remove_stale(path)?;
         let listener = UnixListener::bind(path).map_err(|e| io_error(path, e))?;
         let frontend = HttpFrontend {
             listener,
             path: path.to_path_buf(),
+            _lock: lock,
         };
         std::fs::set_permissions(path, Permissions::from_mode(0o600))
             .and_then(|()| frontend.listener.set_nonblocking(true)) // tokio needs it
@@ -78,6 +81,25 @@ fn folder_of(path: &Path) -> Result<&Path> {
         .ok_or_else(|| Error::BadInput(format!("{} is not a socket path", path.display())))
 }
 
+/// Lock `<socket>.lock`, so that only one daemon at a time replaces or removes the socket. The
+/// lock file stays, because a new file would be another lock.
+fn lock(path: &Path) -> Result<File> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let mut options = File::options();
+    let file = options.write(true).create(true).truncate(false).open(name);
+    let file = file.map_err(|e| io_error(path, e))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(in_use(path)),
+        Err(TryLockError::Error(e)) => Err(io_error(path, e)),
+    }
+}
+
+fn in_use(path: &Path) -> Error {
+    Error::Unavailable(format!("another process listens on {}", path.display()))
+}
+
 /// Remove the socket file of a dead process. Each other thing at `path` is an error and
 /// stays.
 fn remove_stale(path: &Path) -> Result<()> {
@@ -93,10 +115,7 @@ fn remove_stale(path: &Path) -> Result<()> {
         )));
     }
     match UnixStream::connect(path) {
-        Ok(_) => Err(Error::Unavailable(format!(
-            "another process listens on {}",
-            path.display()
-        ))),
+        Ok(_) => Err(in_use(path)),
         Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
             std::fs::remove_file(path).map_err(|e| io_error(path, e))
         }

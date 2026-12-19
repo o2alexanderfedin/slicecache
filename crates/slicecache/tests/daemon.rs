@@ -3,12 +3,13 @@
 mod common;
 
 use common::{Sandbox, xorshift};
-use std::fs::DirBuilder;
+use std::fs::{DirBuilder, File};
 use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -107,6 +108,23 @@ fn a_live_socket_of_another_daemon_is_not_removed() {
     assert!(text.contains(path_text(&socket)), "{text}");
     first.put("key", b"bytes");
     assert_eq!(first.get("key").unwrap(), b"bytes");
+}
+
+/// Two daemons that start together after a crash could each remove the socket of the other.
+/// The lock lets only one of them look at the old socket.
+#[test]
+fn a_stale_socket_is_left_to_the_daemon_that_has_the_lock() {
+    let sandbox = Sandbox::new();
+    let socket = sandbox.path("run/d.sock");
+    let store = sandbox.store("store").socket(&socket);
+    store.start().kill9();
+    let lock = File::create(sandbox.path("run/d.sock.lock")).unwrap();
+    lock.lock().unwrap();
+    let text = store.refusal();
+    assert!(text.contains(path_text(&socket)), "{text}");
+    assert!(socket.exists());
+    drop(lock);
+    store.start();
 }
 
 #[test]
@@ -226,6 +244,85 @@ fn a_client_that_stalls_in_a_put_does_not_hold_up_the_stop() {
     let status = status.expect("the daemon must stop while the client stalls");
     assert_eq!(status.code(), Some(0));
     assert_eq!(store.start().get("key").unwrap(), b"bytes");
+}
+
+#[test]
+fn a_log_that_nobody_can_read_does_not_hurt_the_daemon() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.store("store").flag("--max-entry-bytes", "1");
+    let mut command = store.command(&["daemon"]);
+    command.stderr(Stdio::piped());
+    let mut daemon = store.start_command(command).unwrap();
+    drop(daemon.stderr());
+    for _ in 0..3 {
+        refused_put(&daemon.socket);
+    }
+    daemon.put("key", b"1");
+    assert_eq!(daemon.terminate().code(), Some(0));
+}
+
+#[test]
+fn a_log_that_nobody_reads_does_not_stop_the_daemon() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.store("store").flag("--max-entry-bytes", "1");
+    let mut command = store.command(&["daemon"]);
+    command.stderr(Stdio::piped());
+    let mut daemon = store.start_command(command).unwrap();
+    let unread = daemon.stderr();
+    // Each one logs a line of about 100 bytes, and a pipe holds 64 KiB.
+    for _ in 0..1500 {
+        refused_put(&daemon.socket);
+    }
+    let (stopped, stop) = mpsc::channel();
+    std::thread::spawn(move || stopped.send(daemon.terminate()));
+    let status = stop.recv_timeout(Duration::from_secs(20));
+    drop(unread); // lets a daemon end that still waits for it
+    let status = status.expect("the daemon must stop while its log is full");
+    assert_eq!(status.code(), Some(0));
+}
+
+/// A put that is over the limit of 1 byte, so the daemon logs a line.
+fn refused_put(socket: &Path) {
+    let request = "PUT /entry/test/aa HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\
+                   content-length: 2\r\n\r\n12";
+    let answer = answer(socket, request);
+    assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+}
+
+#[test]
+fn idle_clients_do_not_use_up_a_low_limit_of_open_files() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.store("store");
+    let daemon = store.command(&["daemon"]);
+    let mut shell = Command::new("sh");
+    shell
+        .args(["-c", "ulimit -Sn 64 && exec \"$0\" \"$@\""])
+        .arg(daemon.get_program())
+        .args(daemon.get_args())
+        .env_clear()
+        .envs(daemon.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    let daemon = store.start_command(shell).unwrap();
+    let idle: Vec<_> = (0..100)
+        .map(|_| UnixStream::connect(&daemon.socket).unwrap())
+        .collect();
+    let request = "GET /stats HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
+    let answer = answer(&daemon.socket, request);
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    drop(idle);
+}
+
+/// Send one request and read until the daemon closes the connection. No answer is a failure
+/// and not a test that hangs.
+fn answer(socket: &Path, request: &str) -> String {
+    let mut stream = UnixStream::connect(socket).unwrap();
+    let limit = Some(Duration::from_secs(20));
+    stream.set_read_timeout(limit).unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream
+        .read_to_string(&mut answer)
+        .expect("the daemon must answer");
+    answer
 }
 
 fn path_text(path: &Path) -> &str {

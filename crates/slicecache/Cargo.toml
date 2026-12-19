@@ -14,6 +14,7 @@ hex                      = "0.4"
 http-body-util           = "0.1"
 hyper                    = { version = "1", features = ["client", "http1"] }
 hyper-util               = { version = "0.1", features = ["tokio"] }
+rustix                   = { version = "1", features = ["process"] }
 serde                    = { version = "1", features = ["derive"] }
 serde_json               = "1"
 slicecache-api           = { path = "../slicecache-api" }
@@ -23,6 +24,7 @@ slicecache-store-slicefs = { path = "../slicecache-store-slicefs" }
 tokio                    = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
 toml                     = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tracing                  = { version = "0.1", default-features = false, features = ["std"] }
+tracing-appender         = "0.2"
 tracing-subscriber       = { version = "0.3", default-features = false, features = ["fmt"] }
 
 [dev-dependencies]
