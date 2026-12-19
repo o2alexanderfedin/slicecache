@@ -84,7 +84,7 @@ A distributed hash table (Kademlia) spreads the list of peers over the peers the
 | Use a DHT for | A DHT does not solve |
 |---|---|
 | Remote teams and people at home | The first contact: a node must know at least one reachable member |
-| Open-source contributors in many places | Firewalls and NAT: peers may also need hole punching or a relay |
+| Open-source contributors in many places | Passing through NAT: other parts of libp2p do that, see below |
 | Groups whose members and addresses change often | Trust: the DHT says who is there, not who is allowed |
 
 Rules for the DHT:
@@ -93,7 +93,20 @@ Rules for the DHT:
 - **It never holds chunks.** One SliceFS build has about 67,000 chunks but only 387 entries. The DHT holds peers and, in a large group, which peers have an entry. A peer that has the entry also has its chunks.
 - **Only certified nodes enter it.** See the next section.
 
-If every member is behind NAT, at least one reachable address is needed, for example a small relay. The relay helps nodes connect. It stores no cache data.
+### NAT: libp2p handles it
+
+Most machines at home or in an office are behind NAT, so others cannot connect to them directly. libp2p has the parts for this, and slicecache uses them instead of its own:
+
+| libp2p part | What it does |
+|---|---|
+| AutoNAT | Tells a node if others can reach it |
+| UPnP | Asks the router to open a port |
+| Hole punching (DCUtR) | Two nodes behind NAT make a direct connection, with a short first contact through a relay |
+| Circuit Relay v2 | Carries the traffic when no direct connection is possible |
+
+Hole punching needs a first contact, so a group whose members are all behind NAT needs one node that others can reach. Any slicecache node with a reachable address can do this. It is not a cache service: it stores no extra data, and if it stops, connections that are already direct continue.
+
+Hole punching does not work with every router. Then the traffic goes through the relay, which is slower, or the lookup is a miss. Members on one network do not need any of this.
 
 ### Which one to use
 
@@ -102,7 +115,7 @@ If every member is behind NAT, at least one reachable address is needed, for exa
 | One network | mDNS |
 | One network that blocks mDNS | Fixed peer list |
 | Office and remote members | mDNS and DHT together |
-| All members remote | DHT, plus one reachable node |
+| All members remote | DHT, with libp2p NAT traversal and one reachable node |
 | One machine, or offline | None |
 
 ### Pluggable by design
