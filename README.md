@@ -23,6 +23,7 @@ You can store and get files by hand now. No build tool uses the cache yet.
 Build it. You need `rustup`, which reads the Rust version from `rust-toolchain.toml`:
 
 ```sh
+git submodule update --init      # our fork of sccache, in third_party/sccache
 cargo build --release -p slicecache
 ```
 

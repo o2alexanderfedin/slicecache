@@ -7,4 +7,6 @@ members = [
     "crates/slicecache-measure",
     "crates/slicecache-store-slicefs",
 ]
+# Our fork of sccache, a git submodule. It has its own lock file and lints.
+exclude = ["third_party"]
 resolver = "3"
