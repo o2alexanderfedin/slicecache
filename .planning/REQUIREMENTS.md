@@ -34,8 +34,8 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 
 ### sccache front end
 
-- [ ] **SCC-01**: sccache can use slicecache as its storage through a WebDAV route (GET, PUT, HEAD) on localhost
-- [ ] **SCC-02**: On a put, slicecache can decode sccache's zstd-in-zip entry before chunking and re-encode it on a get, so sccache reads a valid entry
+- [ ] **SCC-01**: The sccache server runs in one process with slicecache and uses it through sccache's own `Storage` trait. The composition root passes the storage in. No HTTP, no mount, no second daemon
+- [ ] **SCC-02**: sccache does not compress what it gives to slicecache, and takes entries back uncompressed. Its zip stays as a thin container for the plain files. SliceFS compresses each new chunk one time
 - [ ] **SCC-03**: Any slicecache failure or timeout is a cache miss for sccache, never a build error (fail open)
 - [ ] **SCC-04**: With no peers, slicecache works as a local cache that keeps each chunk one time
 - [ ] **SCC-05**: slicecache is used for the daily builds of slicecache and SliceFS on the owner's machine (dogfooding), with a one-line way to turn it off and `slicecache stats` as the record
@@ -86,7 +86,8 @@ Deferred to later milestones, after the spike numbers. Tracked but not in the cu
 
 ### Backend
 
-- **BACK-01**: Optional S3-compatible backend as an always-on copy, asked after peers (only after trust ships)
+- **BACK-01**: Optional S3-compatible backend as an always-on copy, asked after peers (only after trust ships). It stores packs, not single chunks, through the SliceFS traits `SharedPacks` and `Values` (`storage-s3`)
+- **BACK-02**: The same for Azure Blob Storage and Google Cloud Storage, after S3. The adapter belongs in SliceFS (o2alexanderfedin/slicefs#727)
 
 ### Front ends
 
@@ -108,6 +109,8 @@ Deferred to later milestones, after the spike numbers. Tracked but not in the cu
 
 | Feature | Reason |
 |---------|--------|
+| Redis backend | It is a service to run, and memory is expensive for build results. Peers, or one slicecache peer that is always on, do the same job. If a team ever needs it: chunks only, optional, in front of a durable store |
+| A rewrite of sccache | We replace only its storage layer and its entry format, and reuse the rest |
 | Remote execution | A scheduler and workers are a service to run; slicecache must need none |
 | Hosted service, accounts, RBAC, web dashboard | Needs a service to run; CLI stats, config files and certificates do the job |
 | FUSE mount on the hot path | Measured about 11% slower than direct disk |

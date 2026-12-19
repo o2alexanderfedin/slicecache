@@ -1,0 +1,4 @@
+[submodule "third_party/sccache"]
+	path = third_party/sccache
+	url = https://github.com/o2alexanderfedin/sccache.git
+	branch = slicecache

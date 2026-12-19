@@ -1,4 +1,5 @@
-//! The one composition root: it makes each part and injects it.
+//! The one composition root: it makes each part and injects it. The daemon and the sccache server
+//! use the same [`engine`].
 
 use crate::config::Config;
 use crate::http::HttpFrontend;
@@ -59,7 +60,7 @@ pub fn run(config: &Config) -> Result<()> {
 }
 
 /// Raise the soft limit of open files up to [`OPEN_FILES`], as far as the hard limit allows.
-fn raise_open_files() {
+pub fn raise_open_files() {
     let mut limit = getrlimit(Resource::Nofile);
     let wanted = limit
         .maximum
@@ -73,8 +74,12 @@ fn raise_open_files() {
     }
 }
 
-async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
-    let clock = Arc::new(SystemClock::default());
+/// Make the engine on an open store folder. Call it inside a tokio runtime.
+pub fn engine(
+    folder: &StoreFolder,
+    config: &Config,
+    clock: Arc<SystemClock>,
+) -> Result<Arc<Engine>> {
     let store = SliceStore::open(folder, clock.clone())
         .with_context(|| format!("open the store {}", folder.chunks_dir().display()))?;
     let index = RedbIndex::open(&folder.index_path()).with_context(|| {
@@ -97,13 +102,18 @@ async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
             by_namespace: HashMap::new(),
         },
         peers: Arc::new(peers),
-        clock: clock.clone(),
+        clock,
     };
     let limits = Limits {
         max_entry_bytes: config.max_entry_bytes,
         commit_wait: COMMIT_WAIT,
     };
-    let engine = Engine::start(parts, limits);
+    Ok(Engine::start(parts, limits))
+}
+
+async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
+    let clock = Arc::new(SystemClock::default());
+    let engine = engine(folder, config, clock.clone())?;
 
     let frontend = HttpFrontend::bind(&config.socket)?;
     // Before the ready line, so that a signal right after it ends the daemon in order.

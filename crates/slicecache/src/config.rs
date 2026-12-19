@@ -3,7 +3,7 @@
 //! Only this file reads the environment.
 
 use anyhow::{Context, Result, bail};
-use clap::Args;
+use clap::{Args, Parser};
 use serde::Deserialize;
 use slicecache_store_slicefs::StoreFolder;
 use std::io::ErrorKind;
@@ -48,6 +48,26 @@ struct FileConfig {
     store: Option<PathBuf>,
     socket: Option<PathBuf>,
     max_entry_bytes: Option<u64>,
+}
+
+/// The settings of a program that has no flags of slicecache.
+pub fn from_environment() -> Result<Config> {
+    #[derive(Parser)]
+    struct NoFlags {
+        #[command(flatten)]
+        config: ConfigArgs,
+    }
+    let args = NoFlags::try_parse_from(["slicecache"])?.config;
+    // cargo starts this program in many folders, and the server runs in another one.
+    for path in [&args.config, &args.store, &args.socket]
+        .into_iter()
+        .flatten()
+    {
+        if !path.is_absolute() {
+            bail!("the path {path:?} in the environment must be absolute");
+        }
+    }
+    resolve(args)
 }
 
 /// Make the settings complete. This reads the config file and makes nothing.

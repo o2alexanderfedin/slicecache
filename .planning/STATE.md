@@ -112,7 +112,7 @@ None yet.
 ### Blockers/Concerns
 
 - [Phase 1]: Confirm the exact sccache entry format (zip + zstd) at the pinned sccache version; research read 0.15.0 and 0.21.0
-- [Phase 3]: WebDAV route for sccache 0.21 is the plan; `get_raw`/`put_raw` and the `.sccache_check` probe are unverified
+- [Phase 3]: No WebDAV (decision of 2026-12-19). slicecache implements the `Storage` trait of sccache 0.21.0 in one process. Two small patches to sccache are necessary: pass the storage in (`start_server` builds it from config now), and leave out the zstd step (one `copy_encode` in `CacheWrite::put_object`, one `copy_decode` in `CacheRead::get_object`). Offer both to the sccache project
 - [Phase 4]: Research covered iroh, not libp2p; check rust-libp2p versions, QUIC/TCP, rendezvous, Kademlia, and mDNS under macOS Local Network permission before planning
 - [Phase 5]: Needs two machines on one LAN (wired and Wi-Fi runs) with identical paths and toolchain
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN

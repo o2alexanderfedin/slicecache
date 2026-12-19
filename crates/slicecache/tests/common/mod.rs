@@ -229,3 +229,20 @@ impl Drop for Daemon {
         let _ = self.child.wait();
     }
 }
+
+pub fn packs(sandbox: &Sandbox) -> Vec<PathBuf> {
+    fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    files(&sandbox.path("store/chunks/pack"), &mut out);
+    assert!(!out.is_empty(), "the store has packs");
+    out
+}
