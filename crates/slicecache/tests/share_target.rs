@@ -14,7 +14,7 @@ use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
 
 const KIB: usize = 1024;
-const TEMP: &str = ".slicecache-share-temp";
+const TEMP: &str = ".slicecache-share-temp-123";
 
 /// What must stay the same: content, date, mode and the names of one file.
 type State = BTreeMap<PathBuf, (Vec<u8>, i64, i64, u32, u64)>;

@@ -10,30 +10,31 @@
 
 Block sharing saves disk, not time. Time stays the job of the compile cache.
 
-## Update of 2026-12-19: incremental builds and real worktrees
+## Update of 2026-12-19: the command `slicecache share-target`
 
-**Block sharing is good only for a clean copy of the same commit. On the real worktrees it saves almost nothing.**
+**In four SliceFS worktrees the command gave back 14,098 of 26,543 MiB.** Each worktree after the first one then needs about 2 GiB and not 6.5 GiB.
 
-Equal blocks, when each file is compared with the best file of the same name (without the hash that cargo adds):
+The test follows normal work: a developer changes a few modules, and all other modules stay the same. Each worktree is at a real SliceFS commit, with incremental builds on and `--workspace --all-targets`.
 
-| Second folder, compared with the first | Size | Equal blocks |
-|---|---|---|
-| Same commit, incremental on | 6,453 MiB | 5,738 MiB (89%) |
-| 20 commits earlier, incremental on | 6,102 MiB | 1,696 MiB (28%) |
-| Real worktree `slicefs-wt/716` | 3,805 MiB | 639 MiB (17%) |
-| Real worktree `slicefs-wt/bench` | 275 MiB | 208 MiB (75%) |
+Equal blocks, compared with the first worktree, for a `target/` of 6,452 MiB:
 
-The main SliceFS folder is included in the two real rows as the first folder. All three real folders together have 31 GB. The two worktrees could give back at most 0.8 GB of it, less than 3%.
+| Modules that differ, of 12 | Equal blocks |
+|---|---|
+| 1 (`slicefs-cli`, 1 file) | 5,704 MiB (88%) |
+| 2 (`slicefs`, `slicefs-cli`, 3 files) | 5,505 MiB (85%) |
+| 5, with the storage core (30 files) | 3,544 MiB (55%) |
+| All 12 (a release changes each version number; 20 commits) | 1,696 MiB (28%) |
 
-**The real cause is old build output.** Cargo does not delete the output of earlier builds:
+After the command:
 
-- The main SliceFS `target/` has 27 GB. A clean build has 6.5 GB.
-- It has 45 versions of the crate `storage_engine`. Files of one day are 18.6 GB.
-- In a test, one `target/` grew from 6.7 GB to 11.2 GB after a change of commit and one build.
+- All 160,350 files had the same content, date, permissions and number of hard links.
+- `cargo build` compiled nothing in all four worktrees, and a test program from each one passed.
 
-Incremental files are 43% of a clean build (2,792 of 6,453 MiB). sccache needs incremental builds off, so Phase 3 removes this part too.
+The command took 299 s with one thread. It now uses all cores: 66 s for two folders with 14.5 GiB, on a machine with other builds. A run with nothing new to share took 11 s for the four worktrees.
 
-Limits: one project, one machine, one run, macOS. "Equal blocks" is an upper limit; the disk given back was lower in the test of 2026-12-18. Method: `scripts/measure/equal-blocks.py`.
+**Old build output is a separate problem.** Cargo does not delete the output of earlier builds. The main SliceFS `target/` had 27 GB, and a clean build has 6.5 GB. `share-target` does not remove old output; `cargo clean` does.
+
+Limits: one project, one machine, one run for each figure, macOS (APFS). Method: `scripts/measure/equal-blocks.py` and the command.
 
 ## Why not share the folder
 

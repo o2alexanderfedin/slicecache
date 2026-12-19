@@ -13,6 +13,7 @@ use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Condvar, Mutex};
 
 /// The block size of APFS, and the usual one of Btrfs and XFS.
 const BLOCK: usize = 4096;
@@ -61,22 +62,7 @@ pub fn run(folders: Vec<PathBuf>) -> Result<String> {
     let total: u64 = files.iter().map(|f| f.meta.len()).sum();
     let sources = find_sources(&files);
 
-    let (mut shared, mut changed) = (0, 0);
-    for (file, source) in files.iter().zip(sources) {
-        let Some(source) = source else { continue };
-        let source = &files[source];
-        let path = &file.names[0];
-        let bytes = share(file, source).with_context(|| {
-            format!(
-                "share {} (all files are complete, and a new run goes on)",
-                path.display()
-            )
-        })?;
-        if bytes > 0 {
-            shared += bytes;
-            changed += 1;
-        }
-    }
+    let (shared, changed) = share_all(&files, &sources)?;
     let gained = free_bytes(&profiles)? as i128 - free as i128;
     Ok(format!(
         "shared {} of {} MiB in {changed} files of {} build folders\n\
@@ -229,7 +215,11 @@ fn list_folder(
         let (path, kind) = (entry.path(), entry.file_type()?);
         if kind.is_dir() {
             list_folder(&path, profile, files)?;
-        } else if entry.file_name() == TEMP {
+        } else if entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(TEMP.as_bytes())
+        {
             remove(&path)?; // of a run that was interrupted
         } else if kind.is_file() {
             let meta = entry.metadata()?;
@@ -300,28 +290,9 @@ fn find_sources(files: &[Shareable]) -> Vec<Option<usize>> {
 
 /// The hash of each block and its place. A file that cannot be read has none.
 fn hash_all(files: &[Shareable]) -> Vec<Vec<u64>> {
-    let next = AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let mut hashes = vec![Vec::new(); files.len()];
-    std::thread::scope(|scope| {
-        let work = || {
-            let mut done = Vec::new();
-            loop {
-                let i = next.fetch_add(1, Relaxed);
-                let Some(file) = files.get(i) else {
-                    return done;
-                };
-                done.push((i, hash_file(&file.names[0]).unwrap_or_default()));
-            }
-        };
-        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-        for worker in workers {
-            for (i, file) in worker.join().expect("a hash thread has no panic") {
-                hashes[i] = file;
-            }
-        }
-    });
-    hashes
+    on_all_cores(files.len(), |i| {
+        hash_file(&files[i].names[0]).unwrap_or_default()
+    })
 }
 
 fn hash_file(path: &Path) -> std::io::Result<Vec<u64>> {
@@ -354,11 +325,75 @@ fn read_window(file: &File, window: &mut [u8], offset: u64) -> std::io::Result<u
     Ok(len)
 }
 
+/// Share each file that has a source, on all cores. Returns the shared bytes and the number of
+/// files. After an error no more files start.
+fn share_all(files: &[Shareable], sources: &[Option<usize>]) -> Result<(u64, usize)> {
+    struct Progress {
+        done: Vec<bool>,
+        failed: bool,
+    }
+    let progress = Mutex::new(Progress {
+        done: vec![false; files.len()],
+        failed: false,
+    });
+    let one_done = Condvar::new();
+    let share_one = |i: usize| {
+        let Some(source) = sources[i] else {
+            return Ok(0);
+        };
+        // The source is an earlier file, so another thread has it already and this ends.
+        let wait = |p: &mut Progress| !p.done[source] && !p.failed;
+        let guard = one_done.wait_while(progress.lock().unwrap(), wait).unwrap();
+        if guard.failed {
+            return Ok(0);
+        }
+        drop(guard);
+        let path = &files[i].names[0];
+        share(&files[i], &files[source]).with_context(|| {
+            let path = path.display();
+            format!("share {path} (all files are complete, and a new run goes on)")
+        })
+    };
+    let results = on_all_cores(files.len(), |i| {
+        let shared = share_one(i);
+        let mut progress = progress.lock().unwrap();
+        progress.done[i] = true;
+        progress.failed |= shared.is_err();
+        one_done.notify_all();
+        shared
+    });
+    let (mut bytes, mut changed) = (0, 0);
+    for shared in results {
+        let shared = shared?;
+        bytes += shared;
+        changed += usize::from(shared > 0);
+    }
+    Ok((bytes, changed))
+}
+
+/// Call `work` with each number below `count`, in order, and collect the results.
+fn on_all_cores<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let worker = || {
+        let numbers = std::iter::repeat_with(|| next.fetch_add(1, Relaxed));
+        let mine = numbers.take_while(|i| *i < count);
+        mine.map(|i| (i, work(i))).collect::<Vec<_>>()
+    };
+    let mut results: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
+        let join = |w: std::thread::ScopedJoinHandle<'_, _>| w.join().expect("no panic");
+        workers.into_iter().flat_map(join).collect()
+    });
+    results.sort_by_key(|(i, _)| *i);
+    results.into_iter().map(|(_, result)| result).collect()
+}
+
 /// Replace `file` with a clone of `source` that has the bytes of `file`. Returns the bytes
 /// that are shared now, or 0 when the file is left as it is.
 fn share(file: &Shareable, source: &Shareable) -> Result<u64> {
-    let path = &file.names[0];
-    let temp = path.with_file_name(TEMP);
+    // Two threads can work in one folder, so the name has the inode of the file.
+    let temp = file.names[0].with_file_name(format!("{TEMP}-{}", file.meta.ino()));
     let shared = replace(file, source, &temp);
     if !matches!(shared, Ok(n) if n > 0) {
         remove(&temp)?;
@@ -406,7 +441,7 @@ fn replace(file: &Shareable, source: &Shareable, temp: &Path) -> Result<u64> {
     }
     std::fs::rename(temp, path)?;
     for name in &file.names[1..] {
-        let temp = name.with_file_name(TEMP);
+        let temp = name.with_file_name(temp.file_name().expect("it has a name"));
         std::fs::hard_link(path, &temp)?;
         std::fs::rename(&temp, name)?;
     }
