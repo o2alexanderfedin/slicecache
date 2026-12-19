@@ -14,7 +14,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Aged-Cache Dedup Measurement** - Offline numbers for an aged sccache cache in a SliceFS store, stored as written and with zstd decoded (completed 2026-12-18)
 - [x] **Phase 01.1: Target Folder Sharing Test** - Numbers for sharing `target/` between worktrees without a mount, and what that means for the daemon (INSERTED, completed 2026-12-18)
-- [ ] **Phase 2: Local Cache Daemon** - Daemon from config on the SliceFS store, durable puts, injected parts, in-memory tests, `slicecache stats`
+- [x] **Phase 2: Local Cache Daemon** - Daemon from config on the SliceFS store, durable puts, injected parts, in-memory tests, `slicecache stats` (completed 2026-12-19)
 - [ ] **Phase 02.1: Share Target Command** - `slicecache share-target` shares equal disk blocks between the `target/` folders of worktrees (INSERTED)
 - [ ] **Phase 3: Single-Machine sccache Cache** - sccache stores to slicecache over WebDAV on localhost, gets hits, keeps each chunk one time, fails open
 - [ ] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
@@ -61,7 +61,7 @@ Plans:
 **Plans**: none (a measurement spike, run directly)
 
 ### Phase 2: Local Cache Daemon
-**Goal:** As a developer, I want a daemon that stores and returns entries durably on one machine, so that sccache and peers can rely on it.
+**Goal:** As a developer, I want to run a daemon that stores and returns entries durably on one machine, so that sccache and peers can rely on it.
 **Mode:** mvp
 **Depends on**: Phase 1
 **Requirements**: CORE-01, CORE-02, CORE-03, CORE-04, CORE-05, CORE-06, CORE-07
@@ -71,7 +71,7 @@ Plans:
   3. After a put returns success, the daemon can be killed and restarted, and a get for the same key still returns the same bytes
   4. Every part the spike uses (`ChunkStore`, `Chunker`, `Transport`, `Discovery`, `PeerLookup`, `ActionCache`, `Frontend`, `Clock`) is a trait with an injected implementation and an in-memory one, and tests run on a virtual clock
   5. `slicecache stats` prints hits, misses, and bytes served from the local store and from peers, in text and in JSON
-**Plans**: 4/4 plans executed
+**Plans**: 4/4 plans complete
 
 Plans:
 **Wave 1**
@@ -145,7 +145,7 @@ Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 4 → 5
 |-------|----------------|--------|-----------|
 | 1. Aged-Cache Dedup Measurement | 5/5 | Complete    | 2026-12-18 |
 | 1.1. Target Folder Sharing Test | - | Complete | 2026-12-18 |
-| 2. Local Cache Daemon | 4/4 | In Progress | - |
+| 2. Local Cache Daemon | 4/4 | Complete    | 2026-12-19 |
 | 2.1. Share Target Command | 0/TBD | Not started | - |
 | 3. Single-Machine sccache Cache | 0/TBD | Not started | - |
 | 4. libp2p Peer Exchange | 0/TBD | Not started | - |
