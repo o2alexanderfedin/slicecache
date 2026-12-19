@@ -1,17 +1,18 @@
 # Why slicecache
 
-slicecache is a build cache for small groups. It keeps each piece of data one time, and machines share it directly with each other. This document gives the reasons for the main design choices.
+slicecache is a build cache that keeps each piece of data one time. Machines share it directly with each other, with no cache service to run. It is meant to work for one person with two machines and for an organisation with many thousands. This document gives the reasons for the main design choices.
 
 **Status:** design. Only the measurement tool exists today. Numbers come from [the dedup report](measurements/phase-01-dedup.md) and [the sharing and chunk size tests](measurements/sharing-and-chunk-size.md), unless the text says "estimate" or "not measured".
 
 | Question | Answer |
 |---|---|
-| Why a new cache? | Builds waste time and disk in equal measure, and small groups have no team to run a cache service |
+| Why a new cache? | Builds waste time and disk in equal measure, and a shared cache today means a service that somebody must run and pay for |
 | Why chunks? | Build outputs are rarely identical files, but they hold many identical parts |
 | Why peer to peer? | The data is already on a teammate's machine |
 | Why no always-on copy? | Anything in a cache can be built again |
 | How do machines find each other? | mDNS on one network; a DHT when members are on different networks |
-| Who may take part? | Only machines with a certificate from the team's own issuer |
+| Who may take part? | Only machines with a certificate from an issuer that the group trusts |
+| How large can a group be? | No fixed limit. The lookup method must change as the group grows |
 
 ## The two problems
 
@@ -60,7 +61,7 @@ Three rules follow:
 
 ## How machines find each other
 
-Discovery answers one question: "which peers exist, and at which address?" It does **not** decide who is trusted, and it does not say who has which chunk. For that, a node asks its connected peers for the entry, then fetches the chunks that it lacks.
+Discovery answers one question: "which peers exist, and at which address?" It does **not** decide who is trusted, and it does not say who has which chunk. For that, a node looks up the entry, then fetches the chunks that it lacks from a peer that has it. [How large a group can be](#how-large-a-group-can-be) says how the lookup works at each size.
 
 ### mDNS: everyone is on the same network
 
@@ -89,7 +90,7 @@ A distributed hash table (Kademlia) spreads the list of peers over the peers the
 Rules for the DHT:
 
 - **It is private to the group.** It has its own protocol name and does not join the public IPFS network.
-- **It holds peers, not chunks.** One SliceFS build has about 67,000 chunks. A DHT record for each one would cost more than it gives.
+- **It never holds chunks.** One SliceFS build has about 67,000 chunks but only 387 entries. The DHT holds peers and, in a large group, which peers have an entry. A peer that has the entry also has its chunks.
 - **Only certified nodes enter it.** See the next section.
 
 If every member is behind NAT, at least one reachable address is needed, for example a small relay. The relay helps nodes connect. It stores no cache data.
@@ -121,6 +122,29 @@ flowchart LR
   T -- no --> X[Refuse]
   T -- yes --> E[Ask for entries, fetch chunks]
 ```
+
+## How large a group can be
+
+Most of the design does not depend on the number of nodes. A chunk is checked by its hash, and a certificate is checked offline, in the same way for 2 nodes or 100,000. More nodes also help: popular data has more copies, so there are more places to get it from.
+
+Four things do depend on the number, and each has a known answer. None of this is measured yet.
+
+| What breaks | Why | Answer |
+|---|---|---|
+| Asking every peer | A SliceFS build makes 320 lookups. With 1,000 peers, that is 320,000 requests for one build | Ask a few near peers first, then look up the entry in the DHT. The steps grow with the logarithm of the group size |
+| A connection to every peer | Each node would hold thousands of connections | Each node keeps a limited number of neighbours |
+| mDNS alone | It reaches one network segment, and every node hears every announcement | mDNS for near peers, a DHT for the rest |
+| One issuer and equal rights | One bad publisher could affect everyone, and one admin cannot approve everyone | An issuer for each team or project. Each node chooses the issuers that it trusts, and `publish` goes to few nodes, such as CI |
+
+| Group | Lookup | Trust |
+|---|---|---|
+| Up to tens of nodes | Ask all peers | One issuer |
+| Hundreds to thousands | Near peers, then the DHT | An issuer for each team |
+| Tens of thousands and more | The same, with a separate peer group for each project | The same, and only CI publishes shared entries |
+
+The sizes are estimates. Two facts help large groups: machines only share results for code that they both build, so a group splits by project in a natural way, and each lookup has a deadline, so a slow lookup is a miss.
+
+The first version asks all peers. The lookup must therefore be an injected part, like discovery, so that the DHT lookup can replace it without a change to the rest.
 
 ## How a node proves who it is
 
@@ -204,6 +228,7 @@ Typical roles:
 | Question | Where it is answered |
 |---|---|
 | Is a fetch from a peer faster than a new compile? | Phase 5, two machines on one network |
+| At what group size must the DHT lookup replace asking all peers? | Not planned yet. It needs a test with many simulated nodes |
 | Do mixed chunk sizes work well in one store? | Phase 2 |
 | Can worktrees share `target/` data without a mount? | Not planned yet |
 | Is 7 days the right certificate lifetime? | Owner decision, before trust is built |
