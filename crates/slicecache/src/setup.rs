@@ -91,7 +91,9 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
 
 /// Copy this program and the `sccache` next to it. A running program keeps its old file.
 fn install(folder: &Path) -> Result<()> {
-    let own = std::env::current_exe().context("the path of this program")?;
+    // Not a link to it, which can have another `sccache` next to it.
+    let own = std::env::current_exe().and_then(|own| own.canonicalize());
+    let own = own.context("the path of this program")?;
     let from = own.parent().context("the folder of this program")?;
     std::fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
     if from.canonicalize()? == folder.canonicalize()? {
