@@ -18,18 +18,47 @@ Each machine keeps a local cache. Machines that run slicecache find each other a
 
 ## Use it for cargo builds
 
-slicecache is the storage layer inside [sccache](https://github.com/mozilla/sccache). One program `sccache` has both. [Download it](https://github.com/o2alexanderfedin/slicecache/releases/latest) for macOS or Linux, or [build it](#build-the-programs). Then set two variables for your builds:
+Install it on macOS or Linux, with one command for each machine:
 
 ```sh
-export RUSTC_WRAPPER=/path/to/sccache
-export CARGO_INCREMENTAL=0
+curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh
 ```
 
-To turn it off, unset `RUSTC_WRAPPER`.
+That is all. All cargo projects of your user now share one cache, also in an IDE, and no project needs a change. (The command works from release 0.2.0 on. Before that, [build the programs](#build-the-programs).)
 
-- The programs have no Apple signature. If macOS blocks a copy that your browser downloaded, run `xattr -d com.apple.quarantine sccache slicecache` in its folder.
+| To do this | Run |
+|---|---|
+| Share the cache with your other machines | the same command, with `-s -- --share` at its end. It shows a group key |
+| Add a machine to the group | the same command on that machine, with `-s -- --join` at its end. It asks for the key |
+| Update | the same command again |
+| See the numbers | `~/.local/share/slicecache/bin/slicecache stats` |
+| Switch it off | `~/.local/share/slicecache/bin/slicecache setup --off` |
+| Remove it | switch it off, then delete `~/.local/share/slicecache` and the [store folder](#settings) |
+
+The script checks the download, and puts the programs into `~/.local/share/slicecache/bin`. Then `slicecache setup` writes two lines into the config file of cargo, `~/.cargo/config.toml`:
+
+```toml
+[build]
+rustc-wrapper = "/home/me/.local/share/slicecache/bin/sccache"
+incremental = false
+```
+
+If that file has another `rustc-wrapper`, setup changes nothing and says so. To keep one project out, put this into the `.cargo/config.toml` of the project:
+
+```toml
+[build]
+rustc-wrapper = ""
+incremental = true
+```
+
+What to know:
+
+- slicecache is the storage layer inside [sccache](https://github.com/mozilla/sccache). One program `sccache` has both.
+- Switch it off before you delete the programs. Else cargo does not find its wrapper, and no build works.
+- The variables `RUSTC_WRAPPER` and `CARGO_INCREMENTAL` win over the file. Setup warns when they are set.
+- If macOS blocks a copy that your browser downloaded, run `xattr -d com.apple.quarantine sccache slicecache` in its folder. The programs have no Apple signature.
 - The first build starts a server in the background. `slicecache stats` shows its numbers. sccache ends the server after 10 minutes with no build; the store stays. With a group key the server does not end, because other machines use it.
-- `CARGO_INCREMENTAL=0` is necessary for the crates of your own workspace, because sccache does not cache incremental builds. Small changes to one crate can then compile more slowly.
+- `incremental = false` is necessary for the crates of your own workspace, because sccache does not cache incremental builds. Small changes to one crate can then compile more slowly.
 - On macOS, test programs and other programs are cached too. A program comes from the cache only if each file that the linker read is still the same. It needs the same folder, so another worktree links its own. Your tests still run each time. `SCCACHE_CACHE_LINKED=0` turns this off. On other systems, sccache does not cache programs.
 - If slicecache cannot start, the build goes on without a cache, and the server tries again every 10 seconds. While the server runs, `sccache --show-stats` says why, in the line `Cache location`. With no server, that line shows the folder of a normal sccache, which this program does not use.
 - Do not run `slicecache daemon` on the same store. Only one process can have the store, so the other one has no cache.
@@ -45,20 +74,20 @@ git submodule update --init      # our fork of sccache, in third_party/sccache
 cargo build --release -p slicecache    # makes the programs slicecache and sccache
 ```
 
-The programs are in `target/release`. `slicecache --help` shows all commands and settings.
+Then `target/release/slicecache setup` installs them and switches the cache on. `slicecache --help` shows all commands and settings.
 
 ## Share the cache between machines
 
 Machines share their caches when they have the same group key. Without a key, nothing listens on the network.
 
-1. Make a key one time: `openssl rand -hex 32`.
-2. On each machine, put it into `~/.config/slicecache/config.toml`, and make the file private with `chmod 600`:
+1. On the first machine, run `slicecache setup --share`. It makes a key and shows it.
+2. On each other machine, run `slicecache setup --join` and give it the key.
 
-   ```toml
-   group_key = "the 64 characters"
-   ```
+Both write the key into `~/.config/slicecache/config.toml`, which only your user can read:
 
-3. If a server of slicecache runs already, stop it with `sccache --stop-server`. The next build starts it with the key.
+```toml
+group_key = "the 64 characters"
+```
 
 `slicecache stats` shows the number of connected peers. To add a machine, give it the key.
 

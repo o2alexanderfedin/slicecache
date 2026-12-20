@@ -6,6 +6,7 @@ mod daemon;
 mod http;
 mod late_cache;
 mod sccache_main;
+mod setup;
 mod share_target;
 
 pub use sccache_main::sccache_main;
@@ -24,8 +25,10 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(
     version,
-    after_help = "To share the cache, give all machines the same group key: `group_key` in the \
-                  config file, or SLICECACHE_GROUP_KEY. Make one with: openssl rand -hex 32"
+    after_help = "To start: `slicecache setup`. To share the cache with your other machines: \
+                  `slicecache setup --share` on the first one, and `slicecache setup --join` on \
+                  the others. All of them have the same group key: `group_key` in the config \
+                  file, or SLICECACHE_GROUP_KEY"
 )]
 struct Cli {
     #[command(flatten)]
@@ -36,6 +39,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Install the programs and switch the cache on for all cargo projects of this user
+    Setup(setup::SetupArgs),
     /// Serve the cache until SIGTERM or SIGINT
     Daemon,
     /// Store a file under a key
@@ -95,6 +100,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         std::io::stdout().write_all(report.as_bytes())?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::Setup(args) = cli.command {
+        setup::run(args, &cli.config)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let config = config::resolve(cli.config)?;
     let socket = &config.socket;
     match cli.command {
@@ -115,7 +124,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             std::io::stdout().write_all(text.as_bytes())?;
         }
-        Command::ShareTarget { .. } => unreachable!("it ran above"),
+        Command::Setup(_) | Command::ShareTarget { .. } => unreachable!("they ran above"),
     }
     Ok(ExitCode::SUCCESS)
 }

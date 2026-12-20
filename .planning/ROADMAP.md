@@ -20,6 +20,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 03.1: Cache Test Programs** - Test programs and other linked programs come from the cache, when the linker reports all files it read (INSERTED) (completed 2026-12-19)
 - [x] **Phase 03.2: Size Limit** - The cache stays near a size that the user sets, and shrinks when the disk is nearly full (INSERTED) (completed 2026-12-19)
 - [x] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
+- [x] **Phase 04.1: Simple Setup** - One command installs slicecache and switches it on for all cargo projects of the user (INSERTED) (completed 2026-12-19)
 - [ ] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated
 
 ## Phase Details
@@ -161,6 +162,18 @@ Plans:
 **Plans**: 1
 - [x] 04-01-PLAN.md — peers over libp2p, chunk exchange, group key
 
+### Phase 04.1: Simple Setup (INSERTED)
+**Goal:** As a developer, I want one command that installs slicecache for all my projects, so that I configure nothing in each project.
+**Mode:** mvp
+**Depends on**: Phase 4
+**Requirements**: OPS-05
+**Success Criteria** (what must be TRUE):
+  1. One command installs the programs and switches the cache on; two projects with no settings of their own then use one cache
+  2. The same command with one option makes a group key, or takes one
+  3. One command switches it off, and settings of the user are never changed
+**Plans**: 1 plan
+- [x] 04.1-01-PLAN.md — `slicecache setup` and `install.sh`
+
 ### Phase 5: Two-Machine LAN Spike
 **Goal:** As a developer, I want measured data moved and build time on a second LAN machine, so that I can decide the full design.
 **Mode:** mvp
@@ -176,7 +189,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 3.1 → 3.2 → 4 → 5
+Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 3.1 → 3.2 → 4 → 4.1 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -188,4 +201,5 @@ Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 3.1 → 3.2 �
 | 3.1. Cache Test Programs | 1/1 | Complete | 2026-12-19 |
 | 3.2. Size Limit | 1/1 | Complete | 2026-12-19 |
 | 4. libp2p Peer Exchange | 1/1 | Complete | 2026-12-19 |
+| 4.1. Simple Setup | 1/1 | Complete | 2026-12-19 |
 | 5. Two-Machine LAN Spike | 0/TBD | Not started | - |

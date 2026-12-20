@@ -106,6 +106,7 @@ Deferred to later milestones, after the spike numbers. Tracked but not in the cu
 - **OPS-02**: `slicecache doctor` prints per-tool setup lines and warns about dedup killers
 - **OPS-03**: Bytes-saved report separates dedup, peer and backend savings
 - **OPS-04**: slicecache runs on Windows (x86-64 and ARM) and each release has programs for it. SliceFS needs the port first: its file code uses calls that only Unix has
+- [x] **OPS-05**: One command installs slicecache and switches it on for all cargo projects of the user. One option shares the cache with other machines, and one command switches it off
 
 ## Out of Scope
 
@@ -153,6 +154,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SCC-06 | Phase 03.1 | Complete |
 | EVICT-01 | Phase 03.2 | Complete |
 | EVICT-02 | Phase 03.2 | Complete |
+| OPS-05 | Phase 04.1 | Complete |
 | NET-01 | Phase 4 | Complete |
 | NET-02 | Phase 4 | Complete |
 | NET-05 | Phase 4 | Complete |
