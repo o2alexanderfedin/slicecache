@@ -158,6 +158,8 @@ fn a_build_gets_the_libraries_from_the_server_of_another_machine() {
         ("SLICECACHE_MDNS", "false".into()),
         ("SLICECACHE_PEERS", peers),
         ("SLICECACHE_PEER_PORT", ports[0].to_string()),
+        // With a key, a server has no idle timeout, and a failed test would leave one for ever.
+        ("SCCACHE_IDLE_TIMEOUT", "60".into()),
     ]);
     project.clean_build();
     project.stats("puts", 2);
