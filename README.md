@@ -2,7 +2,7 @@
 
 A build cache that keeps each piece of data one time and shares it peer to peer.
 
-**Status: early.** On one machine, slicecache works as the cache of cargo builds through sccache. Machines do not exchange data yet. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
+**Status: early.** slicecache works as the cache of cargo builds through sccache, and machines with the same group key share their caches. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
 
 The reasons for the main design choices are in [Why slicecache](docs/why.md).
 
@@ -28,13 +28,41 @@ export CARGO_INCREMENTAL=0
 To turn it off, unset `RUSTC_WRAPPER`.
 
 - The programs have no Apple signature. If macOS blocks a copy that your browser downloaded, run `xattr -d com.apple.quarantine sccache slicecache` in its folder.
-- The first build starts a server in the background. `slicecache stats` shows its numbers. sccache ends the server after 10 minutes with no build; the store stays.
+- The first build starts a server in the background. `slicecache stats` shows its numbers. sccache ends the server after 10 minutes with no build; the store stays. With a group key the server does not end, because other machines use it.
 - `CARGO_INCREMENTAL=0` is necessary for the crates of your own workspace, because sccache does not cache incremental builds. Small changes to one crate can then compile more slowly.
 - On macOS, test programs and other programs are cached too. A program comes from the cache only if each file that the linker read is still the same. It needs the same folder, so another worktree links its own. Your tests still run each time. `SCCACHE_CACHE_LINKED=0` turns this off. On other systems, sccache does not cache programs.
 - If slicecache cannot start, the build goes on without a cache, and the server tries again every 10 seconds. While the server runs, `sccache --show-stats` says why, in the line `Cache location`. With no server, that line shows the folder of a normal sccache, which this program does not use.
 - Do not run `slicecache daemon` on the same store. Only one process can have the store, so the other one has no cache.
 - You can keep your normal sccache. This program has its own server and ignores `SCCACHE_SERVER_PORT` and `SCCACHE_SERVER_UDS`.
 - Paths in `SLICECACHE_*` variables must be absolute.
+
+## Share the cache between machines
+
+Machines share their caches when they have the same group key. Without a key, nothing listens on the network.
+
+1. Make a key one time: `openssl rand -hex 32`.
+2. On each machine, put it into `~/.config/slicecache/config.toml`, and make the file private with `chmod 600`:
+
+   ```toml
+   group_key = "the 64 characters"
+   ```
+
+3. If a server of slicecache runs already, stop it with `sccache --stop-server`. The next build starts it with the key.
+
+`slicecache stats` shows the number of connected peers. To add a machine, give it the key.
+
+Machines in the same local network find each other with multicast DNS. If they do not, for example because the network blocks multicast, give the machines a fixed port and a list. The own machine can be in the list, so all machines can have the same file:
+
+```toml
+peer_port = 4655
+peers = ["desk.local:4655", "192.168.1.20:4655"]
+```
+
+- **Firewall.** Allow UDP and TCP on `peer_port`. slicecache uses QUIC, and TCP where QUIC does not work. It uses IPv4 only.
+- **Who can read and write.** Each machine with the key can read all entries of the others, and can give them entries. slicecache checks that the data arrives unchanged, but not that a machine compiled it honestly. So give the key only to machines that you trust. To remove a machine, change the key on all others.
+- **What others can see.** Anyone in the local network can see that a machine runs a libp2p program, and its addresses. Data goes encrypted, and only to machines that prove the key.
+- **What is shared.** sccache finds an entry on another machine only if the compiler and the paths in the build are the same. So use the same folder for the project on all machines, and the same home folder for cargo.
+- **A slow or dead peer** holds up one request for at most 1 second when slicecache asks for an entry, or 30 seconds during a copy. Then it is not asked for 30 seconds.
 
 ## Try the local daemon
 
@@ -73,13 +101,18 @@ Since the daemon started (0 s)
   not stored (full)       0
   served from local store 6522
   served from peers       0
+  received from peers     0
+  sent to peers           0
+  wrong chunks of peers   0
+Peers
+  connected               0
 Store
   entries                 1
   entry bytes             6522
   bytes on disk           81920
 ```
 
-The first group starts at zero each time the daemon starts. The second group describes the store as it is now. `slicecache stats --json` gives the same numbers as one JSON object.
+The first group starts at zero each time the daemon starts. The others describe the present. "Received from peers" is what came over the network, so it does not count the chunks that were here already. `slicecache stats --json` gives the same numbers as one JSON object.
 
 ### Settings
 
@@ -92,6 +125,10 @@ A flag wins over a variable, a variable wins over the config file, and the confi
 | Socket | `--socket PATH` | `SLICECACHE_SOCKET` | `socket` | `daemon.sock` in the store folder |
 | Largest entry in bytes | `--max-entry-bytes N` | `SLICECACHE_MAX_ENTRY_BYTES` | `max_entry_bytes` | 1073741824 (1 GiB) |
 | Disk space of the cache in bytes; 0 is no limit (but the cache always keeps some disk space free, see below) | `--max-store-bytes N` | `SLICECACHE_MAX_STORE_BYTES` | `max_store_bytes` | 10737418240 (10 GiB) |
+| Group key | none, because other users can see flags | `SLICECACHE_GROUP_KEY` | `group_key` | none: share nothing |
+| List of machines | `--peers HOST:PORT,...` | `SLICECACHE_PEERS` | `peers` | empty |
+| Port for other machines (UDP and TCP) | `--peer-port PORT` | `SLICECACHE_PEER_PORT` | `peer_port` | any free port |
+| Find machines in the local network | `--mdns BOOL` | `SLICECACHE_MDNS` | `mdns` | `true` |
 
 The config file is TOML. Paths in it must be absolute, and `~` does not work there:
 
@@ -135,9 +172,9 @@ slicecache share-target one/target two/target    # or the folders that you name
 
 - **Chunks.** slicecache cuts each cache entry into chunks of 4 to 32 KiB, which the content of the entry decides (FastCDC). It keeps each chunk one time, compressed with zstd. The ID of a chunk is its BLAKE3 hash. Thus the same bytes in two builds, two versions or two machines are kept and sent one time.
 - **The store.** The chunks are kept in the chunk store of [SliceFS](https://github.com/o2alexanderfedin/slicefs). slicecache uses it as a library, not through a file system mount.
-- **Peers first.** To get a chunk, a machine asks its peers first, then the optional object store. A machine with no peer and no object store is a local cache that keeps each piece of data one time.
+- **Peers first.** To get an entry, a machine asks its peers for the list of its chunks, and then only for the chunks that it does not have. Later, it can ask an optional object store after them. A machine with no peer and no object store is a local cache that keeps each piece of data one time.
 - **Integrity.** The ID of a chunk is the hash of its bytes. So a chunk from any peer is checked, and a peer cannot send wrong bytes.
-- **Trust.** An entry that maps the inputs of a build step to its result is signed. Each machine has a list of the signers that it trusts, for example the CI of the team or the other machines of the same developer.
+- **Trust.** Today, all machines with the group key trust each other. Later, an entry that maps the inputs of a build step to its result is signed, and each machine has a list of the signers that it trusts, for example the CI of the team.
 
 ## Tools
 
