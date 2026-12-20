@@ -23,14 +23,14 @@ Not here: DHT, rendezvous, NAT traversal, relays, signed entries, object stores,
 
 ### Protocol
 - Asker sends the entry key. The answer is a miss, or the entry length and a **flat list of chunk IDs**. The asker then asks for the chunks it lacks, in batches. SliceFS manifest nodes (SFM1) do not go over the wire.
-- The group key is proven in each request and each answer, without state: a keyed BLAKE3 over a fixed label, the direction, and both libp2p peer IDs. Noise and TLS prove the peer IDs, so a proof cannot be used by another peer. The asker checks the proof before it uses any data; the answerer before it looks at the store.
+- The group key is proven by a keyed BLAKE3 over a fixed label, the sender's and the receiver's libp2p peer ID. Noise and TLS prove the peer IDs, so a proof cannot be used by another peer. Each request has a proof, and the answerer checks it before it looks at the store. After each new connection both sides send a hello; a peer is asked for entries only after its answer to the hello had a right proof. A connection with no right proof is closed.
 - The key is 32 random bytes as 64 hex characters. A shorter or guessable one is refused, because a peer that connects can test guesses offline.
 - The protocol name has a version. The hash of a chunk ID is in its tag byte. The receiver limits the size of each message and the length of each chunk. A large entry is never one message.
 
 ### Storing a fetched entry
 - The asker writes the entry again through the normal put path, from local chunks and fetched chunks, in order: `Room` space, `BlobWriter`, `GroupCommit`, then the normal local read. So durability, the size limit and the collector need no new rules. A chunk that it has locally is put again, as a duplicate put does, so a collection that runs cannot delete it.
 - Each fetched chunk is hashed and compared with its ID **before** it goes near the store. SliceFS would store wrong bytes under their true ID.
-- The root of the written blob must equal the root in the answer.
+- The root is not in the answer. The chunk list decides the bytes, and it comes from a member of the group. The total length must match.
 - If the cache is full, the get is a miss.
 
 ### Time
