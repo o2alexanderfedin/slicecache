@@ -153,3 +153,11 @@ fn wrong_network_settings_are_errors_that_do_not_show_the_key() {
         assert!(!text.contains(GROUP_KEY), "{text}");
     }
 }
+
+#[test]
+fn the_help_says_what_the_program_is_and_how_to_share() {
+    let out = Sandbox::new().client().command(&["--help"]).output();
+    let text = String::from_utf8(out.unwrap().stdout).unwrap();
+    assert!(text.starts_with("A build cache"), "{text}");
+    assert!(text.contains("SLICECACHE_GROUP_KEY"), "{text}");
+}

@@ -20,8 +20,13 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+/// A build cache that keeps each piece of data one time and shares it with your other machines
 #[derive(Parser)]
-#[command(version, about)]
+#[command(
+    version,
+    after_help = "To share the cache, give all machines the same group key: `group_key` in the \
+                  config file, or SLICECACHE_GROUP_KEY. Make one with: openssl rand -hex 32"
+)]
 struct Cli {
     #[command(flatten)]
     config: ConfigArgs,

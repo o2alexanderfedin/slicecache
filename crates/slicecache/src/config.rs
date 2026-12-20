@@ -39,7 +39,8 @@ pub struct Network {
     pub mdns: bool,
 }
 
-/// Flags and environment. clap reads a variable when its flag is absent.
+// Flags and environment. clap reads a variable when its flag is absent. This is no doc comment,
+// because clap would show it as the description of the program.
 #[derive(Args)]
 pub struct ConfigArgs {
     /// The config file [default: slicecache/config.toml in $XDG_CONFIG_HOME or ~/.config]
