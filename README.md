@@ -2,7 +2,7 @@
 
 A build cache that keeps each piece of data one time and shares it peer to peer.
 
-**Status: early.** slicecache works as the cache of cargo builds through sccache, and machines with the same group key share their caches. The release 0.1.1 does not share yet, so [build the programs](#build-the-programs) for that. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
+**Status: early.** slicecache works as the cache of cargo builds through sccache, and machines with the same group key share their caches. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
 
 The reasons for the main design choices are in [Why slicecache](docs/why.md).
 
@@ -24,7 +24,7 @@ Install it on macOS or Linux, with one command for each machine:
 curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh
 ```
 
-That is all. All cargo projects of your user now share one cache, also in an IDE, and no project needs a change. (The command works from release 0.2.0 on. Before that, [build the programs](#build-the-programs).)
+That is all. All cargo projects of your user now share one cache, also in an IDE, and no project needs a change.
 
 | To do this | Run |
 |---|---|

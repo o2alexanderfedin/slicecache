@@ -3352,7 +3352,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slicecache"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3383,7 +3383,7 @@ dependencies = [
 
 [[package]]
 name = "slicecache-api"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3394,7 +3394,7 @@ dependencies = [
 
 [[package]]
 name = "slicecache-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3406,7 +3406,7 @@ dependencies = [
 
 [[package]]
 name = "slicecache-index-redb"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "redb",
  "slicecache-api",
@@ -3416,7 +3416,7 @@ dependencies = [
 
 [[package]]
 name = "slicecache-measure"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3431,7 +3431,7 @@ dependencies = [
 
 [[package]]
 name = "slicecache-net-libp2p"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "blake3",
@@ -3448,7 +3448,7 @@ dependencies = [
 
 [[package]]
 name = "slicecache-sccache"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3462,7 +3462,7 @@ dependencies = [
 
 [[package]]
 name = "slicecache-store-slicefs"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "chunk-store",
