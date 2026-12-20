@@ -43,12 +43,12 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 
 ### Network (libp2p)
 
-- [ ] **NET-01**: Nodes connect over libp2p (QUIC, TCP fallback) behind the `Transport` trait, each with a persistent peer identity
-- [ ] **NET-02**: Nodes on one LAN find each other by mDNS
-- [ ] **NET-05**: Each discovery method is an implementation of the `Discovery` trait and can be switched on or off in config
-- [ ] **NET-06**: On a local miss, a node asks its peers for the entry first, then fetches only the chunks it lacks, in batches, with a deadline per peer
-- [ ] **NET-07**: Every chunk received from a peer is checked against its BLAKE3 ID; a bad chunk is rejected and counted, and the get becomes a miss
-- [ ] **NET-08**: Nodes can be given a fixed list of peer addresses in the config, for networks that block mDNS
+- [x] **NET-01**: Nodes connect over libp2p (QUIC, TCP fallback) behind the `Transport` trait, each with a persistent peer identity
+- [x] **NET-02**: Nodes on one LAN find each other by mDNS
+- [x] **NET-05**: Each discovery method is an implementation of the `Discovery` trait and can be switched on or off in config
+- [x] **NET-06**: On a local miss, a node asks its peers for the entry first, then fetches only the chunks it lacks, in batches, with a deadline per peer
+- [x] **NET-07**: Every chunk received from a peer is checked against its BLAKE3 ID; a bad chunk is rejected and counted, and the get becomes a miss
+- [x] **NET-08**: Nodes can be given a fixed list of peer addresses in the config, for networks that block mDNS
 
 ### LAN spike
 
@@ -153,12 +153,12 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SCC-06 | Phase 03.1 | Complete |
 | EVICT-01 | Phase 03.2 | Complete |
 | EVICT-02 | Phase 03.2 | Complete |
-| NET-01 | Phase 4 | Pending |
-| NET-02 | Phase 4 | Pending |
-| NET-05 | Phase 4 | Pending |
-| NET-06 | Phase 4 | Pending |
-| NET-07 | Phase 4 | Pending |
-| NET-08 | Phase 4 | Pending |
+| NET-01 | Phase 4 | Complete |
+| NET-02 | Phase 4 | Complete |
+| NET-05 | Phase 4 | Complete |
+| NET-06 | Phase 4 | Complete |
+| NET-07 | Phase 4 | Complete |
+| NET-08 | Phase 4 | Complete |
 | SPIKE-01 | Phase 5 | Pending |
 | SPIKE-02 | Phase 5 | Pending |
 | SPIKE-03 | Phase 5 | Pending |
