@@ -2,29 +2,19 @@
 
 A build cache that keeps each piece of data one time and shares it peer to peer.
 
-**Status: early.** slicecache works as the cache of cargo builds through sccache, and machines with the same group key share their caches. The release 0.1.1 does not share yet, so [build the programs](#build-the-programs) for that. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
+**Status: early.** slicecache works as the cache of cargo builds through sccache, and machines with the same group key share their caches. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
 
 The reasons for the main design choices are in [Why slicecache](docs/why.md).
 
-## What it is for
+## Install
 
-slicecache is for groups of any size that want to share build results without running a cache service:
-
-- one developer with several machines (a laptop, a desktop, a build box);
-- a team, a startup or a large organisation;
-- an open-source project whose contributors and CI runners help each other.
-
-Each machine keeps a local cache. Machines that run slicecache find each other and send each other the data that they do not have. Today this works when the machines can connect to each other directly, for example in one local network. Planned: machines in different networks, and an optional object store (S3 or a compatible store) as an always-on copy.
-
-## Use it for cargo builds
-
-Install it on macOS or Linux, with one command for each machine:
+On macOS or Linux, run one command on each machine:
 
 ```sh
 curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh
 ```
 
-That is all. All cargo projects of your user now share one cache, also in an IDE, and no project needs a change. (The command works from release 0.2.0 on. Before that, [build the programs](#build-the-programs).)
+That is all. All cargo projects of your user now share one cache, also in an IDE, and no project needs a change.
 
 | To do this | Run |
 |---|---|
@@ -64,6 +54,16 @@ What to know:
 - Do not run `slicecache daemon` on the same store. Only one process can have the store, so the other one has no cache.
 - You can keep your normal sccache. This program has its own server and ignores `SCCACHE_SERVER_PORT` and `SCCACHE_SERVER_UDS`.
 - Paths in `SLICECACHE_*` variables must be absolute.
+
+## What it is for
+
+slicecache is for groups of any size that want to share build results without running a cache service:
+
+- one developer with several machines (a laptop, a desktop, a build box);
+- a team, a startup or a large organisation;
+- an open-source project whose contributors and CI runners help each other.
+
+Each machine keeps a local cache. Machines that run slicecache find each other and send each other the data that they do not have. Today this works when the machines can connect to each other directly, for example in one local network. Planned: machines in different networks, and an optional object store (S3 or a compatible store) as an always-on copy.
 
 ## Build the programs
 

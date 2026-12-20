@@ -354,6 +354,8 @@ async fn connections_stay_when_idle_and_do_not_get_more() {
     }
     a.has_members(&[&b]).await;
     b.has_members(&[&a]).await;
+    // Both dial at the same time, so more connections of the start can still say hello.
+    rounds(1).await;
     let mut changes = b.node.members();
     changes.mark_unchanged();
     let traffic = b.node.traffic();
