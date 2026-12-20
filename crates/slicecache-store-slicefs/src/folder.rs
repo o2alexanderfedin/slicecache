@@ -78,6 +78,11 @@ impl StoreFolder {
         self.path.join("index.redb")
     }
 
+    /// The private key that gives this machine its name in the network.
+    pub fn peer_key_path(&self) -> PathBuf {
+        self.path.join("peer.key")
+    }
+
     /// The socket of the daemon on the store folder `path`. A client calls it too, so it
     /// needs no open folder.
     pub fn default_socket(path: &Path) -> PathBuf {

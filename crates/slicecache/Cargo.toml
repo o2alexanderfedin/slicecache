@@ -1,6 +1,6 @@
 [package]
 name = "slicecache"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -22,6 +22,7 @@ sccache                  = { path = "../../third_party/sccache", default-feature
 slicecache-api           = { path = "../slicecache-api" }
 slicecache-core          = { path = "../slicecache-core" }
 slicecache-index-redb    = { path = "../slicecache-index-redb" }
+slicecache-net-libp2p    = { path = "../slicecache-net-libp2p" }
 slicecache-sccache       = { path = "../slicecache-sccache" }
 slicecache-store-slicefs = { path = "../slicecache-store-slicefs" }
 tokio                    = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

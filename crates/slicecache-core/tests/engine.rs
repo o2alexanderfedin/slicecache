@@ -1,18 +1,22 @@
 //! The rules of the engine, on in-memory parts.
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use slicecache_api::{
-    ActionCache, BodyStream, Cache, Entry, EntryKey, Error, Frontend, Namespace, PeerId, Stats,
+    ActionCache, BodyStream, Cache, ChunkId, Entry, EntryKey, Error, Frontend, Namespace, Offer,
+    PeerId, PeerService, Stats,
 };
 use slicecache_core::{
-    AskAllPeers, BLIND_FOR, CHECK_EVERY, Chunkers, Engine, FixedChunker, KEEP_FOR, Limits,
-    LruLimit, MemDiscovery, MemFrontend, MemIndex, MemStore, MemTransport, Parts, VirtualClock,
+    AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Engine, FIND_WAIT, FixedChunker,
+    KEEP_FOR, Limits, LruLimit, MemFrontend, MemIndex, MemStore, MemTransport, Parts, REST,
+    VirtualClock,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
@@ -35,7 +39,6 @@ fn setup() -> Setup {
     start(NO_LIMITS, MemStore::default())
 }
 
-/// The engine has one peer.
 fn start(limits: Limits, store: MemStore) -> Setup {
     start_with(limits, store, None)
 }
@@ -44,7 +47,6 @@ fn start_with(limits: Limits, store: MemStore, max_bytes: Option<u64>) -> Setup 
     let index = Arc::new(MemIndex::default());
     let clock = VirtualClock::new();
     let transport = Arc::new(MemTransport::default());
-    let discovery = MemDiscovery(vec![peer()]);
     let go = Arc::new(FixedChunker(4096));
     let parts = Parts {
         store: Arc::new(store.clone()),
@@ -53,7 +55,8 @@ fn start_with(limits: Limits, store: MemStore, max_bytes: Option<u64>) -> Setup 
             default: Arc::new(FixedChunker(8192)),
             by_namespace: HashMap::from([("go".to_owned(), go as _)]),
         },
-        peers: Arc::new(AskAllPeers::new(Arc::new(discovery), transport.clone())),
+        peers: Arc::new(AskAllPeers(transport.clone())),
+        transport: transport.clone(),
         clock: clock.clone(),
         eviction: max_bytes.map(|max_bytes| Arc::new(policy(max_bytes)) as _),
     };
@@ -91,10 +94,6 @@ impl Setup {
     fn last_chunk(&self, entry: &Entry) -> usize {
         self.store.chunk_lens(&entry.root).len() - 1
     }
-}
-
-fn peer() -> PeerId {
-    PeerId("peer".into())
 }
 
 fn key(text: &str) -> EntryKey {
@@ -374,28 +373,6 @@ async fn a_client_that_goes_away_after_its_last_byte_does_not_hurt_the_group() {
     assert_eq!(s.index.len(), 3, "its entry is stored too");
 }
 
-#[tokio::test]
-async fn a_local_miss_asks_the_peers_and_a_hit_does_not() {
-    let s = setup();
-    s.put(&key("key"), b"bytes").await;
-    s.get(&key("key")).await.unwrap();
-    assert_eq!(s.transport.calls(), 0);
-
-    // To fetch the entry from the peer comes in Phase 4, so this is still a miss.
-    s.transport.add_entry(peer(), key("other"));
-    assert_eq!(s.get(&key("other")).await, None);
-    assert_eq!(s.transport.calls(), 1);
-}
-
-#[tokio::test]
-async fn a_damaged_entry_asks_the_peers_too() {
-    let s = setup();
-    s.put(&key("key"), b"bytes").await;
-    s.store.damage_chunk(&s.entry(&key("key")).root, 0);
-    assert_eq!(s.get(&key("key")).await, None);
-    assert_eq!(s.transport.calls(), 1);
-}
-
 const EVERY: Duration = Duration::from_secs(15);
 
 fn with_maintenance() -> Setup {
@@ -465,6 +442,10 @@ async fn the_counters_tell_what_happened() {
         refused: 0,
         bytes_served_local: 3 * MIB as u64 + 5,
         bytes_served_peers: 0,
+        bytes_received: 0,
+        bytes_sent: 0,
+        bad_chunks: 0,
+        peers: 0,
         uptime_seconds: 0,
         entries: 2, // the damaged one was removed
         entry_bytes: 3 * MIB as u64 + 5,
@@ -784,5 +765,225 @@ fn the_end_of_the_runtime_saves_the_order_of_use() {
     });
     assert_eq!(s.held(), ["a", "b"]);
     drop(runtime);
+    assert_eq!(s.held(), ["b", "a"]);
+}
+
+impl Setup {
+    fn connect(&self, name: &str, peer: Arc<dyn PeerService>) {
+        self.transport.connect(PeerId(name.into()), peer);
+    }
+}
+
+#[tokio::test]
+async fn an_entry_of_a_peer_comes_back_and_is_then_here_too() {
+    let (a, b) = (setup(), setup());
+    b.connect("a", a.engine.clone());
+    let bytes = data(3 * MIB + 5);
+    a.put(&key("key"), &bytes).await;
+    a.put(&key("empty"), b"").await;
+    assert!(b.get(&key("key")).await.unwrap() == bytes);
+    assert_eq!(b.get(&key("empty")).await.unwrap(), b"");
+    assert_eq!(b.get(&key("unknown")).await, None);
+    let stats = b.stats().await;
+    assert_eq!((stats.hits, stats.misses, stats.errors), (2, 1, 0));
+    assert_eq!((stats.entries, stats.peers), (2, 1));
+    let len = bytes.len() as u64;
+    assert_eq!((stats.bytes_served_peers, stats.bytes_received), (len, len));
+
+    let finds = b.transport.finds();
+    assert!(b.get(&key("key")).await.unwrap() == bytes);
+    assert_eq!(b.transport.finds(), finds);
+    assert_eq!(b.stats().await.bytes_served_local, len);
+}
+
+#[tokio::test]
+async fn only_chunks_that_are_not_here_are_fetched_and_each_one_time() {
+    let (a, b) = (setup(), setup());
+    b.connect("a", a.engine.clone());
+    let mut bytes = data(MIB);
+    b.put(&key("old"), &bytes).await;
+    bytes[500_000] ^= 1;
+    bytes.extend([7; 4 * 8192]); // the same chunk four times
+    a.put(&key("new"), &bytes).await;
+    assert!(b.get(&key("new")).await.unwrap() == bytes);
+    assert_eq!(b.transport.fetched().len(), 2);
+}
+
+#[tokio::test]
+async fn a_damaged_entry_comes_again_from_a_peer() {
+    let (a, b) = (setup(), setup());
+    b.connect("a", a.engine.clone());
+    for s in [&a, &b] {
+        s.put(&key("key"), b"bytes").await;
+    }
+    b.store.damage_chunk(&b.entry(&key("key")).root, 0);
+    assert_eq!(b.get(&key("key")).await.unwrap(), b"bytes");
+}
+
+/// A peer with one entry that does not do what it should.
+struct BadPeer {
+    offer: Option<Offer>,
+    /// `None`: it does not answer.
+    chunks: Option<Result<Vec<Bytes>, Error>>,
+    asked: Notify,
+}
+
+impl BadPeer {
+    fn new(offer: Option<Offer>, chunks: Option<Result<Vec<Bytes>, Error>>) -> Arc<BadPeer> {
+        let asked = Notify::new();
+        Arc::new(BadPeer {
+            offer,
+            chunks,
+            asked,
+        })
+    }
+}
+
+#[async_trait]
+impl PeerService for BadPeer {
+    async fn offer(&self, _: &EntryKey) -> Result<Option<Offer>, Error> {
+        if self.offer.is_none() {
+            self.asked.notify_one();
+            std::future::pending().await
+        }
+        Ok(self.offer.clone())
+    }
+
+    async fn chunks(&self, _: &[ChunkId], _: usize) -> Result<Vec<Bytes>, Error> {
+        if self.chunks.is_none() {
+            self.asked.notify_one();
+            std::future::pending().await
+        }
+        self.chunks.clone().unwrap()
+    }
+}
+
+/// What a good peer offers for `bytes`.
+async fn offer_of(bytes: &[u8]) -> Offer {
+    let s = setup();
+    s.put(&key("key"), bytes).await;
+    s.engine.offer(&key("key")).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn a_peer_that_does_not_say_what_it_has_holds_up_one_get_only() {
+    let s = setup();
+    let silent = BadPeer::new(None, None);
+    s.connect("silent", silent.clone());
+    let (key, wait) = (key("key"), async {
+        silent.asked.notified().await;
+        s.clock.advance(FIND_WAIT);
+    });
+    assert!(tokio::join!(s.get(&key), wait).0.is_none());
+    assert_eq!(s.get(&key).await, None);
+    assert_eq!(s.transport.finds(), 1);
+
+    s.clock.advance(REST);
+    let wait = async {
+        silent.asked.notified().await;
+        s.clock.advance(FIND_WAIT);
+    };
+    assert!(tokio::join!(s.get(&key), wait).0.is_none());
+    assert_eq!(s.transport.finds(), 2);
+}
+
+#[tokio::test]
+async fn a_copy_that_takes_too_long_is_a_miss_and_gives_its_space_back() {
+    let s = start_with(NO_LIMITS, MemStore::default(), Some(5 * MB));
+    let offer = offer_of(&data(4 * MB as usize)).await;
+    let stalled = BadPeer::new(Some(offer), None);
+    s.connect("stalled", stalled.clone());
+    let (wanted, wait) = (key("key"), async {
+        stalled.asked.notified().await;
+        s.clock.advance(COPY_WAIT);
+    });
+    assert!(tokio::join!(s.get(&wanted), wait).0.is_none());
+    assert_eq!(s.get(&wanted).await, None);
+    assert_eq!(s.transport.finds(), 1);
+    let four = data(4 * MB as usize);
+    let put = s.engine.put(&key("own"), Some(4 * MB), body(&four)).await;
+    assert_eq!(put, Ok(()));
+}
+
+#[tokio::test]
+async fn a_peer_rests_when_the_client_stops_in_the_middle_of_its_copy() {
+    let s = setup();
+    let stalled = BadPeer::new(Some(offer_of(b"bytes").await), None);
+    s.connect("stalled", stalled.clone());
+    let wanted = key("key");
+    tokio::select! {
+        _ = s.get(&wanted) => panic!("the peer does not answer"),
+        () = stalled.asked.notified() => (),
+    }
+    assert_eq!(s.get(&key("key")).await, None);
+    assert_eq!(s.transport.finds(), 1);
+}
+
+#[tokio::test]
+async fn wrong_answers_are_not_stored_and_the_next_peer_is_tried() {
+    let good = offer_of(b"bytes").await;
+    let (short, long) = (
+        Offer {
+            len: 4,
+            ..good.clone()
+        },
+        Offer {
+            len: 6,
+            ..good.clone()
+        },
+    );
+    let right = || Some(Ok(vec![Bytes::from("bytes")]));
+    let cases = [
+        (&good, Some(Ok(vec![Bytes::from("bytez")])), 1),
+        (&good, Some(Ok(vec![])), 0),
+        (&good, Some(Ok(vec![Bytes::from("bytes"); 2])), 0),
+        (&good, Some(Err(Error::Unavailable("broken".into()))), 0),
+        (&short, right(), 0),
+        (&long, right(), 0),
+    ];
+    for (offer, chunks, bad_chunks) in cases {
+        let what = format!("{offer:?} {chunks:?}");
+        let (s, a) = (setup(), setup());
+        s.connect("bad", BadPeer::new(Some(offer.clone()), chunks));
+        assert_eq!(s.get(&key("key")).await, None, "{what}");
+        assert_eq!(s.stats().await.bad_chunks, bad_chunks, "{what}");
+        assert_eq!(s.index.len(), 0, "{what}");
+
+        s.clock.advance(REST);
+        a.put(&key("key"), b"bytes").await;
+        s.connect("good", a.engine.clone());
+        assert_eq!(s.get(&key("key")).await.unwrap(), b"bytes", "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_peer_that_has_just_removed_the_entry_does_not_rest() {
+    let s = setup();
+    let offer = offer_of(b"bytes").await;
+    s.connect("peer", BadPeer::new(Some(offer), Some(Err(Error::Missing))));
+    for finds in 1..3 {
+        assert_eq!(s.get(&key("key")).await, None);
+        assert_eq!(s.transport.finds(), finds);
+    }
+}
+
+#[tokio::test]
+async fn an_entry_of_a_peer_that_does_not_fit_is_a_miss() {
+    let (a, b) = (
+        setup(),
+        start_with(NO_LIMITS, MemStore::default(), Some(5 * MB)),
+    );
+    b.connect("a", a.engine.clone());
+    a.put(&key("big"), &data(6 * MB as usize)).await;
+    assert_eq!(b.get(&key("big")).await, None);
+    let stats = b.stats().await;
+    assert_eq!((stats.refused, stats.bytes_received), (1, 0));
+}
+
+#[tokio::test]
+async fn an_offer_to_a_peer_is_a_use_of_the_entry() {
+    let s = limited(u64::MAX, &["a", "b"]).await;
+    s.engine.offer(&key("a")).await.unwrap().unwrap();
+    s.engine.stop().await;
     assert_eq!(s.held(), ["b", "a"]);
 }

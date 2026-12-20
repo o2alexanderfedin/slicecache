@@ -5,6 +5,7 @@ members = [
     "crates/slicecache-core",
     "crates/slicecache-index-redb",
     "crates/slicecache-measure",
+    "crates/slicecache-net-libp2p",
     "crates/slicecache-sccache",
     "crates/slicecache-store-slicefs",
 ]

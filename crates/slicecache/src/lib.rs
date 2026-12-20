@@ -6,6 +6,7 @@ mod daemon;
 mod http;
 mod late_cache;
 mod sccache_main;
+mod setup;
 mod share_target;
 
 pub use sccache_main::sccache_main;
@@ -20,8 +21,15 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+/// A build cache that keeps each piece of data one time and shares it with your other machines
 #[derive(Parser)]
-#[command(version, about)]
+#[command(
+    version,
+    after_help = "To start: `slicecache setup`. To share the cache with your other machines: \
+                  `slicecache setup --share` on the first one, and `slicecache setup --join` on \
+                  the others. All of them have the same group key: `group_key` in the config \
+                  file, or SLICECACHE_GROUP_KEY"
+)]
 struct Cli {
     #[command(flatten)]
     config: ConfigArgs,
@@ -31,6 +39,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Install the programs and switch the cache on for all cargo projects of this user
+    Setup(setup::SetupArgs),
     /// Serve the cache until SIGTERM or SIGINT
     Daemon,
     /// Store a file under a key
@@ -90,6 +100,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         std::io::stdout().write_all(report.as_bytes())?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::Setup(args) = cli.command {
+        setup::run(args, &cli.config)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let config = config::resolve(cli.config)?;
     let socket = &config.socket;
     match cli.command {
@@ -110,7 +124,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             std::io::stdout().write_all(text.as_bytes())?;
         }
-        Command::ShareTarget { .. } => unreachable!("it ran above"),
+        Command::Setup(_) | Command::ShareTarget { .. } => unreachable!("they ran above"),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -127,6 +141,11 @@ fn stats_text(stats: &Stats) -> String {
         line("not stored (full)", stats.refused),
         line("served from local store", stats.bytes_served_local),
         line("served from peers", stats.bytes_served_peers),
+        line("received from peers", stats.bytes_received),
+        line("sent to peers", stats.bytes_sent),
+        line("wrong chunks of peers", stats.bad_chunks),
+        "Peers\n".to_owned(),
+        line("connected", stats.peers),
         "Store\n".to_owned(),
         line("entries", stats.entries),
         line("entry bytes", stats.entry_bytes),

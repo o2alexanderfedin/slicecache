@@ -2,9 +2,10 @@
 //!
 //! Only this file reads the environment.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser};
 use serde::Deserialize;
+use slicecache_net_libp2p::GroupKey;
 use slicecache_store_slicefs::StoreFolder;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -23,9 +24,23 @@ pub struct Config {
     pub max_entry_bytes: u64,
     /// Over this size, the entries that were not used for the longest time go. `None`: no limit.
     pub max_store_bytes: Option<u64>,
+    /// `None`: this machine is alone, and nothing listens.
+    pub network: Option<Network>,
 }
 
-/// Flags and environment. clap reads a variable when its flag is absent.
+/// How to share the cache with other machines.
+pub struct Network {
+    pub group_key: GroupKey,
+    /// Machines to connect to, each as `host:port`.
+    pub peers: Vec<String>,
+    /// 0 is any free port.
+    pub port: u16,
+    /// Look for machines in the local network.
+    pub mdns: bool,
+}
+
+// Flags and environment. clap reads a variable when its flag is absent. This is no doc comment,
+// because clap would show it as the description of the program.
 #[derive(Args)]
 pub struct ConfigArgs {
     /// The config file [default: slicecache/config.toml in $XDG_CONFIG_HOME or ~/.config]
@@ -54,6 +69,22 @@ pub struct ConfigArgs {
         env = "SLICECACHE_MAX_STORE_BYTES"
     )]
     max_store_bytes: Option<u64>,
+    // The group key has no flag, because other users can see the flags of a process.
+    /// Machines to share the cache with, as host:port,host:port. It needs a group key
+    #[arg(
+        long,
+        global = true,
+        value_name = "LIST",
+        env = "SLICECACHE_PEERS",
+        value_delimiter = ','
+    )]
+    peers: Option<Vec<String>>,
+    /// The UDP and TCP port for other machines [default: any free port]
+    #[arg(long, global = true, value_name = "PORT", env = "SLICECACHE_PEER_PORT")]
+    peer_port: Option<u16>,
+    /// Find other machines in the local network [default: true]
+    #[arg(long, global = true, value_name = "BOOL", env = "SLICECACHE_MDNS")]
+    mdns: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -63,6 +94,10 @@ struct FileConfig {
     socket: Option<PathBuf>,
     max_entry_bytes: Option<u64>,
     max_store_bytes: Option<u64>,
+    group_key: Option<String>,
+    peers: Option<Vec<String>>,
+    peer_port: Option<u16>,
+    mdns: Option<bool>,
 }
 
 /// The settings of a program that has no flags of slicecache.
@@ -83,6 +118,52 @@ pub fn from_environment() -> Result<Config> {
         }
     }
     resolve(args)
+}
+
+/// The config file, and the group key in it. The file may be absent.
+pub fn group_key_in_file(args: &ConfigArgs) -> Result<(PathBuf, Option<String>)> {
+    if std::env::var_os("SLICECACHE_GROUP_KEY").is_some() {
+        bail!("the variable SLICECACHE_GROUP_KEY is set and wins over the config file; unset it");
+    }
+    let path = match &args.config {
+        Some(path) => absolute(path)?,
+        None => default_file().context("HOME is not set")?,
+    };
+    let key = read_file(&path)?.and_then(|file| file.group_key);
+    Ok((path, key.filter(|key| !key.is_empty())))
+}
+
+/// Where `slicecache setup` puts the programs.
+pub fn programs_folder() -> Result<PathBuf> {
+    let home = folder("HOME").context("HOME is not set")?;
+    Ok(home.join(".local/share/slicecache/bin"))
+}
+
+/// The folder of the settings of cargo that are for all projects.
+pub fn cargo_home() -> Result<PathBuf> {
+    match std::env::var_os("CARGO_HOME").filter(|path| !path.is_empty()) {
+        Some(path) => absolute(Path::new(&path)),
+        None => Ok(folder("HOME").context("HOME is not set")?.join(".cargo")),
+    }
+}
+
+/// The variables that make cargo ignore the settings of `slicecache setup`.
+pub fn cargo_overrides(wrapper: &str) -> Vec<&'static str> {
+    let differs = |name: &str, right: &[&str]| {
+        std::env::var_os(name).is_some_and(|value| !right.iter().any(|right| value == *right))
+    };
+    let mut names = Vec::new();
+    for name in ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"] {
+        if differs(name, &[wrapper]) {
+            names.push(name);
+        }
+    }
+    for name in ["CARGO_INCREMENTAL", "CARGO_BUILD_INCREMENTAL"] {
+        if differs(name, &["0", "false"]) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// Make the settings complete. This reads the config file and makes nothing.
@@ -110,12 +191,42 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
     let max_entry_bytes = args.max_entry_bytes.or(file.max_entry_bytes);
     let max_store_bytes = args.max_store_bytes.or(file.max_store_bytes);
     let max_store_bytes = max_store_bytes.unwrap_or(MAX_STORE_BYTES);
+    let group_key = match std::env::var_os("SLICECACHE_GROUP_KEY") {
+        Some(key) => Some(key.to_string_lossy().into_owned()),
+        None => file.group_key,
+    };
+    let mut peers = args.peers.or(file.peers).unwrap_or_default();
+    peers.retain(|peer| !peer.is_empty()); // SLICECACHE_PEERS= is an empty list
+    let network = match group_key.filter(|key| !key.is_empty()) {
+        Some(key) => Some(Network {
+            // The text does not have the key, because it goes to logs.
+            group_key: GroupKey::parse(&key).context(
+                "the group key is not 64 random hex characters; make one with: openssl rand -hex 32",
+            )?,
+            peers: check_peers(peers)?,
+            port: args.peer_port.or(file.peer_port).unwrap_or(0),
+            mdns: args.mdns.or(file.mdns).unwrap_or(true),
+        }),
+        None if peers.is_empty() => None,
+        None => bail!("there is a list of peers, but no group key"),
+    };
     Ok(Config {
         store,
         socket,
         max_entry_bytes: max_entry_bytes.unwrap_or(MAX_ENTRY_BYTES),
         max_store_bytes: (max_store_bytes > 0).then_some(max_store_bytes),
+        network,
     })
+}
+
+fn check_peers(peers: Vec<String>) -> Result<Vec<String>> {
+    for peer in &peers {
+        let port = peer.rsplit_once(':').map(|(_, port)| port.parse::<u16>());
+        if !matches!(port, Some(Ok(1..))) {
+            bail!("the peer {peer:?} is not host:port");
+        }
+    }
+    Ok(peers)
 }
 
 /// `None` when there is no such file.
@@ -126,7 +237,13 @@ fn read_file(path: &Path) -> Result<Option<FileConfig>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(name),
     };
-    let file: FileConfig = toml::from_str(&text).with_context(name)?;
+    let file: FileConfig = toml::from_str(&text).map_err(|e| {
+        // Not the whole error: it shows the line, which can have the group key.
+        let start = e.span().map_or(0, |span| span.start);
+        let before = text.get(..start).unwrap_or_default();
+        let line = before.matches('\n').count() + 1;
+        anyhow!("{}, line {line}: {}", name(), e.message())
+    })?;
     // The daemon and a client can run in different folders, so a relative path would give
     // them different stores.
     for (key, value) in [("store", &file.store), ("socket", &file.socket)] {

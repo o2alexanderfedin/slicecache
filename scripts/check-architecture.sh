@@ -17,7 +17,7 @@ fi
 
 # 2. No global state: the composition root injects each part.
 dirs=()
-for crate in slicecache-api slicecache-core slicecache-store-slicefs slicecache-index-redb slicecache-sccache slicecache; do
+for crate in slicecache-api slicecache-core slicecache-store-slicefs slicecache-index-redb slicecache-net-libp2p slicecache-sccache slicecache; do
     dirs+=("crates/$crate/src")
 done
 global='^[[:space:]]*((pub(\([^)]*\))?[[:space:]]+)?static[[:space:]]|(std::)?thread_local!)'

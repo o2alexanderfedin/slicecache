@@ -6,9 +6,7 @@ use bytes::Bytes;
 use common::{Opened, Sandbox, change_a_byte, files, open, put, read, xorshift};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{BodyStream, Cache, ChunkStore, EntryKey, Error, Namespace, Result};
-use slicecache_core::{
-    AskAllPeers, Chunkers, Engine, Limits, MemDiscovery, MemIndex, MemTransport, Parts,
-};
+use slicecache_core::{AskAllPeers, Chunkers, Engine, Limits, MemIndex, MemTransport, Parts};
 use slicecache_store_slicefs::FastCdcChunker;
 use std::collections::HashMap;
 use std::fs::Permissions;
@@ -30,10 +28,7 @@ struct Setup {
 fn setup() -> Setup {
     let sandbox = Sandbox::new();
     let opened = open(&sandbox);
-    let peers = AskAllPeers::new(
-        Arc::new(MemDiscovery(Vec::new())),
-        Arc::new(MemTransport::default()),
-    );
+    let transport = Arc::new(MemTransport::default());
     let parts = Parts {
         store: opened.store.clone(),
         index: Arc::new(MemIndex::default()),
@@ -41,7 +36,8 @@ fn setup() -> Setup {
             default: Arc::new(FastCdcChunker::default()),
             by_namespace: HashMap::new(),
         },
-        peers: Arc::new(peers),
+        peers: Arc::new(AskAllPeers(transport.clone())),
+        transport,
         clock: opened.clock.clone(),
         eviction: None,
     };

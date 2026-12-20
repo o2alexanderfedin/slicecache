@@ -6,12 +6,10 @@ use bytes::Bytes;
 use common::{Sandbox, files, open, xorshift};
 use futures_util::{StreamExt, stream};
 use slicecache_api::{
-    BlobReader, BlobWriter, Cache, ChunkStore, Chunker, Collection, EntryKey, Namespace, Result,
-    Root, Volume,
+    BlobReader, BlobWriter, Cache, ChunkId, ChunkStore, Chunker, Collection, EntryKey, Namespace,
+    Result, Root, Volume,
 };
-use slicecache_core::{
-    AskAllPeers, Chunkers, Engine, Limits, MemDiscovery, MemIndex, MemTransport, Parts,
-};
+use slicecache_core::{AskAllPeers, Chunkers, Engine, Limits, MemIndex, MemTransport, Parts};
 use slicecache_store_slicefs::{FastCdcChunker, SliceStore};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -43,6 +41,14 @@ impl ChunkStore for SlowToFail {
         })
     }
 
+    fn chunks(&self, root: &Root) -> Result<Vec<ChunkId>> {
+        self.store.chunks(root)
+    }
+
+    fn read_chunk(&self, id: &ChunkId) -> Result<Bytes> {
+        self.store.read_chunk(id)
+    }
+
     fn disk_bytes(&self) -> Result<u64> {
         self.store.disk_bytes()
     }
@@ -70,10 +76,7 @@ async fn a_slow_get_does_not_remove_an_entry_that_was_stored_again() {
             store: opened.store.clone(),
             call: Mutex::default(),
         });
-        let peers = AskAllPeers::new(
-            Arc::new(MemDiscovery(Vec::new())),
-            Arc::new(MemTransport::default()),
-        );
+        let transport = Arc::new(MemTransport::default());
         let parts = Parts {
             store: store.clone(),
             index: index.clone(),
@@ -81,7 +84,8 @@ async fn a_slow_get_does_not_remove_an_entry_that_was_stored_again() {
                 default: Arc::new(FastCdcChunker::default()),
                 by_namespace: HashMap::new(),
             },
-            peers: Arc::new(peers),
+            peers: Arc::new(AskAllPeers(transport.clone())),
+            transport,
             clock: opened.clock.clone(),
             eviction: None,
         };

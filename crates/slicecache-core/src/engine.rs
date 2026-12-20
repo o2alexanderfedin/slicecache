@@ -1,12 +1,13 @@
 use crate::commit::GroupCommit;
 use crate::evict::{Evictor, Uses};
+use crate::fetch::Resting;
 use crate::room::{Held, Room};
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{
-    ActionCache, BlobReader, BodyStream, Cache, ChunkStore, Chunker, Clock, Entry, EntryKey, Error,
-    EvictionPolicy, Hit, Namespace, PeerLookup, Result, Stats,
+    ActionCache, Blob, BlobReader, BodyStream, Cache, ChunkStore, Chunker, Clock, Entry, EntryKey,
+    Error, EvictionPolicy, Hit, Namespace, PeerLookup, Result, Stats, Transport,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -27,7 +28,7 @@ pub struct Chunkers {
 }
 
 impl Chunkers {
-    fn for_namespace(&self, ns: &Namespace) -> Arc<dyn Chunker> {
+    pub(crate) fn for_namespace(&self, ns: &Namespace) -> Arc<dyn Chunker> {
         let chunker = self.by_namespace.get(ns.as_str()).unwrap_or(&self.default);
         Arc::clone(chunker)
     }
@@ -38,7 +39,10 @@ pub struct Parts {
     pub store: Arc<dyn ChunkStore>,
     pub index: Arc<dyn ActionCache>,
     pub chunkers: Chunkers,
+    /// Which peers to ask after a local miss.
     pub peers: Arc<dyn PeerLookup>,
+    /// How to ask them.
+    pub transport: Arc<dyn Transport>,
     pub clock: Arc<dyn Clock>,
     /// `None`: the cache only grows.
     pub eviction: Option<Arc<dyn EvictionPolicy>>,
@@ -53,16 +57,17 @@ pub struct Limits {
 
 /// The cache over the injected parts.
 pub struct Engine {
-    parts: Parts,
-    limits: Limits,
+    pub(crate) parts: Parts,
+    pub(crate) limits: Limits,
     commit: GroupCommit,
     /// The loops that run until the stop.
     loops: Mutex<Vec<JoinHandle<()>>>,
     /// `None` when nothing is ever evicted.
-    uses: Option<Arc<Uses>>,
+    pub(crate) uses: Option<Arc<Uses>>,
     /// `None` when the cache has no limit.
-    room: Option<Arc<Room>>,
-    counters: Arc<Counters>,
+    pub(crate) room: Option<Arc<Room>>,
+    pub(crate) resting: Resting,
+    pub(crate) counters: Arc<Counters>,
     /// The time of the clock at the start.
     started: Duration,
 }
@@ -75,8 +80,10 @@ pub(crate) struct Counters {
     puts: AtomicU64,
     pub(crate) errors: AtomicU64,
     pub(crate) evicted: AtomicU64,
-    refused: AtomicU64,
+    pub(crate) refused: AtomicU64,
     bytes_served_local: AtomicU64,
+    bytes_served_peers: AtomicU64,
+    pub(crate) bad_chunks: AtomicU64,
 }
 
 impl Engine {
@@ -128,6 +135,7 @@ impl Engine {
             loops: Mutex::new(loops),
             uses,
             room,
+            resting: Resting::default(),
             counters,
         })
     }
@@ -143,8 +151,9 @@ impl Engine {
         self.commit.stop().await;
     }
 
-    /// `Ok(None)` when the index does not have the key.
-    async fn find(&self, key: &EntryKey) -> Result<Option<Hit>> {
+    /// Read an entry of the store. `Ok(None)` when the index does not have the key. `is_copy`:
+    /// this get has just copied it from a peer.
+    pub(crate) async fn find(&self, key: &EntryKey, is_copy: bool) -> Result<Option<Hit>> {
         let (store, index) = (self.parts.store.clone(), self.parts.index.clone());
         let writes = self.commit.index_writes();
         let (key, uses) = (key.clone(), self.uses.clone());
@@ -169,7 +178,13 @@ impl Engine {
         };
         let len = reader.len();
         let counters = self.counters.clone();
-        let count = move |piece: &Bytes| add(&counters.bytes_served_local, piece.len() as u64);
+        let count = move |piece: &Bytes| {
+            let served = match is_copy {
+                true => &counters.bytes_served_peers,
+                false => &counters.bytes_served_local,
+            };
+            add(served, piece.len() as u64);
+        };
         Ok(Some(Hit {
             len,
             body: body(reader, first).inspect_ok(count).boxed(),
@@ -212,7 +227,17 @@ impl Engine {
             writer.write(&held)?;
             Ok((writer.finish()?, space))
         });
-        let (blob, mut space) = blob.await?;
+        let (blob, space) = blob.await?;
+        self.commit_blob(key, blob, space).await
+    }
+
+    /// Make a finished blob the entry of `key`. It is durable after that.
+    pub(crate) async fn commit_blob(
+        &self,
+        key: &EntryKey,
+        blob: Blob,
+        mut space: Option<Held>,
+    ) -> Result<()> {
         if let Some(uses) = &self.uses {
             uses.stored(key, self.parts.clock.now());
         }
@@ -227,7 +252,7 @@ impl Engine {
 #[async_trait]
 impl Cache for Engine {
     async fn get(&self, key: &EntryKey) -> Option<Hit> {
-        match self.find(key).await {
+        match self.find(key, false).await {
             Ok(Some(hit)) => {
                 add(&self.counters.hits, 1);
                 return Some(hit);
@@ -238,10 +263,13 @@ impl Cache for Engine {
                 add(&self.counters.errors, 1);
             }
         }
-        add(&self.counters.misses, 1);
-        // The get is a miss also when a peer has the entry: to fetch it comes in Phase 4.
-        self.parts.peers.peers_with(key).await;
-        None
+        let copied = self.get_from_peers(key).await;
+        let counter = match copied {
+            Some(_) => &self.counters.hits,
+            None => &self.counters.misses,
+        };
+        add(counter, 1);
+        copied
     }
 
     async fn put(&self, key: &EntryKey, len: Option<u64>, body: BodyStream) -> Result<()> {
@@ -263,6 +291,7 @@ impl Cache for Engine {
         let (totals, chunk_bytes) = read.await?;
         let uptime = self.parts.clock.now() - self.started;
         let counters = &self.counters;
+        let traffic = self.parts.transport.traffic();
         Ok(Stats {
             hits: counters.hits.load(Relaxed),
             misses: counters.misses.load(Relaxed),
@@ -271,7 +300,11 @@ impl Cache for Engine {
             evicted: counters.evicted.load(Relaxed),
             refused: counters.refused.load(Relaxed),
             bytes_served_local: counters.bytes_served_local.load(Relaxed),
-            bytes_served_peers: 0, // nothing comes from a peer before Phase 4
+            bytes_served_peers: counters.bytes_served_peers.load(Relaxed),
+            bytes_received: traffic.received,
+            bytes_sent: traffic.sent,
+            bad_chunks: counters.bad_chunks.load(Relaxed),
+            peers: self.parts.transport.connected().len() as u64,
             uptime_seconds: uptime.as_secs(),
             entries: totals.entries,
             entry_bytes: totals.entry_bytes,
@@ -285,7 +318,7 @@ pub(crate) fn add(counter: &AtomicU64, n: u64) {
 }
 
 /// Take the space for the first `len` bytes of a put.
-fn reach(space: &mut Option<Held>, len: u64) -> Result<()> {
+pub(crate) fn reach(space: &mut Option<Held>, len: u64) -> Result<()> {
     match space {
         Some(space) => space.reach(len),
         None => Ok(()),

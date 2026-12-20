@@ -5,10 +5,12 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures_util::future::BoxFuture;
 use slicecache_api::{
-    ActionCache, Blob, BlobReader, BlobWriter, Cache, ChunkStore, Chunker, Collection, Discovery,
-    Entry, EntryKey, Error, Frontend, PeerId, Result, Root, Totals, Transport, Volume,
+    ActionCache, Blob, BlobReader, BlobWriter, Cache, ChunkId, ChunkStore, Chunker, Collection,
+    Discovery, Entry, EntryKey, Error, Frontend, Offer, PeerId, PeerService, Result, Root, Target,
+    Totals, Traffic, Transport, Volume,
 };
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -71,6 +73,7 @@ struct MemBlob {
 
 #[derive(Clone)]
 struct Chunk {
+    id: ChunkId,
     bytes: Bytes,
     /// What a read of this chunk gives in place of the bytes.
     fault: Option<Error>,
@@ -252,6 +255,19 @@ impl ChunkStore for MemStore {
         }))
     }
 
+    fn chunks(&self, root: &Root) -> Result<Vec<ChunkId>> {
+        let state = self.state();
+        let chunks = &state.blobs.get(root).ok_or(Error::Missing)?.chunks;
+        Ok(chunks.iter().map(|chunk| chunk.id).collect())
+    }
+
+    fn read_chunk(&self, id: &ChunkId) -> Result<Bytes> {
+        let state = self.state();
+        let mut chunks = state.blobs.values().flat_map(|blob| &blob.chunks);
+        let same = |chunk: &&Chunk| chunk.fault.is_none() && chunk.id == *id;
+        Ok(chunks.find(same).ok_or(Error::Missing)?.bytes.clone())
+    }
+
     /// The sum of the lengths of all chunks.
     fn disk_bytes(&self) -> Result<u64> {
         let state = self.state();
@@ -292,6 +308,15 @@ impl ChunkStore for MemStore {
         }
         Ok(())
     }
+}
+
+/// Good enough for tests: 64 bits.
+fn chunk_id(bytes: &[u8]) -> ChunkId {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let mut id = [0; 33];
+    id[25..].copy_from_slice(&hasher.finish().to_le_bytes());
+    ChunkId(id)
 }
 
 struct MemCollection {
@@ -336,7 +361,11 @@ impl Writer {
             let window = &self.uncut[..self.uncut.len().min(max)];
             let len = self.chunker.first_len(window);
             let bytes = self.uncut.split_to(len).freeze();
-            self.chunks.push(Chunk { bytes, fault: None });
+            self.chunks.push(Chunk {
+                id: chunk_id(&bytes),
+                bytes,
+                fault: None,
+            });
         }
     }
 }
@@ -346,6 +375,21 @@ impl BlobWriter for Writer {
         self.uncut.extend_from_slice(data);
         self.cut(false);
         self.store.state().accepted_bytes += data.len() as u64;
+        Ok(())
+    }
+
+    fn push_chunk(&mut self, id: &ChunkId, bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() || chunk_id(bytes) != *id {
+            return Err(Error::Damaged("a chunk with another hash".into()));
+        }
+        self.cut(true);
+        let bytes = Bytes::copy_from_slice(bytes);
+        self.store.state().accepted_bytes += bytes.len() as u64;
+        self.chunks.push(Chunk {
+            id: *id,
+            bytes,
+            fault: None,
+        });
         Ok(())
     }
 
@@ -544,56 +588,85 @@ impl ActionCache for MemIndex {
     }
 }
 
-/// A fixed list of peers.
-pub struct MemDiscovery(pub Vec<PeerId>);
+/// A list of targets that a test can change.
+#[derive(Default)]
+pub struct MemDiscovery(pub Mutex<Vec<Target>>);
 
+#[async_trait]
 impl Discovery for MemDiscovery {
-    fn peers(&self) -> Vec<PeerId> {
-        self.0.clone()
+    async fn targets(&self) -> Vec<Target> {
+        self.0.lock().unwrap().clone()
     }
 }
 
-/// A [`Transport`] to peers that are only a list of entries.
+/// A [`Transport`] with no network: it calls each peer.
 #[derive(Default)]
 pub struct MemTransport(Mutex<TransportState>);
 
 #[derive(Default)]
 struct TransportState {
-    entries: HashSet<(PeerId, EntryKey)>,
-    failing: HashSet<PeerId>,
-    calls: usize,
+    peers: Vec<(PeerId, Arc<dyn PeerService>)>,
+    finds: usize,
+    fetched: Vec<ChunkId>,
+    received: u64,
 }
+
+/// A [`MemTransport`] asks its peers for no more than this in one call.
+const MEM_FETCH_BYTES: usize = 20_000;
 
 impl MemTransport {
     fn state(&self) -> MutexGuard<'_, TransportState> {
         self.0.lock().unwrap()
     }
 
-    /// From now on `peer` has the entry.
-    pub fn add_entry(&self, peer: PeerId, key: EntryKey) {
-        self.state().entries.insert((peer, key));
+    pub fn connect(&self, peer: PeerId, service: Arc<dyn PeerService>) {
+        self.state().peers.push((peer, service));
     }
 
-    /// From now on each call to `peer` is an error.
-    pub fn fail_peer(&self, peer: PeerId) {
-        self.state().failing.insert(peer);
+    /// The number of `find` calls to all peers.
+    pub fn finds(&self) -> usize {
+        self.state().finds
     }
 
-    /// The number of calls to all peers.
-    pub fn calls(&self) -> usize {
-        self.state().calls
+    /// The chunks that came from all peers.
+    pub fn fetched(&self) -> Vec<ChunkId> {
+        self.state().fetched.clone()
+    }
+
+    fn peer(&self, peer: &PeerId) -> Result<Arc<dyn PeerService>> {
+        let state = self.state();
+        let found = state.peers.iter().find(|(id, _)| id == peer);
+        let (_, service) = found.ok_or(Error::Unavailable("no such peer".into()))?;
+        Ok(service.clone())
     }
 }
 
 #[async_trait]
 impl Transport for MemTransport {
-    async fn has_entry(&self, peer: &PeerId, key: &EntryKey) -> Result<bool> {
+    fn connected(&self) -> Vec<PeerId> {
+        self.state()
+            .peers
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    async fn find(&self, peer: &PeerId, key: &EntryKey) -> Result<Option<Offer>> {
+        self.state().finds += 1;
+        self.peer(peer)?.offer(key).await
+    }
+
+    async fn fetch(&self, peer: &PeerId, ids: &[ChunkId]) -> Result<Vec<Bytes>> {
+        let chunks = self.peer(peer)?.chunks(ids, MEM_FETCH_BYTES).await?;
         let mut state = self.state();
-        state.calls += 1;
-        if state.failing.contains(peer) {
-            return Err(Error::Unavailable("a test made the peer fail".into()));
-        }
-        Ok(state.entries.contains(&(peer.clone(), key.clone())))
+        state.fetched.extend(ids.iter().take(chunks.len()));
+        state.received += chunks.iter().map(|chunk| chunk.len() as u64).sum::<u64>();
+        Ok(chunks)
+    }
+
+    fn traffic(&self) -> Traffic {
+        let received = self.state().received;
+        Traffic { received, sent: 0 }
     }
 }
 

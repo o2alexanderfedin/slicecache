@@ -31,6 +31,7 @@ pub fn sccache_main() {
     let socket = server_socket();
     // When this fails, sccache says that it cannot use the socket, and compiles.
     let _ = socket.parent().map(private_dir);
+    let shares = config::from_environment().is_ok_and(|config| config.network.is_some());
     // SAFETY: the program has only this thread yet.
     unsafe {
         // Always, because an address that the user set belongs to another sccache. So does the
@@ -40,6 +41,10 @@ pub fn sccache_main() {
             if std::env::var_os(name).is_none() {
                 std::env::set_var(name, "1");
             }
+        }
+        // The server stays also when no build runs here, because other machines need its data.
+        if shares && std::env::var_os("SCCACHE_IDLE_TIMEOUT").is_none() {
+            std::env::set_var("SCCACHE_IDLE_TIMEOUT", "0");
         }
     }
     sccache::main_with_storage(Box::new(|settings, runtime| Ok(storage(settings, runtime))))

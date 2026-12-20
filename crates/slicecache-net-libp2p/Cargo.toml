@@ -1,0 +1,22 @@
+[package]
+name = "slicecache-net-libp2p"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+async-trait    = "0.1"
+blake3         = "1"
+bytes          = "1"
+futures-util   = "0.3"
+libp2p         = { version = "0.57", features = ["ed25519", "macros", "mdns", "noise", "quic", "request-response", "tcp", "tokio", "yamux"] }
+slicecache-api = { path = "../slicecache-api" }
+tokio          = { version = "1", features = ["net", "rt", "sync"] }
+tracing        = { version = "0.1", default-features = false, features = ["std"] }
+zstd           = "0.13"
+
+[dev-dependencies]
+slicecache-core = { path = "../slicecache-core" }
+tempfile        = "3"
+tokio           = { version = "1", features = ["io-util", "macros", "rt-multi-thread"] }
