@@ -2,6 +2,7 @@
 name = "slicecache-api"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 publish = false
 
 # The core sees every dependency of this crate, so it must not name a SliceFS crate.
