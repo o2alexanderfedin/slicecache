@@ -1,20 +1,20 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 3
-current_phase_name: Single-Machine sccache Cache
+current_phase: 4
+current_phase_name: libp2p Peer Exchange
 current_plan: Not started
 status: planning
-stopped_at: Phase 02.1 complete, ready to plan Phase 3
+stopped_at: Phases 3, 03.1 and 03.2 built, ready to plan Phase 4
 last_updated: "2026-12-19T11:57:32.367Z"
-last_activity: 2026-12-19
-last_activity_desc: Phase 02.1 complete, transitioned to Phase 3
+last_activity: 2026-12-20
+last_activity_desc: Phases 3, 03.1 and 03.2 written up, release 0.1.0
 state_head: f927859ac227ed427475b42b73879fa83c40e0e2
 progress:
-  total_phases: 7
-  completed_phases: 4
-  total_plans: 10
-  completed_plans: 10
-  percent: 57
+  total_phases: 9
+  completed_phases: 6
+  total_plans: 12
+  completed_plans: 12
+  percent: 67
 ---
 
 # Project State
@@ -24,18 +24,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-17)
 
 **Core value:** The same bytes are stored and sent one time across builds, versions and machines, with no cache service to run: a machine gets what it lacks from its peers, and every chunk is checked by its hash.
-**Current focus:** Phase 02 — Local Cache Daemon
+**Current focus:** Phase 4: libp2p Peer Exchange
 
 ## Current Position
 
-Phase: 3 — Single-Machine sccache Cache
-Plan: 4 of 4
+Phase: 4 (libp2p Peer Exchange)
 Current Plan: Not started
-Total Plans in Phase: 4
 Status: Ready to plan
-Last activity: 2026-12-19 — Phase 02.1 complete, transitioned to Phase 3
+Last activity: 2026-12-20, phases 3, 03.1 and 03.2 written up
 
-Progress: [██████░░░░] 57%
+Progress: [███████░░░] 67%
 
 ## Performance Metrics
 
@@ -107,12 +105,11 @@ Recent decisions affecting current work:
 
 ### Pending Todos
 
-None yet.
+- Phase 3, SCC-05: use slicecache for the daily SliceFS builds (the owner sets it up in that clone)
 
 ### Blockers/Concerns
 
 - [Phase 1]: Confirm the exact sccache entry format (zip + zstd) at the pinned sccache version; research read 0.15.0 and 0.21.0
-- [Phase 3]: No WebDAV (decision of 2026-12-19). slicecache implements the `Storage` trait of sccache 0.21.0 in one process. Two small patches to sccache are necessary: pass the storage in (`start_server` builds it from config now), and leave out the zstd step (one `copy_encode` in `CacheWrite::put_object`, one `copy_decode` in `CacheRead::get_object`). Offer both to the sccache project
 - [Phase 4]: Research covered iroh, not libp2p; check rust-libp2p versions, QUIC/TCP, rendezvous, Kademlia, and mDNS under macOS Local Network permission before planning
 - [Phase 5]: Needs two machines on one LAN (wired and Wi-Fi runs) with identical paths and toolchain
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN
@@ -129,5 +126,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-19T08:22:51.814Z
-Stopped at: Phase 02.1 complete, ready to plan Phase 3
+Stopped at: Phases 3, 03.1 and 03.2 built, ready to plan Phase 4
 Resume file: None
