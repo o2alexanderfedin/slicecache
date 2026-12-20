@@ -19,12 +19,12 @@ pub use chunker::FastCdcChunker;
 pub use folder::{Header, StoreFolder, check_private, private_dir};
 
 use bytes::Bytes;
-use chunk_store::file::{FileReader, FileWriter};
+use chunk_store::file::{FileReader, FileWriter, K_SFM, sfm_refs};
 use chunk_store::{ChunkStore as SliceFs, ObjectId, Options, engine, hasher_by_name};
 use clock::SliceClock;
 use slicecache_api::{
-    Blob, BlobReader, BlobWriter, ChunkStore, Chunker, Clock, Collection, Error, Result, Root,
-    Volume,
+    Blob, BlobReader, BlobWriter, ChunkId, ChunkStore, Chunker, Clock, Collection, Error, Result,
+    Root, Volume,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
@@ -270,6 +270,32 @@ impl ChunkStore for SliceStore {
         }))
     }
 
+    fn chunks(&self, root: &Root) -> Result<Vec<ChunkId>> {
+        let handle = self.current();
+        let fault = |e| self.damaged.read_error(&handle, *root, e);
+        let mut chunks = Vec::new();
+        // The nodes of the manifest that are still to read, the next one last.
+        let mut nodes = vec![ObjectId(root.0)];
+        while let Some(node) = nodes.pop() {
+            let node = handle.store.read(&node).map_err(fault)?;
+            let links = sfm_refs(&node).map_err(|e| Error::Damaged(e.to_string()))?;
+            for (id, kind) in links.iter().rev() {
+                if *kind == K_SFM {
+                    nodes.push(*id);
+                }
+            }
+            let leaves = links.iter().filter(|(_, kind)| *kind != K_SFM);
+            chunks.extend(leaves.map(|(id, _)| ChunkId(id.0)));
+        }
+        Ok(chunks)
+    }
+
+    fn read_chunk(&self, id: &ChunkId) -> Result<Bytes> {
+        let handle = self.current();
+        let bytes = handle.store.read(&ObjectId(id.0)).map_err(error)?;
+        Ok(bytes.into())
+    }
+
     fn disk_bytes(&self) -> Result<u64> {
         allocated(&self.chunks_dir).map_err(|e| {
             let dir = self.chunks_dir.display();
@@ -375,6 +401,26 @@ impl BlobWriter for Writer {
     fn write(&mut self, data: &[u8]) -> Result<()> {
         self.uncut.extend_from_slice(data);
         self.cut(false)
+    }
+
+    fn push_chunk(&mut self, id: &ChunkId, bytes: &[u8]) -> Result<()> {
+        // Before SliceFS sees it: an error there makes the store open again.
+        let limit = self.handle.store.profile().max() as usize;
+        if bytes.is_empty() || bytes.len() > limit {
+            let len = bytes.len();
+            return Err(Error::Damaged(format!(
+                "a chunk of {len} bytes, not 1 to {limit}"
+            )));
+        }
+        if self.handle.store.hasher().id(bytes).0 != id.0 {
+            return Err(Error::Damaged("a chunk with another hash".into()));
+        }
+        self.cut(true)?;
+        let file = &mut self.file;
+        self.handle.write(|store| {
+            let id = store.put(bytes)?;
+            file.push_chunk(store, id, bytes.len() as u64)
+        })
     }
 
     fn finish(mut self: Box<Self>) -> Result<Blob> {

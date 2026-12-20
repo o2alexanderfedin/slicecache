@@ -8,7 +8,7 @@ use futures_util::FutureExt;
 use rustix::process::{Resource, getrlimit, setrlimit};
 use slicecache_api::{Clock, Frontend};
 use slicecache_core::{
-    AskAllPeers, Chunkers, Engine, Limits, LruLimit, MemDiscovery, MemTransport, Parts, SystemClock,
+    AskAllPeers, Chunkers, Engine, Limits, LruLimit, MemTransport, Parts, SystemClock,
 };
 use slicecache_index_redb::RedbIndex;
 use slicecache_store_slicefs::{FastCdcChunker, SliceStore, StoreFolder};
@@ -96,11 +96,7 @@ pub fn engine(
             path.display()
         )
     })?;
-    // There is no network yet, so the list of peers is empty and nothing is ever asked.
-    let peers = AskAllPeers::new(
-        Arc::new(MemDiscovery(Vec::new())),
-        Arc::new(MemTransport::default()),
-    );
+    let transport = Arc::new(MemTransport::default());
     let parts = Parts {
         store: Arc::new(store),
         index: Arc::new(index),
@@ -108,7 +104,8 @@ pub fn engine(
             default: Arc::new(FastCdcChunker::default()),
             by_namespace: HashMap::new(),
         },
-        peers: Arc::new(peers),
+        peers: Arc::new(AskAllPeers(transport.clone())),
+        transport,
         clock,
         eviction: Some(Arc::new(LruLimit {
             max_bytes: config.max_store_bytes.unwrap_or(u64::MAX),

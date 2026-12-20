@@ -6,7 +6,7 @@ use chunk_store::file::FileWriter;
 use chunk_store::{ChunkStore as SliceFs, Options};
 use common::{Sandbox, files, open, put, read, write, xorshift};
 use slicecache_api::{ChunkStore, Error};
-use slicecache_core::contract::check_chunk_store;
+use slicecache_core::contract::{check_chunk_store, check_exchange};
 use slicecache_store_slicefs::{FastCdcChunker, StoreFolder};
 use std::path::Path;
 use std::sync::Arc;
@@ -106,6 +106,17 @@ fn the_slicefs_store_follows_the_contract() {
     let sandbox = Sandbox::new();
     let opened = open(&sandbox);
     check_chunk_store(&*opened.store, Arc::new(FastCdcChunker::default()));
+}
+
+#[test]
+fn a_slicefs_store_takes_chunks_of_another_store() {
+    let (one, two) = (Sandbox::new(), Sandbox::new());
+    let (from, to) = (open(&one), open(&two));
+    check_exchange(
+        &*from.store,
+        &*to.store,
+        Arc::new(FastCdcChunker::default()),
+    );
 }
 
 #[test]
