@@ -1,3 +1,6 @@
+// The derived code of `Behaviour` has an arm for events of the limits, and there are none.
+#![allow(unreachable_code)]
+
 use crate::proof::GroupKey;
 use crate::wire::{
     Answer, CHUNK_BYTES, PROTOCOL, Pipe, Request, Traffic, decode_answer, decode_request,
@@ -6,13 +9,14 @@ use crate::wire::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::StreamExt;
+use futures_util::future::join_all;
 use libp2p::identity::Keypair;
 use libp2p::request_response::{
     self as rr, Message, OutboundFailure, OutboundRequestId, ProtocolSupport, ResponseChannel,
 };
 use libp2p::swarm::dial_opts::DialOpts;
-use libp2p::swarm::{ConnectionId, DialError, SwarmEvent};
-use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, noise, tcp, yamux};
+use libp2p::swarm::{ConnectionId, DialError, NetworkBehaviour, SwarmEvent};
+use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, connection_limits, noise, tcp, yamux};
 use slicecache_api::{
     self as api, ChunkId, Clock, Discovery, EntryKey, Error, Offer, PeerService, Result, Target,
     Transport,
@@ -37,8 +41,15 @@ const STRANGER_REST: Duration = Duration::from_secs(300);
 /// the machine sleeps.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(40);
 
-/// Machines that are connected to here and have proved nothing yet.
+/// Machines that have connected to here and have proved nothing yet.
 const MAX_UNPROVEN: usize = 32;
+
+/// Connections that are not encrypted yet, for each direction. Without a limit, anyone in the
+/// network could use up the open files of this process.
+const MAX_PENDING: u32 = 64;
+
+/// Requests at the same time on one connection, in both directions together. The limit of QUIC.
+const MAX_STREAMS: usize = 256;
 
 /// Two machines can dial each other at the same time, and one can have restarted.
 const MAX_CONNECTIONS_OF_A_PEER: u32 = 4;
@@ -47,7 +58,12 @@ const MAX_CONNECTIONS_OF_A_PEER: u32 = 4;
 const MAX_SERVED: usize = 8;
 
 type Service = Arc<Mutex<Option<Weak<dyn PeerService>>>>;
-type Behaviour = rr::Behaviour<Pipe>;
+
+#[derive(NetworkBehaviour)]
+struct Behaviour {
+    limits: connection_limits::Behaviour,
+    messages: rr::Behaviour<Pipe>,
+}
 
 /// This machine in the network, and its [`Transport`]. Without a [`Node`] nothing listens.
 pub struct Node {
@@ -81,9 +97,17 @@ impl Node {
     ) -> Result<Node> {
         let fault = |e: &dyn std::fmt::Debug| Error::Unavailable(format!("the network: {e:?}"));
         let traffic = Arc::new(Traffic::default());
-        let config = rr::Config::default().with_request_timeout(REQUEST_TIMEOUT);
+        let config = rr::Config::default()
+            .with_request_timeout(REQUEST_TIMEOUT)
+            .with_max_concurrent_streams(MAX_STREAMS);
         let protocols = [(PROTOCOL, ProtocolSupport::Full)];
-        let behaviour = Behaviour::with_codec(Pipe(traffic.clone()), protocols, config);
+        let limits = connection_limits::ConnectionLimits::default()
+            .with_max_pending_incoming(Some(MAX_PENDING))
+            .with_max_pending_outgoing(Some(MAX_PENDING));
+        let behaviour = Behaviour {
+            limits: connection_limits::Behaviour::new(limits),
+            messages: rr::Behaviour::with_codec(Pipe(traffic.clone()), protocols, config),
+        };
         let mut swarm = SwarmBuilder::with_existing_identity(identity)
             .with_tokio()
             .with_tcp(
@@ -170,8 +194,9 @@ impl Node {
         let task = tokio::spawn(async move {
             loop {
                 let mut targets = Vec::new();
-                for discovery in &discoveries {
-                    targets.extend(discovery.targets().await);
+                let found = discoveries.iter().map(|discovery| discovery.targets());
+                for found in join_all(found).await {
+                    targets.extend(found);
                 }
                 if rounds.send(targets).await.is_err() {
                     return;
@@ -251,6 +276,12 @@ enum Waiting {
     Call(oneshot::Sender<Result<Vec<u8>>>),
 }
 
+struct Unproven {
+    until: Duration,
+    /// It connected to here.
+    inbound: bool,
+}
+
 type Reply = (ResponseChannel<Vec<u8>>, Vec<u8>);
 
 /// Owns the connections. It never waits for the store or for one peer.
@@ -269,8 +300,8 @@ struct Task {
     dials: HashMap<ConnectionId, (Multiaddr, VecDeque<Multiaddr>)>,
     /// Who answered at an address. It can be this machine.
     known: HashMap<Multiaddr, PeerId>,
-    /// Connected, and the time until which they can prove the group key.
-    unproven: HashMap<PeerId, Duration>,
+    /// Connected, but the group key is not proved.
+    unproven: HashMap<PeerId, Unproven>,
     /// Not in the group, and the time when they may be dialed again.
     strangers: HashMap<PeerId, Duration>,
 }
@@ -303,14 +334,21 @@ impl Task {
     }
 
     fn send(&mut self, peer: &PeerId, request: Vec<u8>, waiting: Waiting) {
-        let id = self.swarm.behaviour_mut().send_request(peer, request);
+        let id = self
+            .swarm
+            .behaviour_mut()
+            .messages
+            .send_request(peer, request);
         self.waiting.insert(id, waiting);
     }
 
     fn on_round(&mut self, targets: Vec<Target>) {
         let now = self.clock.now();
         self.strangers.retain(|_, until| *until > now);
-        let late = self.unproven.iter().filter(|(_, until)| **until <= now);
+        let late = self
+            .unproven
+            .iter()
+            .filter(|(_, unproven)| unproven.until <= now);
         for peer in late.map(|(peer, _)| *peer).collect::<Vec<_>>() {
             self.close(&peer);
         }
@@ -384,7 +422,7 @@ impl Task {
         self.members.borrow().iter().any(|member| member.0 == peer)
     }
 
-    fn on_event(&mut self, event: SwarmEvent<rr::Event<Vec<u8>, Vec<u8>>>) {
+    fn on_event(&mut self, event: SwarmEvent<BehaviourEvent>) {
         match event {
             SwarmEvent::NewListenAddr { .. }
             | SwarmEvent::ExpiredListenAddr { .. }
@@ -395,24 +433,28 @@ impl Task {
             SwarmEvent::ConnectionEstablished {
                 peer_id,
                 connection_id,
+                endpoint,
                 num_established,
                 ..
             } => {
                 if let Some((address, _)) = self.dials.remove(&connection_id) {
                     self.known.insert(address, peer_id);
                 }
-                let first = num_established.get() == 1;
+                let inbound = endpoint.is_listener();
+                let member = self.is_member(&peer_id);
+                let new = !member && !self.unproven.contains_key(&peer_id);
+                let strangers = self.unproven.values().filter(|one| one.inbound).count();
                 if num_established.get() > MAX_CONNECTIONS_OF_A_PEER
-                    || (first && self.unproven.len() >= MAX_UNPROVEN)
+                    || (new && inbound && strangers >= MAX_UNPROVEN)
                 {
                     self.swarm.close_connection(connection_id);
                     return;
                 }
-                if first {
+                if new {
                     let until = self.clock.now() + PROVE_WAIT;
-                    self.unproven.insert(peer_id, until);
+                    self.unproven.insert(peer_id, Unproven { until, inbound });
                 }
-                if !self.is_member(&peer_id) {
+                if !member {
                     let proof = self.group.proof(self.swarm.local_peer_id(), &peer_id);
                     let hello = encode_request(&Request::Hello, &proof);
                     self.send(&peer_id, hello, Waiting::Hello);
@@ -447,7 +489,7 @@ impl Task {
                 self.known.remove(&address);
                 self.dial_any(next);
             }
-            SwarmEvent::Behaviour(event) => self.on_message(event),
+            SwarmEvent::Behaviour(BehaviourEvent::Messages(event)) => self.on_message(event),
             _ => (),
         }
     }
@@ -534,7 +576,11 @@ impl Task {
     }
 
     fn reply(&mut self, channel: ResponseChannel<Vec<u8>>, answer: Vec<u8>) {
-        let _ = self.swarm.behaviour_mut().send_response(channel, answer); // the peer can be gone
+        let _ = self
+            .swarm
+            .behaviour_mut()
+            .messages
+            .send_response(channel, answer); // the peer can be gone
     }
 }
 
@@ -552,6 +598,11 @@ async fn serve(service: &dyn PeerService, request: Request) -> Answer {
     };
     answer.unwrap_or_else(|e| match e {
         Error::Missing => Answer::Missing,
+        // Only this entry has a fault, so the peer can go on to ask for others.
+        Error::Damaged(why) => {
+            tracing::warn!("an entry that a peer wants is damaged here: {why}");
+            Answer::Missing
+        }
         e => {
             tracing::warn!("a peer gets no data because of a fault: {e}");
             Answer::Failed

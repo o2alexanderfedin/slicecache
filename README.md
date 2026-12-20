@@ -71,7 +71,7 @@ peers = ["desk.local:4655", "192.168.1.20:4655"]
 
 - **Firewall.** Allow UDP and TCP on `peer_port`. slicecache uses QUIC, and TCP where QUIC does not work. It uses IPv4 only.
 - **Who can read and write.** Each machine with the key can read all entries of the others, and can give them entries. slicecache checks that the data arrives unchanged, but not that a machine compiled it honestly. So give the key only to machines that you trust. To remove a machine, change the key on all others and restart their servers.
-- **What others can see.** Anyone in the local network can see that a machine runs a libp2p program, and its addresses. Data goes encrypted, and only to machines that prove the key.
+- **What others can see.** Anyone who can connect to a machine can see that it runs slicecache, its permanent peer ID and its addresses. Data goes encrypted, and only to machines that prove the key.
 - **What is shared.** sccache finds an entry on another machine only if the compiler and the paths in the build are the same. So use the same folder for the project on all machines, and the same home folder for cargo.
 - **A slow or dead peer** holds up one request for at most 1 second when slicecache asks for an entry, or 30 seconds during a copy. Then it is not asked for 30 seconds.
 

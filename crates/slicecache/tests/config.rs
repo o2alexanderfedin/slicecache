@@ -145,6 +145,17 @@ fn wrong_network_settings_are_errors_that_do_not_show_the_key() {
     let (_, text) = refused_file("group_key = \"our secret\"");
     assert!(text.contains("openssl rand -hex 32"), "{text}");
     assert!(!text.contains("our secret"), "{text}");
+    for line in [
+        GROUP_KEY.to_string(),
+        format!("group_key = {GROUP_KEY}"),
+        format!("group_key = \"{GROUP_KEY}"),
+        format!("groupkey = {GROUP_KEY:?}"),
+        format!("group_key = [{GROUP_KEY:?}]"),
+    ] {
+        let (_, text) = refused_file(&format!("mdns = true\n{line}"));
+        assert!(text.contains("line 2"), "{text}");
+        assert!(!text.contains(&GROUP_KEY[..8]), "{text}");
+    }
     let (_, text) = refused_file("peers = [\"host:1\"]");
     assert!(text.contains("no group key"), "{text}");
     for peer in ["host", "host:", "host:0", "host:99999"] {

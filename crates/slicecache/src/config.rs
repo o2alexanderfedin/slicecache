@@ -2,7 +2,7 @@
 //!
 //! Only this file reads the environment.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser};
 use serde::Deserialize;
 use slicecache_net_libp2p::GroupKey;
@@ -149,7 +149,8 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         Some(key) => Some(key.to_string_lossy().into_owned()),
         None => file.group_key,
     };
-    let peers = args.peers.or(file.peers).unwrap_or_default();
+    let mut peers = args.peers.or(file.peers).unwrap_or_default();
+    peers.retain(|peer| !peer.is_empty()); // SLICECACHE_PEERS= is an empty list
     let network = match group_key.filter(|key| !key.is_empty()) {
         Some(key) => Some(Network {
             // The text does not have the key, because it goes to logs.
@@ -190,7 +191,13 @@ fn read_file(path: &Path) -> Result<Option<FileConfig>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(name),
     };
-    let file: FileConfig = toml::from_str(&text).with_context(name)?;
+    let file: FileConfig = toml::from_str(&text).map_err(|e| {
+        // Not the whole error: it shows the line, which can have the group key.
+        let start = e.span().map_or(0, |span| span.start);
+        let before = text.get(..start).unwrap_or_default();
+        let line = before.matches('\n').count() + 1;
+        anyhow!("{}, line {line}: {}", name(), e.message())
+    })?;
     // The daemon and a client can run in different folders, so a relative path would give
     // them different stores.
     for (key, value) in [("store", &file.store), ("socket", &file.socket)] {

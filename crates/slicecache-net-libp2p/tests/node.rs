@@ -4,17 +4,23 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 use libp2p::futures::StreamExt;
+use libp2p::futures::future::join_all;
 use libp2p::identity::Keypair;
-use libp2p::{Multiaddr, SwarmBuilder, noise, tcp, yamux};
+use libp2p::request_response::{self as rr, ProtocolSupport};
+use libp2p::swarm::{NetworkBehaviour, SwarmEvent, dummy};
+use libp2p::{Multiaddr, StreamProtocol, Swarm, SwarmBuilder, noise, tcp, yamux};
 use slicecache_api::{
     ChunkId, Discovery, EntryKey, Error, Namespace, Offer, PeerId, PeerService, Result, Target,
     Transport,
 };
 use slicecache_core::{MemDiscovery, SystemClock};
 use slicecache_net_libp2p::{FixedList, GroupKey, Mdns, Node, ROUND, identity};
+use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
+use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 
 const OURS: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -36,6 +42,7 @@ impl PeerService for Shop {
                 len: key.key().len() as u64,
                 chunks: vec![ChunkId([7; 33])],
             }),
+            b'd' => return Err(Error::Damaged("a chunk".into())),
             b'f' => return Err(Error::Unavailable("a fault".into())),
             b's' => std::future::pending().await,
             _ => None,
@@ -155,6 +162,7 @@ async fn peers_exchange_over_quic_and_over_tcp_in_both_directions() {
         check_exchange(&a, &b).await;
         check_exchange(&b, &a).await;
         assert_eq!(b.find(&a, "nothing").await, Ok(None));
+        assert_eq!(b.find(&a, "damaged").await, Ok(None));
         let fault = b.find(&a, "fault").await;
         assert!(matches!(fault, Err(Error::Unavailable(_))), "{fault:?}");
         let gone = b.node.fetch(&a.id(), &[ChunkId([0; 33])]).await;
@@ -218,7 +226,25 @@ async fn a_machine_with_another_group_key_gets_nothing_and_gives_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn another_libp2p_program_does_not_become_a_peer() {
     let a = machine(OURS);
-    let address = a.addresses("tcp").await.remove(0);
+    let mut program = stranger(&a, dummy::Behaviour).await;
+    let closed = async {
+        loop {
+            let event = program.select_next_some().await;
+            if let SwarmEvent::ConnectionClosed { .. } = event {
+                break;
+            }
+        }
+    };
+    timeout(LONG, closed).await.expect("a closes it");
+    a.has_members(&[]).await;
+}
+
+/// Another program that dials `to`.
+async fn stranger<B: NetworkBehaviour>(to: &Machine, behaviour: B) -> Swarm<B>
+where
+    B::ToSwarm: std::fmt::Debug,
+{
+    let address = to.addresses("tcp").await.remove(0);
     let mut program = SwarmBuilder::with_new_identity()
         .with_tokio()
         .with_tcp(
@@ -227,21 +253,93 @@ async fn another_libp2p_program_does_not_become_a_peer() {
             yamux::Config::default,
         )
         .unwrap()
-        .with_behaviour(|_| libp2p::swarm::dummy::Behaviour)
+        .with_behaviour(|_| behaviour)
         .unwrap()
         .with_swarm_config(|config| config.with_idle_connection_timeout(LONG))
         .build();
     program.dial(address.parse::<Multiaddr>().unwrap()).unwrap();
-    let closed = async {
-        loop {
-            let event = program.select_next_some().await;
-            if let libp2p::swarm::SwarmEvent::ConnectionClosed { .. } = event {
-                break;
-            }
-        }
-    };
-    timeout(LONG, closed).await.expect("a closes it");
-    a.has_members(&[]).await;
+    program
+}
+
+/// Knows the protocol, but reads and says nothing.
+#[derive(Clone)]
+struct Silent;
+
+impl rr::Codec for Silent {
+    type Protocol = StreamProtocol;
+    type Request = ();
+    type Response = ();
+
+    async fn read_request<T: Send>(&mut self, _: &StreamProtocol, _: &mut T) -> io::Result<()> {
+        std::future::pending().await
+    }
+
+    async fn read_response<T: Send>(&mut self, _: &StreamProtocol, _: &mut T) -> io::Result<()> {
+        std::future::pending().await
+    }
+
+    async fn write_request<T: Send>(
+        &mut self,
+        _: &StreamProtocol,
+        _: &mut T,
+        (): (),
+    ) -> io::Result<()> {
+        std::future::pending().await
+    }
+
+    async fn write_response<T: Send>(
+        &mut self,
+        _: &StreamProtocol,
+        _: &mut T,
+        (): (),
+    ) -> io::Result<()> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn strangers_cannot_use_up_connections_or_keep_a_member_out() {
+    let (a, b) = (machine(OURS), machine(OURS));
+    let address = a.addresses("tcp").await.remove(0);
+    let port: u16 = address.rsplit('/').next().unwrap().parse().unwrap();
+    for _ in 0..40 {
+        let protocols = [(
+            StreamProtocol::new("/slicecache/peer/1"),
+            ProtocolSupport::Full,
+        )];
+        let silent = rr::Behaviour::with_codec(Silent, protocols, rr::Config::default());
+        let mut program = stranger(&a, silent).await;
+        tokio::spawn(async move { while program.next().await.is_some() {} });
+    }
+    let mut silent = Vec::new();
+    for _ in 0..200 {
+        silent.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    }
+    // a still connects to b, and has closed most of the silent ones long before their timeout.
+    a.look_at(b.addresses("quic").await);
+    timeout(Duration::from_secs(8), a.has_members(&[&b]))
+        .await
+        .expect("strangers do not count");
+    let mut closed = 0;
+    for mut one in silent {
+        let mut hello = Vec::new();
+        let end = timeout(Duration::from_millis(1), one.read_to_end(&mut hello));
+        closed += usize::from(end.await.is_ok());
+    }
+    assert!(closed >= 100, "{closed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_very_parallel_build_gets_all_answers() {
+    let (a, b) = connected("quic").await;
+    let finds = (0..250).map(|i| {
+        let name = format!("here {i}");
+        let (a, b) = (&a, &b);
+        async move { b.find(a, &name).await }
+    });
+    for found in join_all(finds).await {
+        assert!(matches!(found, Ok(Some(_))), "{found:?}");
+    }
 }
 
 /// libp2p closes an idle connection after 10 seconds, unless told otherwise.

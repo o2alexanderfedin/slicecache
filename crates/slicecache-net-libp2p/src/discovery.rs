@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use futures_util::future::poll_fn;
+use futures_util::future::{join_all, poll_fn};
 use libp2p::core::transport::ListenerId;
 use libp2p::mdns;
 use libp2p::swarm::behaviour::{ExpiredListenAddr, FromSwarm, NewListenAddr};
@@ -20,9 +20,11 @@ pub struct FixedList(pub Vec<String>);
 impl Discovery for FixedList {
     /// Looks the names up each time, because the address of a machine can change.
     async fn targets(&self) -> Vec<Target> {
+        // All at the same time, because a name that does not exist can take seconds.
+        let lookups = self.0.iter().map(tokio::net::lookup_host);
         let mut targets = Vec::new();
-        for host in &self.0 {
-            let found = match tokio::net::lookup_host(host).await {
+        for (host, found) in self.0.iter().zip(join_all(lookups).await) {
+            let found = match found {
                 Ok(found) => found.filter(SocketAddr::is_ipv4).collect::<Vec<_>>(),
                 Err(e) => {
                     tracing::debug!("the peer {host} has no address now: {e}");
@@ -43,6 +45,9 @@ impl Discovery for FixedList {
         targets
     }
 }
+
+/// Anyone in the network can announce peers that do not exist.
+const MAX_FOUND: usize = 256;
 
 type Found = Arc<Mutex<HashMap<PeerId, Vec<Multiaddr>>>>;
 
@@ -103,7 +108,9 @@ async fn run(
         match event {
             ToSwarm::GenerateEvent(mdns::Event::Discovered(list)) => {
                 for (peer, address) in list {
-                    found.entry(peer).or_default().push(address);
+                    if found.len() < MAX_FOUND || found.contains_key(&peer) {
+                        found.entry(peer).or_default().push(address);
+                    }
                 }
             }
             ToSwarm::GenerateEvent(mdns::Event::Expired(list)) => {
