@@ -18,15 +18,16 @@ Each machine keeps a local cache. Machines that run slicecache find each other a
 
 ## Use it for cargo builds
 
-slicecache is the storage layer inside [sccache](https://github.com/mozilla/sccache). The build makes a program `sccache` that has both. Build it as the next section shows, with `cargo build --release`. Then set two variables for your builds:
+slicecache is the storage layer inside [sccache](https://github.com/mozilla/sccache). One program `sccache` has both. [Download it](https://github.com/o2alexanderfedin/slicecache/releases/latest) for macOS or Linux, or build it as the next section shows. Then set two variables for your builds:
 
 ```sh
-export RUSTC_WRAPPER=/path/to/slicecache/target/release/sccache
+export RUSTC_WRAPPER=/path/to/sccache
 export CARGO_INCREMENTAL=0
 ```
 
 To turn it off, unset `RUSTC_WRAPPER`.
 
+- The programs have no Apple signature. If macOS blocks a copy that your browser downloaded, run `xattr -d com.apple.quarantine sccache slicecache` in its folder.
 - The first build starts a server in the background. `slicecache stats` shows its numbers. sccache ends the server after 10 minutes with no build; the store stays.
 - `CARGO_INCREMENTAL=0` is necessary for the crates of your own workspace, because sccache does not cache incremental builds. Small changes to one crate can then compile more slowly.
 - On macOS, test programs and other programs are cached too. A program comes from the cache only if each file that the linker read is still the same. It needs the same folder, so another worktree links its own. Your tests still run each time. `SCCACHE_CACHE_LINKED=0` turns this off. On other systems, sccache does not cache programs.
@@ -167,3 +168,7 @@ These numbers are from one macOS machine and the SliceFS workspace. See [SliceFS
 | sccache cache folder on a SliceFS FUSE mount, against direct disk | about 11% slower |
 
 The gain comes from many builds, versions and machines, not from one build. The cost of a FUSE mount is the reason that slicecache uses the chunk store as a library.
+
+## License
+
+slicecache has the [MIT license](LICENSE). Our fork of sccache in `third_party/sccache` keeps its own license, Apache 2.0.

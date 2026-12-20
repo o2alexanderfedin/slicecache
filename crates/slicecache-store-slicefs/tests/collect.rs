@@ -7,8 +7,8 @@ use common::{Opened, Sandbox, files, open, put, read, xorshift};
 use futures_util::FutureExt;
 use slicecache_api::{Blob, ChunkStore, Clock, Error, Result, Root};
 use slicecache_core::VirtualClock;
+use std::fs::File;
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
@@ -257,9 +257,21 @@ fn a_collection_does_not_wait_for_a_killed_collection() {
     same(&opened, &blob, &good);
 }
 
+/// A copy with the same modes and dates. It starts no `cp`: until a new process runs its program,
+/// it also holds the locks of the stores of the other tests.
 fn copy(from: &Path, to: &Path) {
-    let done = Command::new("cp").arg("-Rp").args([from, to]).status();
-    assert!(done.unwrap().success());
+    if from.is_dir() {
+        std::fs::create_dir(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            copy(&entry.path(), &to.join(entry.file_name()));
+        }
+    } else {
+        std::fs::copy(from, to).unwrap();
+        let modified = from.metadata().unwrap().modified().unwrap();
+        File::open(to).unwrap().set_modified(modified).unwrap();
+    }
+    std::fs::set_permissions(to, from.metadata().unwrap().permissions()).unwrap();
 }
 
 /// A put finds old data that a half collection wants to remove. Only the lease of the killed

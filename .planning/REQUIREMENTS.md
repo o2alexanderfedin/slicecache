@@ -105,6 +105,7 @@ Deferred to later milestones, after the spike numbers. Tracked but not in the cu
 - **OPS-01**: GitHub Actions recipe (read-only for untrusted triggers), with a bytes-saved job summary
 - **OPS-02**: `slicecache doctor` prints per-tool setup lines and warns about dedup killers
 - **OPS-03**: Bytes-saved report separates dedup, peer and backend savings
+- **OPS-04**: slicecache runs on Windows (x86-64 and ARM) and each release has programs for it. SliceFS needs the port first: its file code uses calls that only Unix has
 
 ## Out of Scope
 
