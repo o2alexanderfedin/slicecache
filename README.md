@@ -2,7 +2,7 @@
 
 A build cache that keeps each piece of data one time and shares it peer to peer.
 
-**Status: early.** slicecache works as the cache of cargo builds through sccache, and machines with the same group key share their caches. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
+**Status: early.** slicecache works as the cache of cargo builds through sccache, and machines with the same group key share their caches. The release 0.1.1 does not share yet, so [build the programs](#build-the-programs) for that. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
 
 The reasons for the main design choices are in [Why slicecache](docs/why.md).
 
@@ -14,11 +14,11 @@ slicecache is for groups of any size that want to share build results without ru
 - a team, a startup or a large organisation;
 - an open-source project whose contributors and CI runners help each other.
 
-Each machine keeps a local cache. Machines that run slicecache find each other and send each other the data that they do not have. An object store (S3 or a compatible store) is optional. You can add one as an always-on copy.
+Each machine keeps a local cache. Machines that run slicecache find each other and send each other the data that they do not have. Today this works when the machines can connect to each other directly, for example in one local network. Planned: machines in different networks, and an optional object store (S3 or a compatible store) as an always-on copy.
 
 ## Use it for cargo builds
 
-slicecache is the storage layer inside [sccache](https://github.com/mozilla/sccache). One program `sccache` has both. [Download it](https://github.com/o2alexanderfedin/slicecache/releases/latest) for macOS or Linux, or build it as the next section shows. Then set two variables for your builds:
+slicecache is the storage layer inside [sccache](https://github.com/mozilla/sccache). One program `sccache` has both. [Download it](https://github.com/o2alexanderfedin/slicecache/releases/latest) for macOS or Linux, or [build it](#build-the-programs). Then set two variables for your builds:
 
 ```sh
 export RUSTC_WRAPPER=/path/to/sccache
@@ -35,6 +35,17 @@ To turn it off, unset `RUSTC_WRAPPER`.
 - Do not run `slicecache daemon` on the same store. Only one process can have the store, so the other one has no cache.
 - You can keep your normal sccache. This program has its own server and ignores `SCCACHE_SERVER_PORT` and `SCCACHE_SERVER_UDS`.
 - Paths in `SLICECACHE_*` variables must be absolute.
+
+## Build the programs
+
+You need a C compiler and `rustup`, which reads the Rust version from `rust-toolchain.toml`:
+
+```sh
+git submodule update --init      # our fork of sccache, in third_party/sccache
+cargo build --release -p slicecache    # makes the programs slicecache and sccache
+```
+
+The programs are in `target/release`. `slicecache --help` shows all commands and settings.
 
 ## Share the cache between machines
 
@@ -59,7 +70,7 @@ peers = ["desk.local:4655", "192.168.1.20:4655"]
 ```
 
 - **Firewall.** Allow UDP and TCP on `peer_port`. slicecache uses QUIC, and TCP where QUIC does not work. It uses IPv4 only.
-- **Who can read and write.** Each machine with the key can read all entries of the others, and can give them entries. slicecache checks that the data arrives unchanged, but not that a machine compiled it honestly. So give the key only to machines that you trust. To remove a machine, change the key on all others.
+- **Who can read and write.** Each machine with the key can read all entries of the others, and can give them entries. slicecache checks that the data arrives unchanged, but not that a machine compiled it honestly. So give the key only to machines that you trust. To remove a machine, change the key on all others and restart their servers.
 - **What others can see.** Anyone in the local network can see that a machine runs a libp2p program, and its addresses. Data goes encrypted, and only to machines that prove the key.
 - **What is shared.** sccache finds an entry on another machine only if the compiler and the paths in the build are the same. So use the same folder for the project on all machines, and the same home folder for cargo.
 - **A slow or dead peer** holds up one request for at most 1 second when slicecache asks for an entry, or 30 seconds during a copy. Then it is not asked for 30 seconds.
@@ -68,14 +79,7 @@ peers = ["desk.local:4655", "192.168.1.20:4655"]
 
 You can also store and get files by hand.
 
-Build it. You need `rustup`, which reads the Rust version from `rust-toolchain.toml`:
-
-```sh
-git submodule update --init      # our fork of sccache, in third_party/sccache
-cargo build --release -p slicecache    # makes the programs slicecache and sccache
-```
-
-Start the daemon. It prints `ready` and the path of its socket, and it runs until you press Ctrl-C:
+[Build the programs](#build-the-programs), then start the daemon. It prints `ready` and the path of its socket, and it runs until you press Ctrl-C:
 
 ```sh
 target/release/slicecache daemon
@@ -149,6 +153,7 @@ max_entry_bytes = 500000000
 - The cache also keeps disk space free for other programs: 10 GiB, or 10% of the disk if that is less. When less is free, the cache removes entries as it does over the limit, but a cache below 1 GiB stays as it is. This is always on, also with no limit.
 - Builds go on during a removal. An entry that a build stores at the moment when it begins can be lost, and is a miss the next time.
 - You can delete the store folder when the daemon does not run. You lose only the cache.
+- Do not copy the store folder to another machine. It has the key that identifies this machine (`peer.key`), and two machines with the same one do not connect.
 - Use a new folder for the store; the daemon makes it. It refuses a folder that other users can open, and a folder that has other files and is not a slicecache store.
 - If a byte of the stored data changes on disk, each entry that uses it is a miss, also after you store the entry again. This lasts until you delete the store folder. You never get wrong bytes.
 
