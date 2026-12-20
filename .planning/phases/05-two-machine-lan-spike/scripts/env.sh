@@ -1,0 +1,1 @@
+export PATH=$HOME/bin:$HOME/.cargo/bin:$PATH CARGO_INCREMENTAL=0 RUSTC_WRAPPER=$HOME/bin/sccache
