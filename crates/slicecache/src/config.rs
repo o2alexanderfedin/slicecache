@@ -120,6 +120,52 @@ pub fn from_environment() -> Result<Config> {
     resolve(args)
 }
 
+/// The config file, and the group key in it. The file may be absent.
+pub fn group_key_in_file(args: &ConfigArgs) -> Result<(PathBuf, Option<String>)> {
+    if std::env::var_os("SLICECACHE_GROUP_KEY").is_some() {
+        bail!("the variable SLICECACHE_GROUP_KEY is set and wins over the config file; unset it");
+    }
+    let path = match &args.config {
+        Some(path) => absolute(path)?,
+        None => default_file().context("HOME is not set")?,
+    };
+    let key = read_file(&path)?.and_then(|file| file.group_key);
+    Ok((path, key.filter(|key| !key.is_empty())))
+}
+
+/// Where `slicecache setup` puts the programs.
+pub fn programs_folder() -> Result<PathBuf> {
+    let home = folder("HOME").context("HOME is not set")?;
+    Ok(home.join(".local/share/slicecache/bin"))
+}
+
+/// The folder of the settings of cargo that are for all projects.
+pub fn cargo_home() -> Result<PathBuf> {
+    match std::env::var_os("CARGO_HOME").filter(|path| !path.is_empty()) {
+        Some(path) => absolute(Path::new(&path)),
+        None => Ok(folder("HOME").context("HOME is not set")?.join(".cargo")),
+    }
+}
+
+/// The variables that make cargo ignore the settings of `slicecache setup`.
+pub fn cargo_overrides(wrapper: &str) -> Vec<&'static str> {
+    let differs = |name: &str, right: &[&str]| {
+        std::env::var_os(name).is_some_and(|value| !right.iter().any(|right| value == *right))
+    };
+    let mut names = Vec::new();
+    for name in ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"] {
+        if differs(name, &[wrapper]) {
+            names.push(name);
+        }
+    }
+    for name in ["CARGO_INCREMENTAL", "CARGO_BUILD_INCREMENTAL"] {
+        if differs(name, &["0", "false"]) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// Make the settings complete. This reads the config file and makes nothing.
 pub fn resolve(args: ConfigArgs) -> Result<Config> {
     let file = match &args.config {

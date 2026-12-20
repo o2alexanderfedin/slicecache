@@ -1,0 +1,317 @@
+//! `slicecache setup`: install the programs, and switch the cache on for all cargo projects of
+//! the user. The switch is in the config file of cargo, so it also works in an IDE, which does
+//! not read the variables of a shell.
+
+use crate::config::{self, ConfigArgs};
+use anyhow::{Context, Result, bail};
+use clap::Args;
+use slicecache_net_libp2p::GroupKey;
+use std::fs::{File, OpenOptions, Permissions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The end of each line that setup writes into the file of cargo. `--off` removes these lines.
+const MARK: &str = "# slicecache setup";
+
+const INSTALL: &str = "curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh";
+
+#[derive(Args)]
+pub struct SetupArgs {
+    /// Also share the cache with your other machines. Makes a group key, or shows the present one
+    #[arg(long, conflicts_with_all = ["join", "off"])]
+    share: bool,
+    /// Also share the cache with a group that exists. Asks for its group key
+    #[arg(long, conflicts_with = "off")]
+    join: bool,
+    /// Switch the cache off for cargo. The programs and the cache stay
+    #[arg(long)]
+    off: bool,
+}
+
+pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
+    let programs = config::programs_folder()?;
+    let sccache = programs.join("sccache");
+    let cargo_file = cargo_file()?;
+    let cargo_text = read(&cargo_file)?;
+    if args.off {
+        let text = without_our_lines(&cargo_text);
+        if text != cargo_text {
+            write(&cargo_file, &text, 0o644)?;
+        }
+        stop_server(&sccache);
+        if text.contains("slicecache") {
+            bail!(
+                "{} still names slicecache in lines that setup did not write; remove them by hand",
+                cargo_file.display()
+            );
+        }
+        println!("slicecache is off for cargo ({}).", cargo_file.display());
+        println!("The programs are still in {}.", programs.display());
+        return Ok(());
+    }
+
+    // All that can be refused comes before the first change.
+    let wrapper = sccache.to_str().context("the home folder is not UTF-8")?;
+    let new_cargo_text = with_our_lines(&cargo_text, wrapper)
+        .with_context(|| format!("cannot change {}", cargo_file.display()))?;
+    let key = if args.share || args.join {
+        Some(new_group_key(args.join, config_args)?)
+    } else {
+        None
+    };
+
+    install(&programs)?;
+    if let Some(key) = &key {
+        key.save()?;
+    }
+    if new_cargo_text != cargo_text {
+        write(&cargo_file, &new_cargo_text, 0o644)?;
+    }
+    stop_server(&sccache); // the next build starts the new program with the new settings
+
+    let slicecache = programs.join("slicecache");
+    let slicecache = slicecache.display();
+    println!("slicecache is on for all cargo projects of this user. They share one cache.");
+    println!("  switch:   {}", cargo_file.display());
+    println!("  numbers:  {slicecache} stats");
+    println!("  off:      {slicecache} setup --off");
+    if let Some(key) = key {
+        println!("\nThis machine shares its cache with all machines that have this group key:");
+        println!("  {}", key.key);
+        println!("Give it only to machines that you trust. On each of them, run:");
+        println!("  {INSTALL} -s -- --join");
+    }
+    for name in config::cargo_overrides(wrapper) {
+        eprintln!("warning: the variable {name} is set and wins over this switch; unset it");
+    }
+    Ok(())
+}
+
+/// Copy this program and the `sccache` next to it. A running program keeps its old file.
+fn install(folder: &Path) -> Result<()> {
+    // Not a link to it, which can have another `sccache` next to it.
+    let own = std::env::current_exe().and_then(|own| own.canonicalize());
+    let own = own.context("the path of this program")?;
+    let from = own.parent().context("the folder of this program")?;
+    std::fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
+    if from.canonicalize()? == folder.canonicalize()? {
+        return Ok(());
+    }
+    for (source, name) in [
+        (from.join("sccache"), "sccache"),
+        (own.clone(), "slicecache"),
+    ] {
+        let part = folder.join(format!(".{name}.{}", std::process::id()));
+        let copied =
+            std::fs::copy(&source, &part).and_then(|_| std::fs::rename(&part, folder.join(name)));
+        if let Err(e) = copied {
+            let _ = std::fs::remove_file(&part);
+            return Err(e).with_context(|| format!("cannot install {}", source.display()));
+        }
+    }
+    Ok(())
+}
+
+/// It fails when no server runs, and then there is nothing to do.
+fn stop_server(sccache: &Path) {
+    let _ = Command::new(sccache)
+        .arg("--stop-server")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+struct NewKey {
+    key: String,
+    file: PathBuf,
+    /// The new text of the file. `None`: the file has this key already.
+    text: Option<String>,
+}
+
+impl NewKey {
+    fn save(&self) -> Result<()> {
+        match &self.text {
+            Some(text) => write(&self.file, text, 0o600),
+            None => Ok(()),
+        }
+    }
+}
+
+fn new_group_key(join: bool, config_args: &ConfigArgs) -> Result<NewKey> {
+    let (file, present) = config::group_key_in_file(config_args)?;
+    let key = if join {
+        eprint!("Group key: ");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        let line = line.trim();
+        GroupKey::parse(line).context("this is not a group key, which has 64 hex characters")?;
+        line.to_owned()
+    } else if let Some(present) = &present {
+        present.clone()
+    } else {
+        let mut bytes = [0; 32];
+        File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        hex::encode(bytes)
+    };
+    let text = match present {
+        Some(present) if present == key => None,
+        Some(_) => bail!(
+            "{} has another group key; remove it there first",
+            file.display()
+        ),
+        // First, because a key at the end could belong to a table.
+        None => Some(format!("group_key = \"{key}\"\n{}", read(&file)?)),
+    };
+    Ok(NewKey { key, file, text })
+}
+
+fn cargo_file() -> Result<PathBuf> {
+    let folder = config::cargo_home()?;
+    let old = folder.join("config");
+    if old.exists() {
+        bail!(
+            "cargo reads {} and not config.toml; rename it to config.toml first",
+            old.display()
+        );
+    }
+    Ok(folder.join("config.toml"))
+}
+
+fn without_our_lines(text: &str) -> String {
+    let lines = text.split_inclusive('\n');
+    lines
+        .filter(|line| !line.trim_end().ends_with(MARK))
+        .collect()
+}
+
+fn with_our_lines(text: &str, wrapper: &str) -> Result<String> {
+    let mut text = without_our_lines(text);
+    let value = |text: &str, key: &str| -> Result<Option<toml::Value>> {
+        let table: toml::Table = toml::from_str(text)?;
+        Ok(table.get("build").and_then(|build| build.get(key)).cloned())
+    };
+    let on = toml::Value::Boolean(false);
+    let mut lines = String::new();
+    match value(&text, "rustc-wrapper")? {
+        // A JSON string is a TOML string too.
+        None => {
+            lines += &format!(
+                "rustc-wrapper = {} {MARK}\n",
+                serde_json::to_string(wrapper)?
+            )
+        }
+        Some(other) if other.as_str() == Some(wrapper) => {}
+        Some(other) => bail!("it has another `rustc-wrapper`: {other:?}; remove it first"),
+    }
+    match value(&text, "incremental")? {
+        None => lines += &format!("incremental = false {MARK}\n"),
+        Some(other) if other == on => {}
+        Some(_) => bail!("it has `incremental = true`, which stops the cache; remove it first"),
+    }
+    if lines.is_empty() {
+        return Ok(text);
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let mut end = 0;
+    let header = text.split_inclusive('\n').find_map(|line| {
+        end += line.len();
+        let code = line.split('#').next().unwrap_or_default();
+        (code.trim() == "[build]").then_some(end)
+    });
+    match header {
+        Some(end) => text.insert_str(end, &lines),
+        None => text += &format!("[build]\n{lines}"),
+    }
+    // For example `build = {}` or `build.jobs = 4` has no header, and takes no second table.
+    let right = value(&text, "rustc-wrapper")
+        .is_ok_and(|v| v.is_some_and(|v| v.as_str() == Some(wrapper)))
+        && value(&text, "incremental").is_ok_and(|v| v == Some(on));
+    if !right {
+        bail!("write its `build` settings as a table `[build]`, and run setup again");
+    }
+    Ok(text)
+}
+
+/// An absent file is empty.
+fn read(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        other => other.with_context(|| path.display().to_string()),
+    }
+}
+
+/// Replace the file in one step. An old file keeps its permissions, but never more than `mode`.
+fn write(path: &Path, text: &str, mode: u32) -> Result<()> {
+    // The file can be a link into a folder of dotfiles, and the link must stay.
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let old = std::fs::metadata(&path).map_or(mode, |old| old.permissions().mode());
+    let write = || -> std::io::Result<()> {
+        let folder = path.parent().unwrap_or(Path::new("/"));
+        std::fs::create_dir_all(folder)?;
+        let part = folder.join(format!(".slicecache-setup.{}", std::process::id()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&part)?;
+        let done = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.set_permissions(Permissions::from_mode(old & mode)))
+            .and_then(|()| file.sync_all())
+            .and_then(|()| std::fs::rename(&part, &path));
+        if done.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        done
+    };
+    write().with_context(|| format!("cannot write {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OURS: &str = "rustc-wrapper = \"/p/sccache\" # slicecache setup\nincremental = false # slicecache setup\n";
+
+    #[test]
+    fn each_kind_of_file_gets_the_lines_one_time_and_loses_them_again() {
+        for (before, on) in [
+            ("", format!("[build]\n{OURS}")),
+            (
+                "[net]\nretry = 3",
+                format!("[net]\nretry = 3\n[build]\n{OURS}"),
+            ),
+            (
+                "[build] # mine\njobs = 4\n\n[net]\nretry = 3\n",
+                format!("[build] # mine\n{OURS}jobs = 4\n\n[net]\nretry = 3\n"),
+            ),
+        ] {
+            assert_eq!(with_our_lines(before, "/p/sccache").unwrap(), on);
+            assert_eq!(with_our_lines(&on, "/p/sccache").unwrap(), on);
+            let off = without_our_lines(&on);
+            assert!(!off.contains("sccache"), "{off}");
+            assert_eq!(with_our_lines(&off, "/p/sccache").unwrap(), on);
+        }
+    }
+
+    #[test]
+    fn settings_of_the_user_are_not_changed() {
+        for text in [
+            "[build]\nrustc-wrapper = \"other\"\n",
+            "[build]\nincremental = true\n",
+            "build.jobs = 4\n",
+            "build = { jobs = 4 }\n",
+            "not toml",
+        ] {
+            assert!(with_our_lines(text, "/p/sccache").is_err(), "{text}");
+        }
+        let by_hand = "[build]\nrustc-wrapper = \"/p/sccache\"\nincremental = false\n";
+        assert_eq!(with_our_lines(by_hand, "/p/sccache").unwrap(), by_hand);
+        assert_eq!(without_our_lines(by_hand), by_hand);
+    }
+}
