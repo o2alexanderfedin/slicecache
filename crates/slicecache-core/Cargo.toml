@@ -2,6 +2,7 @@
 name = "slicecache-core"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 publish = false
 
 # No SliceFS, redb, axum, hyper or libp2p here: scripts/check-architecture.sh checks it.

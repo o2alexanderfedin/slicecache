@@ -167,3 +167,7 @@ These numbers are from one macOS machine and the SliceFS workspace. See [SliceFS
 | sccache cache folder on a SliceFS FUSE mount, against direct disk | about 11% slower |
 
 The gain comes from many builds, versions and machines, not from one build. The cost of a FUSE mount is the reason that slicecache uses the chunk store as a library.
+
+## License
+
+slicecache has the [MIT license](LICENSE). Our fork of sccache in `third_party/sccache` keeps its own license, Apache 2.0.
