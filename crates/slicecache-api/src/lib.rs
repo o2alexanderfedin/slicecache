@@ -42,6 +42,11 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Root(pub [u8; 33]);
 
+/// The name of a chunk: the tag of a hash function and the hash of the bytes. It is the same in
+/// all stores with this hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ChunkId(pub [u8; 33]);
+
 /// The kind of entry, for example `sccache`. It chooses the [`Chunker`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Namespace(String);
@@ -132,6 +137,12 @@ pub trait ChunkStore: Send + Sync {
 
     fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>>;
 
+    /// The chunks of a blob, in the order of its bytes. A chunk can be there many times.
+    fn chunks(&self, root: &Root) -> Result<Vec<ChunkId>>;
+
+    /// One chunk of any blob. The bytes passed the hash check.
+    fn read_chunk(&self, id: &ChunkId) -> Result<Bytes>;
+
     /// The disk space that the store uses now.
     fn disk_bytes(&self) -> Result<u64>;
 
@@ -180,6 +191,10 @@ pub trait Collection: Send {
 /// Takes the bytes of one blob. Drop it before `finish` to give up the blob.
 pub trait BlobWriter: Send {
     fn write(&mut self, data: &[u8]) -> Result<()>;
+
+    /// Append a chunk of another store, cut as it is there. When `bytes` are not the chunk `id`,
+    /// this is [`Error::Damaged`], and nothing of them is stored.
+    fn push_chunk(&mut self, id: &ChunkId, bytes: &[u8]) -> Result<()>;
 
     fn finish(self: Box<Self>) -> Result<Blob>;
 }
@@ -256,23 +271,66 @@ pub trait Clock: Send + Sync {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PeerId(pub String);
 
-/// Unstable: Phase 4 may change this trait. Tells which peers have an entry. The answer is a
-/// hint and never data.
+/// Tells which peers to ask for an entry. The answer is a hint and never data.
 #[async_trait]
 pub trait PeerLookup: Send + Sync {
-    async fn peers_with(&self, key: &EntryKey) -> Vec<PeerId>;
+    async fn candidates(&self, key: &EntryKey) -> Vec<PeerId>;
 }
 
-/// Unstable: Phase 4 may change this trait. Finds the peers.
+/// A machine that may be a peer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Target {
+    /// `None` when only its addresses are known.
+    pub peer: Option<PeerId>,
+    /// In the form of the transport, the best one first.
+    pub addresses: Vec<String>,
+}
+
+/// Finds machines that may be peers. The transport finds out if they are.
+#[async_trait]
 pub trait Discovery: Send + Sync {
-    /// The peers that are known now.
-    fn peers(&self) -> Vec<PeerId>;
+    /// The machines that are known now.
+    async fn targets(&self) -> Vec<Target>;
 }
 
-/// Unstable: Phase 4 may change this trait. Talks to one peer.
+/// An entry that a peer has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub len: u64,
+    /// See [`ChunkStore::chunks`].
+    pub chunks: Vec<ChunkId>,
+}
+
+/// Talks to the peers. A call can take for ever, so the caller has the deadline.
 #[async_trait]
 pub trait Transport: Send + Sync {
-    async fn has_entry(&self, peer: &PeerId, key: &EntryKey) -> Result<bool>;
+    /// The peers that can be asked now. Each one has shown that it is in our group.
+    fn connected(&self) -> Vec<PeerId>;
+
+    /// `None` when the peer does not have the entry.
+    async fn find(&self, peer: &PeerId, key: &EntryKey) -> Result<Option<Offer>>;
+
+    /// The first chunks of `ids`, at least one. Nobody has checked the bytes yet.
+    async fn fetch(&self, peer: &PeerId, ids: &[ChunkId]) -> Result<Vec<Bytes>>;
+
+    /// What went over the network since the start.
+    fn traffic(&self) -> Traffic;
+}
+
+/// Bytes of messages, as they were sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Traffic {
+    pub received: u64,
+    pub sent: u64,
+}
+
+/// What a machine gives to its peers.
+#[async_trait]
+pub trait PeerService: Send + Sync {
+    async fn offer(&self, key: &EntryKey) -> Result<Option<Offer>>;
+
+    /// The first chunks of `ids`: at least one, and no more after `max_bytes` are reached.
+    async fn chunks(&self, ids: &[ChunkId], max_bytes: usize) -> Result<Vec<Bytes>>;
 }
 
 /// The body of an entry in pieces of any size.
@@ -305,8 +363,16 @@ pub struct Stats {
     pub refused: u64,
     /// Since the start: body bytes from the local store that went to the front end.
     pub bytes_served_local: u64,
-    /// Since the start: body bytes that came from a peer.
+    /// Since the start: body bytes that went to the front end and came from a peer.
     pub bytes_served_peers: u64,
+    /// Since the start: what came over the network. Chunks that were here already did not.
+    pub bytes_received: u64,
+    /// Since the start: what peers got from here over the network.
+    pub bytes_sent: u64,
+    /// Since the start: chunks of peers that were not what they should be.
+    pub bad_chunks: u64,
+    /// Now: the peers that can be asked.
+    pub peers: u64,
     /// The time since the start.
     pub uptime_seconds: u64,
     /// Now: the number of entries.

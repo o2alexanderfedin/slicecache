@@ -1,0 +1,611 @@
+// The derived code of `Behaviour` has an arm for events of the limits, and there are none.
+#![allow(unreachable_code)]
+
+use crate::proof::GroupKey;
+use crate::wire::{
+    Answer, CHUNK_BYTES, PROTOCOL, Pipe, Request, Traffic, decode_answer, decode_request,
+    encode_answer, encode_request,
+};
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::StreamExt;
+use futures_util::future::join_all;
+use libp2p::identity::Keypair;
+use libp2p::request_response::{
+    self as rr, Message, OutboundFailure, OutboundRequestId, ProtocolSupport, ResponseChannel,
+};
+use libp2p::swarm::dial_opts::DialOpts;
+use libp2p::swarm::{ConnectionId, DialError, NetworkBehaviour, SwarmEvent};
+use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, connection_limits, noise, tcp, yamux};
+use slicecache_api::{
+    self as api, ChunkId, Clock, Discovery, EntryKey, Error, Offer, PeerService, Result, Target,
+    Transport,
+};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+
+/// The time between two looks for machines that are not connected.
+pub const ROUND: Duration = Duration::from_secs(5);
+
+/// A connection closes when its peer does not prove the group key in this time.
+const PROVE_WAIT: Duration = Duration::from_secs(10);
+
+/// A machine that is not in the group is not dialed again before this time is over.
+const STRANGER_REST: Duration = Duration::from_secs(300);
+
+/// Longer than any get waits. After it the connection itself is in doubt, for example because
+/// the machine sleeps.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// Machines that have connected to here and have proved nothing yet.
+const MAX_UNPROVEN: usize = 32;
+
+/// Connections that are not encrypted yet, for each direction. Without a limit, anyone in the
+/// network could use up the open files of this process.
+const MAX_PENDING: u32 = 64;
+
+/// Requests at the same time on one connection, in both directions together. The limit of QUIC.
+const MAX_STREAMS: usize = 256;
+
+/// Two machines can dial each other at the same time, and one can have restarted.
+const MAX_CONNECTIONS_OF_A_PEER: u32 = 4;
+
+/// Calls of peers that use the store at the same time. The own builds need it too.
+const MAX_SERVED: usize = 8;
+
+type Service = Arc<Mutex<Option<Weak<dyn PeerService>>>>;
+
+#[derive(NetworkBehaviour)]
+struct Behaviour {
+    limits: connection_limits::Behaviour,
+    messages: rr::Behaviour<Pipe>,
+}
+
+/// This machine in the network, and its [`Transport`]. Without a [`Node`] nothing listens.
+pub struct Node {
+    id: PeerId,
+    group: GroupKey,
+    clock: Arc<dyn Clock>,
+    calls: mpsc::UnboundedSender<Call>,
+    rounds: mpsc::Sender<Vec<Target>>,
+    members: watch::Receiver<Vec<api::PeerId>>,
+    addresses: watch::Receiver<Vec<Multiaddr>>,
+    service: Service,
+    traffic: Arc<Traffic>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// A request to a peer.
+struct Call {
+    peer: PeerId,
+    request: Vec<u8>,
+    answer: oneshot::Sender<Result<Vec<u8>>>,
+}
+
+impl Node {
+    /// Listen for QUIC and TCP on `port`; 0 is any free port for each. Nobody is dialed before
+    /// [`discover`](Self::discover). Call it inside a tokio runtime.
+    pub fn start(
+        identity: Keypair,
+        group: GroupKey,
+        port: u16,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Node> {
+        let fault = |e: &dyn std::fmt::Debug| Error::Unavailable(format!("the network: {e:?}"));
+        let traffic = Arc::new(Traffic::default());
+        let config = rr::Config::default()
+            .with_request_timeout(REQUEST_TIMEOUT)
+            .with_max_concurrent_streams(MAX_STREAMS);
+        let protocols = [(PROTOCOL, ProtocolSupport::Full)];
+        let limits = connection_limits::ConnectionLimits::default()
+            .with_max_pending_incoming(Some(MAX_PENDING))
+            .with_max_pending_outgoing(Some(MAX_PENDING));
+        let behaviour = Behaviour {
+            limits: connection_limits::Behaviour::new(limits),
+            messages: rr::Behaviour::with_codec(Pipe(traffic.clone()), protocols, config),
+        };
+        let mut swarm = SwarmBuilder::with_existing_identity(identity)
+            .with_tokio()
+            .with_tcp(
+                tcp::Config::default(),
+                noise::Config::new,
+                yamux::Config::default,
+            )
+            .map_err(|e| fault(&e))?
+            .with_quic()
+            .with_behaviour(|_| behaviour)
+            .map_err(|e| fault(&e))?
+            // A build can come after hours, and then the peers must be there at once.
+            .with_swarm_config(|config| {
+                config.with_idle_connection_timeout(Duration::from_secs(u32::MAX.into()))
+            })
+            .build();
+        for address in [
+            format!("/ip4/0.0.0.0/udp/{port}/quic-v1"),
+            format!("/ip4/0.0.0.0/tcp/{port}"),
+        ] {
+            let address = address.parse().expect("an address");
+            swarm.listen_on(address).map_err(|e| fault(&e))?;
+        }
+
+        let id = *swarm.local_peer_id();
+        let (calls, called) = mpsc::unbounded_channel();
+        let (rounds, targets) = mpsc::channel(1);
+        let (answers, answered) = mpsc::unbounded_channel();
+        let (members_tx, members) = watch::channel(Vec::new());
+        let (addresses_tx, addresses) = watch::channel(Vec::new());
+        let service = Service::default();
+        let task = Task {
+            swarm,
+            group: group.clone(),
+            clock: clock.clone(),
+            members: members_tx,
+            addresses: addresses_tx,
+            service: service.clone(),
+            served: Arc::new(Semaphore::new(MAX_SERVED)),
+            answers,
+            waiting: HashMap::new(),
+            dials: HashMap::new(),
+            known: HashMap::new(),
+            unproven: HashMap::new(),
+            strangers: HashMap::new(),
+        };
+        let task = tokio::spawn(task.run(called, answered, targets));
+        Ok(Node {
+            id,
+            group,
+            clock,
+            calls,
+            rounds,
+            members,
+            addresses,
+            service,
+            traffic,
+            tasks: Mutex::new(vec![task]),
+        })
+    }
+
+    pub fn id(&self) -> PeerId {
+        self.id
+    }
+
+    /// The addresses where this machine listens. They change with the network.
+    pub fn addresses(&self) -> watch::Receiver<Vec<Multiaddr>> {
+        self.addresses.clone()
+    }
+
+    /// The peers that can be asked.
+    pub fn members(&self) -> watch::Receiver<Vec<api::PeerId>> {
+        self.members.clone()
+    }
+
+    /// Answer the peers with `service`. Before this they get a miss.
+    pub fn serve(&self, service: Weak<dyn PeerService>) {
+        *self.service.lock().unwrap() = Some(service);
+    }
+
+    /// Connect to the machines that `discoveries` find, now and in each [`ROUND`].
+    pub fn discover(&self, discoveries: Vec<Arc<dyn Discovery>>) {
+        let (rounds, clock) = (self.rounds.clone(), self.clock.clone());
+        let task = tokio::spawn(async move {
+            loop {
+                let mut targets = Vec::new();
+                let found = discoveries.iter().map(|discovery| discovery.targets());
+                for found in join_all(found).await {
+                    targets.extend(found);
+                }
+                if rounds.send(targets).await.is_err() {
+                    return;
+                }
+                clock.sleep(ROUND).await;
+            }
+        });
+        self.tasks.lock().unwrap().push(task);
+    }
+
+    async fn call(&self, peer: &api::PeerId, request: Request) -> Result<Answer> {
+        let unknown = |_| Error::BadInput(format!("{:?} is not a peer id", peer.0));
+        let peer = peer.0.parse().map_err(unknown)?;
+        let request = encode_request(&request, &self.group.proof(&self.id, &peer));
+        let (answer, answered) = oneshot::channel();
+        let call = Call {
+            peer,
+            request,
+            answer,
+        };
+        let gone = || Error::Unavailable("the network has stopped".into());
+        self.calls.send(call).map_err(|_| gone())?;
+        let bytes = answered.await.map_err(|_| gone())??;
+        match decode_answer(&bytes) {
+            Some(Answer::Failed) => Err(Error::Unavailable("the peer has a fault".into())),
+            Some(answer) => Ok(answer),
+            None => Err(wrong_answer()),
+        }
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        for task in self.tasks.lock().unwrap().iter() {
+            task.abort();
+        }
+    }
+}
+
+fn wrong_answer() -> Error {
+    Error::Damaged("the answer of a peer makes no sense".into())
+}
+
+#[async_trait]
+impl Transport for Node {
+    fn connected(&self) -> Vec<api::PeerId> {
+        self.members.borrow().clone()
+    }
+
+    async fn find(&self, peer: &api::PeerId, key: &EntryKey) -> Result<Option<Offer>> {
+        match self.call(peer, Request::Find(key.clone())).await? {
+            Answer::Offer(offer) => Ok(Some(offer)),
+            Answer::Missing => Ok(None),
+            _ => Err(wrong_answer()),
+        }
+    }
+
+    async fn fetch(&self, peer: &api::PeerId, ids: &[ChunkId]) -> Result<Vec<Bytes>> {
+        match self.call(peer, Request::Fetch(ids.to_vec())).await? {
+            Answer::Chunks(chunks) => Ok(chunks),
+            Answer::Missing => Err(Error::Missing),
+            _ => Err(wrong_answer()),
+        }
+    }
+
+    fn traffic(&self) -> api::Traffic {
+        api::Traffic {
+            received: self.traffic.received.load(Relaxed),
+            sent: self.traffic.sent.load(Relaxed),
+        }
+    }
+}
+
+/// Who waits for the answer to a request.
+enum Waiting {
+    Hello,
+    Call(oneshot::Sender<Result<Vec<u8>>>),
+}
+
+struct Unproven {
+    until: Duration,
+    /// It connected to here.
+    inbound: bool,
+}
+
+type Reply = (ResponseChannel<Vec<u8>>, Vec<u8>);
+
+/// Owns the connections. It never waits for the store or for one peer.
+struct Task {
+    swarm: Swarm<Behaviour>,
+    group: GroupKey,
+    clock: Arc<dyn Clock>,
+    members: watch::Sender<Vec<api::PeerId>>,
+    addresses: watch::Sender<Vec<Multiaddr>>,
+    service: Service,
+    served: Arc<Semaphore>,
+    /// For finished answers. Only the swarm can send them.
+    answers: mpsc::UnboundedSender<Reply>,
+    waiting: HashMap<OutboundRequestId, Waiting>,
+    /// Dials to a machine with no known id: the address, and the ones to try after it.
+    dials: HashMap<ConnectionId, (Multiaddr, VecDeque<Multiaddr>)>,
+    /// Who answered at an address. It can be this machine.
+    known: HashMap<Multiaddr, PeerId>,
+    /// Connected, but the group key is not proved.
+    unproven: HashMap<PeerId, Unproven>,
+    /// Not in the group, and the time when they may be dialed again.
+    strangers: HashMap<PeerId, Duration>,
+}
+
+impl Task {
+    async fn run(
+        mut self,
+        mut called: mpsc::UnboundedReceiver<Call>,
+        mut answered: mpsc::UnboundedReceiver<Reply>,
+        mut targets: mpsc::Receiver<Vec<Target>>,
+    ) {
+        loop {
+            tokio::select! {
+                event = self.swarm.select_next_some() => self.on_event(event),
+                Some(call) = called.recv() => self.on_call(call),
+                Some((channel, answer)) = answered.recv() => self.reply(channel, answer),
+                Some(targets) = targets.recv() => self.on_round(targets),
+            }
+        }
+    }
+
+    fn on_call(&mut self, call: Call) {
+        // Without a connection libp2p would dial.
+        if !self.swarm.is_connected(&call.peer) {
+            let gone = Error::Unavailable("the peer is not connected".into());
+            let _ = call.answer.send(Err(gone)); // the get can be over
+            return;
+        }
+        self.send(&call.peer, call.request, Waiting::Call(call.answer));
+    }
+
+    fn send(&mut self, peer: &PeerId, request: Vec<u8>, waiting: Waiting) {
+        let id = self
+            .swarm
+            .behaviour_mut()
+            .messages
+            .send_request(peer, request);
+        self.waiting.insert(id, waiting);
+    }
+
+    fn on_round(&mut self, targets: Vec<Target>) {
+        let now = self.clock.now();
+        self.strangers.retain(|_, until| *until > now);
+        let late = self
+            .unproven
+            .iter()
+            .filter(|(_, unproven)| unproven.until <= now);
+        for peer in late.map(|(peer, _)| *peer).collect::<Vec<_>>() {
+            self.close(&peer);
+        }
+        for target in targets {
+            let addresses = target.addresses.iter();
+            let addresses = addresses.filter_map(|address| address.parse().ok());
+            match target.peer {
+                Some(peer) => {
+                    if let Ok(peer) = peer.0.parse() {
+                        self.dial_peer(peer, addresses.collect());
+                    }
+                }
+                None => self.dial_any(addresses.collect()),
+            }
+        }
+    }
+
+    /// All addresses at the same time; the first one that works stays.
+    fn dial_peer(&mut self, peer: PeerId, addresses: Vec<Multiaddr>) {
+        let me = *self.swarm.local_peer_id();
+        if peer == me || self.swarm.is_connected(&peer) || self.strangers.contains_key(&peer) {
+            return;
+        }
+        let dial = DialOpts::peer_id(peer).addresses(addresses).build();
+        if let Err(e) = self.swarm.dial(dial) {
+            tracing::debug!("{peer} is not dialed: {e}"); // such as: the last dial still runs
+        }
+    }
+
+    /// One address after the other, because libp2p takes only one when it does not know the id.
+    fn dial_any(&mut self, mut addresses: VecDeque<Multiaddr>) {
+        let me = *self.swarm.local_peer_id();
+        let runs = |address| self.dials.values().any(|(now, _)| now == address);
+        let done = |address| {
+            self.known.get(address).is_some_and(|peer| {
+                *peer == me || self.swarm.is_connected(peer) || self.strangers.contains_key(peer)
+            })
+        };
+        if addresses
+            .iter()
+            .any(|address| runs(address) || done(address))
+        {
+            return;
+        }
+        while let Some(address) = addresses.pop_front() {
+            let dial = DialOpts::unknown_peer_id().address(address.clone()).build();
+            let connection = dial.connection_id();
+            match self.swarm.dial(dial) {
+                Ok(()) => {
+                    self.dials.insert(connection, (address, addresses));
+                    return;
+                }
+                Err(e) => tracing::debug!("{address} is not dialed: {e}"),
+            }
+        }
+    }
+
+    fn close(&mut self, peer: &PeerId) {
+        let _ = self.swarm.disconnect_peer_id(*peer); // it can be gone already
+    }
+
+    fn stranger(&mut self, peer: PeerId, why: &str) {
+        tracing::info!("{peer} is not in our group: {why}");
+        self.strangers
+            .insert(peer, self.clock.now() + STRANGER_REST);
+        self.close(&peer);
+    }
+
+    fn is_member(&self, peer: &PeerId) -> bool {
+        let peer = peer.to_string();
+        self.members.borrow().iter().any(|member| member.0 == peer)
+    }
+
+    fn on_event(&mut self, event: SwarmEvent<BehaviourEvent>) {
+        match event {
+            SwarmEvent::NewListenAddr { .. }
+            | SwarmEvent::ExpiredListenAddr { .. }
+            | SwarmEvent::ListenerClosed { .. } => {
+                let now = self.swarm.listeners().cloned().collect();
+                self.addresses.send_replace(now);
+            }
+            SwarmEvent::ConnectionEstablished {
+                peer_id,
+                connection_id,
+                endpoint,
+                num_established,
+                ..
+            } => {
+                if let Some((address, _)) = self.dials.remove(&connection_id) {
+                    self.known.insert(address, peer_id);
+                }
+                let inbound = endpoint.is_listener();
+                let member = self.is_member(&peer_id);
+                let new = !member && !self.unproven.contains_key(&peer_id);
+                let strangers = self.unproven.values().filter(|one| one.inbound).count();
+                if num_established.get() > MAX_CONNECTIONS_OF_A_PEER
+                    || (new && inbound && strangers >= MAX_UNPROVEN)
+                {
+                    self.swarm.close_connection(connection_id);
+                    return;
+                }
+                if new {
+                    let until = self.clock.now() + PROVE_WAIT;
+                    self.unproven.insert(peer_id, Unproven { until, inbound });
+                }
+                if !member {
+                    let proof = self.group.proof(self.swarm.local_peer_id(), &peer_id);
+                    let hello = encode_request(&Request::Hello, &proof);
+                    self.send(&peer_id, hello, Waiting::Hello);
+                }
+            }
+            SwarmEvent::ConnectionClosed {
+                peer_id,
+                num_established: 0,
+                ..
+            } => {
+                self.unproven.remove(&peer_id);
+                if self.is_member(&peer_id) {
+                    tracing::info!("the peer {peer_id} is gone");
+                    let gone = peer_id.to_string();
+                    self.members
+                        .send_modify(|members| members.retain(|member| member.0 != gone));
+                }
+            }
+            SwarmEvent::OutgoingConnectionError {
+                connection_id,
+                error,
+                ..
+            } => {
+                let Some((address, next)) = self.dials.remove(&connection_id) else {
+                    return;
+                };
+                if matches!(error, DialError::LocalPeerId { .. }) {
+                    self.known.insert(address, *self.swarm.local_peer_id());
+                    return;
+                }
+                tracing::debug!("{address} does not answer: {error}");
+                self.known.remove(&address);
+                self.dial_any(next);
+            }
+            SwarmEvent::Behaviour(BehaviourEvent::Messages(event)) => self.on_message(event),
+            _ => (),
+        }
+    }
+
+    fn on_message(&mut self, event: rr::Event<Vec<u8>, Vec<u8>>) {
+        match event {
+            rr::Event::Message { peer, message, .. } => match message {
+                Message::Request {
+                    request, channel, ..
+                } => self.on_request(peer, &request, channel),
+                Message::Response {
+                    request_id,
+                    response,
+                } => match self.waiting.remove(&request_id) {
+                    Some(Waiting::Hello) => self.on_hello(peer, &response),
+                    Some(Waiting::Call(answer)) => _ = answer.send(Ok(response)),
+                    None => (),
+                },
+            },
+            rr::Event::OutboundFailure {
+                peer,
+                request_id,
+                error,
+                ..
+            } => {
+                let waiting = self.waiting.remove(&request_id);
+                if let Some(Waiting::Call(answer)) = waiting {
+                    let text = format!("a request to a peer failed: {error}");
+                    let _ = answer.send(Err(Error::Unavailable(text))); // the get can be over
+                }
+                match error {
+                    OutboundFailure::UnsupportedProtocols => {
+                        self.stranger(peer, "it is another program, or another version");
+                    }
+                    OutboundFailure::Timeout => self.close(&peer),
+                    _ => (),
+                }
+            }
+            _ => (),
+        }
+    }
+
+    fn on_hello(&mut self, peer: PeerId, answer: &[u8]) {
+        let me = *self.swarm.local_peer_id();
+        match decode_answer(answer) {
+            Some(Answer::Hello(proof)) if self.group.check(&proof, &peer, &me) => {
+                self.unproven.remove(&peer);
+                self.strangers.remove(&peer);
+                if self.swarm.is_connected(&peer) && !self.is_member(&peer) {
+                    tracing::info!("the peer {peer} is connected");
+                    let member = api::PeerId(peer.to_string());
+                    self.members.send_modify(|members| members.push(member));
+                }
+            }
+            _ => self.stranger(peer, "it has another group key"),
+        }
+    }
+
+    /// The proof is checked before anything else is done with the request.
+    fn on_request(&mut self, peer: PeerId, request: &[u8], channel: ResponseChannel<Vec<u8>>) {
+        let me = *self.swarm.local_peer_id();
+        let request = match decode_request(request) {
+            Some((request, proof)) if self.group.check(&proof, &peer, &me) => request,
+            _ => return self.stranger(peer, "it has another group key"),
+        };
+        if request == Request::Hello {
+            let answer = encode_answer(&Answer::Hello(self.group.proof(&me, &peer)));
+            return self.reply(channel, answer.expect("a short answer"));
+        }
+        let service = self.service.lock().unwrap().clone();
+        let (served, answers) = (self.served.clone(), self.answers.clone());
+        tokio::spawn(async move {
+            let _permit = served.acquire_owned().await;
+            let answer = match service.and_then(|service| service.upgrade()) {
+                Some(service) => serve(&*service, request).await,
+                None => Answer::Missing,
+            };
+            let answer = encode_answer(&answer).or_else(|e| {
+                tracing::warn!("an entry cannot go to a peer: {e}");
+                encode_answer(&Answer::Missing)
+            });
+            let _ = answers.send((channel, answer.expect("a short answer")));
+        });
+    }
+
+    fn reply(&mut self, channel: ResponseChannel<Vec<u8>>, answer: Vec<u8>) {
+        let _ = self
+            .swarm
+            .behaviour_mut()
+            .messages
+            .send_response(channel, answer); // the peer can be gone
+    }
+}
+
+async fn serve(service: &dyn PeerService, request: Request) -> Answer {
+    let answer = match &request {
+        Request::Hello => unreachable!("it needs no service"),
+        Request::Find(key) => {
+            let offer = service.offer(key).await;
+            offer.map(|offer| offer.map_or(Answer::Missing, Answer::Offer))
+        }
+        Request::Fetch(ids) => {
+            let chunks = service.chunks(ids, CHUNK_BYTES).await;
+            chunks.map(Answer::Chunks)
+        }
+    };
+    answer.unwrap_or_else(|e| match e {
+        Error::Missing => Answer::Missing,
+        // Only this entry has a fault, so the peer can go on to ask for others.
+        Error::Damaged(why) => {
+            tracing::warn!("an entry that a peer wants is damaged here: {why}");
+            Answer::Missing
+        }
+        e => {
+            tracing::warn!("a peer gets no data because of a fault: {e}");
+            Answer::Failed
+        }
+    })
+}

@@ -59,6 +59,63 @@ pub fn check_chunk_store(store: &dyn ChunkStore, chunker: Arc<dyn Chunker>) {
     assert_eq!(missing, Some(Error::Missing), "an unknown root");
 }
 
+/// Check the way of a blob from one new store to another one with the same hash.
+pub fn check_exchange(from: &dyn ChunkStore, to: &dyn ChunkStore, chunker: Arc<dyn Chunker>) {
+    let half = noise(700 * chunker.max_len());
+    let bytes = [&half[..], &half, b"the end"].concat(); // many chunks are there two times
+    let blob = put(from, chunker.clone(), &bytes);
+    from.sync().expect("a sync");
+    let ids = from.chunks(&blob.root).expect("the chunks");
+    let chunks: Vec<Bytes> = ids
+        .iter()
+        .map(|id| from.read_chunk(id).expect("a chunk"))
+        .collect();
+    assert!(
+        chunks.concat() == bytes,
+        "the chunks in their order are the blob"
+    );
+    let empty = put(from, chunker.clone(), b"");
+    assert_eq!(from.chunks(&empty.root), Ok(vec![]), "an empty blob");
+
+    let first = &ids[0];
+    assert_eq!(to.read_chunk(first), Err(Error::Missing), "a new store");
+    let mut other = *first;
+    other.0[32] ^= 1;
+    let long = vec![7; 64 << 20];
+    for (id, bytes) in [
+        (&other, &chunks[0][..]),
+        (first, b"x"),
+        (first, b""),
+        (first, &long),
+    ] {
+        let mut writer = to.begin(chunker.clone()).expect("a writer");
+        let pushed = writer.push_chunk(id, bytes);
+        let len = bytes.len();
+        assert!(
+            matches!(pushed, Err(Error::Damaged(_))),
+            "{len} bytes: {pushed:?}"
+        );
+        writer.finish().expect("the store still works");
+    }
+    let epoch = to.sync().expect("a sync");
+    assert_eq!(
+        to.read_chunk(first),
+        Err(Error::Missing),
+        "wrong chunks are not stored"
+    );
+
+    let mut writer = to.begin(chunker).expect("a writer");
+    for (id, bytes) in ids.iter().zip(&chunks) {
+        writer.push_chunk(id, bytes).expect("a good chunk");
+    }
+    let copy = writer.finish().expect("a blob");
+    assert_eq!((copy.len, copy.epoch), (blob.len, epoch));
+    to.sync().expect("a sync");
+    assert_eq!(to.chunks(&copy.root), Ok(ids), "the same cuts");
+    let read = read_at(&mut *open(to, &copy.root), 0, bytes.len());
+    assert!(read == bytes, "the copy");
+}
+
 /// Check an empty index.
 pub fn check_action_cache(index: &dyn ActionCache) {
     let key = |ns: &str, key: &[u8]| {

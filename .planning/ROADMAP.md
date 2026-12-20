@@ -19,8 +19,8 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 3: Single-Machine sccache Cache** - slicecache is the storage layer inside sccache, with no HTTP and no sccache compression; it gets hits, keeps each chunk one time, fails open
 - [x] **Phase 03.1: Cache Test Programs** - Test programs and other linked programs come from the cache, when the linker reports all files it read (INSERTED) (completed 2026-12-19)
 - [x] **Phase 03.2: Size Limit** - The cache stays near a size that the user sets, and shrinks when the disk is nearly full (INSERTED) (completed 2026-12-19)
-- [ ] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
-- [ ] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated
+- [x] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
+- [x] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated (completed 2026-12-19)
 
 ## Phase Details
 
@@ -158,7 +158,8 @@ Plans:
   3. When node B misses an entry that node A has, B asks its peers for the entry first, then fetches only the chunks it lacks, in batches, and `slicecache stats` on B shows the bytes served from peers
   4. A peer that does not answer within the per-peer deadline does not hold B's get past that deadline
   5. A chunk from a peer whose BLAKE3 hash does not match its ID is rejected and counted, the get becomes a miss, and the bad chunk is not stored
-**Plans**: TBD
+**Plans**: 1
+- [x] 04-01-PLAN.md — peers over libp2p, chunk exchange, group key
 
 ### Phase 5: Two-Machine LAN Spike
 **Goal:** As a developer, I want measured data moved and build time on a second LAN machine, so that I can decide the full design.
@@ -170,7 +171,8 @@ Plans:
   2. The report records the bytes moved between A and B against the raw size of the entries B used
   3. The report records B's build time against a cold build (about 125 s) and a local warm build (about 38 s), with cache-hit counts
   4. The report states how the runs were controlled: cold OS page cache, wired LAN against Wi-Fi, and identical paths through sccache base dirs
-**Plans**: TBD
+**Plans**: 1
+- [x] 05-01-PLAN.md — build on A, then on B, at three network speeds
 
 ## Progress
 
@@ -186,5 +188,5 @@ Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 3.1 → 3.2 �
 | 3. Single-Machine sccache Cache | no plan files | Built; daily use on SliceFS is open | - |
 | 3.1. Cache Test Programs | 1/1 | Complete | 2026-12-19 |
 | 3.2. Size Limit | 1/1 | Complete | 2026-12-19 |
-| 4. libp2p Peer Exchange | 0/TBD | Not started | - |
-| 5. Two-Machine LAN Spike | 0/TBD | Not started | - |
+| 4. libp2p Peer Exchange | 1/1 | Complete | 2026-12-19 |
+| 5. Two-Machine LAN Spike | 1/1 | Complete | 2026-12-19 |

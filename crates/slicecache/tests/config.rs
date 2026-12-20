@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Client, Sandbox, xorshift};
+use common::{Client, GROUP_KEY, Sandbox, xorshift};
 use std::path::{Path, PathBuf};
 
 /// Write a config file, with its folder.
@@ -138,4 +138,37 @@ fn no_home_and_no_store_is_an_error() {
     let text = no_home(sandbox.client()).refusal();
     assert!(text.contains("--store"), "{text}");
     no_home(sandbox.store("store")).start();
+}
+
+#[test]
+fn wrong_network_settings_are_errors_that_do_not_show_the_key() {
+    let (_, text) = refused_file("group_key = \"our secret\"");
+    assert!(text.contains("openssl rand -hex 32"), "{text}");
+    assert!(!text.contains("our secret"), "{text}");
+    for line in [
+        GROUP_KEY.to_string(),
+        format!("group_key = {GROUP_KEY}"),
+        format!("group_key = \"{GROUP_KEY}"),
+        format!("groupkey = {GROUP_KEY:?}"),
+        format!("group_key = [{GROUP_KEY:?}]"),
+    ] {
+        let (_, text) = refused_file(&format!("mdns = true\n{line}"));
+        assert!(text.contains("line 2"), "{text}");
+        assert!(!text.contains(&GROUP_KEY[..8]), "{text}");
+    }
+    let (_, text) = refused_file("peers = [\"host:1\"]");
+    assert!(text.contains("no group key"), "{text}");
+    for peer in ["host", "host:", "host:0", "host:99999"] {
+        let (_, text) = refused_file(&format!("group_key = {GROUP_KEY:?}\npeers = [{peer:?}]"));
+        assert!(text.contains("is not host:port"), "{text}");
+        assert!(!text.contains(GROUP_KEY), "{text}");
+    }
+}
+
+#[test]
+fn the_help_says_what_the_program_is_and_how_to_share() {
+    let out = Sandbox::new().client().command(&["--help"]).output();
+    let text = String::from_utf8(out.unwrap().stdout).unwrap();
+    assert!(text.starts_with("A build cache"), "{text}");
+    assert!(text.contains("SLICECACHE_GROUP_KEY"), "{text}");
 }

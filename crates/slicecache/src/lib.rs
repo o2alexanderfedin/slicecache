@@ -20,8 +20,13 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+/// A build cache that keeps each piece of data one time and shares it with your other machines
 #[derive(Parser)]
-#[command(version, about)]
+#[command(
+    version,
+    after_help = "To share the cache, give all machines the same group key: `group_key` in the \
+                  config file, or SLICECACHE_GROUP_KEY. Make one with: openssl rand -hex 32"
+)]
 struct Cli {
     #[command(flatten)]
     config: ConfigArgs,
@@ -127,6 +132,11 @@ fn stats_text(stats: &Stats) -> String {
         line("not stored (full)", stats.refused),
         line("served from local store", stats.bytes_served_local),
         line("served from peers", stats.bytes_served_peers),
+        line("received from peers", stats.bytes_received),
+        line("sent to peers", stats.bytes_sent),
+        line("wrong chunks of peers", stats.bad_chunks),
+        "Peers\n".to_owned(),
+        line("connected", stats.peers),
         "Store\n".to_owned(),
         line("entries", stats.entries),
         line("entry bytes", stats.entry_bytes),

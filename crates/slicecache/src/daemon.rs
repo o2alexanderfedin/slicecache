@@ -1,16 +1,17 @@
 //! The one composition root: it makes each part and injects it. The daemon and the sccache server
 //! use the same [`engine`].
 
-use crate::config::Config;
+use crate::config::{Config, Network};
 use crate::http::HttpFrontend;
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
 use rustix::process::{Resource, getrlimit, setrlimit};
-use slicecache_api::{Clock, Frontend};
+use slicecache_api::{Clock, Discovery, Frontend, PeerService, Transport};
 use slicecache_core::{
-    AskAllPeers, Chunkers, Engine, Limits, LruLimit, MemDiscovery, MemTransport, Parts, SystemClock,
+    AskAllPeers, Chunkers, Engine, Limits, LruLimit, MemTransport, Parts, SystemClock,
 };
 use slicecache_index_redb::RedbIndex;
+use slicecache_net_libp2p::{FixedList, Mdns, Node, identity};
 use slicecache_store_slicefs::{FastCdcChunker, SliceStore, StoreFolder};
 use std::collections::HashMap;
 use std::io::Write;
@@ -96,11 +97,18 @@ pub fn engine(
             path.display()
         )
     })?;
-    // There is no network yet, so the list of peers is empty and nothing is ever asked.
-    let peers = AskAllPeers::new(
-        Arc::new(MemDiscovery(Vec::new())),
-        Arc::new(MemTransport::default()),
-    );
+    let network = config.network.as_ref();
+    let node = network.and_then(|network| match node(folder, network, clock.clone()) {
+        Ok(node) => Some(Arc::new(node)),
+        Err(e) => {
+            tracing::warn!("this machine shares nothing with others: {e:#}");
+            None
+        }
+    });
+    let transport: Arc<dyn Transport> = match &node {
+        Some(node) => node.clone(),
+        None => Arc::new(MemTransport::default()), // it has no peers
+    };
     let parts = Parts {
         store: Arc::new(store),
         index: Arc::new(index),
@@ -108,7 +116,8 @@ pub fn engine(
             default: Arc::new(FastCdcChunker::default()),
             by_namespace: HashMap::new(),
         },
-        peers: Arc::new(peers),
+        peers: Arc::new(AskAllPeers(transport.clone())),
+        transport,
         clock,
         eviction: Some(Arc::new(LruLimit {
             max_bytes: config.max_store_bytes.unwrap_or(u64::MAX),
@@ -120,7 +129,35 @@ pub fn engine(
         max_entry_bytes: config.max_entry_bytes,
         commit_wait: COMMIT_WAIT,
     };
-    Ok(Engine::start(parts, limits))
+    let engine = Engine::start(parts, limits);
+    if let (Some(node), Some(network)) = (node, network) {
+        let service: Arc<dyn PeerService> = engine.clone();
+        node.serve(Arc::downgrade(&service));
+        node.discover(discoveries(&node, network));
+    }
+    Ok(engine)
+}
+
+fn node(folder: &StoreFolder, network: &Network, clock: Arc<SystemClock>) -> Result<Node> {
+    let identity = identity(&folder.peer_key_path())
+        .with_context(|| format!("the file {}", folder.peer_key_path().display()))?;
+    let node = Node::start(identity, network.group_key.clone(), network.port, clock)?;
+    tracing::info!("this machine is the peer {}", node.id());
+    Ok(node)
+}
+
+fn discoveries(node: &Node, network: &Network) -> Vec<Arc<dyn Discovery>> {
+    let mut discoveries: Vec<Arc<dyn Discovery>> = Vec::new();
+    if !network.peers.is_empty() {
+        discoveries.push(Arc::new(FixedList(network.peers.clone())));
+    }
+    if network.mdns {
+        match Mdns::start(node.id(), node.addresses()) {
+            Ok(mdns) => discoveries.push(Arc::new(mdns)),
+            Err(e) => tracing::warn!("no search in the local network: {e}"),
+        }
+    }
+    discoveries
 }
 
 async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {

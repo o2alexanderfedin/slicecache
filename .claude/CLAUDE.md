@@ -34,6 +34,8 @@ slicecache is a build cache that keeps each piece of data one time (content-defi
 
 ### Decisions in one table (read this first)
 
+**Superseded (Phase 4):** the transport is rust-libp2p 0.57 (QUIC, and TCP as the fallback, mDNS, request-response), not iroh. All text about iroh below is old. The code is in `crates/slicecache-net-libp2p`; the reasons are in `.planning/phases/04-libp2p-peer-exchange/`.
+
 | Question | Decision | Why in one line |
 |----------|----------|-----------------|
 | P2P transport | **iroh 1.7.x** (QUIC, dial by Ed25519 key) with a **custom ALPN protocol** for chunks | Gives identity, hole punching and relay fallback that bare quinn lacks; ships a stable 1.x API |

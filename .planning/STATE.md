@@ -1,20 +1,20 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 4
-current_phase_name: libp2p Peer Exchange
-current_plan: Not started
-status: planning
-stopped_at: Phases 3, 03.1 and 03.2 built, ready to plan Phase 4
+current_phase: 3
+current_phase_name: Single-Machine sccache Cache
+current_plan: 01
+status: executing
+stopped_at: Phases 4 and 5 done; only SCC-05 of phase 3 is open
 last_updated: "2026-12-19T11:57:32.367Z"
-last_activity: 2026-12-20
-last_activity_desc: Phases 3, 03.1 and 03.2 written up, release 0.1.0
+last_activity: 2026-12-19
+last_activity_desc: Phases 4 and 5 verified
 state_head: f927859ac227ed427475b42b73879fa83c40e0e2
 progress:
   total_phases: 9
-  completed_phases: 6
-  total_plans: 12
-  completed_plans: 12
-  percent: 67
+  completed_phases: 8
+  total_plans: 14
+  completed_plans: 14
+  percent: 89
 ---
 
 # Project State
@@ -24,16 +24,15 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-17)
 
 **Core value:** The same bytes are stored and sent one time across builds, versions and machines, with no cache service to run: a machine gets what it lacks from its peers, and every chunk is checked by its hash.
-**Current focus:** Phase 4: libp2p Peer Exchange
+**Current focus:** SCC-05, the daily use for SliceFS
 
 ## Current Position
 
-Phase: 4 (libp2p Peer Exchange)
-Current Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-20, phases 3, 03.1 and 03.2 written up
+Phase: 3 (Single-Machine sccache Cache)
+Status: Built. SCC-05 waits for the owner
+Last activity: 2026-12-19, phases 4 and 5 verified
 
-Progress: [███████░░░] 67%
+Progress: [█████████░] 89%
 
 ## Performance Metrics
 
@@ -110,8 +109,7 @@ Recent decisions affecting current work:
 ### Blockers/Concerns
 
 - [Phase 1]: Confirm the exact sccache entry format (zip + zstd) at the pinned sccache version; research read 0.15.0 and 0.21.0
-- [Phase 4]: Research covered iroh, not libp2p; check rust-libp2p versions, QUIC/TCP, rendezvous, Kademlia, and mDNS under macOS Local Network permission before planning
-- [Phase 5]: Needs two machines on one LAN (wired and Wi-Fi runs) with identical paths and toolchain
+- [Phase 5]: The two machines were the OrbStack machines `slicecache-a` and `slicecache-b` (user, 2026-12-19). Wi-Fi and the macOS Local Network permission stay untested
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN
 - [Roadmap]: Research measurement-hygiene items are not v1 requirements, so not success criteria: commit script and raw output, measurement plan before the run, hit-count gate before timing, 5+ runs with median and spread, byte-diff of non-identical entries, written design decision. Add as requirements if wanted
 
@@ -126,5 +124,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-19T08:22:51.814Z
-Stopped at: Phases 3, 03.1 and 03.2 built, ready to plan Phase 4
+Stopped at: Phases 4 and 5 done; only SCC-05 of phase 3 is open
 Resume file: None
