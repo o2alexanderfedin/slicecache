@@ -1,0 +1,17 @@
+[package]
+name = "slicecache-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# No SliceFS, redb, axum, hyper or libp2p here: scripts/check-architecture.sh checks it.
+[dependencies]
+async-trait    = "0.1"
+bytes          = "1"
+futures-util   = "0.3"
+slicecache-api = { path = "../slicecache-api" }
+tokio          = { version = "1", features = ["rt", "sync", "time"] }
+tracing        = { version = "0.1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros"] }

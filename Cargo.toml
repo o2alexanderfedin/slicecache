@@ -1,0 +1,13 @@
+[workspace]
+members = [
+    "crates/slicecache",
+    "crates/slicecache-api",
+    "crates/slicecache-core",
+    "crates/slicecache-index-redb",
+    "crates/slicecache-measure",
+    "crates/slicecache-sccache",
+    "crates/slicecache-store-slicefs",
+]
+# Our fork of sccache, a git submodule. It has its own lock file and lints.
+exclude = ["third_party"]
+resolver = "3"

@@ -1,0 +1,39 @@
+[package]
+name = "slicecache"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow                   = "1"
+async-trait              = "0.1"
+axum                     = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+clap                     = { version = "4", features = ["derive", "env"] }
+futures-util             = "0.3"
+hex                      = "0.4"
+http-body-util           = "0.1"
+hyper                    = { version = "1", features = ["client", "http1"] }
+hyper-util               = { version = "0.1", features = ["tokio"] }
+rustix                   = { version = "1", features = ["fs", "process"] }
+serde                    = { version = "1", features = ["derive"] }
+serde_json               = "1"
+sccache                  = { path = "../../third_party/sccache", default-features = false }
+slicecache-api           = { path = "../slicecache-api" }
+slicecache-core          = { path = "../slicecache-core" }
+slicecache-index-redb    = { path = "../slicecache-index-redb" }
+slicecache-sccache       = { path = "../slicecache-sccache" }
+slicecache-store-slicefs = { path = "../slicecache-store-slicefs" }
+tokio                    = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml                     = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+tracing                  = { version = "0.1", default-features = false, features = ["log", "std"] }
+tracing-appender         = "0.2"
+tracing-subscriber       = { version = "0.3", default-features = false, features = ["fmt"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio    = { version = "1", features = ["test-util"] }
+
+# The bans of clippy.toml are for the library crates.
+[lints.clippy]
+disallowed_methods = "allow"
+disallowed_types = "allow"

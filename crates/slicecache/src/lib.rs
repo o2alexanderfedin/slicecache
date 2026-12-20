@@ -1,0 +1,136 @@
+//! slicecache: a build cache that stores each piece of data one time.
+
+mod client;
+mod config;
+mod daemon;
+mod http;
+mod late_cache;
+mod sccache_main;
+mod share_target;
+
+pub use sccache_main::sccache_main;
+
+use anyhow::Result;
+use clap::{Args, Parser, Subcommand};
+use config::ConfigArgs;
+use slicecache_api::{EntryKey, Namespace, Stats};
+use std::ffi::OsString;
+use std::io::Write;
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    #[command(flatten)]
+    config: ConfigArgs,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Serve the cache until SIGTERM or SIGINT
+    Daemon,
+    /// Store a file under a key
+    Put {
+        #[command(flatten)]
+        key: KeyArgs,
+        file: PathBuf,
+    },
+    /// Get the bytes of a key. A miss has exit code 1
+    Get {
+        #[command(flatten)]
+        key: KeyArgs,
+        /// Write to this file and not to stdout
+        #[arg(long, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
+    /// Show what the cache did since the daemon started and what it holds now
+    Stats {
+        /// Print one JSON object on one line
+        #[arg(long)]
+        json: bool,
+    },
+    /// Share equal disk blocks between cargo target folders. It needs no daemon
+    ShareTarget {
+        /// The target folders [default: of all git worktrees of this repository]
+        folders: Vec<PathBuf>,
+    },
+}
+
+#[derive(Args)]
+struct KeyArgs {
+    #[arg(long, default_value = "manual")]
+    namespace: String,
+    /// The bytes of the key, as they are
+    key: OsString,
+}
+
+impl KeyArgs {
+    fn parse(self) -> Result<EntryKey> {
+        let ns = Namespace::parse(&self.namespace)?;
+        Ok(EntryKey::new(ns, self.key.into_vec())?)
+    }
+}
+
+/// The program `slicecache`.
+pub fn main() -> ExitCode {
+    run(Cli::parse()).unwrap_or_else(|e| {
+        eprintln!("slicecache: {e:#}");
+        ExitCode::from(2)
+    })
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    // Before the settings, because it uses none of them.
+    if let Command::ShareTarget { folders } = cli.command {
+        let report = share_target::run(folders)?;
+        std::io::stdout().write_all(report.as_bytes())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let config = config::resolve(cli.config)?;
+    let socket = &config.socket;
+    match cli.command {
+        Command::Daemon => daemon::run(&config)?,
+        Command::Put { key, file } => client::put(socket, &key.parse()?, &file)?,
+        Command::Get { key, output } => {
+            if !client::get(socket, &key.parse()?, output.as_deref())? {
+                eprintln!("miss");
+                return Ok(ExitCode::from(1));
+            }
+        }
+        Command::Stats { json } => {
+            let stats = client::stats(socket)?;
+            let text = if json {
+                serde_json::to_string(&stats)? + "\n"
+            } else {
+                stats_text(&stats)
+            };
+            std::io::stdout().write_all(text.as_bytes())?;
+        }
+        Command::ShareTarget { .. } => unreachable!("it ran above"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn stats_text(stats: &Stats) -> String {
+    let line = |label: &str, number: u64| format!("  {label:<24}{number}\n");
+    [
+        format!("Since the daemon started ({} s)\n", stats.uptime_seconds),
+        line("hits", stats.hits),
+        line("misses", stats.misses),
+        line("puts", stats.puts),
+        line("errors", stats.errors),
+        line("evicted entries", stats.evicted),
+        line("not stored (full)", stats.refused),
+        line("served from local store", stats.bytes_served_local),
+        line("served from peers", stats.bytes_served_peers),
+        "Store\n".to_owned(),
+        line("entries", stats.entries),
+        line("entry bytes", stats.entry_bytes),
+        line("bytes on disk", stats.disk_bytes),
+    ]
+    .concat()
+}

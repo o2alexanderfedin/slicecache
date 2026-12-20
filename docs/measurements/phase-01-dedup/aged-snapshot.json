@@ -1,0 +1,23 @@
+{
+  "source": "~/Library/Caches/Mozilla.sccache",
+  "taken_at": "2026-12-18T09:23:22Z",
+  "method": "clone",
+  "source_before": {
+    "files": 7413,
+    "apparent_bytes": 9022796929,
+    "allocated_bytes": 9037410304,
+    "du_k": 8825604
+  },
+  "source_after": {
+    "files": 7413,
+    "apparent_bytes": 9022796929,
+    "allocated_bytes": 9037410304,
+    "du_k": 8825604
+  },
+  "snapshot": {
+    "files": 7413,
+    "apparent_bytes": 9022796929,
+    "allocated_bytes": 9037410304,
+    "du_k": 8825604
+  }
+}

@@ -1,0 +1,788 @@
+//! The rules of the engine, on in-memory parts.
+
+use bytes::Bytes;
+use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
+use slicecache_api::{
+    ActionCache, BodyStream, Cache, Entry, EntryKey, Error, Frontend, Namespace, PeerId, Stats,
+};
+use slicecache_core::{
+    AskAllPeers, BLIND_FOR, CHECK_EVERY, Chunkers, Engine, FixedChunker, KEEP_FOR, Limits,
+    LruLimit, MemDiscovery, MemFrontend, MemIndex, MemStore, MemTransport, Parts, VirtualClock,
+};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::Duration;
+
+const KIB: usize = 1024;
+const MIB: usize = 1024 * KIB;
+
+/// An engine and the parts that a test looks at.
+struct Setup {
+    engine: Arc<Engine>,
+    store: MemStore,
+    index: Arc<MemIndex>,
+    clock: Arc<VirtualClock>,
+    transport: Arc<MemTransport>,
+}
+
+const NO_LIMITS: Limits = Limits {
+    max_entry_bytes: u64::MAX,
+    commit_wait: Duration::ZERO,
+};
+
+fn setup() -> Setup {
+    start(NO_LIMITS, MemStore::default())
+}
+
+/// The engine has one peer.
+fn start(limits: Limits, store: MemStore) -> Setup {
+    start_with(limits, store, None)
+}
+
+fn start_with(limits: Limits, store: MemStore, max_bytes: Option<u64>) -> Setup {
+    let index = Arc::new(MemIndex::default());
+    let clock = VirtualClock::new();
+    let transport = Arc::new(MemTransport::default());
+    let discovery = MemDiscovery(vec![peer()]);
+    let go = Arc::new(FixedChunker(4096));
+    let parts = Parts {
+        store: Arc::new(store.clone()),
+        index: index.clone(),
+        chunkers: Chunkers {
+            default: Arc::new(FixedChunker(8192)),
+            by_namespace: HashMap::from([("go".to_owned(), go as _)]),
+        },
+        peers: Arc::new(AskAllPeers::new(Arc::new(discovery), transport.clone())),
+        clock: clock.clone(),
+        eviction: max_bytes.map(|max_bytes| Arc::new(policy(max_bytes)) as _),
+    };
+    Setup {
+        engine: Engine::start(parts, limits),
+        store,
+        index,
+        clock,
+        transport,
+    }
+}
+
+impl Setup {
+    async fn put(&self, key: &EntryKey, bytes: &[u8]) {
+        self.engine.put(key, None, body(bytes)).await.unwrap();
+    }
+
+    /// The whole body of a hit.
+    async fn get(&self, key: &EntryKey) -> Option<Vec<u8>> {
+        let hit = self.engine.get(key).await?;
+        let bytes = read(hit.body).await.unwrap();
+        assert_eq!(hit.len, bytes.len() as u64);
+        Some(bytes)
+    }
+
+    fn entry(&self, key: &EntryKey) -> Entry {
+        self.index.get(key).unwrap().expect("the key is stored")
+    }
+
+    async fn stats(&self) -> Stats {
+        self.engine.stats().await.unwrap()
+    }
+
+    /// The number of the last chunk of an entry.
+    fn last_chunk(&self, entry: &Entry) -> usize {
+        self.store.chunk_lens(&entry.root).len() - 1
+    }
+}
+
+fn peer() -> PeerId {
+    PeerId("peer".into())
+}
+
+fn key(text: &str) -> EntryKey {
+    key_in("test", text)
+}
+
+fn key_in(ns: &str, text: &str) -> EntryKey {
+    EntryKey::new(Namespace::parse(ns).unwrap(), text.into()).unwrap()
+}
+
+/// Bytes with no two equal chunks.
+fn data(len: usize) -> Vec<u8> {
+    let words = (0..len.div_ceil(4) as u32).flat_map(|i| i.to_le_bytes());
+    words.take(len).collect()
+}
+
+/// A body in pieces of uneven sizes.
+fn body(bytes: &[u8]) -> BodyStream {
+    let mut rest = Bytes::copy_from_slice(bytes);
+    let mut sizes = [1, 70_000, 3, 300_000, 8192].into_iter().cycle();
+    let pieces = std::iter::from_fn(move || {
+        let size = sizes.next()?.min(rest.len());
+        (size > 0).then(|| Ok(rest.split_to(size)))
+    });
+    stream::iter(pieces).boxed()
+}
+
+async fn read(body: BodyStream) -> std::io::Result<Vec<u8>> {
+    let pieces: Vec<Bytes> = body.try_collect().await?;
+    Ok(pieces.concat())
+}
+
+#[tokio::test]
+async fn a_put_comes_back_byte_identical() {
+    let s = setup();
+    for len in [0, 1, 3 * MIB + 1] {
+        s.put(&key("key"), &data(len)).await;
+        assert!(s.get(&key("key")).await == Some(data(len)), "{len} bytes");
+    }
+}
+
+#[tokio::test]
+async fn equal_keys_in_two_namespaces_are_two_entries() {
+    let s = setup();
+    s.put(&key_in("one", "key"), b"first").await;
+    s.put(&key_in("two", "key"), b"second").await;
+    assert_eq!(s.get(&key_in("one", "key")).await.unwrap(), b"first");
+    assert_eq!(s.get(&key_in("two", "key")).await.unwrap(), b"second");
+}
+
+#[tokio::test]
+async fn an_unknown_key_is_a_miss() {
+    let s = setup();
+    s.put(&key("known"), b"bytes").await;
+    assert_eq!(s.get(&key("unknown")).await, None);
+}
+
+#[tokio::test]
+async fn a_missing_chunk_late_in_an_entry_is_a_miss_and_removes_the_entry() {
+    let s = setup();
+    s.put(&key("key"), &data(3 * MIB)).await;
+    let entry = s.entry(&key("key"));
+    s.store.lose_chunk(&entry.root, s.last_chunk(&entry));
+    assert!(s.engine.get(&key("key")).await.is_none());
+    assert_eq!(s.index.len(), 0);
+}
+
+#[tokio::test]
+async fn a_damaged_chunk_late_in_an_entry_is_a_miss_and_removes_the_entry() {
+    let s = setup();
+    s.put(&key("key"), &data(3 * MIB)).await;
+    let entry = s.entry(&key("key"));
+    s.store.damage_chunk(&entry.root, s.last_chunk(&entry));
+    assert!(s.engine.get(&key("key")).await.is_none());
+    assert_eq!(s.index.len(), 0);
+}
+
+#[tokio::test]
+async fn an_entry_with_another_length_is_a_miss_and_is_removed() {
+    let s = setup();
+    s.put(&key("key"), b"bytes").await;
+    let mut entry = s.entry(&key("key"));
+    entry.len += 1;
+    s.index.put_many(&[(key("key"), entry)]).unwrap();
+    assert!(s.engine.get(&key("key")).await.is_none());
+    assert_eq!(s.index.len(), 0);
+}
+
+#[tokio::test]
+async fn an_entry_that_was_replaced_meanwhile_is_kept() {
+    let s = setup();
+    s.put(&key("key"), &data(3 * MIB)).await;
+    let old = s.entry(&key("key"));
+    s.store.damage_chunk(&old.root, s.last_chunk(&old));
+
+    s.store.hold_reads();
+    let engine = s.engine.clone();
+    let get = tokio::spawn(async move { engine.get(&key("key")).await.is_none() });
+    s.store.read_started(1).await;
+    s.put(&key("key"), b"new bytes").await;
+    s.store.release_reads();
+
+    assert!(get.await.unwrap(), "the old entry is damaged");
+    assert_eq!(s.get(&key("key")).await.unwrap(), b"new bytes");
+}
+
+#[tokio::test]
+async fn an_io_error_is_a_miss_and_keeps_the_entry() {
+    let s = setup();
+    s.put(&key("key"), b"bytes").await;
+    s.store.fail_reads(1);
+    assert_eq!(s.get(&key("key")).await, None);
+    assert_eq!(s.get(&key("key")).await.unwrap(), b"bytes");
+}
+
+#[tokio::test]
+async fn an_index_error_is_a_miss() {
+    let s = setup();
+    s.put(&key("key"), b"bytes").await;
+    s.index.fail_next_get();
+    assert_eq!(s.get(&key("key")).await, None);
+    assert_eq!(s.get(&key("key")).await.unwrap(), b"bytes");
+}
+
+#[tokio::test]
+async fn a_fault_after_the_first_byte_breaks_the_body() {
+    let s = setup();
+    s.put(&key("key"), &data(3 * MIB)).await;
+    let mut hit = s.engine.get(&key("key")).await.unwrap();
+    let entry = s.entry(&key("key"));
+    s.store.damage_chunk(&entry.root, s.last_chunk(&entry));
+
+    let mut got = Vec::new();
+    let end = loop {
+        match hit.body.next().await {
+            Some(Ok(piece)) => got.extend_from_slice(&piece),
+            end => break end,
+        }
+    };
+    assert!(matches!(end, Some(Err(_))), "the body must not just end");
+    assert!(got.len() < 3 * MIB && data(3 * MIB).starts_with(&got));
+}
+
+#[tokio::test]
+async fn an_incomplete_body_stores_nothing() {
+    let s = setup();
+    let broken = stream::iter([Err(std::io::Error::other("the client is gone"))]);
+    let body = body(&data(300 * KIB)).chain(broken).boxed();
+    let put = s.engine.put(&key("key"), None, body).await;
+    assert!(matches!(put, Err(Error::Incomplete(_))));
+    assert_eq!(s.index.len(), 0);
+}
+
+#[tokio::test]
+async fn a_body_over_the_limit_is_refused_and_stores_nothing() {
+    let limits = Limits {
+        max_entry_bytes: MIB as u64,
+        ..NO_LIMITS
+    };
+    let s = start(limits, MemStore::default());
+    let too_large = Err(Error::TooLarge { limit: MIB as u64 });
+    let put = s.engine.put(&key("key"), None, body(&data(MIB + 1))).await;
+    assert_eq!(put, too_large);
+
+    let (endless, produced) = lazy_body(usize::MAX, |_| ());
+    assert_eq!(s.engine.put(&key("key"), None, endless).await, too_large);
+    assert!(produced.load(Relaxed) <= (MIB + 64 * KIB) as u64);
+    assert_eq!(s.index.len(), 0);
+
+    s.put(&key("key"), &data(MIB)).await;
+}
+
+/// A body of `pieces` times 64 KiB that is made when it is asked for, and the number of
+/// bytes it made so far. `look` sees this number after each piece.
+fn lazy_body(
+    pieces: usize,
+    mut look: impl FnMut(u64) + Send + 'static,
+) -> (BodyStream, Arc<AtomicU64>) {
+    let produced = Arc::new(AtomicU64::new(0));
+    let count = produced.clone();
+    let piece = Bytes::from(data(64 * KIB));
+    let body = stream::iter(0..pieces).map(move |_| {
+        let before = count.fetch_add(piece.len() as u64, Relaxed);
+        look(before + piece.len() as u64);
+        Ok(piece.clone())
+    });
+    (body.boxed(), produced)
+}
+
+#[tokio::test]
+async fn put_memory_does_not_grow_with_the_entry() {
+    let s = setup();
+    let most_held = Arc::new(AtomicU64::new(0));
+    let (store, most) = (s.store.clone(), most_held.clone());
+    let (body, produced) = lazy_body(1024, move |produced| {
+        most.fetch_max(produced - store.accepted_bytes(), Relaxed);
+    });
+    s.engine.put(&key("key"), None, body).await.unwrap();
+    assert_eq!(produced.load(Relaxed), 64 * MIB as u64);
+    let most_held = most_held.load(Relaxed);
+    assert!(most_held <= (256 + 64) * KIB as u64, "{most_held}");
+}
+
+#[tokio::test]
+async fn a_get_reads_one_window_at_a_time() {
+    let s = setup();
+    s.put(&key("key"), &data(16 * MIB)).await;
+    let mut hit = s.engine.get(&key("key")).await.unwrap();
+    let checked = s.store.read_bytes();
+    assert_eq!(checked, 16 * MIB as u64, "the check reads the whole entry");
+    let mut windows = 0;
+    while let Some(window) = hit.body.next().await {
+        assert!(window.unwrap().len() <= MIB);
+        windows += 1;
+        let more = s.store.read_bytes() - checked;
+        assert!(more <= (windows + 1) * MIB as u64, "{windows}: {more}");
+    }
+    assert_eq!(windows, 16);
+
+    // An entry of one window is read one time.
+    s.put(&key("small"), &data(MIB)).await;
+    let before = s.store.read_bytes();
+    s.get(&key("small")).await.unwrap();
+    assert_eq!(s.store.read_bytes() - before, MIB as u64);
+}
+
+#[tokio::test]
+async fn the_chunker_is_chosen_by_namespace() {
+    let s = setup();
+    for (ns, lens) in [("go", vec![4096, 4096, 1808]), ("test", vec![8192, 1808])] {
+        let key = key_in(ns, "key");
+        s.put(&key, &data(10_000)).await;
+        assert_eq!(s.store.chunk_lens(&s.entry(&key).root), lens);
+    }
+}
+
+#[tokio::test]
+async fn stop_answers_the_puts_that_are_queued() {
+    let wait = Duration::from_millis(10);
+    let limits = Limits {
+        commit_wait: wait,
+        ..NO_LIMITS
+    };
+    let s = start(limits, MemStore::default());
+    let engine = s.engine.clone();
+    let put = tokio::spawn(async move { engine.put(&key("key"), None, body(b"bytes")).await });
+    s.clock.pending(1).await; // the put is in the queue
+    let mut stop = s.engine.stop().boxed();
+    assert!((&mut stop).now_or_never().is_none());
+    s.clock.advance(wait);
+    stop.await;
+    assert_eq!(put.await.unwrap(), Ok(()));
+    assert_eq!(s.get(&key("key")).await.unwrap(), b"bytes");
+
+    let late = s.engine.put(&key("late"), None, body(b"bytes")).await;
+    assert!(matches!(late, Err(Error::Unavailable(_))));
+}
+
+#[tokio::test]
+async fn a_client_that_goes_away_after_its_last_byte_does_not_hurt_the_group() {
+    let s = setup();
+    let put = |name: &'static str| {
+        let engine = s.engine.clone();
+        tokio::spawn(async move { engine.put(&key(name), None, body(b"bytes")).await })
+    };
+    s.store.hold_syncs();
+    let gone = put("gone");
+    s.store.sync_started(1).await; // all of its bytes are in the store
+    gone.abort();
+    let gone = gone.await;
+    let others = [put("one"), put("two")];
+    s.store.release_syncs();
+    assert!(gone.unwrap_err().is_cancelled());
+    for other in others {
+        assert_eq!(other.await.unwrap(), Ok(()));
+    }
+    assert_eq!(s.index.len(), 3, "its entry is stored too");
+}
+
+#[tokio::test]
+async fn a_local_miss_asks_the_peers_and_a_hit_does_not() {
+    let s = setup();
+    s.put(&key("key"), b"bytes").await;
+    s.get(&key("key")).await.unwrap();
+    assert_eq!(s.transport.calls(), 0);
+
+    // To fetch the entry from the peer comes in Phase 4, so this is still a miss.
+    s.transport.add_entry(peer(), key("other"));
+    assert_eq!(s.get(&key("other")).await, None);
+    assert_eq!(s.transport.calls(), 1);
+}
+
+#[tokio::test]
+async fn a_damaged_entry_asks_the_peers_too() {
+    let s = setup();
+    s.put(&key("key"), b"bytes").await;
+    s.store.damage_chunk(&s.entry(&key("key")).root, 0);
+    assert_eq!(s.get(&key("key")).await, None);
+    assert_eq!(s.transport.calls(), 1);
+}
+
+const EVERY: Duration = Duration::from_secs(15);
+
+fn with_maintenance() -> Setup {
+    let store = MemStore::default();
+    store.set_maintain_every(EVERY);
+    start(NO_LIMITS, store)
+}
+
+#[tokio::test]
+async fn maintenance_runs_on_the_injected_clock() {
+    let s = with_maintenance();
+    for runs in 0..3 {
+        // The loop sleeps again when a run has ended.
+        s.clock.pending(1).await;
+        assert_eq!(s.store.maintains(), runs);
+        s.clock.advance(EVERY);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_maintenance_run_does_not_end_the_loop() {
+    let s = with_maintenance();
+    s.store.fail_next_maintain();
+    for runs in 0..3 {
+        s.clock.pending(1).await;
+        assert_eq!(s.store.maintains(), runs);
+        assert_eq!(s.stats().await.errors, runs.min(1) as u64);
+        s.clock.advance(EVERY);
+    }
+}
+
+#[tokio::test]
+async fn stop_ends_the_maintenance_loop() {
+    let s = with_maintenance();
+    s.clock.pending(1).await;
+    s.engine.stop().await;
+    assert!(s.clock.pending(1).now_or_never().is_none());
+}
+
+#[tokio::test]
+async fn the_counters_tell_what_happened() {
+    let limits = Limits {
+        max_entry_bytes: 3 * MIB as u64,
+        ..NO_LIMITS
+    };
+    let s = start(limits, MemStore::default());
+    s.put(&key("small"), b"bytes").await;
+    s.put(&key("large"), &data(3 * MIB)).await;
+    s.put(&key("damaged"), b"bytes").await;
+    let refused = s
+        .engine
+        .put(&key("refused"), None, body(&data(3 * MIB + 1)))
+        .await;
+    refused.unwrap_err();
+    s.get(&key("small")).await.unwrap();
+    s.get(&key("large")).await.unwrap();
+    s.store.damage_chunk(&s.entry(&key("damaged")).root, 0);
+    assert_eq!(s.get(&key("damaged")).await, None);
+    assert_eq!(s.get(&key("unknown")).await, None);
+
+    let expected = Stats {
+        hits: 2,
+        misses: 2,
+        puts: 3,
+        errors: 2,
+        evicted: 0,
+        refused: 0,
+        bytes_served_local: 3 * MIB as u64 + 5,
+        bytes_served_peers: 0,
+        uptime_seconds: 0,
+        entries: 2, // the damaged one was removed
+        entry_bytes: 3 * MIB as u64 + 5,
+        disk_bytes: 3 * MIB as u64 + 10, // nothing deletes its data yet
+    };
+    assert_eq!(s.stats().await, expected);
+
+    // Only the bytes that the front end took are counted.
+    let mut hit = s.engine.get(&key("large")).await.unwrap();
+    let window = hit.body.next().await.unwrap().unwrap();
+    drop(hit);
+    let more = s.stats().await.bytes_served_local - expected.bytes_served_local;
+    assert_eq!(more, window.len() as u64);
+}
+
+#[tokio::test]
+async fn uptime_comes_from_the_injected_clock() {
+    let s = setup();
+    assert_eq!(s.stats().await.uptime_seconds, 0);
+    s.clock.advance(Duration::from_secs(90));
+    assert_eq!(s.stats().await.uptime_seconds, 90);
+}
+
+#[tokio::test]
+async fn two_engines_do_not_share_counters() {
+    let (one, two) = (setup(), setup());
+    one.put(&key("key"), b"bytes").await;
+    two.get(&key("key")).await;
+    assert_eq!((one.stats().await.puts, one.stats().await.misses), (1, 0));
+    assert_eq!((two.stats().await.puts, two.stats().await.misses), (0, 1));
+}
+
+#[tokio::test]
+async fn the_in_memory_front_end_serves_the_engine() {
+    let s = setup();
+    let (frontend, client) = MemFrontend::new();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let engine = s.engine.clone();
+    let shutdown = stopped.map(|_| ()).boxed();
+    let serve = tokio::spawn(async move { frontend.serve(engine, shutdown).await });
+
+    let cache = client.cache().await;
+    cache.put(&key("key"), None, body(b"bytes")).await.unwrap();
+    let hit = cache.get(&key("key")).await.unwrap();
+    assert_eq!(read(hit.body).await.unwrap(), b"bytes");
+    assert!(!serve.is_finished());
+    stop.send(()).unwrap();
+    assert_eq!(serve.await.unwrap(), Ok(()));
+}
+
+/// The size of one entry. The numbers of these tests are in this unit.
+const MB: u64 = 1_000_000;
+
+/// The disk must have 1 MB free, and 2 MB of entries may always stay.
+fn policy(max_bytes: u64) -> LruLimit {
+    LruLimit {
+        max_bytes,
+        free_bytes: MB,
+        floor_bytes: 2 * MB,
+    }
+}
+
+fn one() -> Vec<u8> {
+    data(MB as usize)
+}
+
+/// An engine with a size limit and one entry of 1 MB for each name. They were not used for a
+/// long time.
+async fn limited(max_bytes: u64, names: &[&str]) -> Setup {
+    let s = start_with(NO_LIMITS, MemStore::default(), Some(max_bytes));
+    for name in names {
+        s.put(&key(name), &one()).await;
+    }
+    s.check_size().await;
+    s.later(KEEP_FOR).await;
+    s
+}
+
+impl Setup {
+    /// Let the engine look at the size one time, to the end.
+    async fn check_size(&self) {
+        self.later(CHECK_EVERY).await;
+    }
+
+    async fn later(&self, d: Duration) {
+        self.clock.pending(2).await;
+        self.clock.advance(d);
+        self.clock.pending(2).await;
+    }
+
+    fn held(&self) -> Vec<String> {
+        let entries = self.index.by_last_use().unwrap().into_iter();
+        entries
+            .map(|(key, _)| String::from_utf8(key.key().to_vec()).unwrap())
+            .collect()
+    }
+
+    async fn try_put(&self, name: &str) -> Result<(), Error> {
+        self.engine.put(&key(name), None, body(&one())).await
+    }
+}
+
+#[tokio::test]
+async fn far_from_the_limit_nothing_is_collected() {
+    let s = limited(3 * MB, &["a", "b"]).await;
+    assert_eq!((s.held().len(), s.store.collects()), (2, 0));
+}
+
+#[tokio::test]
+async fn a_put_that_fills_the_cache_starts_the_removal_at_once() {
+    let s = limited(9_500_000, &["a", "b", "c", "d", "e", "f", "g", "h"]).await;
+    s.get(&key("a")).await.unwrap();
+    s.put(&key("i"), &one()).await; // 9 MB
+    s.later(Duration::from_secs(5)).await; // not a minute
+    assert_eq!(s.held(), ["d", "e", "f", "g", "h", "i", "a"]);
+    let stats = s.stats().await;
+    assert_eq!((stats.evicted, stats.errors, stats.refused), (2, 0, 0));
+    assert_eq!(s.get(&key("b")).await, None);
+    assert_eq!(s.get(&key("a")).await.unwrap(), one());
+}
+
+/// The second build must find what the first one stored.
+#[tokio::test]
+async fn a_build_that_is_larger_than_the_limit_keeps_its_first_entries() {
+    let s = limited(5_500_000, &[]).await;
+    for build in 0..3 {
+        let mut hits = 0;
+        for n in 0..12 {
+            let name = n.to_string();
+            match s.get(&key(&name)).await {
+                Some(bytes) => hits += usize::from(bytes == one()),
+                None => {
+                    let _ = s.try_put(&name).await;
+                }
+            }
+            assert!(s.stats().await.disk_bytes <= 5_500_000);
+            s.check_size().await;
+        }
+        assert_eq!(hits, if build == 0 { 0 } else { 5 });
+    }
+    assert_eq!(s.held(), ["0", "1", "2", "3", "4"]);
+    let stats = s.stats().await;
+    assert_eq!((stats.evicted, stats.errors), (0, 0));
+    // After a time with no use, another build gets the space.
+    s.later(KEEP_FOR).await;
+    let _ = s.try_put("new").await;
+    s.later(Duration::from_secs(5)).await;
+    s.try_put("new").await.unwrap();
+}
+
+/// The cache is never over the limit, also when many puts run at the same time.
+#[tokio::test]
+async fn puts_at_the_same_time_stay_below_the_limit() {
+    let s = limited(10 * MB, &[]).await;
+    let names: Vec<String> = (0..40).map(|n| n.to_string()).collect();
+    let puts = names.iter().map(|name| s.try_put(name));
+    let results = futures_util::future::join_all(puts).await;
+    let stored = results.iter().filter(|result| result.is_ok()).count();
+    assert!((1..=9).contains(&stored), "{stored}");
+    assert!(
+        results
+            .iter()
+            .all(|r| matches!(r, Ok(()) | Err(Error::Full)))
+    );
+    let stats = s.stats().await;
+    assert!(stats.disk_bytes <= 10 * MB, "{}", stats.disk_bytes);
+    assert_eq!((stats.refused, stats.errors), (40 - stored as u64, 0));
+}
+
+/// A part of a refused put would be garbage that takes the space of entries.
+#[tokio::test]
+async fn a_put_that_tells_its_length_is_refused_before_it_writes() {
+    let s = limited(5 * MB, &[]).await;
+    let big = data(6 * MB as usize);
+    let put = s.engine.put(&key("big"), Some(6 * MB), body(&big)).await;
+    assert_eq!((put, s.store.accepted_bytes()), (Err(Error::Full), 0));
+    let put = s.engine.put(&key("big"), None, body(&big)).await;
+    assert_eq!(put, Err(Error::Full));
+    // The store writes the part with its next sync, and only then the size is right.
+    let syncs = s.store.syncs();
+    assert!(s.store.accepted_bytes() > 0);
+    let put = s.engine.put(&key("big"), Some(6 * MB), body(&big)).await;
+    assert_eq!(put, Err(Error::Full));
+    assert!(s.store.syncs() > syncs);
+}
+
+/// The cache is at 86%, so without the refused put nothing would go.
+#[tokio::test]
+async fn a_refused_put_makes_old_entries_go() {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    let s = limited(10_500_000, &names).await;
+    s.check_size().await;
+    assert_eq!(s.held(), names);
+    let two = data(2 * MB as usize);
+    let put = s.engine.put(&key("new"), Some(2 * MB), body(&two)).await;
+    assert_eq!(put, Err(Error::Full));
+    s.check_size().await;
+    assert_eq!(s.held(), names[1..]);
+    let put = s.engine.put(&key("new"), Some(2 * MB), body(&two)).await;
+    assert_eq!(put, Ok(()));
+}
+
+#[tokio::test]
+async fn garbage_goes_before_any_entry() {
+    // The second put of a key leaves the data of the first one.
+    let s = limited(4 * MB, &["a", "a", "b"]).await;
+    s.store.set_disk(100 * MB, 96_500_000);
+    s.check_size().await;
+    assert_eq!(s.held(), ["a", "b"]);
+    assert_eq!(
+        (s.stats().await.disk_bytes, s.store.collects()),
+        (2 * MB, 1)
+    );
+}
+
+/// Other programs need the disk, and that puts the cache over its limit.
+async fn over(names: &[&str], room: u64) -> Setup {
+    let s = limited(u64::MAX, names).await;
+    s.store.set_disk(100 * MB, 99 * MB - room);
+    s
+}
+
+#[tokio::test]
+async fn a_collection_that_fails_again_and_again_does_not_empty_the_cache() {
+    let s = over(&["a", "b", "c", "d"], 3 * MB).await;
+    for _ in 0..5 {
+        s.store.fail_next_collect();
+        s.check_size().await;
+    }
+    assert_eq!((s.held().len(), s.stats().await.errors), (4, 5));
+    s.check_size().await;
+    assert_eq!(s.held(), ["c", "d"]);
+}
+
+#[tokio::test]
+async fn a_collection_removes_entries_with_lost_data() {
+    let s = over(&["a", "b", "c"], 2_500_000).await;
+    s.store.lose_chunk(&s.entry(&key("b")).root, 0);
+    s.check_size().await;
+    assert_eq!(s.held(), ["a", "c"]);
+    assert_eq!(s.stats().await.evicted, 0);
+}
+
+#[tokio::test]
+async fn an_entry_that_is_stored_again_during_a_collection_stays() {
+    let s = limited(10 * MB, &["a", "b", "c"]).await;
+    s.store.set_disk(100 * MB, 96 * MB);
+    s.store.lose_chunk(&s.entry(&key("b")).root, 0);
+    s.store.hold_collections();
+    s.clock.advance(CHECK_EVERY);
+    s.store.collections_looked(1).await;
+    s.store.set_disk(u64::MAX, 0);
+    s.store.set_next_root(s.entry(&key("b")).root);
+    s.put(&key("b"), &one()).await;
+    s.store.release_collections();
+    s.clock.pending(2).await;
+    assert_eq!(s.get(&key("b")).await.unwrap(), one());
+}
+
+#[tokio::test]
+async fn the_stop_saves_the_order_of_use() {
+    let s = limited(u64::MAX, &["a", "b"]).await;
+    s.get(&key("a")).await.unwrap();
+    assert_eq!(s.held(), ["a", "b"]);
+    s.engine.stop().await;
+    assert_eq!(s.held(), ["b", "a"]);
+}
+
+#[tokio::test]
+async fn a_disk_that_gets_full_makes_the_cache_smaller() {
+    let s = limited(u64::MAX, &["a", "b", "c", "d", "e"]).await;
+    s.store.set_disk(100 * MB, 93 * MB); // 2 MB are free
+    s.check_size().await;
+    assert_eq!(s.held().len(), 5);
+    s.store.set_disk(100 * MB, 95 * MB);
+    // Also entries in use go, because the cache does not take the space of other programs.
+    for name in ["a", "b", "c", "d", "e"] {
+        s.get(&key(name)).await.unwrap();
+    }
+    s.check_size().await;
+    // The room is 4 MB, and 80% of it is 3.2 MB.
+    assert_eq!(s.held(), ["c", "d", "e"]);
+    // Other programs take all the space. The cache keeps its floor.
+    s.store.set_disk(100 * MB, 100 * MB);
+    for _ in 0..5 {
+        s.check_size().await;
+        s.later(BLIND_FOR).await;
+    }
+    assert_eq!(s.held(), ["e"]);
+}
+
+#[tokio::test]
+async fn the_cache_does_not_empty_itself_for_space_that_it_cannot_give() {
+    let s = limited(u64::MAX, &["a", "b", "c", "d", "e"]).await;
+    s.store.set_disk(100 * MB, 95 * MB);
+    s.store.hold_space();
+    for _ in 0..10 {
+        s.check_size().await;
+    }
+    assert_eq!(s.held(), ["c", "d", "e"]);
+    s.later(BLIND_FOR).await;
+    s.check_size().await;
+    assert!(s.held().len() < 3);
+}
+
+/// sccache ends its runtime and never stops the engine.
+#[test]
+fn the_end_of_the_runtime_saves_the_order_of_use() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let s = runtime.block_on(async {
+        let s = limited(u64::MAX, &["a", "b"]).await;
+        s.get(&key("a")).await.unwrap();
+        s.clock.pending(2).await; // the loop has begun
+        s
+    });
+    assert_eq!(s.held(), ["a", "b"]);
+    drop(runtime);
+    assert_eq!(s.held(), ["b", "a"]);
+}

@@ -1,0 +1,62 @@
+name: rust
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: true
+      - name: Install the pinned toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked --no-deps -- -D warnings
+      - name: Architecture
+        run: scripts/check-architecture.sh
+      - name: Test
+        run: cargo test --workspace --locked
+      # The disk of the runner cannot share blocks, so these tests run again on Btrfs.
+      - name: Test share-target on Btrfs
+        run: |
+          truncate -s 4G "$RUNNER_TEMP/btrfs.img"
+          mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          sudo mount -o loop "$RUNNER_TEMP/btrfs.img" /tmp
+          sudo chmod 1777 /tmp
+          cargo test -p slicecache --test share_target --locked
+        env:
+          SLICECACHE_TEST_CLONES: 1
+
+  # Only the linker of macOS reports its inputs, so programs are cached only there.
+  macos:
+    name: macos
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: true
+      - name: Install the pinned toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Test
+        run: cargo test --workspace --locked

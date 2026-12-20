@@ -2,17 +2,133 @@
 
 A build cache that keeps each piece of data one time and shares it peer to peer.
 
-**Status: design.** There is no code yet. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
+**Status: early.** On one machine, slicecache works as the cache of cargo builds through sccache. Machines do not exchange data yet. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
+
+The reasons for the main design choices are in [Why slicecache](docs/why.md).
 
 ## What it is for
 
-slicecache is for small groups that have no cache service:
+slicecache is for groups of any size that want to share build results without running a cache service:
 
 - one developer with several machines (a laptop, a desktop, a build box);
-- a small team or a startup;
+- a team, a startup or a large organisation;
 - an open-source project whose contributors and CI runners help each other.
 
 Each machine keeps a local cache. Machines that run slicecache find each other and send each other the data that they do not have. An object store (S3 or a compatible store) is optional. You can add one as an always-on copy.
+
+## Use it for cargo builds
+
+slicecache is the storage layer inside [sccache](https://github.com/mozilla/sccache). The build makes a program `sccache` that has both. Build it as the next section shows, with `cargo build --release`. Then set two variables for your builds:
+
+```sh
+export RUSTC_WRAPPER=/path/to/slicecache/target/release/sccache
+export CARGO_INCREMENTAL=0
+```
+
+To turn it off, unset `RUSTC_WRAPPER`.
+
+- The first build starts a server in the background. `slicecache stats` shows its numbers. sccache ends the server after 10 minutes with no build; the store stays.
+- `CARGO_INCREMENTAL=0` is necessary for the crates of your own workspace, because sccache does not cache incremental builds. Small changes to one crate can then compile more slowly.
+- On macOS, test programs and other programs are cached too. A program comes from the cache only if each file that the linker read is still the same. It needs the same folder, so another worktree links its own. Your tests still run each time. `SCCACHE_CACHE_LINKED=0` turns this off. On other systems, sccache does not cache programs.
+- If slicecache cannot start, the build goes on without a cache, and the server tries again every 10 seconds. While the server runs, `sccache --show-stats` says why, in the line `Cache location`. With no server, that line shows the folder of a normal sccache, which this program does not use.
+- Do not run `slicecache daemon` on the same store. Only one process can have the store, so the other one has no cache.
+- You can keep your normal sccache. This program has its own server and ignores `SCCACHE_SERVER_PORT` and `SCCACHE_SERVER_UDS`.
+- Paths in `SLICECACHE_*` variables must be absolute.
+
+## Try the local daemon
+
+You can also store and get files by hand.
+
+Build it. You need `rustup`, which reads the Rust version from `rust-toolchain.toml`:
+
+```sh
+git submodule update --init      # our fork of sccache, in third_party/sccache
+cargo build --release -p slicecache    # makes the programs slicecache and sccache
+```
+
+Start the daemon. It prints `ready` and the path of its socket, and it runs until you press Ctrl-C:
+
+```sh
+target/release/slicecache daemon
+```
+
+In a second terminal, store a file under a key, get it back, and look at the numbers:
+
+```sh
+target/release/slicecache put my-key README.md
+target/release/slicecache get my-key --output /tmp/copy.md
+target/release/slicecache stats
+```
+
+A `get` of a key that the cache does not have prints `miss` and has exit code 1. `slicecache stats` prints, for example:
+
+```text
+Since the daemon started (0 s)
+  hits                    1
+  misses                  0
+  puts                    1
+  errors                  0
+  evicted entries         0
+  not stored (full)       0
+  served from local store 6522
+  served from peers       0
+Store
+  entries                 1
+  entry bytes             6522
+  bytes on disk           81920
+```
+
+The first group starts at zero each time the daemon starts. The second group describes the store as it is now. `slicecache stats --json` gives the same numbers as one JSON object.
+
+### Settings
+
+A flag wins over a variable, a variable wins over the config file, and the config file wins over the default.
+
+| Setting | Flag | Variable | Key in the file | Default |
+|---|---|---|---|---|
+| Config file | `--config FILE` | `SLICECACHE_CONFIG` | - | `$XDG_CONFIG_HOME/slicecache/config.toml`, or `~/.config/slicecache/config.toml` |
+| Store folder | `--store DIR` | `SLICECACHE_STORE` | `store` | macOS: `~/Library/Caches/slicecache`. Other systems: `$XDG_CACHE_HOME/slicecache`, or `~/.cache/slicecache` |
+| Socket | `--socket PATH` | `SLICECACHE_SOCKET` | `socket` | `daemon.sock` in the store folder |
+| Largest entry in bytes | `--max-entry-bytes N` | `SLICECACHE_MAX_ENTRY_BYTES` | `max_entry_bytes` | 1073741824 (1 GiB) |
+| Disk space of the cache in bytes; 0 is no limit (but the cache always keeps some disk space free, see below) | `--max-store-bytes N` | `SLICECACHE_MAX_STORE_BYTES` | `max_store_bytes` | 10737418240 (10 GiB) |
+
+The config file is TOML. Paths in it must be absolute, and `~` does not work there:
+
+```toml
+store = "/Users/me/slicecache-store"
+max_entry_bytes = 500000000
+```
+
+`put`, `get` and `stats` need the same store or socket setting as the daemon, or they do not find it.
+
+### What to know
+
+- Only your user can open the socket and the store.
+- At 90% of the limit, the cache starts to remove the entries that were not used for the longest time, down to about 80%, and then frees the chunks that no entry needs. Builds go on meanwhile.
+- Each new entry takes its space before it is written. When there is none, the entry is not stored, and the build goes on as without a cache. `slicecache stats` counts these entries as "not stored (full)".
+- Entries that were stored or used in the last hour stay. So if the limit is smaller than one build, the cache keeps the first entries of the build, and the next build finds them.
+- If the cache is already over the limit, for example after you set a lower one, it stays over it until the removal ends.
+- The cache also keeps disk space free for other programs: 10 GiB, or 10% of the disk if that is less. When less is free, the cache removes entries as it does over the limit, but a cache below 1 GiB stays as it is. This is always on, also with no limit.
+- Builds go on during a removal. An entry that a build stores at the moment when it begins can be lost, and is a miss the next time.
+- You can delete the store folder when the daemon does not run. You lose only the cache.
+- Use a new folder for the store; the daemon makes it. It refuses a folder that other users can open, and a folder that has other files and is not a slicecache store.
+- If a byte of the stored data changes on disk, each entry that uses it is a miss, also after you store the entry again. This lasts until you delete the store folder. You never get wrong bytes.
+
+## Share disk space between worktrees
+
+Each git worktree of a Rust project has its own `target/` folder, and most modules in them are the same. This command makes equal disk blocks use the disk one time. It needs no daemon:
+
+```sh
+slicecache share-target                          # the target/ of each worktree of this repository
+slicecache share-target one/target two/target    # or the folders that you name
+```
+
+- The files stay separate. Contents, dates, permissions and hard links do not change, so cargo compiles nothing again, and a build in one worktree never changes another one.
+- It refuses to run while cargo compiles in one of the folders. A build that starts during the run waits. Cargo has no lock while tests or programs run, so do not run the command while they write files into `target/debug` or `target/release`.
+- New builds make new files, so run it again from time to time. It skips the files that it has shared before, so name all folders in the first run.
+- If you stop the command in the middle, all files stay complete and correct. Some hard links can become separate files, and cargo can compile a few crates again.
+- It leaves a file alone when the file has another group or its own extended attributes. On macOS it does not see an access control list (ACL) on a file, and the file loses it.
+- It needs a file system that can share blocks, with all folders on one volume: APFS on macOS, or Btrfs or XFS on Linux. On another one it says so and changes nothing.
 
 ## How it works
 
@@ -26,13 +142,13 @@ Each machine keeps a local cache. Machines that run slicecache find each other a
 
 slicecache does not replace your build tools. It gives them a cache in the forms that they already use:
 
-- [sccache](https://github.com/mozilla/sccache), as a storage backend;
+- [sccache](https://github.com/mozilla/sccache), as its storage layer, in one process;
 - the cache of the [Remote Execution API](https://github.com/bazelbuild/remote-apis), for Bazel, Buck2 and other clients;
 - other tools later (for example Gradle or ccache), if there is a need.
 
 ## Design rules
 
-- Each part is a trait with implementations that one composition root injects: the chunk store, the chunker, the transport, the peer discovery, the object store, the action cache, the trust policy, the eviction policy, the front end of each tool, and the clock. There are no globals.
+- Each part is a trait with implementations that one composition root injects: the chunk store, the chunker, the transport, the peer discovery, the lookup of entries among peers, the object store, the action cache, the trust policy, the eviction policy, the front end of each tool, and the clock. There are no globals.
 - Tests use in-memory parts and a virtual clock.
 - The parts that other projects can use (the exchange of chunks by content ID, signed cache entries, the eviction policy) go into small crates with stable traits.
 - slicecache uses the SliceFS crates as dependencies, not as copies. It uses existing protocols and libraries where they fit.

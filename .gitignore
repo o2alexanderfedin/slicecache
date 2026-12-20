@@ -1,0 +1,10 @@
+
+# MemPalace per-project files (issue #185)
+mempalace.yaml
+entities.json
+graphify-out/
+.planning/research/.cache/
+.planning/research/.planning/
+.serena/
+
+/target

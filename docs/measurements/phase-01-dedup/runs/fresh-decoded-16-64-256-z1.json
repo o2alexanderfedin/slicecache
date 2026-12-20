@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "cache_dir": "~/slicecache-measure/sccache-fill",
+  "mode": "decoded",
+  "profile": "16/64/256",
+  "profile_bytes": {
+    "min": 16384,
+    "avg": 65536,
+    "max": 262144
+  },
+  "zstd_level": 1,
+  "files": {
+    "counted": 454,
+    "zip": 387,
+    "passthrough": 67,
+    "skipped": 2,
+    "decode_failed": 0
+  },
+  "input_digest": "350a6cc47435dfa1bbc98727435cb1553e624c75fe130da5141c99a69de0dead",
+  "orig_bytes": 569744490,
+  "orig_allocated_bytes": 570703872,
+  "logical_bytes": 2351334692,
+  "whole_entry_dups": {
+    "count": 1,
+    "bytes": 784
+  },
+  "whole_entry_dups_canonical": {
+    "count": 1,
+    "bytes": 784
+  },
+  "members_by_kind": {
+    "obj": {
+      "members": 71,
+      "stored_bytes": 2251998,
+      "decoded_bytes": 6504352
+    },
+    "rlib": {
+      "members": 314,
+      "stored_bytes": 459468518,
+      "decoded_bytes": 2029412120
+    },
+    "rmeta": {
+      "members": 316,
+      "stored_bytes": 106730151,
+      "decoded_bytes": 313974828
+    },
+    "stderr": {
+      "members": 314,
+      "stored_bytes": 73692,
+      "decoded_bytes": 223261
+    }
+  },
+  "decode_limits": {
+    "max_member_decoded": 1073741824,
+    "max_members": 4096
+  },
+  "reencode": null,
+  "chunks": {
+    "refs": 24903,
+    "unique": 19884,
+    "unique_bytes": 1884553293
+  },
+  "chunk_dedup_saving_bytes": 466780615,
+  "manifest_bytes": 1027259,
+  "compression": {
+    "objects": 20381,
+    "zstd_objects": 20078,
+    "raw_bytes": 1885580552,
+    "stored_bytes": 490861816,
+    "saving_bytes": 1394718736
+  },
+  "stored_payload_bytes": 490861816,
+  "pack_payload_bytes": 490861816,
+  "index_bytes": 938422,
+  "packs": 16,
+  "lock_files": 7,
+  "store_apparent_bytes": 491800238,
+  "store_allocated_bytes": 491835392,
+  "ratios": {
+    "apparent_over_orig": 0.8631943733233822,
+    "allocated_over_orig": 0.8632560746660314,
+    "apparent_over_logical": 0.2091579049436319
+  },
+  "identities_ok": true,
+  "elapsed_s": 36.729812069,
+  "run_id": "fresh-decoded-16-64-256-z1",
+  "cache_label": "fresh",
+  "tool_git_sha": "8afa9f214dae9e19d3287506457656a46366c949",
+  "tool_tree": "9e4c7f735469d068544bd985a4eb0bafce5b4a89",
+  "tool_dirty": false,
+  "parallel_jobs": 4,
+  "max_rss_bytes": 1558749184,
+  "wall_s": 36.87,
+  "store_du_k": 480308
+}

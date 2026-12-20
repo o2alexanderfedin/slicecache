@@ -1,0 +1,338 @@
+//! The traits and plain types that the parts of slicecache share.
+//!
+//! This crate names no SliceFS type, so that the core and the front ends do not depend on
+//! the store that a build uses.
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    /// The store does not have the data.
+    #[error("the data is not in the store")]
+    Missing,
+    /// The data is there, but it is not what was stored.
+    #[error("damaged data: {0}")]
+    Damaged(String),
+    #[error("the entry is too large: the limit is {limit} bytes")]
+    TooLarge { limit: u64 },
+    /// The cache has no room for the entry, and what it holds is in use. This is no fault.
+    #[error("the cache is full")]
+    Full,
+    /// The caller gave a value that is not allowed.
+    #[error("{0}")]
+    BadInput(String),
+    /// The body of a put did not arrive to its end.
+    #[error("the body is incomplete: {0}")]
+    Incomplete(String),
+    /// A fault that says nothing about the data, for example an I/O error.
+    #[error("{0}")]
+    Unavailable(String),
+}
+
+/// The id of the top manifest node of a blob. Only the store knows what the bytes mean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Root(pub [u8; 33]);
+
+/// The kind of entry, for example `sccache`. It chooses the [`Chunker`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Namespace(String);
+
+impl Namespace {
+    /// 1 to 32 characters of a-z, 0-9, '-' and '_'.
+    pub fn parse(text: &str) -> Result<Self> {
+        let allowed = |b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_');
+        if !(1..=32).contains(&text.len()) || !text.bytes().all(allowed) {
+            return Err(Error::BadInput(format!(
+                "the namespace {text:?} is not 1 to 32 characters of a-z, 0-9, '-' and '_'"
+            )));
+        }
+        Ok(Namespace(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The name of an entry: a namespace and the opaque key of the tool.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EntryKey {
+    ns: Namespace,
+    key: Vec<u8>,
+}
+
+impl EntryKey {
+    /// `key` is 1 to 1024 bytes of any value.
+    pub fn new(ns: Namespace, key: Vec<u8>) -> Result<Self> {
+        if !(1..=1024).contains(&key.len()) {
+            return Err(Error::BadInput(format!(
+                "a key has 1 to 1024 bytes, this one has {}",
+                key.len()
+            )));
+        }
+        Ok(EntryKey { ns, key })
+    }
+
+    pub fn namespace(&self) -> &Namespace {
+        &self.ns
+    }
+
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
+}
+
+/// What the index holds for a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub root: Root,
+    pub len: u64,
+}
+
+/// A finished blob. It may not be durable yet: see [`ChunkStore::sync`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Blob {
+    pub root: Root,
+    pub len: u64,
+    /// The opening of the store that took the blob.
+    pub epoch: u64,
+}
+
+/// Decides where a blob is cut.
+pub trait Chunker: Send + Sync {
+    /// The length of the longest chunk.
+    fn max_len(&self) -> usize;
+
+    /// The length of the first chunk of `window`, at least 1. The window holds
+    /// [`max_len`](Self::max_len) bytes, or fewer when the data ends there. It is not empty.
+    fn first_len(&self, window: &[u8]) -> usize;
+}
+
+/// Content-addressed storage of blobs. All calls block.
+pub trait ChunkStore: Send + Sync {
+    /// Start a blob that `chunker` cuts.
+    fn begin(&self, chunker: Arc<dyn Chunker>) -> Result<Box<dyn BlobWriter>>;
+
+    /// Make blobs durable and return an epoch.
+    ///
+    /// Each blob of that epoch whose `finish` returned before this call began is durable,
+    /// and [`open`](Self::open) finds it from then on. A blob of another epoch is not
+    /// covered. When the store was opened again while the call ran, the call gives
+    /// [`Error::Unavailable`].
+    fn sync(&self) -> Result<u64>;
+
+    fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>>;
+
+    /// The disk space that the store uses now.
+    fn disk_bytes(&self) -> Result<u64>;
+
+    /// The space of the disk that has the store.
+    fn volume(&self) -> Result<Volume>;
+
+    /// Start to free disk space. This begins a new epoch, so a put that is open now fails at
+    /// its [`sync`](Self::sync).
+    ///
+    /// No index write of an earlier epoch may come after the caller reads the list of live
+    /// roots: the collection does not know such a blob and deletes it.
+    fn begin_collect(&self) -> Result<Box<dyn Collection>>;
+
+    /// How often the store needs [`maintain`](Self::maintain). `None` means never.
+    fn maintain_every(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Work that keeps the open store usable, for example the renewal of a lease.
+    fn maintain(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The space of a disk, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Volume {
+    /// What a program of this user can still write.
+    pub free: u64,
+    pub total: u64,
+}
+
+/// A collection that has begun.
+pub trait Collection: Send {
+    /// Free the space of each blob that is not in `live`. The blobs of the epoch that began
+    /// with this collection, and of later ones, stay. Reads and puts go on meanwhile.
+    ///
+    /// It returns the roots of `live` that cannot be read as a whole. Their data is not kept.
+    /// When `stop` is set it ends early with an error, and no blob of `live` is hurt.
+    ///
+    /// The collection can need disk space for copies before it frees any. It tries to use no
+    /// more than `room` bytes at a time.
+    fn run(self: Box<Self>, live: &[Root], room: u64, stop: &Arc<AtomicBool>) -> Result<Vec<Root>>;
+}
+
+/// Takes the bytes of one blob. Drop it before `finish` to give up the blob.
+pub trait BlobWriter: Send {
+    fn write(&mut self, data: &[u8]) -> Result<()>;
+
+    fn finish(self: Box<Self>) -> Result<Blob>;
+}
+
+/// Reads one blob.
+#[allow(clippy::len_without_is_empty)] // a blob is no collection
+pub trait BlobReader: Send {
+    fn len(&self) -> u64;
+
+    /// Up to `max` bytes from `offset`, fewer only at the end of the blob. Each byte that
+    /// it returns passed the hash check.
+    fn read_at(&mut self, offset: u64, max: usize) -> Result<Bytes>;
+}
+
+/// The index: which blob belongs to a key. All calls block.
+pub trait ActionCache: Send + Sync {
+    fn get(&self, key: &EntryKey) -> Result<Option<Entry>>;
+
+    /// Store all entries in one durable commit. The last one wins for equal keys. This is a
+    /// use of each entry.
+    fn put_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()>;
+
+    /// Remove the entry of `key` only when it is still equal to `entry`. True when it was
+    /// removed.
+    fn remove_if(&self, key: &EntryKey, entry: &Entry) -> Result<bool>;
+
+    /// The same for many entries in one durable commit.
+    fn remove_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()>;
+
+    /// Note that these entries were used, the last one most recently. A key with no entry is
+    /// ignored.
+    fn touch(&self, keys: &[EntryKey]) -> Result<()>;
+
+    /// All entries, the least recently used first.
+    fn by_last_use(&self) -> Result<Vec<(EntryKey, Entry)>>;
+
+    fn totals(&self) -> Result<Totals>;
+}
+
+/// What an index holds now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Totals {
+    pub entries: u64,
+    /// The sum of the lengths of all entries.
+    pub entry_bytes: u64,
+    /// The disk space of the index itself.
+    pub disk_bytes: u64,
+}
+
+/// Decides how large the cache may be and how much of it must go.
+pub trait EvictionPolicy: Send + Sync {
+    /// The most disk space for the cache. It uses `used` now.
+    fn limit(&self, used: u64, volume: &Volume) -> u64;
+
+    /// How many entries must go, so that the cache is well below `limit`. `lens` has the length of each entry, the least recently used
+    /// first, and they go in this order. Entries share chunks, so nobody knows how much disk
+    /// space one of them frees.
+    fn evict(&self, lens: &[u64], used: u64, limit: u64) -> usize;
+}
+
+/// The only source of time.
+pub trait Clock: Send + Sync {
+    /// The time since the clock was made. It only goes up.
+    fn now(&self) -> Duration;
+
+    /// The deadline is `now() + d` at the call, not at the first poll.
+    fn sleep(&self, d: Duration) -> BoxFuture<'static, ()>;
+
+    /// The same for a blocking thread.
+    fn sleep_blocking(&self, d: Duration);
+}
+
+/// The name of a peer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PeerId(pub String);
+
+/// Unstable: Phase 4 may change this trait. Tells which peers have an entry. The answer is a
+/// hint and never data.
+#[async_trait]
+pub trait PeerLookup: Send + Sync {
+    async fn peers_with(&self, key: &EntryKey) -> Vec<PeerId>;
+}
+
+/// Unstable: Phase 4 may change this trait. Finds the peers.
+pub trait Discovery: Send + Sync {
+    /// The peers that are known now.
+    fn peers(&self) -> Vec<PeerId>;
+}
+
+/// Unstable: Phase 4 may change this trait. Talks to one peer.
+#[async_trait]
+pub trait Transport: Send + Sync {
+    async fn has_entry(&self, peer: &PeerId, key: &EntryKey) -> Result<bool>;
+}
+
+/// The body of an entry in pieces of any size.
+pub type BodyStream = BoxStream<'static, std::io::Result<Bytes>>;
+
+/// An entry that was found.
+pub struct Hit {
+    pub len: u64,
+    /// An error in the body means that the rest cannot be read. The body never has wrong
+    /// bytes.
+    pub body: BodyStream,
+}
+
+/// What the cache did since the daemon started, and what the store holds now. The names of
+/// the fields are the keys of the JSON form.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Stats {
+    /// Since the start: gets that gave an entry.
+    pub hits: u64,
+    /// Since the start: gets with no answer, also because of a fault.
+    pub misses: u64,
+    /// Since the start: puts that were acknowledged.
+    pub puts: u64,
+    /// Since the start: puts that a fault stopped, gets that a fault made a miss, and failed
+    /// maintenance runs.
+    pub errors: u64,
+    /// Since the start: entries that were removed to keep the size limit.
+    pub evicted: u64,
+    /// Since the start: puts that were not stored because the cache was full.
+    pub refused: u64,
+    /// Since the start: body bytes from the local store that went to the front end.
+    pub bytes_served_local: u64,
+    /// Since the start: body bytes that came from a peer.
+    pub bytes_served_peers: u64,
+    /// The time since the start.
+    pub uptime_seconds: u64,
+    /// Now: the number of entries.
+    pub entries: u64,
+    /// Now: the sum of the lengths of all entries.
+    pub entry_bytes: u64,
+    /// Now: the disk space of the chunks and the index.
+    pub disk_bytes: u64,
+}
+
+/// The cache as a front end sees it.
+#[async_trait]
+pub trait Cache: Send + Sync {
+    /// `None` is a miss. There is no error, because each fault is a miss for the tool.
+    async fn get(&self, key: &EntryKey) -> Option<Hit>;
+
+    /// Store an entry. `Ok` means that the entry is durable. `len` is the length of the body if
+    /// the caller knows it: then a full cache refuses the entry before it writes a part of it.
+    async fn put(&self, key: &EntryKey, len: Option<u64>, body: BodyStream) -> Result<()>;
+
+    async fn stats(&self) -> Result<Stats>;
+}
+
+/// A protocol that tools use to reach the cache.
+#[async_trait]
+pub trait Frontend: Send + Sync {
+    /// Serve `cache` until `shutdown` ends.
+    async fn serve(&self, cache: Arc<dyn Cache>, shutdown: BoxFuture<'static, ()>) -> Result<()>;
+}
