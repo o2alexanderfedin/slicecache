@@ -1,0 +1,327 @@
+//! Nodes on loopback, with real connections and the real time.
+#![allow(clippy::disallowed_methods)]
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use libp2p::futures::StreamExt;
+use libp2p::identity::Keypair;
+use libp2p::{Multiaddr, SwarmBuilder, noise, tcp, yamux};
+use slicecache_api::{
+    ChunkId, Discovery, EntryKey, Error, Namespace, Offer, PeerId, PeerService, Result, Target,
+    Transport,
+};
+use slicecache_core::{MemDiscovery, SystemClock};
+use slicecache_net_libp2p::{FixedList, GroupKey, Mdns, Node, ROUND, identity};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+use tokio::time::{sleep, timeout};
+
+const OURS: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+const OTHER: &str = "ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+const LONG: Duration = Duration::from_secs(60);
+
+/// Has each key that starts with 'h', as one chunk with the bytes of the key.
+#[derive(Default)]
+struct Shop {
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl PeerService for Shop {
+    async fn offer(&self, key: &EntryKey) -> Result<Option<Offer>> {
+        self.calls.fetch_add(1, SeqCst);
+        Ok(match key.key()[0] {
+            b'h' => Some(Offer {
+                len: key.key().len() as u64,
+                chunks: vec![ChunkId([7; 33])],
+            }),
+            b'f' => return Err(Error::Unavailable("a fault".into())),
+            b's' => std::future::pending().await,
+            _ => None,
+        })
+    }
+
+    async fn chunks(&self, ids: &[ChunkId], max_bytes: usize) -> Result<Vec<Bytes>> {
+        self.calls.fetch_add(1, SeqCst);
+        match ids[0].0[0] {
+            0 => Err(Error::Missing),
+            1 => Ok(vec![noise_bytes(max_bytes + 5)]),
+            2 => Ok(vec![vec![0; 20 << 20].into()]), // over all limits
+            _ => Ok(ids.iter().map(|_| Bytes::from("chunk")).collect()),
+        }
+    }
+}
+
+fn noise_bytes(len: usize) -> Bytes {
+    let words = (0..len.div_ceil(8) as u64).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let mut bytes: Vec<u8> = words.flat_map(|word| word.to_le_bytes()).collect();
+    bytes.truncate(len);
+    bytes.into()
+}
+
+struct Machine {
+    node: Node,
+    shop: Arc<Shop>,
+    targets: Arc<MemDiscovery>,
+}
+
+fn machine(group: &str) -> Machine {
+    machine_of(Keypair::generate_ed25519(), group, 0)
+}
+
+fn machine_of(identity: Keypair, group: &str, port: u16) -> Machine {
+    let group = GroupKey::parse(group).unwrap();
+    let clock = Arc::new(SystemClock::default());
+    let node = Node::start(identity, group, port, clock).unwrap();
+    let shop = Arc::new(Shop::default());
+    let weak: Weak<Shop> = Arc::downgrade(&shop);
+    node.serve(weak);
+    let targets = Arc::new(MemDiscovery::default());
+    node.discover(vec![targets.clone()]);
+    Machine {
+        node,
+        shop,
+        targets,
+    }
+}
+
+impl Machine {
+    fn id(&self) -> PeerId {
+        PeerId(self.node.id().to_string())
+    }
+
+    /// The addresses on loopback that have `part`.
+    async fn addresses(&self, part: &str) -> Vec<String> {
+        let mut addresses = self.node.addresses();
+        let on_loopback = |all: &[Multiaddr]| {
+            let all = all.iter().map(Multiaddr::to_string);
+            let found = all.filter(|one| one.contains("127.0.0.1") && one.contains(part));
+            found.collect::<Vec<_>>()
+        };
+        let there = addresses.wait_for(|all| !on_loopback(all).is_empty());
+        on_loopback(&timeout(LONG, there).await.unwrap().unwrap())
+    }
+
+    /// Dial these addresses in the next round, with no peer id.
+    fn look_at(&self, addresses: Vec<String>) {
+        let target = Target {
+            peer: None,
+            addresses,
+        };
+        self.targets.0.lock().unwrap().push(target);
+    }
+
+    async fn has_members(&self, members: &[&Machine]) {
+        let mut wanted: Vec<_> = members.iter().map(|member| member.id().0).collect();
+        wanted.sort();
+        let mut now = self.node.members();
+        let same = now.wait_for(|now| {
+            let mut now: Vec<_> = now.iter().map(|peer| peer.0.clone()).collect();
+            now.sort();
+            now == wanted
+        });
+        timeout(LONG, same).await.expect("in time").unwrap();
+    }
+
+    async fn find(&self, peer: &Machine, name: &str) -> Result<Option<Offer>> {
+        self.node.find(&peer.id(), &key(name)).await
+    }
+}
+
+fn key(name: &str) -> EntryKey {
+    EntryKey::new(Namespace::parse("test").unwrap(), name.into()).unwrap()
+}
+
+async fn connected(part: &str) -> (Machine, Machine) {
+    let (a, b) = (machine(OURS), machine(OURS));
+    b.look_at(a.addresses(part).await);
+    a.has_members(&[&b]).await;
+    b.has_members(&[&a]).await;
+    (a, b)
+}
+
+async fn check_exchange(from: &Machine, to: &Machine) {
+    let offer = to.find(from, "here").await.unwrap().unwrap();
+    assert_eq!((offer.len, offer.chunks.len()), (4, 1));
+    let chunks = to.node.fetch(&from.id(), &offer.chunks).await;
+    assert_eq!(chunks.unwrap(), ["chunk"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn peers_exchange_over_quic_and_over_tcp_in_both_directions() {
+    for part in ["quic", "tcp"] {
+        let (a, b) = connected(part).await;
+        check_exchange(&a, &b).await;
+        check_exchange(&b, &a).await;
+        assert_eq!(b.find(&a, "nothing").await, Ok(None));
+        let fault = b.find(&a, "fault").await;
+        assert!(matches!(fault, Err(Error::Unavailable(_))), "{fault:?}");
+        let gone = b.node.fetch(&a.id(), &[ChunkId([0; 33])]).await;
+        assert_eq!(gone, Err(Error::Missing));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tcp_is_used_when_quic_does_not_answer() {
+    let (a, b) = (machine(OURS), machine(OURS));
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let mut addresses = vec![format!("/ip4/127.0.0.1/udp/{port}/quic-v1")];
+    addresses.extend(a.addresses("tcp").await);
+    b.look_at(addresses);
+    b.has_members(&[&a]).await;
+    check_exchange(&a, &b).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn large_answers_arrive_and_too_large_ones_do_not() {
+    let (a, b) = connected("quic").await;
+    let before = b.node.traffic().received;
+    let chunks = b.node.fetch(&a.id(), &[ChunkId([1; 33])]).await.unwrap();
+    assert!(chunks == [noise_bytes((1 << 20) + 5)]);
+    assert!(b.node.traffic().received > before);
+    assert!(a.node.traffic().sent > 0);
+    let too_large = b.node.fetch(&a.id(), &[ChunkId([2; 33])]).await;
+    assert_eq!(too_large, Err(Error::Missing));
+    let long = vec![ChunkId([9; 33]); 2000]; // over 64 KiB
+    assert!(b.node.fetch(&a.id(), &long).await.is_err());
+    check_exchange(&a, &b).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_with_no_answer_does_not_hold_up_others() {
+    let (a, b) = connected("quic").await;
+    let silent = timeout(Duration::from_secs(1), b.find(&a, "silent")).await;
+    assert!(silent.is_err());
+    check_exchange(&a, &b).await;
+}
+
+/// Wait for `n` rounds and a bit.
+async fn rounds(n: u32) {
+    sleep(ROUND * n + Duration::from_secs(1)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_with_another_group_key_gets_nothing_and_gives_nothing() {
+    let (a, b) = (machine(OURS), machine(OTHER));
+    b.look_at(a.addresses("quic").await);
+    a.look_at(b.addresses("tcp").await);
+    rounds(1).await;
+    for (one, other) in [(&a, &b), (&b, &a)] {
+        one.has_members(&[]).await;
+        assert!(one.find(other, "here").await.is_err());
+        assert_eq!(one.shop.calls.load(SeqCst), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_libp2p_program_does_not_become_a_peer() {
+    let a = machine(OURS);
+    let address = a.addresses("tcp").await.remove(0);
+    let mut program = SwarmBuilder::with_new_identity()
+        .with_tokio()
+        .with_tcp(
+            tcp::Config::default(),
+            noise::Config::new,
+            yamux::Config::default,
+        )
+        .unwrap()
+        .with_behaviour(|_| libp2p::swarm::dummy::Behaviour)
+        .unwrap()
+        .with_swarm_config(|config| config.with_idle_connection_timeout(LONG))
+        .build();
+    program.dial(address.parse::<Multiaddr>().unwrap()).unwrap();
+    let closed = async {
+        loop {
+            let event = program.select_next_some().await;
+            if let libp2p::swarm::SwarmEvent::ConnectionClosed { .. } = event {
+                break;
+            }
+        }
+    };
+    timeout(LONG, closed).await.expect("a closes it");
+    a.has_members(&[]).await;
+}
+
+/// libp2p closes an idle connection after 10 seconds, unless told otherwise.
+#[tokio::test(flavor = "multi_thread")]
+async fn connections_stay_when_idle_and_do_not_get_more() {
+    let (a, b) = (machine(OURS), machine(OURS));
+    // As with one config for all: each machine lists both.
+    for one in [&a, &b] {
+        for other in [&a, &b] {
+            one.look_at(other.addresses("").await);
+        }
+    }
+    a.has_members(&[&b]).await;
+    b.has_members(&[&a]).await;
+    let mut changes = b.node.members();
+    changes.mark_unchanged();
+    let traffic = b.node.traffic();
+    rounds(3).await;
+    assert!(!changes.has_changed().unwrap());
+    // Each new connection would say hello.
+    assert_eq!(b.node.traffic(), traffic);
+    check_exchange(&a, &b).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_restarts_is_connected_again_and_has_the_same_id() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("peer.key");
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+
+    let a = machine_of(identity(&file).unwrap(), OURS, port);
+    let b = machine(OURS);
+    let list = FixedList(vec![
+        "does.not.exist.invalid:1".into(),
+        format!("localhost:{port}"),
+    ]);
+    b.node.discover(vec![Arc::new(list)]);
+    b.has_members(&[&a]).await;
+    let id = a.id();
+    drop(a);
+    b.has_members(&[]).await;
+
+    // In one process, the old QUIC socket closes a bit later.
+    while std::net::UdpSocket::bind(("0.0.0.0", port)).is_err() {
+        sleep(Duration::from_millis(50)).await;
+    }
+    let a = machine_of(identity(&file).unwrap(), OURS, port);
+    assert_eq!(a.id(), id);
+    b.has_members(&[&a]).await;
+    check_exchange(&a, &b).await;
+}
+
+#[test]
+fn the_identity_is_private_and_a_damaged_one_is_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("peer.key");
+    let first = identity(&file).unwrap().public();
+    assert_eq!(identity(&file).unwrap().public(), first);
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    std::fs::write(&file, b"damaged").unwrap();
+    let second = identity(&file).unwrap().public();
+    assert_ne!(second, first);
+    assert_eq!(identity(&file).unwrap().public(), second);
+}
+
+/// It needs a network with multicast, and macOS can ask for a permission.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a network with multicast"]
+async fn mdns_finds_the_peer() {
+    let (a, b) = (machine(OURS), machine(OURS));
+    for one in [&a, &b] {
+        let mdns = Mdns::start(one.node.id(), one.node.addresses()).unwrap();
+        one.node
+            .discover(vec![Arc::new(mdns) as Arc<dyn Discovery>]);
+    }
+    a.has_members(&[&b]).await;
+    b.has_members(&[&a]).await;
+    check_exchange(&a, &b).await;
+}
