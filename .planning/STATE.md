@@ -111,7 +111,7 @@ Recent decisions affecting current work:
 
 - [Phase 1]: Confirm the exact sccache entry format (zip + zstd) at the pinned sccache version; research read 0.15.0 and 0.21.0
 - [Phase 4]: Research covered iroh, not libp2p; check rust-libp2p versions, QUIC/TCP, rendezvous, Kademlia, and mDNS under macOS Local Network permission before planning
-- [Phase 5]: Needs two machines on one LAN (wired and Wi-Fi runs) with identical paths and toolchain
+- [Phase 5]: The two machines are the OrbStack machines `slicecache-a` and `slicecache-b` (user, 2026-12-19). Wi-Fi and the macOS Local Network permission stay untested
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN
 - [Roadmap]: Research measurement-hygiene items are not v1 requirements, so not success criteria: commit script and raw output, measurement plan before the run, hit-count gate before timing, 5+ runs with median and spread, byte-diff of non-identical entries, written design decision. Add as requirements if wanted
 

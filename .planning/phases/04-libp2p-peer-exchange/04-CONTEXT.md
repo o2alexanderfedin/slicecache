@@ -50,6 +50,10 @@ Not here: DHT, rendezvous, NAT traversal, relays, signed entries, object stores,
 ### Programs (the open question from Phase 3.1)
 - Linked programs keep the full path in their key. Two machines share them when the folder has the same path on both. Libraries have no such limit. A change to this is not in Phase 4; Phase 5 uses equal paths and measures it.
 
+### Two machines (user, 2026-12-19)
+- Two OrbStack machines are the two machines: `slicecache-a` and `slicecache-b` (Ubuntu 24.04, x86-64). Multicast from one to the other works (tested), so mDNS can be tested there. Use no other OrbStack machine.
+- They use the same CPU and memory, and their network is virtual. So a time measurement needs a limited network speed (`tc`), and builds one after the other. They do not test Wi-Fi or the macOS Local Network permission. sccache caches no linked programs on Linux.
+
 ### Decided autonomously
 - [Code] libp2p goes into one new crate, `slicecache-net-libp2p`; the core knows only traits. `scripts/check-architecture.sh` covers the crate. — a crate boundary inside the workspace
 - [Tests] Required tests use in-memory parts, the virtual clock, and the fixed list on loopback. A test with real mDNS is `#[ignore]`d in CI, because runners may block multicast. — tests only
