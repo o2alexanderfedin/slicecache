@@ -22,6 +22,14 @@ pub fn xorshift(seed: u64, len: usize) -> Vec<u8> {
     out
 }
 
+pub const GROUP_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+
+/// A port that was free a moment ago.
+pub fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
 /// A temp folder that holds all that a test makes: stores, sockets, files and HOME.
 pub struct Sandbox(TempDir);
 

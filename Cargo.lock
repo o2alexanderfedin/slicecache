@@ -3370,6 +3370,7 @@ dependencies = [
  "slicecache-api",
  "slicecache-core",
  "slicecache-index-redb",
+ "slicecache-net-libp2p",
  "slicecache-sccache",
  "slicecache-store-slicefs",
  "tempfile",

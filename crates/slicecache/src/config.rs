@@ -5,6 +5,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser};
 use serde::Deserialize;
+use slicecache_net_libp2p::GroupKey;
 use slicecache_store_slicefs::StoreFolder;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,19 @@ pub struct Config {
     pub max_entry_bytes: u64,
     /// Over this size, the entries that were not used for the longest time go. `None`: no limit.
     pub max_store_bytes: Option<u64>,
+    /// `None`: this machine is alone, and nothing listens.
+    pub network: Option<Network>,
+}
+
+/// How to share the cache with other machines.
+pub struct Network {
+    pub group_key: GroupKey,
+    /// Machines to connect to, each as `host:port`.
+    pub peers: Vec<String>,
+    /// 0 is any free port.
+    pub port: u16,
+    /// Look for machines in the local network.
+    pub mdns: bool,
 }
 
 /// Flags and environment. clap reads a variable when its flag is absent.
@@ -54,6 +68,22 @@ pub struct ConfigArgs {
         env = "SLICECACHE_MAX_STORE_BYTES"
     )]
     max_store_bytes: Option<u64>,
+    // The group key has no flag, because other users can see the flags of a process.
+    /// Machines to share the cache with, as host:port,host:port. It needs a group key
+    #[arg(
+        long,
+        global = true,
+        value_name = "LIST",
+        env = "SLICECACHE_PEERS",
+        value_delimiter = ','
+    )]
+    peers: Option<Vec<String>>,
+    /// The UDP and TCP port for other machines [default: any free port]
+    #[arg(long, global = true, value_name = "PORT", env = "SLICECACHE_PEER_PORT")]
+    peer_port: Option<u16>,
+    /// Find other machines in the local network [default: true]
+    #[arg(long, global = true, value_name = "BOOL", env = "SLICECACHE_MDNS")]
+    mdns: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -63,6 +93,10 @@ struct FileConfig {
     socket: Option<PathBuf>,
     max_entry_bytes: Option<u64>,
     max_store_bytes: Option<u64>,
+    group_key: Option<String>,
+    peers: Option<Vec<String>>,
+    peer_port: Option<u16>,
+    mdns: Option<bool>,
 }
 
 /// The settings of a program that has no flags of slicecache.
@@ -110,12 +144,41 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
     let max_entry_bytes = args.max_entry_bytes.or(file.max_entry_bytes);
     let max_store_bytes = args.max_store_bytes.or(file.max_store_bytes);
     let max_store_bytes = max_store_bytes.unwrap_or(MAX_STORE_BYTES);
+    let group_key = match std::env::var_os("SLICECACHE_GROUP_KEY") {
+        Some(key) => Some(key.to_string_lossy().into_owned()),
+        None => file.group_key,
+    };
+    let peers = args.peers.or(file.peers).unwrap_or_default();
+    let network = match group_key.filter(|key| !key.is_empty()) {
+        Some(key) => Some(Network {
+            // The text does not have the key, because it goes to logs.
+            group_key: GroupKey::parse(&key).context(
+                "the group key is not 64 random hex characters; make one with: openssl rand -hex 32",
+            )?,
+            peers: check_peers(peers)?,
+            port: args.peer_port.or(file.peer_port).unwrap_or(0),
+            mdns: args.mdns.or(file.mdns).unwrap_or(true),
+        }),
+        None if peers.is_empty() => None,
+        None => bail!("there is a list of peers, but no group key"),
+    };
     Ok(Config {
         store,
         socket,
         max_entry_bytes: max_entry_bytes.unwrap_or(MAX_ENTRY_BYTES),
         max_store_bytes: (max_store_bytes > 0).then_some(max_store_bytes),
+        network,
     })
+}
+
+fn check_peers(peers: Vec<String>) -> Result<Vec<String>> {
+    for peer in &peers {
+        let port = peer.rsplit_once(':').map(|(_, port)| port.parse::<u16>());
+        if !matches!(port, Some(Ok(1..))) {
+            bail!("the peer {peer:?} is not host:port");
+        }
+    }
+    Ok(peers)
 }
 
 /// `None` when there is no such file.

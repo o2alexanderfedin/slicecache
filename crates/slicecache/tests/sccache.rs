@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::Sandbox;
+use common::{GROUP_KEY, Sandbox, free_port};
 use serde_json::Value;
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
@@ -106,9 +106,15 @@ impl Project {
 
     /// Wait until the server has ended the puts, which go on after a build.
     fn stats(&self, name: &str, wanted: u64) -> Value {
-        for _ in 0..100 {
-            let mut c = self.sandbox.store("store").command(&["stats", "--json"]);
-            let stats: Value = serde_json::from_slice(&c.output().unwrap().stdout).unwrap();
+        self.stats_of("store", name, wanted)
+    }
+
+    fn stats_of(&self, store: &str, name: &str, wanted: u64) -> Value {
+        for _ in 0..200 {
+            let mut c = self.sandbox.store(store).command(&["stats", "--json"]);
+            // There is no answer while the server starts.
+            let stats: Value =
+                serde_json::from_slice(&c.output().unwrap().stdout).unwrap_or_default();
             if stats[name] == wanted {
                 return stats;
             }
@@ -140,6 +146,37 @@ fn a_second_clean_build_gets_the_libraries_from_slicecache() {
     let stats = project.stats("hits", 2);
     assert_eq!((&stats["puts"], &stats["errors"]), (&2.into(), &0.into()));
     assert!(project.show_stats().contains("slicecache: "));
+}
+
+#[test]
+fn a_build_gets_the_libraries_from_the_server_of_another_machine() {
+    let mut project = Project::new();
+    let ports = [free_port(), free_port()];
+    let peers = ports.map(|port| format!("127.0.0.1:{port}")).join(",");
+    project.env.extend([
+        ("SLICECACHE_GROUP_KEY", GROUP_KEY.into()),
+        ("SLICECACHE_MDNS", "false".into()),
+        ("SLICECACHE_PEERS", peers),
+        ("SLICECACHE_PEER_PORT", ports[0].to_string()),
+    ]);
+    project.clean_build();
+    project.stats("puts", 2);
+
+    // The same folder on another machine, which has its own store and server.
+    let first = project.env.clone();
+    project.env.extend([
+        ("SLICECACHE_STORE", text(&project.sandbox.path("other"))),
+        ("SLICECACHE_PEER_PORT", ports[1].to_string()),
+    ]);
+    project.sccache("--start-server");
+    let stats = project.stats_of("other", "peers", 1);
+    assert_eq!(stats["entries"], 0);
+    project.clean_build();
+    let stats = project.stats_of("other", "hits", 2);
+    assert_eq!((&stats["misses"], &stats["puts"]), (&0.into(), &0.into()));
+    assert!(stats["bytes_served_peers"].as_u64().unwrap() > 0);
+    project.sccache("--stop-server");
+    project.env = first;
 }
 
 #[test]

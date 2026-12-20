@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Client, Sandbox, xorshift};
+use common::{Client, GROUP_KEY, Sandbox, xorshift};
 use std::path::{Path, PathBuf};
 
 /// Write a config file, with its folder.
@@ -138,4 +138,18 @@ fn no_home_and_no_store_is_an_error() {
     let text = no_home(sandbox.client()).refusal();
     assert!(text.contains("--store"), "{text}");
     no_home(sandbox.store("store")).start();
+}
+
+#[test]
+fn wrong_network_settings_are_errors_that_do_not_show_the_key() {
+    let (_, text) = refused_file("group_key = \"our secret\"");
+    assert!(text.contains("openssl rand -hex 32"), "{text}");
+    assert!(!text.contains("our secret"), "{text}");
+    let (_, text) = refused_file("peers = [\"host:1\"]");
+    assert!(text.contains("no group key"), "{text}");
+    for peer in ["host", "host:", "host:0", "host:99999"] {
+        let (_, text) = refused_file(&format!("group_key = {GROUP_KEY:?}\npeers = [{peer:?}]"));
+        assert!(text.contains("is not host:port"), "{text}");
+        assert!(!text.contains(GROUP_KEY), "{text}");
+    }
 }
