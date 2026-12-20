@@ -17,7 +17,8 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 2: Local Cache Daemon** - Daemon from config on the SliceFS store, durable puts, injected parts, in-memory tests, `slicecache stats` (completed 2026-12-19)
 - [x] **Phase 02.1: Share Target Command** - `slicecache share-target` shares equal disk blocks between the `target/` folders of worktrees (INSERTED) (completed 2026-12-19)
 - [ ] **Phase 3: Single-Machine sccache Cache** - slicecache is the storage layer inside sccache, with no HTTP and no sccache compression; it gets hits, keeps each chunk one time, fails open
-- [ ] **Phase 03.1: Cache Test Programs** - Test programs and other linked programs come from the cache, when the linker reports all files it read (INSERTED)
+- [x] **Phase 03.1: Cache Test Programs** - Test programs and other linked programs come from the cache, when the linker reports all files it read (INSERTED) (completed 2026-12-19)
+- [x] **Phase 03.2: Size Limit** - The cache stays near a size that the user sets, and shrinks when the disk is nearly full (INSERTED) (completed 2026-12-19)
 - [ ] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
 - [ ] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated
 
@@ -113,7 +114,7 @@ Plans:
   3. With no peer and no backend configured, slicecache works as a local cache: putting an entry whose chunks are already stored adds no new chunk data
   4. When slicecache fails or times out during a build, the sccache build still finishes by compiling locally; the failure is a cache miss, never a build error
   5. slicecache and SliceFS are built through slicecache every day on the owner's machine, one setting turns it off, and `slicecache stats` shows the hits and bytes saved
-**Plans**: TBD
+**Plans**: none (built directly, see 03-SUMMARY.md)
 
 ### Phase 03.1: Cache Test Programs (INSERTED)
 **Goal:** As a developer, I want test programs to come from the cache, so that a clean build with all tests does not link each of them again.
@@ -174,7 +175,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 4 → 5
+Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 3.1 → 3.2 → 4 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -182,6 +183,8 @@ Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 4 → 5
 | 1.1. Target Folder Sharing Test | - | Complete | 2026-12-18 |
 | 2. Local Cache Daemon | 4/4 | Complete    | 2026-12-19 |
 | 2.1. Share Target Command | 1/1 | Complete    | 2026-12-19 |
-| 3. Single-Machine sccache Cache | 0/TBD | Not started | - |
+| 3. Single-Machine sccache Cache | no plan files | Built; daily use on SliceFS is open | - |
+| 3.1. Cache Test Programs | 1/1 | Complete | 2026-12-19 |
+| 3.2. Size Limit | 1/1 | Complete | 2026-12-19 |
 | 4. libp2p Peer Exchange | 0/TBD | Not started | - |
 | 5. Two-Machine LAN Spike | 0/TBD | Not started | - |

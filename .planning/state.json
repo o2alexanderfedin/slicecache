@@ -1,0 +1,48 @@
+{
+  "contract": "1.0.0",
+  "flavor": "core",
+  "milestone": null,
+  "phases": [
+    {
+      "number": "1",
+      "name": "Aged-Cache Dedup Measurement",
+      "status": "complete"
+    },
+    {
+      "number": "1.1",
+      "name": "Target Folder Sharing Test",
+      "status": "complete"
+    },
+    {
+      "number": "2",
+      "name": "Local Cache Daemon",
+      "status": "complete"
+    },
+    {
+      "number": "2.1",
+      "name": "Share Target Command",
+      "status": "complete"
+    },
+    {
+      "number": "3",
+      "name": "Single-Machine sccache Cache",
+      "status": "pending"
+    },
+    {
+      "number": "4",
+      "name": "libp2p Peer Exchange",
+      "status": "pending"
+    },
+    {
+      "number": "5",
+      "name": "Two-Machine LAN Spike",
+      "status": "pending"
+    }
+  ],
+  "next": {
+    "command": "/gsd-progress --next",
+    "label": "Advance to the next step (plan phase 3)",
+    "reason": "Phase 5 of 8 — needs a plan"
+  },
+  "updated_at": "2026-12-19T18:53:02.210Z"
+}
