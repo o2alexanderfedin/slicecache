@@ -52,10 +52,10 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 
 ### LAN spike
 
-- [ ] **SPIKE-01**: Two machines on one LAN run slicecache; machine A builds with sccache, then machine B builds the same commit
-- [ ] **SPIKE-02**: The report records bytes moved between the machines against the raw size of the entries B used
-- [ ] **SPIKE-03**: The report records B's build time against a cold build (about 125 s) and a local warm build (about 38 s), with cache-hit counts
-- [ ] **SPIKE-04**: The report states how the runs were controlled (cold OS page cache, wired LAN vs Wi-Fi, identical paths via sccache base dirs)
+- [x] **SPIKE-01**: Two machines on one LAN run slicecache; machine A builds with sccache, then machine B builds the same commit
+- [x] **SPIKE-02**: The report records bytes moved between the machines against the raw size of the entries B used
+- [x] **SPIKE-03**: The report records B's build time against a cold build (about 125 s) and a local warm build (about 38 s), with cache-hit counts
+- [x] **SPIKE-04**: The report states how the runs were controlled (cold OS page cache, wired LAN vs Wi-Fi, identical paths via sccache base dirs)
 
 ## v2 Requirements
 
@@ -159,10 +159,10 @@ Which phases cover which requirements. Updated during roadmap creation.
 | NET-06 | Phase 4 | Complete |
 | NET-07 | Phase 4 | Complete |
 | NET-08 | Phase 4 | Complete |
-| SPIKE-01 | Phase 5 | Pending |
-| SPIKE-02 | Phase 5 | Pending |
-| SPIKE-03 | Phase 5 | Pending |
-| SPIKE-04 | Phase 5 | Pending |
+| SPIKE-01 | Phase 5 | Complete |
+| SPIKE-02 | Phase 5 | Complete |
+| SPIKE-03 | Phase 5 | Complete |
+| SPIKE-04 | Phase 5 | Complete |
 
 **Coverage:**
 - v1 requirements: 31 total
