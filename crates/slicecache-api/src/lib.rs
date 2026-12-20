@@ -9,6 +9,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -23,6 +24,9 @@ pub enum Error {
     Damaged(String),
     #[error("the entry is too large: the limit is {limit} bytes")]
     TooLarge { limit: u64 },
+    /// The cache has no room for the entry, and what it holds is in use. This is no fault.
+    #[error("the cache is full")]
+    Full,
     /// The caller gave a value that is not allowed.
     #[error("{0}")]
     BadInput(String),
@@ -131,6 +135,16 @@ pub trait ChunkStore: Send + Sync {
     /// The disk space that the store uses now.
     fn disk_bytes(&self) -> Result<u64>;
 
+    /// The space of the disk that has the store.
+    fn volume(&self) -> Result<Volume>;
+
+    /// Start to free disk space. This begins a new epoch, so a put that is open now fails at
+    /// its [`sync`](Self::sync).
+    ///
+    /// No index write of an earlier epoch may come after the caller reads the list of live
+    /// roots: the collection does not know such a blob and deletes it.
+    fn begin_collect(&self) -> Result<Box<dyn Collection>>;
+
     /// How often the store needs [`maintain`](Self::maintain). `None` means never.
     fn maintain_every(&self) -> Option<Duration> {
         None
@@ -140,6 +154,27 @@ pub trait ChunkStore: Send + Sync {
     fn maintain(&self) -> Result<()> {
         Ok(())
     }
+}
+
+/// The space of a disk, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Volume {
+    /// What a program of this user can still write.
+    pub free: u64,
+    pub total: u64,
+}
+
+/// A collection that has begun.
+pub trait Collection: Send {
+    /// Free the space of each blob that is not in `live`. The blobs of the epoch that began
+    /// with this collection, and of later ones, stay. Reads and puts go on meanwhile.
+    ///
+    /// It returns the roots of `live` that cannot be read as a whole. Their data is not kept.
+    /// When `stop` is set it ends early with an error, and no blob of `live` is hurt.
+    ///
+    /// The collection can need disk space for copies before it frees any. It tries to use no
+    /// more than `room` bytes at a time.
+    fn run(self: Box<Self>, live: &[Root], room: u64, stop: &Arc<AtomicBool>) -> Result<Vec<Root>>;
 }
 
 /// Takes the bytes of one blob. Drop it before `finish` to give up the blob.
@@ -163,12 +198,23 @@ pub trait BlobReader: Send {
 pub trait ActionCache: Send + Sync {
     fn get(&self, key: &EntryKey) -> Result<Option<Entry>>;
 
-    /// Store all entries in one durable commit. The last one wins for equal keys.
+    /// Store all entries in one durable commit. The last one wins for equal keys. This is a
+    /// use of each entry.
     fn put_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()>;
 
     /// Remove the entry of `key` only when it is still equal to `entry`. True when it was
     /// removed.
     fn remove_if(&self, key: &EntryKey, entry: &Entry) -> Result<bool>;
+
+    /// The same for many entries in one durable commit.
+    fn remove_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()>;
+
+    /// Note that these entries were used, the last one most recently. A key with no entry is
+    /// ignored.
+    fn touch(&self, keys: &[EntryKey]) -> Result<()>;
+
+    /// All entries, the least recently used first.
+    fn by_last_use(&self) -> Result<Vec<(EntryKey, Entry)>>;
 
     fn totals(&self) -> Result<Totals>;
 }
@@ -181,6 +227,17 @@ pub struct Totals {
     pub entry_bytes: u64,
     /// The disk space of the index itself.
     pub disk_bytes: u64,
+}
+
+/// Decides how large the cache may be and how much of it must go.
+pub trait EvictionPolicy: Send + Sync {
+    /// The most disk space for the cache. It uses `used` now.
+    fn limit(&self, used: u64, volume: &Volume) -> u64;
+
+    /// How many entries must go, so that the cache is well below `limit`. `lens` has the length of each entry, the least recently used
+    /// first, and they go in this order. Entries share chunks, so nobody knows how much disk
+    /// space one of them frees.
+    fn evict(&self, lens: &[u64], used: u64, limit: u64) -> usize;
 }
 
 /// The only source of time.
@@ -239,9 +296,13 @@ pub struct Stats {
     pub misses: u64,
     /// Since the start: puts that were acknowledged.
     pub puts: u64,
-    /// Since the start: puts that were not stored, gets that a fault made a miss, and failed
+    /// Since the start: puts that a fault stopped, gets that a fault made a miss, and failed
     /// maintenance runs.
     pub errors: u64,
+    /// Since the start: entries that were removed to keep the size limit.
+    pub evicted: u64,
+    /// Since the start: puts that were not stored because the cache was full.
+    pub refused: u64,
     /// Since the start: body bytes from the local store that went to the front end.
     pub bytes_served_local: u64,
     /// Since the start: body bytes that came from a peer.
@@ -262,8 +323,9 @@ pub trait Cache: Send + Sync {
     /// `None` is a miss. There is no error, because each fault is a miss for the tool.
     async fn get(&self, key: &EntryKey) -> Option<Hit>;
 
-    /// Store an entry. `Ok` means that the entry is durable.
-    async fn put(&self, key: &EntryKey, body: BodyStream) -> Result<()>;
+    /// Store an entry. `Ok` means that the entry is durable. `len` is the length of the body if
+    /// the caller knows it: then a full cache refuses the entry before it writes a part of it.
+    async fn put(&self, key: &EntryKey, len: Option<u64>, body: BodyStream) -> Result<()>;
 
     async fn stats(&self) -> Result<Stats>;
 }

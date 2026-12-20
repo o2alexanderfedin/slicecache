@@ -68,6 +68,8 @@ Since the daemon started (0 s)
   misses                  0
   puts                    1
   errors                  0
+  evicted entries         0
+  not stored (full)       0
   served from local store 6522
   served from peers       0
 Store
@@ -88,6 +90,7 @@ A flag wins over a variable, a variable wins over the config file, and the confi
 | Store folder | `--store DIR` | `SLICECACHE_STORE` | `store` | macOS: `~/Library/Caches/slicecache`. Other systems: `$XDG_CACHE_HOME/slicecache`, or `~/.cache/slicecache` |
 | Socket | `--socket PATH` | `SLICECACHE_SOCKET` | `socket` | `daemon.sock` in the store folder |
 | Largest entry in bytes | `--max-entry-bytes N` | `SLICECACHE_MAX_ENTRY_BYTES` | `max_entry_bytes` | 1073741824 (1 GiB) |
+| Disk space of the cache in bytes; 0 is no limit (but the cache always keeps some disk space free, see below) | `--max-store-bytes N` | `SLICECACHE_MAX_STORE_BYTES` | `max_store_bytes` | 10737418240 (10 GiB) |
 
 The config file is TOML. Paths in it must be absolute, and `~` does not work there:
 
@@ -101,7 +104,12 @@ max_entry_bytes = 500000000
 ### What to know
 
 - Only your user can open the socket and the store.
-- The daemon deletes no old entries yet, so the store only grows.
+- At 90% of the limit, the cache starts to remove the entries that were not used for the longest time, down to about 80%, and then frees the chunks that no entry needs. Builds go on meanwhile.
+- Each new entry takes its space before it is written. When there is none, the entry is not stored, and the build goes on as without a cache. `slicecache stats` counts these entries as "not stored (full)".
+- Entries that were stored or used in the last hour stay. So if the limit is smaller than one build, the cache keeps the first entries of the build, and the next build finds them.
+- If the cache is already over the limit, for example after you set a lower one, it stays over it until the removal ends.
+- The cache also keeps disk space free for other programs: 10 GiB, or 10% of the disk if that is less. When less is free, the cache removes entries as it does over the limit, but a cache below 1 GiB stays as it is. This is always on, also with no limit.
+- Builds go on during a removal. An entry that a build stores at the moment when it begins can be lost, and is a miss the next time.
 - You can delete the store folder when the daemon does not run. You lose only the cache.
 - Use a new folder for the store; the daemon makes it. It refuses a folder that other users can open, and a folder that has other files and is not a slicecache store.
 - If a byte of the stored data changes on disk, each entry that uses it is a miss, also after you store the entry again. This lasts until you delete the store folder. You never get wrong bytes.

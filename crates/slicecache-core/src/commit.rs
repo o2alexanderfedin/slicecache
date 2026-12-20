@@ -27,7 +27,7 @@ pub struct GroupCommit {
 /// since the bad entry was read.
 #[derive(Default)]
 pub struct IndexWrites {
-    /// Held during each write of a put and each removal.
+    /// Held during each removal, and from the sync of a put to the end of its write.
     lock: Mutex<()>,
     /// The number of writes that have ended. A get reads it without the lock, so it does not
     /// wait for a write.
@@ -45,12 +45,11 @@ impl IndexWrites {
         self.lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn put_many(&self, index: &dyn ActionCache, entries: &[(EntryKey, Entry)]) -> Result<()> {
+    /// Run `call` while no put is between its sync and its index entry. So each blob of an
+    /// earlier epoch is in the index now, or never gets there.
+    pub fn between_puts<T>(&self, call: impl FnOnce() -> T) -> T {
         let _lock = self.lock();
-        let written = index.put_many(entries);
-        // After the write: a get that sees the new number also sees the new entries.
-        self.ended.fetch_add(1, SeqCst);
-        written
+        call()
     }
 
     /// Remove the bad `entry`, if no write ended since `before`. If one did, the next get
@@ -175,13 +174,17 @@ fn commit(
     writes: &IndexWrites,
     blobs: Vec<(EntryKey, Blob)>,
 ) -> Result<u64> {
+    let _lock = writes.lock();
     let epoch = store.sync()?;
     let durable = blobs.into_iter().filter(|(_, blob)| blob.epoch == epoch);
     let entries: Vec<_> = durable
         .map(|(key, Blob { root, len, .. })| (key, Entry { root, len }))
         .collect();
     if !entries.is_empty() {
-        writes.put_many(index, &entries)?;
+        let written = index.put_many(&entries);
+        // After the write: a get that sees the new number also sees the new entries.
+        writes.ended.fetch_add(1, SeqCst);
+        written?;
     }
     Ok(epoch)
 }

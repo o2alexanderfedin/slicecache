@@ -93,10 +93,15 @@ impl Cache for LateCache {
         self.cache().await.ok()?.get(key).await
     }
 
-    async fn put(&self, key: &EntryKey, body: BodyStream) -> slicecache_api::Result<()> {
+    async fn put(
+        &self,
+        key: &EntryKey,
+        len: Option<u64>,
+        body: BodyStream,
+    ) -> slicecache_api::Result<()> {
         let cache = self.cache().await?;
         let late = |_| Error::Unavailable(format!("the put did not end in {PUT_LIMIT:?}"));
-        timeout(PUT_LIMIT, cache.put(key, body))
+        timeout(PUT_LIMIT, cache.put(key, len, body))
             .await
             .map_err(late)?
     }
@@ -121,7 +126,12 @@ mod tests {
         async fn get(&self, _: &EntryKey) -> Option<Hit> {
             None
         }
-        async fn put(&self, _: &EntryKey, _: BodyStream) -> slicecache_api::Result<()> {
+        async fn put(
+            &self,
+            _: &EntryKey,
+            _: Option<u64>,
+            _: BodyStream,
+        ) -> slicecache_api::Result<()> {
             std::future::pending().await
         }
         async fn stats(&self) -> slicecache_api::Result<Stats> {
@@ -181,6 +191,6 @@ mod tests {
     async fn a_put_that_hangs_ends_with_an_error() {
         let cache = opens_at(1, busy);
         let body = stream::empty().boxed();
-        assert!(cache.put(&key(), body).await.is_err());
+        assert!(cache.put(&key(), None, body).await.is_err());
     }
 }

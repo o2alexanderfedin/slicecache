@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 
 const MAX_ENTRY_BYTES: u64 = 1 << 30;
 
+/// The default of sccache too.
+const MAX_STORE_BYTES: u64 = 10 << 30;
+
 /// The settings of one daemon. Each subcommand uses the same ones, so a client finds the
 /// daemon that was started with them.
 pub struct Config {
@@ -18,6 +21,8 @@ pub struct Config {
     pub socket: PathBuf,
     /// The daemon refuses a larger entry.
     pub max_entry_bytes: u64,
+    /// Over this size, the entries that were not used for the longest time go. `None`: no limit.
+    pub max_store_bytes: Option<u64>,
 }
 
 /// Flags and environment. clap reads a variable when its flag is absent.
@@ -40,6 +45,15 @@ pub struct ConfigArgs {
         env = "SLICECACHE_MAX_ENTRY_BYTES"
     )]
     max_entry_bytes: Option<u64>,
+    /// The disk space of the cache. Over it, old entries are removed. 0 is no limit
+    /// [default: 10737418240]
+    #[arg(
+        long,
+        global = true,
+        value_name = "N",
+        env = "SLICECACHE_MAX_STORE_BYTES"
+    )]
+    max_store_bytes: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -48,6 +62,7 @@ struct FileConfig {
     store: Option<PathBuf>,
     socket: Option<PathBuf>,
     max_entry_bytes: Option<u64>,
+    max_store_bytes: Option<u64>,
 }
 
 /// The settings of a program that has no flags of slicecache.
@@ -93,10 +108,13 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
             .unwrap_or_else(|| StoreFolder::default_socket(&store)),
     };
     let max_entry_bytes = args.max_entry_bytes.or(file.max_entry_bytes);
+    let max_store_bytes = args.max_store_bytes.or(file.max_store_bytes);
+    let max_store_bytes = max_store_bytes.unwrap_or(MAX_STORE_BYTES);
     Ok(Config {
         store,
         socket,
         max_entry_bytes: max_entry_bytes.unwrap_or(MAX_ENTRY_BYTES),
+        max_store_bytes: (max_store_bytes > 0).then_some(max_store_bytes),
     })
 }
 

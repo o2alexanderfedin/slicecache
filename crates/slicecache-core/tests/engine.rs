@@ -6,8 +6,8 @@ use slicecache_api::{
     ActionCache, BodyStream, Cache, Entry, EntryKey, Error, Frontend, Namespace, PeerId, Stats,
 };
 use slicecache_core::{
-    AskAllPeers, Chunkers, Engine, FixedChunker, Limits, MemDiscovery, MemFrontend, MemIndex,
-    MemStore, MemTransport, Parts, VirtualClock,
+    AskAllPeers, BLIND_FOR, CHECK_EVERY, Chunkers, Engine, FixedChunker, KEEP_FOR, Limits,
+    LruLimit, MemDiscovery, MemFrontend, MemIndex, MemStore, MemTransport, Parts, VirtualClock,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,6 +37,10 @@ fn setup() -> Setup {
 
 /// The engine has one peer.
 fn start(limits: Limits, store: MemStore) -> Setup {
+    start_with(limits, store, None)
+}
+
+fn start_with(limits: Limits, store: MemStore, max_bytes: Option<u64>) -> Setup {
     let index = Arc::new(MemIndex::default());
     let clock = VirtualClock::new();
     let transport = Arc::new(MemTransport::default());
@@ -51,6 +55,7 @@ fn start(limits: Limits, store: MemStore) -> Setup {
         },
         peers: Arc::new(AskAllPeers::new(Arc::new(discovery), transport.clone())),
         clock: clock.clone(),
+        eviction: max_bytes.map(|max_bytes| Arc::new(policy(max_bytes)) as _),
     };
     Setup {
         engine: Engine::start(parts, limits),
@@ -63,7 +68,7 @@ fn start(limits: Limits, store: MemStore) -> Setup {
 
 impl Setup {
     async fn put(&self, key: &EntryKey, bytes: &[u8]) {
-        self.engine.put(key, body(bytes)).await.unwrap();
+        self.engine.put(key, None, body(bytes)).await.unwrap();
     }
 
     /// The whole body of a hit.
@@ -238,7 +243,7 @@ async fn an_incomplete_body_stores_nothing() {
     let s = setup();
     let broken = stream::iter([Err(std::io::Error::other("the client is gone"))]);
     let body = body(&data(300 * KIB)).chain(broken).boxed();
-    let put = s.engine.put(&key("key"), body).await;
+    let put = s.engine.put(&key("key"), None, body).await;
     assert!(matches!(put, Err(Error::Incomplete(_))));
     assert_eq!(s.index.len(), 0);
 }
@@ -251,11 +256,11 @@ async fn a_body_over_the_limit_is_refused_and_stores_nothing() {
     };
     let s = start(limits, MemStore::default());
     let too_large = Err(Error::TooLarge { limit: MIB as u64 });
-    let put = s.engine.put(&key("key"), body(&data(MIB + 1))).await;
+    let put = s.engine.put(&key("key"), None, body(&data(MIB + 1))).await;
     assert_eq!(put, too_large);
 
     let (endless, produced) = lazy_body(usize::MAX, |_| ());
-    assert_eq!(s.engine.put(&key("key"), endless).await, too_large);
+    assert_eq!(s.engine.put(&key("key"), None, endless).await, too_large);
     assert!(produced.load(Relaxed) <= (MIB + 64 * KIB) as u64);
     assert_eq!(s.index.len(), 0);
 
@@ -287,7 +292,7 @@ async fn put_memory_does_not_grow_with_the_entry() {
     let (body, produced) = lazy_body(1024, move |produced| {
         most.fetch_max(produced - store.accepted_bytes(), Relaxed);
     });
-    s.engine.put(&key("key"), body).await.unwrap();
+    s.engine.put(&key("key"), None, body).await.unwrap();
     assert_eq!(produced.load(Relaxed), 64 * MIB as u64);
     let most_held = most_held.load(Relaxed);
     assert!(most_held <= (256 + 64) * KIB as u64, "{most_held}");
@@ -335,7 +340,7 @@ async fn stop_answers_the_puts_that_are_queued() {
     };
     let s = start(limits, MemStore::default());
     let engine = s.engine.clone();
-    let put = tokio::spawn(async move { engine.put(&key("key"), body(b"bytes")).await });
+    let put = tokio::spawn(async move { engine.put(&key("key"), None, body(b"bytes")).await });
     s.clock.pending(1).await; // the put is in the queue
     let mut stop = s.engine.stop().boxed();
     assert!((&mut stop).now_or_never().is_none());
@@ -344,7 +349,7 @@ async fn stop_answers_the_puts_that_are_queued() {
     assert_eq!(put.await.unwrap(), Ok(()));
     assert_eq!(s.get(&key("key")).await.unwrap(), b"bytes");
 
-    let late = s.engine.put(&key("late"), body(b"bytes")).await;
+    let late = s.engine.put(&key("late"), None, body(b"bytes")).await;
     assert!(matches!(late, Err(Error::Unavailable(_))));
 }
 
@@ -353,7 +358,7 @@ async fn a_client_that_goes_away_after_its_last_byte_does_not_hurt_the_group() {
     let s = setup();
     let put = |name: &'static str| {
         let engine = s.engine.clone();
-        tokio::spawn(async move { engine.put(&key(name), body(b"bytes")).await })
+        tokio::spawn(async move { engine.put(&key(name), None, body(b"bytes")).await })
     };
     s.store.hold_syncs();
     let gone = put("gone");
@@ -442,7 +447,7 @@ async fn the_counters_tell_what_happened() {
     s.put(&key("damaged"), b"bytes").await;
     let refused = s
         .engine
-        .put(&key("refused"), body(&data(3 * MIB + 1)))
+        .put(&key("refused"), None, body(&data(3 * MIB + 1)))
         .await;
     refused.unwrap_err();
     s.get(&key("small")).await.unwrap();
@@ -456,6 +461,8 @@ async fn the_counters_tell_what_happened() {
         misses: 2,
         puts: 3,
         errors: 2,
+        evicted: 0,
+        refused: 0,
         bytes_served_local: 3 * MIB as u64 + 5,
         bytes_served_peers: 0,
         uptime_seconds: 0,
@@ -500,10 +507,282 @@ async fn the_in_memory_front_end_serves_the_engine() {
     let serve = tokio::spawn(async move { frontend.serve(engine, shutdown).await });
 
     let cache = client.cache().await;
-    cache.put(&key("key"), body(b"bytes")).await.unwrap();
+    cache.put(&key("key"), None, body(b"bytes")).await.unwrap();
     let hit = cache.get(&key("key")).await.unwrap();
     assert_eq!(read(hit.body).await.unwrap(), b"bytes");
     assert!(!serve.is_finished());
     stop.send(()).unwrap();
     assert_eq!(serve.await.unwrap(), Ok(()));
+}
+
+/// The size of one entry. The numbers of these tests are in this unit.
+const MB: u64 = 1_000_000;
+
+/// The disk must have 1 MB free, and 2 MB of entries may always stay.
+fn policy(max_bytes: u64) -> LruLimit {
+    LruLimit {
+        max_bytes,
+        free_bytes: MB,
+        floor_bytes: 2 * MB,
+    }
+}
+
+fn one() -> Vec<u8> {
+    data(MB as usize)
+}
+
+/// An engine with a size limit and one entry of 1 MB for each name. They were not used for a
+/// long time.
+async fn limited(max_bytes: u64, names: &[&str]) -> Setup {
+    let s = start_with(NO_LIMITS, MemStore::default(), Some(max_bytes));
+    for name in names {
+        s.put(&key(name), &one()).await;
+    }
+    s.check_size().await;
+    s.later(KEEP_FOR).await;
+    s
+}
+
+impl Setup {
+    /// Let the engine look at the size one time, to the end.
+    async fn check_size(&self) {
+        self.later(CHECK_EVERY).await;
+    }
+
+    async fn later(&self, d: Duration) {
+        self.clock.pending(2).await;
+        self.clock.advance(d);
+        self.clock.pending(2).await;
+    }
+
+    fn held(&self) -> Vec<String> {
+        let entries = self.index.by_last_use().unwrap().into_iter();
+        entries
+            .map(|(key, _)| String::from_utf8(key.key().to_vec()).unwrap())
+            .collect()
+    }
+
+    async fn try_put(&self, name: &str) -> Result<(), Error> {
+        self.engine.put(&key(name), None, body(&one())).await
+    }
+}
+
+#[tokio::test]
+async fn far_from_the_limit_nothing_is_collected() {
+    let s = limited(3 * MB, &["a", "b"]).await;
+    assert_eq!((s.held().len(), s.store.collects()), (2, 0));
+}
+
+#[tokio::test]
+async fn a_put_that_fills_the_cache_starts_the_removal_at_once() {
+    let s = limited(9_500_000, &["a", "b", "c", "d", "e", "f", "g", "h"]).await;
+    s.get(&key("a")).await.unwrap();
+    s.put(&key("i"), &one()).await; // 9 MB
+    s.later(Duration::from_secs(5)).await; // not a minute
+    assert_eq!(s.held(), ["d", "e", "f", "g", "h", "i", "a"]);
+    let stats = s.stats().await;
+    assert_eq!((stats.evicted, stats.errors, stats.refused), (2, 0, 0));
+    assert_eq!(s.get(&key("b")).await, None);
+    assert_eq!(s.get(&key("a")).await.unwrap(), one());
+}
+
+/// The second build must find what the first one stored.
+#[tokio::test]
+async fn a_build_that_is_larger_than_the_limit_keeps_its_first_entries() {
+    let s = limited(5_500_000, &[]).await;
+    for build in 0..3 {
+        let mut hits = 0;
+        for n in 0..12 {
+            let name = n.to_string();
+            match s.get(&key(&name)).await {
+                Some(bytes) => hits += usize::from(bytes == one()),
+                None => {
+                    let _ = s.try_put(&name).await;
+                }
+            }
+            assert!(s.stats().await.disk_bytes <= 5_500_000);
+            s.check_size().await;
+        }
+        assert_eq!(hits, if build == 0 { 0 } else { 5 });
+    }
+    assert_eq!(s.held(), ["0", "1", "2", "3", "4"]);
+    let stats = s.stats().await;
+    assert_eq!((stats.evicted, stats.errors), (0, 0));
+    // After a time with no use, another build gets the space.
+    s.later(KEEP_FOR).await;
+    let _ = s.try_put("new").await;
+    s.later(Duration::from_secs(5)).await;
+    s.try_put("new").await.unwrap();
+}
+
+/// The cache is never over the limit, also when many puts run at the same time.
+#[tokio::test]
+async fn puts_at_the_same_time_stay_below_the_limit() {
+    let s = limited(10 * MB, &[]).await;
+    let names: Vec<String> = (0..40).map(|n| n.to_string()).collect();
+    let puts = names.iter().map(|name| s.try_put(name));
+    let results = futures_util::future::join_all(puts).await;
+    let stored = results.iter().filter(|result| result.is_ok()).count();
+    assert!((1..=9).contains(&stored), "{stored}");
+    assert!(
+        results
+            .iter()
+            .all(|r| matches!(r, Ok(()) | Err(Error::Full)))
+    );
+    let stats = s.stats().await;
+    assert!(stats.disk_bytes <= 10 * MB, "{}", stats.disk_bytes);
+    assert_eq!((stats.refused, stats.errors), (40 - stored as u64, 0));
+}
+
+/// A part of a refused put would be garbage that takes the space of entries.
+#[tokio::test]
+async fn a_put_that_tells_its_length_is_refused_before_it_writes() {
+    let s = limited(5 * MB, &[]).await;
+    let big = data(6 * MB as usize);
+    let put = s.engine.put(&key("big"), Some(6 * MB), body(&big)).await;
+    assert_eq!((put, s.store.accepted_bytes()), (Err(Error::Full), 0));
+    let put = s.engine.put(&key("big"), None, body(&big)).await;
+    assert_eq!(put, Err(Error::Full));
+    // The store writes the part with its next sync, and only then the size is right.
+    let syncs = s.store.syncs();
+    assert!(s.store.accepted_bytes() > 0);
+    let put = s.engine.put(&key("big"), Some(6 * MB), body(&big)).await;
+    assert_eq!(put, Err(Error::Full));
+    assert!(s.store.syncs() > syncs);
+}
+
+/// The cache is at 86%, so without the refused put nothing would go.
+#[tokio::test]
+async fn a_refused_put_makes_old_entries_go() {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    let s = limited(10_500_000, &names).await;
+    s.check_size().await;
+    assert_eq!(s.held(), names);
+    let two = data(2 * MB as usize);
+    let put = s.engine.put(&key("new"), Some(2 * MB), body(&two)).await;
+    assert_eq!(put, Err(Error::Full));
+    s.check_size().await;
+    assert_eq!(s.held(), names[1..]);
+    let put = s.engine.put(&key("new"), Some(2 * MB), body(&two)).await;
+    assert_eq!(put, Ok(()));
+}
+
+#[tokio::test]
+async fn garbage_goes_before_any_entry() {
+    // The second put of a key leaves the data of the first one.
+    let s = limited(4 * MB, &["a", "a", "b"]).await;
+    s.store.set_disk(100 * MB, 96_500_000);
+    s.check_size().await;
+    assert_eq!(s.held(), ["a", "b"]);
+    assert_eq!(
+        (s.stats().await.disk_bytes, s.store.collects()),
+        (2 * MB, 1)
+    );
+}
+
+/// Other programs need the disk, and that puts the cache over its limit.
+async fn over(names: &[&str], room: u64) -> Setup {
+    let s = limited(u64::MAX, names).await;
+    s.store.set_disk(100 * MB, 99 * MB - room);
+    s
+}
+
+#[tokio::test]
+async fn a_collection_that_fails_again_and_again_does_not_empty_the_cache() {
+    let s = over(&["a", "b", "c", "d"], 3 * MB).await;
+    for _ in 0..5 {
+        s.store.fail_next_collect();
+        s.check_size().await;
+    }
+    assert_eq!((s.held().len(), s.stats().await.errors), (4, 5));
+    s.check_size().await;
+    assert_eq!(s.held(), ["c", "d"]);
+}
+
+#[tokio::test]
+async fn a_collection_removes_entries_with_lost_data() {
+    let s = over(&["a", "b", "c"], 2_500_000).await;
+    s.store.lose_chunk(&s.entry(&key("b")).root, 0);
+    s.check_size().await;
+    assert_eq!(s.held(), ["a", "c"]);
+    assert_eq!(s.stats().await.evicted, 0);
+}
+
+#[tokio::test]
+async fn an_entry_that_is_stored_again_during_a_collection_stays() {
+    let s = limited(10 * MB, &["a", "b", "c"]).await;
+    s.store.set_disk(100 * MB, 96 * MB);
+    s.store.lose_chunk(&s.entry(&key("b")).root, 0);
+    s.store.hold_collections();
+    s.clock.advance(CHECK_EVERY);
+    s.store.collections_looked(1).await;
+    s.store.set_disk(u64::MAX, 0);
+    s.store.set_next_root(s.entry(&key("b")).root);
+    s.put(&key("b"), &one()).await;
+    s.store.release_collections();
+    s.clock.pending(2).await;
+    assert_eq!(s.get(&key("b")).await.unwrap(), one());
+}
+
+#[tokio::test]
+async fn the_stop_saves_the_order_of_use() {
+    let s = limited(u64::MAX, &["a", "b"]).await;
+    s.get(&key("a")).await.unwrap();
+    assert_eq!(s.held(), ["a", "b"]);
+    s.engine.stop().await;
+    assert_eq!(s.held(), ["b", "a"]);
+}
+
+#[tokio::test]
+async fn a_disk_that_gets_full_makes_the_cache_smaller() {
+    let s = limited(u64::MAX, &["a", "b", "c", "d", "e"]).await;
+    s.store.set_disk(100 * MB, 93 * MB); // 2 MB are free
+    s.check_size().await;
+    assert_eq!(s.held().len(), 5);
+    s.store.set_disk(100 * MB, 95 * MB);
+    // Also entries in use go, because the cache does not take the space of other programs.
+    for name in ["a", "b", "c", "d", "e"] {
+        s.get(&key(name)).await.unwrap();
+    }
+    s.check_size().await;
+    // The room is 4 MB, and 80% of it is 3.2 MB.
+    assert_eq!(s.held(), ["c", "d", "e"]);
+    // Other programs take all the space. The cache keeps its floor.
+    s.store.set_disk(100 * MB, 100 * MB);
+    for _ in 0..5 {
+        s.check_size().await;
+        s.later(BLIND_FOR).await;
+    }
+    assert_eq!(s.held(), ["e"]);
+}
+
+#[tokio::test]
+async fn the_cache_does_not_empty_itself_for_space_that_it_cannot_give() {
+    let s = limited(u64::MAX, &["a", "b", "c", "d", "e"]).await;
+    s.store.set_disk(100 * MB, 95 * MB);
+    s.store.hold_space();
+    for _ in 0..10 {
+        s.check_size().await;
+    }
+    assert_eq!(s.held(), ["c", "d", "e"]);
+    s.later(BLIND_FOR).await;
+    s.check_size().await;
+    assert!(s.held().len() < 3);
+}
+
+/// sccache ends its runtime and never stops the engine.
+#[test]
+fn the_end_of_the_runtime_saves_the_order_of_use() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let s = runtime.block_on(async {
+        let s = limited(u64::MAX, &["a", "b"]).await;
+        s.get(&key("a")).await.unwrap();
+        s.clock.pending(2).await; // the loop has begun
+        s
+    });
+    assert_eq!(s.held(), ["a", "b"]);
+    drop(runtime);
+    assert_eq!(s.held(), ["b", "a"]);
 }

@@ -130,6 +130,22 @@ Plans:
 Plans:
 - [x] 03.1-01-PLAN.md — The linker's report as part of the cache entry, in our fork of sccache
 
+### Phase 03.2: Size Limit (INSERTED)
+**Goal:** As a developer, I want the cache to stay near a size that I set, so that I can use it every day and never clean it by hand.
+**Mode:** mvp
+**Depends on**: Phase 3
+**Requirements**: EVICT-01, EVICT-02
+**Success Criteria** (what must be TRUE):
+  1. Over the limit, the least recently used entries go, and the disk space of their own chunks is free again
+  2. Each entry that stays can be read as a whole, also when other builds read and write meanwhile and when the process is killed in the middle
+  3. A removal after a kill does not wait for the dead process
+  4. A store of an earlier version works
+  5. When other programs fill the disk, the cache gets smaller by itself; there is no setting for this
+**Plans**: 1 plan
+
+Plans:
+- [x] 03.2-01-PLAN.md — Order of use in the index, an eviction policy, and the collector of SliceFS
+
 ### Phase 4: libp2p Peer Exchange
 **Goal:** As a developer, I want nodes to find peers over libp2p and fetch only missing, verified chunks, so that a miss is served by a peer.
 **Mode:** mvp

@@ -1,13 +1,15 @@
 use crate::commit::GroupCommit;
+use crate::evict::{Evictor, Uses};
+use crate::room::{Held, Room};
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{
     ActionCache, BlobReader, BodyStream, Cache, ChunkStore, Chunker, Clock, Entry, EntryKey, Error,
-    Hit, Namespace, PeerLookup, Result, Stats,
+    EvictionPolicy, Hit, Namespace, PeerLookup, Result, Stats,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -38,6 +40,8 @@ pub struct Parts {
     pub chunkers: Chunkers,
     pub peers: Arc<dyn PeerLookup>,
     pub clock: Arc<dyn Clock>,
+    /// `None`: the cache only grows.
+    pub eviction: Option<Arc<dyn EvictionPolicy>>,
 }
 
 pub struct Limits {
@@ -52,7 +56,12 @@ pub struct Engine {
     parts: Parts,
     limits: Limits,
     commit: GroupCommit,
-    maintenance: Mutex<Option<JoinHandle<()>>>,
+    /// The loops that run until the stop.
+    loops: Mutex<Vec<JoinHandle<()>>>,
+    /// `None` when nothing is ever evicted.
+    uses: Option<Arc<Uses>>,
+    /// `None` when the cache has no limit.
+    room: Option<Arc<Room>>,
     counters: Arc<Counters>,
     /// The time of the clock at the start.
     started: Duration,
@@ -60,11 +69,13 @@ pub struct Engine {
 
 /// See [`Stats`].
 #[derive(Default)]
-struct Counters {
+pub(crate) struct Counters {
     hits: AtomicU64,
     misses: AtomicU64,
     puts: AtomicU64,
-    errors: AtomicU64,
+    pub(crate) errors: AtomicU64,
+    pub(crate) evicted: AtomicU64,
+    refused: AtomicU64,
     bytes_served_local: AtomicU64,
 }
 
@@ -78,25 +89,54 @@ impl Engine {
             limits.commit_wait,
         );
         let counters = Arc::new(Counters::default());
-        let maintenance = parts.store.maintain_every().map(|every| {
+        let mut loops = Vec::new();
+        if let Some(every) = parts.store.maintain_every() {
             let (store, clock) = (parts.store.clone(), parts.clock.clone());
-            tokio::spawn(maintain(store, clock, every, counters.clone()))
-        });
+            loops.push(tokio::spawn(maintain(
+                store,
+                clock,
+                every,
+                counters.clone(),
+            )));
+        }
+        let (uses, room) = match parts.eviction.clone() {
+            None => (None, None),
+            Some(policy) => {
+                let uses = Arc::new(Uses::default());
+                let room = Room::new(parts.store.clone(), parts.index.clone(), policy.clone());
+                let evictor = Evictor {
+                    policy,
+                    store: parts.store.clone(),
+                    index: parts.index.clone(),
+                    clock: parts.clock.clone(),
+                    room: room.clone(),
+                    collected: Arc::default(),
+                    writes: commit.index_writes(),
+                    uses: uses.clone(),
+                    stopping: Arc::new(AtomicBool::new(false)),
+                    counters: counters.clone(),
+                };
+                loops.push(tokio::spawn(evictor.run()));
+                (Some(uses), Some(room))
+            }
+        };
         Arc::new(Engine {
             started: parts.clock.now(),
             parts,
             limits,
             commit,
-            maintenance: Mutex::new(maintenance),
+            loops: Mutex::new(loops),
+            uses,
+            room,
             counters,
         })
     }
 
-    /// End the maintenance loop and wait until the queued puts are answered. Each later put
-    /// is an error.
+    /// End the loops and wait until the queued puts are answered. Each later put is an error.
+    /// A collection that runs ends soon after.
     pub async fn stop(&self) {
-        let maintenance = self.maintenance.lock().unwrap().take();
-        if let Some(task) = maintenance {
+        let loops = std::mem::take(&mut *self.loops.lock().unwrap());
+        for task in loops {
             task.abort();
             let _ = task.await; // it says only that the task was aborted
         }
@@ -107,12 +147,16 @@ impl Engine {
     async fn find(&self, key: &EntryKey) -> Result<Option<Hit>> {
         let (store, index) = (self.parts.store.clone(), self.parts.index.clone());
         let writes = self.commit.index_writes();
-        let key = key.clone();
+        let (key, uses) = (key.clone(), self.uses.clone());
+        let now = self.parts.clock.now();
         let found = blocking(move || {
             let before = writes.ended();
             let Some(entry) = index.get(&key)? else {
                 return Ok(None);
             };
+            if let Some(uses) = uses {
+                uses.hit(&key, now);
+            }
             let checked = open_checked(&*store, &entry);
             if let Err(Error::Missing | Error::Damaged(_)) = checked {
                 // Only this entry: a put may have stored a new one meanwhile.
@@ -132,10 +176,15 @@ impl Engine {
         }))
     }
 
-    async fn store(&self, key: &EntryKey, mut body: BodyStream) -> Result<()> {
+    async fn store(&self, key: &EntryKey, len: Option<u64>, mut body: BodyStream) -> Result<()> {
         let store = self.parts.store.clone();
         let chunker = self.parts.chunkers.for_namespace(key.namespace());
-        let mut writer = blocking(move || store.begin(chunker)).await?;
+        let mut space = self.room.as_ref().map(Room::for_put);
+        let begin = blocking(move || {
+            reach(&mut space, len.unwrap_or(0))?;
+            Ok((store.begin(chunker)?, space))
+        });
+        let (mut writer, mut space) = begin.await?;
 
         let limit = self.limits.max_entry_bytes;
         let mut len = 0;
@@ -148,20 +197,30 @@ impl Engine {
             }
             held.extend_from_slice(&piece);
             if held.len() >= PIECE {
-                (writer, held) = blocking(move || {
+                (writer, held, space) = blocking(move || {
+                    reach(&mut space, len)?;
                     writer.write(&held)?;
                     held.clear();
-                    Ok((writer, held))
+                    Ok((writer, held, space))
                 })
                 .await?;
             }
         }
 
         let blob = blocking(move || {
+            reach(&mut space, len)?;
             writer.write(&held)?;
-            writer.finish()
+            Ok((writer.finish()?, space))
         });
-        self.commit.submit(key.clone(), blob.await?).await
+        let (blob, mut space) = blob.await?;
+        if let Some(uses) = &self.uses {
+            uses.stored(key, self.parts.clock.now());
+        }
+        self.commit.submit(key.clone(), blob).await?;
+        if let Some(space) = &mut space {
+            space.is_stored = true;
+        }
+        Ok(())
     }
 }
 
@@ -185,10 +244,11 @@ impl Cache for Engine {
         None
     }
 
-    async fn put(&self, key: &EntryKey, body: BodyStream) -> Result<()> {
-        let stored = self.store(key, body).await;
+    async fn put(&self, key: &EntryKey, len: Option<u64>, body: BodyStream) -> Result<()> {
+        let stored = self.store(key, len, body).await;
         match &stored {
             Ok(()) => add(&self.counters.puts, 1),
+            Err(Error::Full) => add(&self.counters.refused, 1),
             Err(e) => {
                 tracing::warn!("a put was not stored: {e}");
                 add(&self.counters.errors, 1);
@@ -208,6 +268,8 @@ impl Cache for Engine {
             misses: counters.misses.load(Relaxed),
             puts: counters.puts.load(Relaxed),
             errors: counters.errors.load(Relaxed),
+            evicted: counters.evicted.load(Relaxed),
+            refused: counters.refused.load(Relaxed),
             bytes_served_local: counters.bytes_served_local.load(Relaxed),
             bytes_served_peers: 0, // nothing comes from a peer before Phase 4
             uptime_seconds: uptime.as_secs(),
@@ -218,8 +280,16 @@ impl Cache for Engine {
     }
 }
 
-fn add(counter: &AtomicU64, n: u64) {
+pub(crate) fn add(counter: &AtomicU64, n: u64) {
     counter.fetch_add(n, Relaxed);
+}
+
+/// Take the space for the first `len` bytes of a put.
+fn reach(space: &mut Option<Held>, len: u64) -> Result<()> {
+    match space {
+        Some(space) => space.reach(len),
+        None => Ok(()),
+    }
 }
 
 /// Maintain the store again and again. It holds no `Engine`, so it does not keep one alive.

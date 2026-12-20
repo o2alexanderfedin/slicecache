@@ -43,6 +43,7 @@ fn setup() -> Setup {
         },
         peers: Arc::new(peers),
         clock: opened.clock.clone(),
+        eviction: None,
     };
     let limits = Limits {
         max_entry_bytes: u64::MAX,
@@ -62,7 +63,7 @@ impl Setup {
     }
 
     async fn put_body(&self, name: &str, body: BodyStream) -> Result<()> {
-        self.engine.put(&key(name), body).await
+        self.engine.put(&key(name), None, body).await
     }
 
     async fn get(&self, name: &str) -> Option<Vec<u8>> {

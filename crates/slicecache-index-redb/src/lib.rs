@@ -1,7 +1,13 @@
-//! The [`ActionCache`] on redb: one file, one table.
+//! The [`ActionCache`] on redb: one file.
+//!
+//! The order of use is a number that goes up with each use, not a time, so a wrong clock cannot
+//! change it. It has tables of its own: a file of an earlier version has none, and its entries
+//! count as never used.
 
-use redb::{Database, DatabaseError, ReadableDatabase, ReadableTable, TableDefinition};
-use slicecache_api::{ActionCache, Entry, EntryKey, Error, Result, Root, Totals};
+use redb::{
+    Database, DatabaseError, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction,
+};
+use slicecache_api::{ActionCache, Entry, EntryKey, Error, Namespace, Result, Root, Totals};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
@@ -12,6 +18,10 @@ type Key<'a> = (&'a str, &'a [u8]);
 type Row<'a> = (&'a [u8], u64);
 
 const ENTRIES: TableDefinition<Key, Row> = TableDefinition::new("entries");
+/// The number of the last use of an entry.
+const USES: TableDefinition<Key, u64> = TableDefinition::new("uses");
+/// One row: the number of the last use of all.
+const LAST_USE: TableDefinition<(), u64> = TableDefinition::new("last_use");
 
 type RedbResult<T, E = redb::Error> = std::result::Result<T, E>;
 type OpenFile = dyn Fn() -> RedbResult<Database, DatabaseError> + Send + Sync;
@@ -73,8 +83,37 @@ fn open_table(open_file: &OpenFile) -> RedbResult<Database> {
     let db = open_file()?;
     let tx = db.begin_write()?;
     tx.open_table(ENTRIES)?;
+    tx.open_table(USES)?;
     tx.commit()?;
     Ok(db)
+}
+
+/// Number the uses of `keys`, which all have an entry.
+fn note_uses<'a>(
+    tx: &WriteTransaction,
+    keys: impl Iterator<Item = &'a EntryKey>,
+) -> RedbResult<()> {
+    let mut uses = tx.open_table(USES)?;
+    let mut last_use = tx.open_table(LAST_USE)?;
+    let mut last = last_use.get(())?.map_or(0, |row| row.value());
+    for key in keys {
+        last += 1;
+        uses.insert(table_key(key), last)?;
+    }
+    last_use.insert((), last)?;
+    Ok(())
+}
+
+/// Remove the entry of `key` when it is equal to `entry`.
+fn remove(tx: &WriteTransaction, key: &EntryKey, entry: &Entry) -> RedbResult<bool> {
+    let mut table = tx.open_table(ENTRIES)?;
+    let row = table.get(table_key(key))?;
+    let same = row.is_some_and(|r| r.value() == (&entry.root.0[..], entry.len));
+    if same {
+        table.remove(table_key(key))?;
+        tx.open_table(USES)?.remove(table_key(key))?;
+    }
+    Ok(same)
 }
 
 impl ActionCache for RedbIndex {
@@ -95,6 +134,7 @@ impl ActionCache for RedbIndex {
                     table.insert(table_key(key), (&entry.root.0[..], entry.len))?;
                 }
             }
+            note_uses(&tx, entries.iter().map(|(key, _)| key))?;
             Ok(tx.commit()?)
         })
     }
@@ -102,20 +142,58 @@ impl ActionCache for RedbIndex {
     fn remove_if(&self, key: &EntryKey, entry: &Entry) -> Result<bool> {
         self.run(|db| {
             let tx = db.begin_write()?;
-            let same = {
-                let mut table = tx.open_table(ENTRIES)?;
-                let row = table.get(table_key(key))?;
-                let same = row.is_some_and(|r| r.value() == (&entry.root.0[..], entry.len));
-                if same {
-                    table.remove(table_key(key))?;
-                }
-                same
-            };
+            let same = remove(&tx, key, entry)?;
             if same {
                 tx.commit()?;
             }
             Ok(same)
         })
+    }
+
+    fn remove_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()> {
+        self.run(|db| {
+            let tx = db.begin_write()?;
+            for (key, entry) in entries {
+                remove(&tx, key, entry)?;
+            }
+            Ok(tx.commit()?)
+        })
+    }
+
+    fn touch(&self, keys: &[EntryKey]) -> Result<()> {
+        self.run(|db| {
+            let tx = db.begin_write()?;
+            let mut held = Vec::new();
+            {
+                let table = tx.open_table(ENTRIES)?;
+                for key in keys {
+                    if table.get(table_key(key))?.is_some() {
+                        held.push(key);
+                    }
+                }
+            }
+            note_uses(&tx, held.into_iter())?;
+            Ok(tx.commit()?)
+        })
+    }
+
+    fn by_last_use(&self) -> Result<Vec<(EntryKey, Entry)>> {
+        let rows = self.run(|db| {
+            let tx = db.begin_read()?;
+            let uses = tx.open_table(USES)?;
+            let mut rows = Vec::new();
+            for row in tx.open_table(ENTRIES)?.iter()? {
+                let (key, row) = row?;
+                let (ns, bytes) = key.value();
+                let last = uses.get((ns, bytes))?.map_or(0, |row| row.value());
+                let name = Namespace::parse(ns).and_then(|ns| EntryKey::new(ns, bytes.to_vec()));
+                rows.push((last, name, entry(row.value())));
+            }
+            rows.sort_by_key(|(last, ..)| *last);
+            Ok(rows)
+        })?;
+        let rows = rows.into_iter();
+        rows.map(|(_, key, entry)| Ok((key?, entry?))).collect()
     }
 
     /// This reads the whole table, because a sum that is kept beside it could be wrong.
@@ -160,7 +238,6 @@ mod tests {
     use super::*;
     use redb::backends::FileBackend;
     use redb::{BackendError, StorageBackend};
-    use slicecache_api::Namespace;
     use std::io::ErrorKind;
     use std::ops::Bound;
     use std::sync::Arc;
@@ -296,5 +373,30 @@ mod tests {
         faults.all_writes.store(false, SeqCst);
         assert_eq!(index.get(&key("a")), Ok(Some(ENTRY)));
         put(&index, "b").unwrap();
+    }
+
+    #[test]
+    fn entries_of_a_file_with_no_uses_are_the_oldest() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("index.redb");
+        let key = |name: &[u8]| EntryKey::new(Namespace::parse("n").unwrap(), name.into()).unwrap();
+        let entry = Entry {
+            root: Root([1; 33]),
+            len: 1,
+        };
+        {
+            let db = Database::create(&path).unwrap();
+            let tx = db.begin_write().unwrap();
+            let mut table = tx.open_table(ENTRIES).unwrap();
+            table
+                .insert(table_key(&key(b"z")), (&[1; 33][..], 1))
+                .unwrap();
+            drop(table);
+            tx.commit().unwrap();
+        }
+        let index = RedbIndex::open(&path).unwrap();
+        index.put_many(&[(key(b"a"), entry)]).unwrap();
+        let expected = [(key(b"z"), entry), (key(b"a"), entry)];
+        assert_eq!(index.by_last_use().unwrap(), expected);
     }
 }
