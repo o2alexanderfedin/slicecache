@@ -38,7 +38,7 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 - [x] **SCC-02**: sccache does not compress what it gives to slicecache, and takes entries back uncompressed. Its zip stays as a thin container for the plain files. SliceFS compresses each new chunk one time
 - [x] **SCC-03**: Any slicecache failure or timeout is a cache miss for sccache, never a build error (fail open)
 - [x] **SCC-04**: With no peers, slicecache works as a local cache that keeps each chunk one time
-- [ ] **SCC-05**: slicecache is used for the daily builds of slicecache and SliceFS on the owner's machine (dogfooding), with a one-line way to turn it off and `slicecache stats` as the record
+- [x] **SCC-05**: slicecache is used for the daily builds of slicecache and SliceFS on the owner's machine (dogfooding), with a one-line way to turn it off and `slicecache stats` as the record
 - [x] **SCC-06**: Test programs and other linked programs come from the cache, but only while every file that the linker read is the same
 
 ### Share across folders
@@ -157,7 +157,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SCC-02 | Phase 3 | Complete |
 | SCC-03 | Phase 3 | Complete |
 | SCC-04 | Phase 3 | Complete |
-| SCC-05 | Phase 3 | Half: slicecache yes, SliceFS not yet |
+| SCC-05 | Phase 3 | Complete |
 | SHARE-01 | Phase 03.3 | Complete |
 | SHARE-02 | Phase 03.3 | Complete |
 | SHARE-03 | Phase 03.3 | Complete |
