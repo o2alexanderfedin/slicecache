@@ -24,15 +24,15 @@ last_activity_desc: Phases 4 and 5 verified
 See: .planning/PROJECT.md (updated 2026-12-17)
 
 **Core value:** The same bytes are stored and sent one time across builds, versions and machines, with no cache service to run: a machine gets what it lacks from its peers, and every chunk is checked by its hash.
-**Current focus:** SCC-05, the daily use for SliceFS
+**Current focus:** Milestone 1 audit
 
 ## Current Position
 
 Phase: 3 (Single-Machine sccache Cache)
-Status: Built. SCC-05 waits for the owner
-Last activity: 2026-12-19, phases 4 and 5 verified
+Status: Complete. All phases of Milestone 1 are verified
+Last activity: 2026-12-21, SCC-05 closed (SliceFS built through slicecache)
 
-Progress: [████████░░] 82%
+Progress: [██████████] 100%
 
 ## Performance Metrics
 
@@ -109,7 +109,6 @@ Recent decisions affecting current work:
 
 ### Pending Todos
 
-- Phase 3, SCC-05: use slicecache for the daily SliceFS builds (the owner sets it up in that clone)
 
 ### Blockers/Concerns
 

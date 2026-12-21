@@ -16,7 +16,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 01.1: Target Folder Sharing Test** - Numbers for sharing `target/` between worktrees without a mount, and what that means for the daemon (INSERTED, completed 2026-12-18)
 - [x] **Phase 2: Local Cache Daemon** - Daemon from config on the SliceFS store, durable puts, injected parts, in-memory tests, `slicecache stats` (completed 2026-12-19)
 - [x] **Phase 02.1: Share Target Command** - `slicecache share-target` shares equal disk blocks between the `target/` folders of worktrees (INSERTED) (completed 2026-12-19)
-- [ ] **Phase 3: Single-Machine sccache Cache** - slicecache is the storage layer inside sccache, with no HTTP and no sccache compression; it gets hits, keeps each chunk one time, fails open
+- [x] **Phase 3: Single-Machine sccache Cache** - slicecache is the storage layer inside sccache, with no HTTP and no sccache compression; it gets hits, keeps each chunk one time, fails open
 - [x] **Phase 03.1: Cache Test Programs** - Test programs and other linked programs come from the cache, when the linker reports all files it read (INSERTED) (completed 2026-12-19)
 - [x] **Phase 03.2: Size Limit** - The cache stays near a size that the user sets, and shrinks when the disk is nearly full (INSERTED) (completed 2026-12-19)
 - [x] **Phase 03.3: Share Across Folders** - A worktree is another machine: slicecache sets SCCACHE_BASEDIRS itself, so worktrees and clones share libraries and programs, with no setting (INSERTED) (completed 2026-12-21)
@@ -221,7 +221,7 @@ Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 3.1 → 3.2 �
 | 1.1. Target Folder Sharing Test | - | Complete | 2026-12-18 |
 | 2. Local Cache Daemon | 4/4 | Complete    | 2026-12-19 |
 | 2.1. Share Target Command | 1/1 | Complete    | 2026-12-19 |
-| 3. Single-Machine sccache Cache | no plan files | Built; daily use on SliceFS is open | - |
+| 3. Single-Machine sccache Cache | no plan files | Complete | 2026-12-21 |
 | 3.1. Cache Test Programs | 1/1 | Complete | 2026-12-19 |
 | 3.2. Size Limit | 1/1 | Complete | 2026-12-19 |
 | 3.3. Share Across Folders | 2/2 (plans of the dropped design; D-09/D-10 rework) | Complete | 2026-12-21 |
