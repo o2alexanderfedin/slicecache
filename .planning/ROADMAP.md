@@ -19,6 +19,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 3: Single-Machine sccache Cache** - slicecache is the storage layer inside sccache, with no HTTP and no sccache compression; it gets hits, keeps each chunk one time, fails open
 - [x] **Phase 03.1: Cache Test Programs** - Test programs and other linked programs come from the cache, when the linker reports all files it read (INSERTED) (completed 2026-12-19)
 - [x] **Phase 03.2: Size Limit** - The cache stays near a size that the user sets, and shrinks when the disk is nearly full (INSERTED) (completed 2026-12-19)
+- [ ] **Phase 03.3: Share Across Folders** - Keys by file hashes, not by folder: worktrees, clones and other home folders share libraries and programs, with no setting (INSERTED)
 - [x] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
 - [x] **Phase 04.1: Simple Setup** - One command installs slicecache and switches it on for all cargo projects of the user (INSERTED) (completed 2026-12-19)
 - [x] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated (completed 2026-12-19)
@@ -147,6 +148,23 @@ Plans:
 
 Plans:
 - [x] 03.2-01-PLAN.md — Order of use in the index, an eviction policy, and the collector of SliceFS
+
+### Phase 03.3: Share Across Folders (INSERTED)
+
+**Goal:** As a developer with several worktrees, clones or AI agents, I want a build in a new folder to get its libraries and test programs from the cache, so that the same code compiles one time, not one time per folder.
+**Mode:** mvp
+**Requirements**: SHARE-01, SHARE-02, SHARE-03, SHARE-04
+**Depends on:** Phase 3, Phase 03.1
+**Success Criteria** (what must be TRUE):
+  1. With no setting, a clean build of SliceFS (`cargo build --workspace --all-targets`) in a second clone at the same commit gets at least 520 of its 564 cacheable compiles from the cache (today: 290). Only compiles whose behavior depends on the folder miss.
+  2. Outputs hold no absolute path of the project folder or the target folder, except where the code asks for one (`env!`, `option_env!`); such a compile keeps the path in its key and never hits in another folder.
+  3. A panic shows `./<path in the project>`, and compiler messages are unchanged.
+  4. lldb, started in the project folder, stops at a breakpoint in a program that came from another folder.
+  5. A test proves that worktree B never runs code of worktree A: same crate names, one changed line, B builds and runs its own code.
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 03.3 to break down)
 
 ### Phase 4: libp2p Peer Exchange
 **Goal:** As a developer, I want nodes to find peers over libp2p and fetch only missing, verified chunks, so that a miss is served by a peer.

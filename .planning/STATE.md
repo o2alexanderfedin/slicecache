@@ -2,19 +2,19 @@
 gsd_state_version: "1.0"
 current_phase: 3
 current_phase_name: Single-Machine sccache Cache
-current_plan: 01
 status: executing
 stopped_at: Phases 4 and 5 done; only SCC-05 of phase 3 is open
-last_updated: "2026-12-19T11:57:32.367Z"
-last_activity: 2026-12-19
-last_activity_desc: Phases 4 and 5 verified
-state_head: f927859ac227ed427475b42b73879fa83c40e0e2
+last_updated: "2026-12-21T04:24:19.247Z"
+last_activity: 2026-12-19, phases 4 and 5 verified
+state_head: 859c0b4a677df16373e7a2cb1f0815c6c3758b0d
 progress:
-  total_phases: 10
+  total_phases: 11
   completed_phases: 9
   total_plans: 15
   completed_plans: 15
-  percent: 90
+  percent: 82
+current_plan: 01
+last_activity_desc: Phases 4 and 5 verified
 ---
 
 # Project State
@@ -32,7 +32,7 @@ Phase: 3 (Single-Machine sccache Cache)
 Status: Built. SCC-05 waits for the owner
 Last activity: 2026-12-19, phases 4 and 5 verified
 
-Progress: [█████████░] 90%
+Progress: [████████░░] 82%
 
 ## Performance Metrics
 
@@ -112,6 +112,10 @@ Recent decisions affecting current work:
 - [Phase 5]: The two machines were the OrbStack machines `slicecache-a` and `slicecache-b` (user, 2026-12-19). Wi-Fi and the macOS Local Network permission stay untested
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN
 - [Roadmap]: Research measurement-hygiene items are not v1 requirements, so not success criteria: commit script and raw output, measurement plan before the run, hit-count gate before timing, 5+ runs with median and spread, byte-diff of non-identical entries, written design decision. Add as requirements if wanted
+
+### Roadmap Evolution
+
+- Phase 03.3 inserted after Phase 3: Cache keys by file hashes, not by folder: worktrees, clones and other home folders share entries (user request 2026-12-20)
 
 ## Deferred Items
 
