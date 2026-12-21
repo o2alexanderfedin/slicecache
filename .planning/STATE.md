@@ -3,15 +3,15 @@ gsd_state_version: "1.0"
 current_phase: 3
 current_phase_name: Single-Machine sccache Cache
 status: executing
-stopped_at: Phases 4 and 5 done; only SCC-05 of phase 3 is open
-last_updated: "2026-12-21T04:24:19.247Z"
+stopped_at: Completed 03.3-01-PLAN.md
+last_updated: "2026-12-21T05:46:12.825Z"
 last_activity: 2026-12-19, phases 4 and 5 verified
-state_head: 859c0b4a677df16373e7a2cb1f0815c6c3758b0d
+state_head: 9a5d101c57d6a50f2b90383ec0ca5eea75ce87f4
 progress:
   total_phases: 11
   completed_phases: 9
-  total_plans: 15
-  completed_plans: 15
+  total_plans: 17
+  completed_plans: 16
   percent: 82
 current_plan: 01
 last_activity_desc: Phases 4 and 5 verified
@@ -67,6 +67,7 @@ Progress: [████████░░] 82%
 | Phase 02 P02 | 18 min | 3 tasks | 14 files |
 | Phase 02 P03 | 25 min | 3 tasks | 18 files |
 | Phase 02 P04 | 12 min | 3 tasks | 22 files |
+| Phase 03.3 P01 | 35min | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -101,6 +102,8 @@ Recent decisions affecting current work:
 - [Phase 02]: The whole config file must be valid, also when a flag or a variable replaces the wrong value
 - [Phase 02]: An empty or relative HOME counts as absent, like the XDG variables
 - [Phase 02]: Bytes on disk in the stats is the allocated space of chunks/ and index.redb, read at each call
+- [Phase 03.3]: 03.3-01: a user remap is found by option name (--remap-*, -Z/-C remap-*), not by any text, so registry folders like remap-x-1.0 still share
+- [Phase 03.3]: 03.3-01: the store-time folder guard gives NotCacheable; find() gives None when the build root holds the project
 
 ### Pending Todos
 
@@ -127,6 +130,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T08:22:51.814Z
-Stopped at: Phases 4 and 5 done; only SCC-05 of phase 3 is open
+Last session: 2026-12-21T05:46:12.071Z
+Stopped at: Completed 03.3-01-PLAN.md
 Resume file: None
