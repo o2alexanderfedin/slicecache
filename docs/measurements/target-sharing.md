@@ -64,6 +64,8 @@ Only blocks of 4 KiB at the same position in files with the same name count. A l
 
 For comparison, a chunk store holds two worktrees at one commit in 972 MiB in total. It is smaller because it compresses and because it finds data that moved. But the build tool cannot read it directly.
 
+The two methods that can run the wrong code used more disk for the second worktree than the chunk store uses for both. A copied `target/` took 2,787 MiB after the build (run `cloned-same` in builds.csv). One shared `target/` took 2,802 MiB at the first build of the second worktree (run `shared-b1`). Both figures are the change in free space, so they are approximate.
+
 ## Time
 
 | Build | CPU seconds | Crates compiled |
