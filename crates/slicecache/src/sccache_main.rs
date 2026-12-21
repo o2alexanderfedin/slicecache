@@ -52,11 +52,12 @@ pub fn sccache_main() {
 }
 
 /// A project in another folder is the same as on another machine: the folder of the compile is
-/// a basedir of sccache, so it leaves the key. A variable whose value is an absolute path stays
-/// in the key when the crate reads it (`env!`): its code then holds that path, for example the
-/// program of `CARGO_BIN_EXE_<name>` that a test runs. `OUT_DIR` is left to sccache, which strips
-/// it: crates use it to `include!` a file, and the key has the hash of that file. Values that
-/// the user set win.
+/// a basedir of sccache, so it leaves the key. A variable that the crate reads (`env!`) stays in
+/// the key as it is: its code then holds the value, for example the program of
+/// `CARGO_BIN_EXE_<name>` that a test runs, or a folder inside a longer value. A value that is
+/// the same in each folder costs no hit. `OUT_DIR` is left to sccache, which strips it: crates
+/// use it to `include!` a file, and the key has the hash of that file. Values that the user set
+/// win.
 ///
 /// # Safety
 /// Only while the program has one thread.
@@ -71,13 +72,12 @@ unsafe fn share_between_folders() {
         unsafe { std::env::set_var(BASEDIRS, cwd) };
     }
     if std::env::var_os(VERBATIM).is_none() {
-        let paths = std::env::vars_os()
-            .filter(|(_, value)| Path::new(value).is_absolute())
+        let names = std::env::vars_os()
             .filter_map(|(name, _)| name.into_string().ok())
             .filter(|name| !name.contains(',') && name != "OUT_DIR")
             .collect::<Vec<_>>();
         // SAFETY: the caller has only this thread.
-        unsafe { std::env::set_var(VERBATIM, paths.join(",")) };
+        unsafe { std::env::set_var(VERBATIM, names.join(",")) };
     }
 }
 

@@ -280,6 +280,21 @@ impl Project {
     }
 }
 
+/// A folder inside a longer value, from a build script, also stays in the key.
+#[test]
+fn a_crate_that_reads_its_folder_inside_a_value_compiles_again_in_another_folder() {
+    let mut project = Project::new();
+    let lib = "pub fn dir() -> &'static str { env!(\"WHERE\") }";
+    project.add_library("three", "", lib, "three::dir()");
+    let build = "fn main() { let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                 println!(\"cargo:rustc-env=WHERE=dir={dir}\") }";
+    project.write("three/build.rs", build);
+    let printed = |project: &Project| format!("abab\ndir={}/three\n", real(&project.dir()));
+    assert_eq!(project.clean_run(), printed(&project));
+    project.copy_to("other-folder-b");
+    assert_eq!(project.clean_run(), printed(&project));
+}
+
 #[test]
 fn a_crate_that_reads_its_folder_compiles_again_in_another_folder() {
     let mut project = Project::new();
@@ -782,10 +797,23 @@ mod linked {
     /// of the first folder in the list.
     #[test]
     fn a_native_library_is_its_own_with_two_folders_in_the_basedirs() {
+        native_library_with_basedirs(|root, a| format!("{root}/{a}:{root}/other-folder-b"));
+    }
+
+    /// Also when a folder that holds both comes first in the list: the record names the longest
+    /// basedir that holds the folder of the build, as the key strips the longest.
+    #[test]
+    fn a_native_library_is_its_own_with_their_parent_first_in_the_basedirs() {
+        native_library_with_basedirs(|root, a| format!("{root}:{root}/{a}:{root}/other-folder-b"));
+    }
+
+    fn native_library_with_basedirs(basedirs: impl Fn(&str, &str) -> String) {
         let mut project = Project::with_tests();
         let root = real(&project.sandbox.path(""));
-        let folders = [&project.folder, "other-folder-b"].map(|f| format!("{root}/{f}"));
-        project.env.push(("SCCACHE_BASEDIRS", folders.join(":")));
+        let root = root.trim_end_matches('/');
+        project
+            .env
+            .push(("SCCACHE_BASEDIRS", basedirs(root, &project.folder)));
         let build = "fn main() { let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
                      println!(\"cargo:rustc-link-search=native={dir}/native\") }";
         project.write("build.rs", build);
