@@ -2,19 +2,19 @@
 gsd_state_version: "1.0"
 current_phase: 3
 current_phase_name: Single-Machine sccache Cache
-current_plan: 01
 status: executing
-stopped_at: Phases 4 and 5 done; only SCC-05 of phase 3 is open
-last_updated: "2026-12-19T11:57:32.367Z"
-last_activity: 2026-12-19
-last_activity_desc: Phases 4 and 5 verified
-state_head: f927859ac227ed427475b42b73879fa83c40e0e2
+stopped_at: Completed 03.3-02-PLAN.md
+last_updated: "2026-12-21T06:53:00.909Z"
+last_activity: 2026-12-19, phases 4 and 5 verified
+state_head: 66976fc2f50dec1e9d5e336ecd53163b4ac5a47f
 progress:
-  total_phases: 10
+  total_phases: 11
   completed_phases: 9
-  total_plans: 15
-  completed_plans: 15
-  percent: 90
+  total_plans: 17
+  completed_plans: 17
+  percent: 82
+current_plan: 01
+last_activity_desc: Phases 4 and 5 verified
 ---
 
 # Project State
@@ -32,7 +32,7 @@ Phase: 3 (Single-Machine sccache Cache)
 Status: Built. SCC-05 waits for the owner
 Last activity: 2026-12-19, phases 4 and 5 verified
 
-Progress: [█████████░] 90%
+Progress: [████████░░] 82%
 
 ## Performance Metrics
 
@@ -67,6 +67,8 @@ Progress: [█████████░] 90%
 | Phase 02 P02 | 18 min | 3 tasks | 14 files |
 | Phase 02 P03 | 25 min | 3 tasks | 18 files |
 | Phase 02 P04 | 12 min | 3 tasks | 22 files |
+| Phase 03.3 P01 | 35min | 2 tasks | 7 files |
+| Phase 03.3 P02 | 3h | 3 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -101,6 +103,9 @@ Recent decisions affecting current work:
 - [Phase 02]: The whole config file must be valid, also when a flag or a variable replaces the wrong value
 - [Phase 02]: An empty or relative HOME counts as absent, like the XDG variables
 - [Phase 02]: Bytes on disk in the stats is the allocated space of chunks/ and index.redb, read at each call
+- [Phase 03.3]: D-09: a worktree is another machine. slicecache sets SCCACHE_BASEDIRS to the cwd and keeps every env! value in the key except OUT_DIR (upstream strips that one). The remap, oso prefix and store guard of plans 03.3-01/02 are dropped (tag attempt/remap-folders)
+- [Phase 03.3]: Link records name a path by role (the longest basedir that holds the cwd, or the build root), whichever is longest; a record path left absolute in another basedir counts as changed
+- [Phase 03.3]: D-10: proc-macro compiles get --remap-path-prefix when basedirs are set (their keys do not change)
 
 ### Pending Todos
 
@@ -113,6 +118,10 @@ Recent decisions affecting current work:
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN
 - [Roadmap]: Research measurement-hygiene items are not v1 requirements, so not success criteria: commit script and raw output, measurement plan before the run, hit-count gate before timing, 5+ runs with median and spread, byte-diff of non-identical entries, written design decision. Add as requirements if wanted
 
+### Roadmap Evolution
+
+- Phase 03.3 inserted after Phase 3: Cache keys by file hashes, not by folder: worktrees, clones and other home folders share entries (user request 2026-12-20)
+
 ## Deferred Items
 
 Items acknowledged and deferred at milestone close, most recent first:
@@ -123,6 +132,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T08:22:51.814Z
-Stopped at: Phases 4 and 5 done; only SCC-05 of phase 3 is open
+Last session: 2026-12-21T06:52:59.704Z
+Stopped at: Completed 03.3-02-PLAN.md
 Resume file: None

@@ -19,6 +19,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 3: Single-Machine sccache Cache** - slicecache is the storage layer inside sccache, with no HTTP and no sccache compression; it gets hits, keeps each chunk one time, fails open
 - [x] **Phase 03.1: Cache Test Programs** - Test programs and other linked programs come from the cache, when the linker reports all files it read (INSERTED) (completed 2026-12-19)
 - [x] **Phase 03.2: Size Limit** - The cache stays near a size that the user sets, and shrinks when the disk is nearly full (INSERTED) (completed 2026-12-19)
+- [x] **Phase 03.3: Share Across Folders** - A worktree is another machine: slicecache sets SCCACHE_BASEDIRS itself, so worktrees and clones share libraries and programs, with no setting (INSERTED) (completed 2026-12-21)
 - [x] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
 - [x] **Phase 04.1: Simple Setup** - One command installs slicecache and switches it on for all cargo projects of the user (INSERTED) (completed 2026-12-19)
 - [x] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated (completed 2026-12-19)
@@ -148,6 +149,28 @@ Plans:
 Plans:
 - [x] 03.2-01-PLAN.md — Order of use in the index, an eviction policy, and the collector of SliceFS
 
+### Phase 03.3: Share Across Folders (INSERTED)
+
+**Goal:** As a developer with several worktrees, clones or AI agents, I want a build in a new folder to get its libraries and test programs from the cache, so that the same code compiles one time, not one time per folder.
+**Mode:** mvp
+**Requirements**: SHARE-01, SHARE-02, SHARE-03, SHARE-04
+**Depends on:** Phase 3, Phase 03.1
+**Success Criteria** (what must be TRUE):
+  1. With no setting, a clean build of SliceFS (`cargo build --workspace --all-targets`) in a second clone at the same commit gets more compiles from the cache than 0.2.0 (290 of 564), through the same mechanism as between machines (D-09). Measured: 529 of 564; the 35 misses all read their folder through `env!`.
+  2. A compile whose code reads its folder (`env!`, `option_env!`) keeps that path in its key and never hits in another folder. Exception, as upstream sccache does between machines: `env!("OUT_DIR")` is keyed without its folder (D-09).
+  3. (Dropped by D-09: outputs keep the paths of the folder that built them, as between machines.)
+  4. (Dropped by D-09.)
+  5. A test proves that worktree B never runs code of worktree A: same crate names, one changed line, B builds and runs its own code.
+**Plans:** 2/2 plans executed
+
+Plans:
+**Wave 1**
+- [x] 03.3-01-PLAN.md — tracer: remap of the project and target folders, key without folders, env-deps as they are; libraries shared between folders
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [x] 03.3-02-PLAN.md — programs: relative debug map, key item 11, moved link record; B never runs code of A; SliceFS two-clone measurement and report
+- [x] D-09 rework (after verification): SCCACHE_BASEDIRS set by slicecache; programs through the same basedirs; remap removed
+
 ### Phase 4: libp2p Peer Exchange
 **Goal:** As a developer, I want nodes to find peers over libp2p and fetch only missing, verified chunks, so that a miss is served by a peer.
 **Mode:** mvp
@@ -190,7 +213,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 3.1 → 3.2 → 4 → 4.1 → 5
+Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 3.1 → 3.2 → 3.3 → 4 → 4.1 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -201,6 +224,7 @@ Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 3.1 → 3.2 �
 | 3. Single-Machine sccache Cache | no plan files | Built; daily use on SliceFS is open | - |
 | 3.1. Cache Test Programs | 1/1 | Complete | 2026-12-19 |
 | 3.2. Size Limit | 1/1 | Complete | 2026-12-19 |
+| 3.3. Share Across Folders | 2/2 (plans of the dropped design; D-09/D-10 rework) | Complete | 2026-12-21 |
 | 4. libp2p Peer Exchange | 1/1 | Complete | 2026-12-19 |
 | 4.1. Simple Setup | 1/1 | Complete | 2026-12-19 |
 | 5. Two-Machine LAN Spike | 1/1 | Complete | 2026-12-19 |

@@ -29,20 +29,35 @@
       "status": "pending"
     },
     {
+      "number": "3.1",
+      "name": "Cache Test Programs",
+      "status": "complete"
+    },
+    {
+      "number": "3.2",
+      "name": "Size Limit",
+      "status": "complete"
+    },
+    {
       "number": "4",
       "name": "libp2p Peer Exchange",
-      "status": "pending"
+      "status": "complete"
+    },
+    {
+      "number": "4.1",
+      "name": "Simple Setup",
+      "status": "complete"
     },
     {
       "number": "5",
       "name": "Two-Machine LAN Spike",
-      "status": "pending"
+      "status": "complete"
     }
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step (plan phase 3)",
-    "reason": "Phase 5 of 8 — needs a plan"
+    "label": "Advance to the next step",
+    "reason": "Phase 5 of 11 · 90% · executing"
   },
-  "updated_at": "2026-12-19T18:53:02.210Z"
+  "updated_at": "2026-12-21T04:24:17.771Z"
 }
