@@ -44,9 +44,9 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 ### Share across folders
 
 - [x] **SHARE-01**: The key of a Rust compile does not depend on the project folder or the target folder, with no setting; a second clone at the same commit gets its libraries from the cache
-- [x] **SHARE-02**: A compile whose code reads a path (`env!`, `option_env!`) keeps that path in its key and never hits in another folder
-- [x] **SHARE-03**: Programs, test programs included, are shared between folders; their debug info is relative to the project folder, and lldb works when started there
-- [x] **SHARE-04**: Outputs hold no absolute path of the project or target folder except where the code asks for one; panics show paths inside the project
+- [x] **SHARE-02**: A compile whose code reads a path (`env!`, `option_env!`) keeps that path in its key and never hits in another folder. Exception, as upstream sccache does between machines: `env!("OUT_DIR")` is keyed without its folder (D-09)
+- [x] **SHARE-03**: Programs, test programs included, are shared between folders, and each folder checks its own files before it takes one (debug info clause dropped by D-09)
+- [ ] ~~**SHARE-04**: Outputs hold no absolute path of the project or target folder~~ Dropped by D-09: outputs keep the paths of the folder that built them, as between machines
 
 ### Network (libp2p)
 
@@ -161,7 +161,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SHARE-01 | Phase 03.3 | Complete |
 | SHARE-02 | Phase 03.3 | Complete |
 | SHARE-03 | Phase 03.3 | Complete |
-| SHARE-04 | Phase 03.3 | Complete |
+| SHARE-04 | Phase 03.3 | Dropped (D-09) |
 | SCC-06 | Phase 03.1 | Complete |
 | EVICT-01 | Phase 03.2 | Complete |
 | EVICT-02 | Phase 03.2 | Complete |

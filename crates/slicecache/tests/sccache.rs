@@ -777,4 +777,24 @@ mod linked {
         let log = std::fs::read_to_string(&log).unwrap();
         assert!(log.contains(&changed), "{changed} is not in the log");
     }
+
+    /// With both folders in `SCCACHE_BASEDIRS`, the record of B checks the files of B, not those
+    /// of the first folder in the list.
+    #[test]
+    fn a_native_library_is_its_own_with_two_folders_in_the_basedirs() {
+        let mut project = Project::with_tests();
+        let root = real(&project.sandbox.path(""));
+        let folders = [&project.folder, "other-folder-b"].map(|f| format!("{root}/{f}"));
+        project.env.push(("SCCACHE_BASEDIRS", folders.join(":")));
+        let build = "fn main() { let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                     println!(\"cargo:rustc-link-search=native={dir}/native\") }";
+        project.write("build.rs", build);
+        project.link_number();
+        library(&project.dir().join("native"), 1);
+        assert_eq!(project.number(), "1");
+        project.stats("puts", 5);
+        project.copy_to("other-folder-b");
+        library(&project.dir().join("native"), 2);
+        assert_eq!(project.number(), "2");
+    }
 }
