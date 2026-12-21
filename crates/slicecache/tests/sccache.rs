@@ -307,6 +307,39 @@ fn a_crate_that_reads_its_folder_compiles_again_in_another_folder() {
     }
 }
 
+/// A proc macro that includes a file from its `OUT_DIR`, as `rustversion` does. sccache does not
+/// cache it, but its metadata must not hold the target folder: else each crate that uses it
+/// compiles again in another folder.
+#[test]
+fn a_crate_that_uses_a_proc_macro_with_an_out_dir_is_shared() {
+    let mut project = Project::new();
+    project.write(
+        "pm/Cargo.toml",
+        "[package]\nname = \"pm\"\nedition = \"2024\"\n[lib]\nproc-macro = true\n",
+    );
+    project.write(
+        "pm/build.rs",
+        "fn main() { let out = std::env::var(\"OUT_DIR\").unwrap(); \
+         std::fs::write(format!(\"{out}/n.rs\"), \"7\").unwrap() }",
+    );
+    project.write(
+        "pm/src/lib.rs",
+        "use proc_macro::TokenStream;
+        #[proc_macro] pub fn n(_: TokenStream) -> TokenStream {
+            include!(concat!(env!(\"OUT_DIR\"), \"/n.rs\")).to_string().parse().unwrap()
+        }",
+    );
+    let cargo = "[dependencies]\npm = { path = \"../pm\" }\n";
+    let lib = "pub fn n() -> u32 { pm::n!() }";
+    project.add_library("five", cargo, lib, "five::n()");
+    assert_eq!(project.clean_run(), "abab\n7\n");
+    project.stats("puts", 3);
+    project.copy_to("other-folder-b");
+    assert_eq!(project.clean_run(), "abab\n7\n");
+    let stats = project.stats("hits", 3);
+    assert_eq!((&stats["misses"], &stats["puts"]), (&3.into(), &3.into()));
+}
+
 #[test]
 fn a_build_gets_the_libraries_from_the_server_of_another_machine() {
     let mut project = Project::new();
