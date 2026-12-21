@@ -1,12 +1,12 @@
 # Sharing across folders: a second SliceFS clone
 
-A worktree or a clone in another folder is the same case as the project on another machine. sccache handles that with `SCCACHE_BASEDIRS`, so slicecache uses it: its `sccache` sets `SCCACHE_BASEDIRS` to the folder of each compile. A clean build of a second SliceFS clone then got 432 of its 564 cacheable compiles from the cache. Without it, the clone got 290.
+A worktree or a clone in another folder is the same case as the project on another machine. sccache handles that with `SCCACHE_BASEDIRS`, so slicecache uses it: its `sccache` sets `SCCACHE_BASEDIRS` to the folder of each compile. A clean build of a second SliceFS clone then got 529 of its 564 cacheable compiles from the cache, in 49 s (the first clone: 159 s). Without it, the clone got 290.
 
-hits: 432 of 564
+hits: 529 of 564
 
 ## Method
 
-Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 26.2, Intel Xeon W-3245 (32 threads), SliceFS at `e510f3ae`. Other programs used many cores (load 33 to 41), and both builds wrote a debug log, so the times are only a rough guide.
+Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 26.2, Intel Xeon W-3245 (32 threads), SliceFS at `e510f3ae`. Other programs used many cores (load 40 to 87), and both builds wrote a debug log, so the times are only a rough guide.
 
 - Two clones, `ca` and `cbbbbb`. Each clone has its own `target/`.
 - The store, socket, config and sccache folders are in `WORK`. No group key, peer or live store is used.
@@ -16,7 +16,8 @@ Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 2
 |---|---|
 | slicecache 0.2.0, no setting | 290 |
 | Same folder again | 564 |
-| **Now: `SCCACHE_BASEDIRS` set by slicecache** | **432** |
+| `SCCACHE_BASEDIRS` set by slicecache, before the proc-macro remap | 432 |
+| **Now** | **529** |
 
 ## What slicecache sets
 
@@ -24,16 +25,15 @@ Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 2
 - `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS`: every variable whose value is an absolute path, except `OUT_DIR`. A crate that reads such a path with `env!` keeps it in its key, so worktree B never runs a program of worktree A through `CARGO_BIN_EXE_<name>`. `OUT_DIR` is stripped, as sccache does: crates use it to `include!` a file, and the key has the hash of that file.
 - Programs (test programs are programs too) use the same basedirs in their key. The record of a link keeps a path in a basedir relative, and checks the file in the folder that builds.
 
+- A proc macro is not cached, but the crates that use it hash its output. When basedirs are set, its compile gets `--remap-path-prefix` for its cwd and the Cargo build root, so it has the same bytes in each folder. Its own key does not change: it has none.
+
 A value that the user sets wins.
 
-## Misses of the second clone (132)
+## Misses of the second clone (35)
 
-| Class | Compiles | Cause |
-|---|---|---|
-| Programs that read their folder | 34 | `CARGO_BIN_EXE_*` or `CARGO_MANIFEST_DIR` through `env!`. Correct: they must build again. |
-| `rustversion` chain | 11 libraries (`arc_swap`, `num_enum`, `fuser`, `slicefs`, `slicefs_cli`, `storage_s3`, the `aws_*` crates) and about 76 programs that link them | The proc macro `rustversion` includes a file from its `OUT_DIR`, so its own output holds the target folder. sccache does not cache proc macros, so each folder makes its own, with other bytes, and the crates that use it get another key. |
+All 35 are programs that read their folder: `CARGO_BIN_EXE_*` or `CARGO_MANIFEST_DIR` through `env!` (for example `cli_error_tests`, `config_file_tests`, `ctl_spool_tests`). They must build again: a test of worktree B must run the programs of B. The same happens between machines.
 
-Both classes are the same between machines.
+Before the proc-macro remap, 97 more compiles missed: the proc macro `rustversion` includes a file from its `OUT_DIR`, so its output held the build root, and `arc_swap`, `num_enum` and all crates after them got another key in each folder.
 
 ## Limits
 
