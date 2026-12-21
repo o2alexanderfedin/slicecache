@@ -1,12 +1,12 @@
 # Sharing across folders: a second SliceFS clone
 
-A worktree or a clone in another folder is the same case as the project on another machine. sccache handles that with `SCCACHE_BASEDIRS`, so slicecache uses it: its `sccache` sets `SCCACHE_BASEDIRS` to the folder of each compile. A clean build of a second SliceFS clone then got 529 of its 564 cacheable compiles from the cache, in 36 s (the first clone: 127 s). Without it, the clone got 290.
+A worktree or a clone in another folder is the same case as the project on another machine. sccache handles that with `SCCACHE_BASEDIRS`, so slicecache uses it: its `sccache` sets `SCCACHE_BASEDIRS` to the folder of each compile. A clean build of a second SliceFS clone then got 529 of its 564 cacheable compiles from the cache, in 40 s (the first clone: 146 s). Without it, the clone got 290.
 
 hits: 529 of 564
 
 ## Method
 
-Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 26.2, Intel Xeon W-3245 (32 threads), SliceFS at `e510f3ae`. Other programs used many cores (load 39 to 48), and both builds wrote a debug log, so the times are only a rough guide. The last run was after the fixes that five verifications asked for (several folders in `SCCACHE_BASEDIRS`, a folder inside an `env!` value, a moved target folder, a library path with `..`, a symlink before `..`). Each earlier run also gave 529 (43 s and 147 s; 43 s and 126 s; 49 s and 159 s).
+Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 26.2, Intel Xeon W-3245 (32 threads), SliceFS at `e510f3ae`. Other programs used many cores (load 52 to 65), and both builds wrote a debug log, so the times are only a rough guide. The last run was after the fixes that six verifications asked for (several folders in `SCCACHE_BASEDIRS`, a folder inside an `env!` value, a moved target folder, a library path with `..`, a symlink before `..`, a `+verbatim` static library). Each earlier run also gave 529 (36 s and 127 s; 43 s and 147 s; 43 s and 126 s; 49 s and 159 s).
 
 - Two clones, `ca` and `cbbbbb`. Each clone has its own `target/`.
 - The store, socket, config and sccache folders are in `WORK`. No group key, peer or live store is used.
