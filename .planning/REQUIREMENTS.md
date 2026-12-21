@@ -41,6 +41,13 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 - [ ] **SCC-05**: slicecache is used for the daily builds of slicecache and SliceFS on the owner's machine (dogfooding), with a one-line way to turn it off and `slicecache stats` as the record
 - [x] **SCC-06**: Test programs and other linked programs come from the cache, but only while every file that the linker read is the same
 
+### Share across folders
+
+- [ ] **SHARE-01**: The key of a Rust compile does not depend on the project folder or the target folder, with no setting; a second clone at the same commit gets its libraries from the cache
+- [ ] **SHARE-02**: A compile whose code reads a path (`env!`, `option_env!`) keeps that path in its key and never hits in another folder
+- [ ] **SHARE-03**: Programs, test programs included, are shared between folders; their debug info is relative to the project folder, and lldb works when started there
+- [ ] **SHARE-04**: Outputs hold no absolute path of the project or target folder except where the code asks for one; panics show paths inside the project
+
 ### Network (libp2p)
 
 - [x] **NET-01**: Nodes connect over libp2p (QUIC, TCP fallback) behind the `Transport` trait, each with a persistent peer identity
@@ -151,6 +158,10 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SCC-03 | Phase 3 | Complete |
 | SCC-04 | Phase 3 | Complete |
 | SCC-05 | Phase 3 | Half: slicecache yes, SliceFS not yet |
+| SHARE-01 | Phase 03.3 | Pending |
+| SHARE-02 | Phase 03.3 | Pending |
+| SHARE-03 | Phase 03.3 | Pending |
+| SHARE-04 | Phase 03.3 | Pending |
 | SCC-06 | Phase 03.1 | Complete |
 | EVICT-01 | Phase 03.2 | Complete |
 | EVICT-02 | Phase 03.2 | Complete |
