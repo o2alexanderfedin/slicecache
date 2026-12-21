@@ -49,7 +49,8 @@ What to know:
 - If macOS blocks a copy that your browser downloaded, run `xattr -d com.apple.quarantine sccache slicecache` in its folder. The programs have no Apple signature.
 - The first build starts a server in the background. `slicecache stats` shows its numbers. sccache ends the server after 10 minutes with no build; the store stays. With a group key the server does not end, because other machines use it.
 - `incremental = false` is necessary for the crates of your own workspace, because sccache does not cache incremental builds. Small changes to one crate can then compile more slowly.
-- On macOS, test programs and other programs are cached too. A program comes from the cache only if each file that the linker read is still the same. It needs the same folder, so another worktree links its own. Your tests still run each time. `SCCACHE_CACHE_LINKED=0` turns this off. On other systems, sccache does not cache programs.
+- On macOS, test programs and other programs are cached too. A program comes from the cache only if each file that the linker read is still the same. Your tests still run each time. `SCCACHE_CACHE_LINKED=0` turns this off. On other systems, sccache does not cache programs.
+- Worktrees and clones of a project share entries, as machines do: slicecache sets `SCCACHE_BASEDIRS` to the folder of each compile. Code that reads its folder (`env!("CARGO_MANIFEST_DIR")`, `CARGO_BIN_EXE_<name>`) compiles again. Code that keeps `env!("OUT_DIR")` as data, for example to read a file at run time, compiles again too, also between machines; code that only `include!`s from `OUT_DIR` is shared. A second clone of SliceFS got 529 of 564 compiles from the cache, 290 without it ([measurement](docs/measurements/share-across-folders.md)). Set `SCCACHE_BASEDIRS` yourself to change it.
 - If slicecache cannot start, the build goes on without a cache, and the server tries again every 10 seconds. While the server runs, `sccache --show-stats` says why, in the line `Cache location`. With no server, that line shows the folder of a normal sccache, which this program does not use.
 - Do not run `slicecache daemon` on the same store. Only one process can have the store, so the other one has no cache.
 - You can keep your normal sccache. This program has its own server and ignores `SCCACHE_SERVER_PORT` and `SCCACHE_SERVER_UDS`.
@@ -101,7 +102,7 @@ peers = ["desk.local:4655", "192.168.1.20:4655"]
 - **Firewall.** Allow UDP and TCP on `peer_port`. slicecache uses QUIC, and TCP where QUIC does not work. It uses IPv4 only.
 - **Who can read and write.** Each machine with the key can read all entries of the others, and can give them entries. slicecache checks that the data arrives unchanged, but not that a machine compiled it honestly. So give the key only to machines that you trust. To remove a machine, change the key on all others and restart their servers.
 - **What others can see.** Anyone who can connect to a machine can see that it runs slicecache, its permanent peer ID and its addresses. Data goes encrypted, and only to machines that prove the key.
-- **What is shared.** sccache finds an entry on another machine only if the compiler and the paths in the build are the same. So use the same folder for the project on all machines, and the same home folder for cargo.
+- **What is shared.** sccache finds an entry on another machine only if the compiler and the paths in the build are the same. So use the same home folder for cargo on all machines. The project folder can differ, because slicecache sets `SCCACHE_BASEDIRS`.
 - **A slow or dead peer** holds up one request for at most 1 second when slicecache asks for an entry, or 30 seconds during a copy. Then it is not asked for 30 seconds.
 
 ## Try the local daemon

@@ -42,12 +42,44 @@ pub fn sccache_main() {
                 std::env::set_var(name, "1");
             }
         }
+        share_between_folders();
         // The server stays also when no build runs here, because other machines need its data.
         if shares && std::env::var_os("SCCACHE_IDLE_TIMEOUT").is_none() {
             std::env::set_var("SCCACHE_IDLE_TIMEOUT", "0");
         }
     }
     sccache::main_with_storage(Box::new(|settings, runtime| Ok(storage(settings, runtime))))
+}
+
+/// A project in another folder is the same as on another machine: the folder of the compile is
+/// a basedir of sccache, so it leaves the key. A variable that the crate reads (`env!`) stays in
+/// the key as it is: its code then holds the value, for example the program of
+/// `CARGO_BIN_EXE_<name>` that a test runs, or a folder inside a longer value. A value that is
+/// the same in each folder costs no hit. `OUT_DIR` is left to sccache, which strips it: crates
+/// use it to `include!` a file, and the key has the hash of that file. A crate whose outputs keep
+/// the `OUT_DIR` gets a key per folder in our sccache. Values that the user set
+/// win.
+///
+/// # Safety
+/// Only while the program has one thread.
+unsafe fn share_between_folders() {
+    const BASEDIRS: &str = "SCCACHE_BASEDIRS";
+    const VERBATIM: &str = "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS";
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    if std::env::var_os(BASEDIRS).is_none() {
+        // SAFETY: the caller has only this thread.
+        unsafe { std::env::set_var(BASEDIRS, cwd) };
+    }
+    if std::env::var_os(VERBATIM).is_none() {
+        let names = std::env::vars_os()
+            .filter_map(|(name, _)| name.into_string().ok())
+            .filter(|name| !name.contains(',') && name != "OUT_DIR")
+            .collect::<Vec<_>>();
+        // SAFETY: the caller has only this thread.
+        unsafe { std::env::set_var(VERBATIM, names.join(",")) };
+    }
 }
 
 /// Each store has its own server. The socket is not in the store folder, because that can be

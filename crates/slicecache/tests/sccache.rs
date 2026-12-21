@@ -14,6 +14,8 @@ struct Project {
     sandbox: Sandbox,
     /// Settings of sccache and slicecache for each build.
     env: Vec<(&'static str, String)>,
+    /// The folder of the project in the sandbox.
+    folder: String,
 }
 
 /// The server ends with the test. Else it could write into the sandbox while that is removed.
@@ -60,12 +62,56 @@ impl Project {
             // Only libraries, so the counts are the same on each system.
             ("SCCACHE_CACHE_LINKED", "0".into()),
         ];
-        Project { sandbox, env }
+        let folder = "src".into();
+        Project {
+            sandbox,
+            env,
+            folder,
+        }
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.sandbox.path(&self.folder)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.dir().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// Copy the files of the project, not its target folder, to `folder`, and build there.
+    fn copy_to(&mut self, folder: &str) {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let to = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy(&entry.path(), &to);
+                } else {
+                    std::fs::copy(entry.path(), to).unwrap();
+                }
+            }
+        }
+        for entry in std::fs::read_dir(self.dir()).unwrap() {
+            let entry = entry.unwrap();
+            let to = self.sandbox.path(folder).join(entry.file_name());
+            if entry.file_name() == "target" {
+                continue;
+            } else if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &to);
+            } else {
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+        self.folder = folder.into();
     }
 
     fn command(&self, program: &str) -> Command {
         let mut c = Command::new(program);
-        c.current_dir(self.sandbox.path("src"))
+        c.current_dir(self.dir())
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", self.sandbox.path("home"))
@@ -90,9 +136,9 @@ impl Project {
     }
 
     /// Build all from nothing and run the program. The build must pass and give the right
-    /// program in each test, also with a broken cache.
-    fn clean_build(&self) {
-        let target = self.sandbox.path("src/target");
+    /// program in each test, also with a broken cache. Returns what cargo wrote.
+    fn clean_build(&self) -> String {
+        let target = self.dir().join("target");
         if target.exists() {
             std::fs::remove_dir_all(&target).unwrap();
         }
@@ -102,6 +148,7 @@ impl Project {
         let app = Command::new(target.join("debug/app")).output().unwrap();
         assert_eq!(app.stdout, b"abab");
         assert!(!self.sandbox.path("sccache-dir").exists());
+        stderr.into_owned()
     }
 
     /// Wait until the server has ended the puts, which go on after a build.
@@ -146,6 +193,231 @@ fn a_second_clean_build_gets_the_libraries_from_slicecache() {
     let stats = project.stats("hits", 2);
     assert_eq!((&stats["puts"], &stats["errors"]), (&2.into(), &0.into()));
     assert!(project.show_stats().contains("slicecache: "));
+}
+
+/// The files below `dir`, with their bytes.
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all = vec![];
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all.extend(files(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            all.push((path, bytes));
+        }
+    }
+    all
+}
+
+fn holds(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+/// How rustc sees the folder: the cwd that cargo gives it has no symbolic link.
+fn real(path: &Path) -> String {
+    text(&std::fs::canonicalize(path).unwrap())
+}
+
+#[test]
+fn a_build_in_another_folder_gets_the_libraries_from_slicecache() {
+    let mut project = Project::new();
+    let two = "pub fn text() -> String { let unused = 1; \"ab\".into() }";
+    project.write("two/src/lib.rs", two);
+    project.clean_build();
+    assert_eq!(project.stats("puts", 2)["hits"], 0);
+    project.copy_to("other-folder-b");
+    let second = format!("{}/", real(&project.dir()));
+    let out = project.clean_build();
+    let stats = project.stats("hits", 2);
+    let counts = (&stats["misses"], &stats["puts"], &stats["errors"]);
+    assert_eq!(counts, (&2.into(), &2.into(), &0.into()));
+    // The warning comes from the cache and names the file in the project.
+    assert!(out.contains("two/src/lib.rs"), "{out}");
+    // The dep-info names the files of this folder, so cargo sees changes here.
+    let made = files(&project.dir().join("target"));
+    let dep_info = |(path, bytes): &&(PathBuf, Vec<u8>)| {
+        path.extension().is_some_and(|e| e == "d") && holds(bytes, &second)
+    };
+    assert!(made.iter().any(|f| dep_info(&f)));
+    let again = project
+        .command(env!("CARGO"))
+        .arg("build")
+        .output()
+        .unwrap();
+    let again = String::from_utf8_lossy(&again.stderr);
+    assert!(!again.contains("Compiling"), "{again}");
+}
+
+impl Project {
+    /// Add a library that `app` uses, and print `text` in `app`.
+    fn add_library(&self, name: &str, cargo: &str, lib: &str, text: &str) {
+        let package = format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n");
+        self.write(&format!("{name}/Cargo.toml"), &(package + cargo));
+        self.write(&format!("{name}/src/lib.rs"), lib);
+        let manifest = self.dir().join("Cargo.toml");
+        let dependency = format!("[dependencies]\n{name} = {{ path = \"{name}\" }}\n");
+        let all = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, all.replace("[dependencies]\n", &dependency)).unwrap();
+        let main =
+            format!("fn main() {{ println!(\"{{}}\", one::text()); println!(\"{{}}\", {text}) }}");
+        self.write("src/main.rs", &main);
+    }
+
+    /// Build with a clean target folder, and return what the program prints.
+    fn clean_run(&self) -> String {
+        let _ = std::fs::remove_dir_all(self.dir().join("target"));
+        let out = self.command(env!("CARGO")).arg("build").output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let app = Command::new(self.dir().join("target/debug/app"))
+            .output()
+            .unwrap();
+        String::from_utf8(app.stdout).unwrap()
+    }
+}
+
+/// A folder inside a longer value, from a build script, also stays in the key.
+#[test]
+fn a_crate_that_reads_its_folder_inside_a_value_compiles_again_in_another_folder() {
+    let mut project = Project::new();
+    let lib = "pub fn dir() -> &'static str { env!(\"WHERE\") }";
+    project.add_library("three", "", lib, "three::dir()");
+    let build = "fn main() { let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                 println!(\"cargo:rustc-env=WHERE=dir={dir}\") }";
+    project.write("three/build.rs", build);
+    let printed = |project: &Project| format!("abab\ndir={}/three\n", real(&project.dir()));
+    assert_eq!(project.clean_run(), printed(&project));
+    project.copy_to("other-folder-b");
+    assert_eq!(project.clean_run(), printed(&project));
+}
+
+#[test]
+fn a_crate_that_reads_its_folder_compiles_again_in_another_folder() {
+    let mut project = Project::new();
+    let lib = "pub fn dir() -> &'static str { env!(\"CARGO_MANIFEST_DIR\") }";
+    project.add_library("three", "", lib, "three::dir()");
+    let printed = |project: &Project| format!("abab\n{}/three\n", real(&project.dir()));
+    assert_eq!(project.clean_run(), printed(&project));
+    assert_eq!(project.stats("puts", 3)["hits"], 0);
+    project.copy_to("other-folder-b");
+    assert_eq!(project.clean_run(), printed(&project));
+    let stats = project.stats("puts", 4);
+    assert_eq!((&stats["hits"], &stats["misses"]), (&2.into(), &4.into()));
+    // Also when the basedirs of sccache name both folders.
+    let root = real(&project.sandbox.path(""));
+    let folders = ["folder-c", "folder-dd"].map(|f| format!("{root}/{f}"));
+    project.env.push(("SCCACHE_BASEDIRS", folders.join(":")));
+    for (folder, hits, misses) in [("folder-c", 4, 5), ("folder-dd", 6, 6)] {
+        project.copy_to(folder);
+        assert_eq!(project.clean_run(), printed(&project));
+        let stats = project.stats("puts", misses);
+        assert_eq!(
+            (&stats["hits"], &stats["misses"]),
+            (&hits.into(), &misses.into())
+        );
+    }
+}
+
+/// A crate that keeps its `OUT_DIR` to read a file there at run time holds that folder. In
+/// another folder it compiles again and reads its own file, and each folder then hits its own
+/// entry. A crate that only includes code from its `OUT_DIR` is still shared.
+#[test]
+fn a_crate_that_reads_its_out_dir_at_run_time_is_its_own_in_each_folder() {
+    let mut project = Project::new();
+    let build = "fn main() { let out = std::env::var(\"OUT_DIR\").unwrap(); \
+                 let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                 std::fs::write(format!(\"{out}/data.txt\"), dir).unwrap(); \
+                 std::fs::write(format!(\"{out}/n.rs\"), \"7\").unwrap() }";
+    let lib = "pub fn dir() -> String { \
+               std::fs::read_to_string(concat!(env!(\"OUT_DIR\"), \"/data.txt\")).unwrap() }";
+    project.add_library("three", "", lib, "three::dir()");
+    project.write("three/build.rs", build);
+    let lib = "pub fn n() -> u32 { include!(concat!(env!(\"OUT_DIR\"), \"/n.rs\")) }";
+    project.add_library(
+        "five",
+        "",
+        lib,
+        "format!(\"{}\\n{}\", three::dir(), five::n())",
+    );
+    project.write("five/build.rs", build);
+    let printed = |project: &Project| format!("abab\n{}/three\n7\n", real(&project.dir()));
+    assert_eq!(project.clean_run(), printed(&project));
+    project.stats("puts", 4);
+    project.copy_to("other-folder-b");
+    assert_eq!(project.clean_run(), printed(&project));
+    // All four entries are found; the one of `three` holds the other folder, so `three`
+    // compiles again under the key of this folder.
+    let stats = project.stats("puts", 5);
+    assert_eq!((&stats["hits"], &stats["misses"]), (&4.into(), &5.into()));
+    // Now the entry of this folder is found through the first one.
+    assert_eq!(project.clean_run(), printed(&project));
+    let stats = project.stats("hits", 9);
+    assert_eq!((&stats["misses"], &stats["puts"]), (&5.into(), &5.into()));
+    // Cargo sees nothing to do, and the dep-info still names the real files of `OUT_DIR`.
+    let out = project
+        .command(env!("CARGO"))
+        .arg("build")
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("Compiling"));
+    fn dep_infos(dir: &Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dep_infos(&path, found);
+            } else if path.extension().is_some_and(|e| e == "d") {
+                found.push(std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    let mut found = vec![];
+    dep_infos(&project.dir().join("target"), &mut found);
+    let five = found
+        .iter()
+        .find(|d| d.contains("n.rs"))
+        .expect("the dep-info of five");
+    assert!(
+        five.contains(&format!("{}/target/", real(&project.dir()))),
+        "{five}"
+    );
+    assert!(!five.contains("OUT_DIR/n.rs"), "{five}");
+}
+
+/// A proc macro that includes a file from its `OUT_DIR`, as `rustversion` does. sccache does not
+/// cache it, but its metadata must not hold the target folder: else each crate that uses it
+/// compiles again in another folder.
+#[test]
+fn a_crate_that_uses_a_proc_macro_with_an_out_dir_is_shared() {
+    let mut project = Project::new();
+    project.write(
+        "pm/Cargo.toml",
+        "[package]\nname = \"pm\"\nedition = \"2024\"\n[lib]\nproc-macro = true\n",
+    );
+    project.write(
+        "pm/build.rs",
+        "fn main() { let out = std::env::var(\"OUT_DIR\").unwrap(); \
+         std::fs::write(format!(\"{out}/n.rs\"), \"7\").unwrap() }",
+    );
+    project.write(
+        "pm/src/lib.rs",
+        "use proc_macro::TokenStream;
+        #[proc_macro] pub fn n(_: TokenStream) -> TokenStream {
+            include!(concat!(env!(\"OUT_DIR\"), \"/n.rs\")).to_string().parse().unwrap()
+        }",
+    );
+    let cargo = "[dependencies]\npm = { path = \"../pm\" }\n";
+    let lib = "pub fn n() -> u32 { pm::n!() }";
+    project.add_library("five", cargo, lib, "five::n()");
+    assert_eq!(project.clean_run(), "abab\n7\n");
+    project.stats("puts", 3);
+    project.copy_to("other-folder-b");
+    assert_eq!(project.clean_run(), "abab\n7\n");
+    let stats = project.stats("hits", 3);
+    assert_eq!((&stats["misses"], &stats["puts"]), (&3.into(), &3.into()));
 }
 
 #[test]
@@ -397,15 +669,13 @@ mod linked {
             project
         }
 
-        fn write(&self, name: &str, text: &str) {
-            let path = self.sandbox.path("src").join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-
         /// Returns if the tests passed, and what cargo wrote.
         fn clean_test(&self) -> (bool, String) {
-            let _ = std::fs::remove_dir_all(self.sandbox.path("src/target"));
+            let _ = std::fs::remove_dir_all(self.dir().join("target"));
+            self.test()
+        }
+
+        fn test(&self) -> (bool, String) {
             let mut c = self.command(env!("CARGO"));
             let out = c.args(["test", "--workspace"]).env("RUST_BACKTRACE", "1");
             let out = out.output().unwrap();
@@ -417,6 +687,38 @@ mod linked {
             let (passed, text) = self.clean_test();
             assert!(passed && text.contains("test it ... ok"), "{text}");
         }
+
+        /// The test `it` links `libnumber.a` and prints what its function returns.
+        fn link_number(&self) {
+            let text = "#[link(name = \"number\")] unsafe extern \"C\" { fn number() -> u32; }
+                 #[test] fn it() { println!(\"number {}\", unsafe { number() }); assert_eq!(one::text(), \"abab\") }";
+            self.write("tests/it.rs", text);
+        }
+
+        /// What the test `it` prints, after a build with a clean target folder.
+        fn number(&self) -> String {
+            let _ = std::fs::remove_dir_all(self.dir().join("target"));
+            let mut c = self.command(env!("CARGO"));
+            let out = c
+                .args(["test", "--test", "it", "--", "--nocapture"])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let after = text.split("number ").nth(1).expect(&text).to_owned();
+            after.lines().next().unwrap().to_owned()
+        }
+    }
+
+    /// Make `folder/libnumber.a`, whose function returns `number`.
+    fn library(folder: &Path, number: u32) {
+        std::fs::create_dir_all(folder).unwrap();
+        let script = format!(
+            "echo 'int number(void) {{ return {number}; }}' | cc -x c -c - -o n.o && \
+             rm -f libnumber.a && ar rc libnumber.a n.o && rm n.o"
+        );
+        let mut shell = Command::new("sh");
+        let made = shell.args(["-c", &script]).current_dir(folder);
+        assert!(made.status().unwrap().success());
     }
 
     /// Two libraries, the program, the integration test, and the unit tests of three packages.
@@ -430,6 +732,21 @@ mod linked {
         project.passes();
         let stats = project.stats("hits", ALL);
         assert_eq!((&stats["puts"], &stats["errors"]), (&ALL.into(), &0.into()));
+    }
+
+    /// Folder A is gone when the build in folder B runs, so B can only use its own files.
+    #[test]
+    fn test_programs_come_from_slicecache_in_another_folder() {
+        let mut project = Project::with_tests();
+        project.passes();
+        project.stats("puts", ALL);
+        let moved = project.sandbox.path("folder-b-longer");
+        std::fs::rename(project.dir(), &moved).unwrap();
+        project.folder = "folder-b-longer".into();
+        project.passes();
+        let stats = project.stats("hits", ALL);
+        let counts = (&stats["misses"], &stats["puts"], &stats["errors"]);
+        assert_eq!(counts, (&ALL.into(), &ALL.into(), &0.into()));
     }
 
     #[test]
@@ -456,16 +773,6 @@ mod linked {
         let project = Project::with_tests();
         let native = project.sandbox.path("native");
         std::fs::create_dir(&native).unwrap();
-        let library = |folder: &Path, number: u32| {
-            std::fs::create_dir_all(folder).unwrap();
-            let script = format!(
-                "echo 'int number(void) {{ return {number}; }}' | cc -x c -c - -o n.o && \
-                 rm -f libnumber.a && ar rc libnumber.a n.o && rm n.o"
-            );
-            let mut shell = Command::new("sh");
-            let made = shell.args(["-c", &script]).current_dir(folder);
-            assert!(made.status().unwrap().success());
-        };
         let (first, second) = (native.join("first"), native.join("second"));
         std::fs::create_dir(&first).unwrap();
         library(&second, 1);
@@ -473,25 +780,8 @@ mod linked {
             "fn main() {{ for d in [{first:?}, {second:?}] {{ println!(\"cargo:rustc-link-search=native={{d}}\") }} println!(\"cargo:rustc-link-arg=-Wl,-rpath,/usr/local/lib\") }}"
         );
         project.write("build.rs", &build);
-        let test = |number: u32| {
-            let text = format!(
-                "#[link(name = \"number\")] unsafe extern \"C\" {{ fn number() -> u32; }}
-                 #[test] fn it() {{ println!(\"number {{}}\", unsafe {{ number() }}); assert_eq!(one::text(), \"abab\"); assert!({number} > 0) }}"
-            );
-            project.write("tests/it.rs", &text);
-        };
-        test(1);
-        let number = || {
-            let _ = std::fs::remove_dir_all(project.sandbox.path("src/target"));
-            let mut c = project.command(env!("CARGO"));
-            let out = c
-                .args(["test", "--test", "it", "--", "--nocapture"])
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let after = text.split("number ").nth(1).expect(&text).to_owned();
-            after.lines().next().unwrap().to_owned()
-        };
+        project.link_number();
+        let number = || project.number();
         assert_eq!(number(), "1");
         // Two libraries, the build script, the program and the test.
         project.stats("puts", 5);
@@ -516,5 +806,238 @@ mod linked {
             // Line 2 is only in the debug info, which is in files next to the program.
             assert!(text.contains("tests/it.rs:2:"), "{hits} hits: {text}");
         }
+    }
+
+    /// The worktree flow: B is a copy of A, and A stays.
+    #[test]
+    fn another_folder_never_runs_the_code_of_the_first() {
+        let mut project = Project::with_tests();
+        project.passes();
+        project.stats("puts", ALL);
+        project.copy_to("other-folder-b");
+        project.passes();
+        project.stats("hits", ALL);
+        project.write(
+            "two/src/lib.rs",
+            "pub fn text() -> String { \"xy\".into() }",
+        );
+        // Not a clean build: cargo sees the change through the dep-info, which names B's files.
+        let (passed, text) = project.test();
+        assert!(!passed && text.contains("xyxy"), "{text}");
+        project.folder = "src".into();
+        project.passes();
+    }
+
+    /// A program that reads a file in its `OUT_DIR` at run time, and a library that keeps its
+    /// `OUT_DIR` only in an inlined function, in the metadata: in another folder both compile
+    /// again and read the files of that folder; a third build there hits.
+    #[test]
+    fn a_program_that_reads_its_out_dir_at_run_time_is_its_own_in_each_folder() {
+        let mut project = Project::new();
+        project.env.pop(); // the default is to cache programs
+        let build = "fn main() { let out = std::env::var(\"OUT_DIR\").unwrap(); \
+                     let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                     std::fs::write(format!(\"{out}/data.txt\"), dir).unwrap() }";
+        let lib = "#[inline] pub fn out() -> &'static str { env!(\"OUT_DIR\") }";
+        project.add_library("three", "", lib, "0");
+        project.write("three/build.rs", build);
+        project.write("build.rs", build);
+        let main = "fn read(dir: &str) -> String { std::fs::read_to_string(format!(\"{dir}/data.txt\")).unwrap() } \
+                    fn main() { println!(\"{}\", read(env!(\"OUT_DIR\"))); println!(\"{}\", read(three::out())) }";
+        project.write("src/main.rs", main);
+        let printed = |project: &Project| {
+            let dir = real(&project.dir());
+            format!("{dir}\n{dir}/three\n")
+        };
+        assert_eq!(project.clean_run(), printed(&project));
+        // Four crates and two build scripts.
+        project.stats("puts", 6);
+        project.copy_to("other-folder-b");
+        assert_eq!(project.clean_run(), printed(&project));
+        // `three` and the program compile again; the others hit.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let second = project.stats("puts", 8);
+        assert_eq!(second["misses"], 8);
+        assert_eq!(project.clean_run(), printed(&project));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let third = project.stats("puts", 8);
+        assert_eq!(third["misses"], 8);
+    }
+
+    /// The build script names the folder of the native library only when it runs, so it is the
+    /// same program in both folders, and the test has the same key in both.
+    #[test]
+    fn a_native_library_in_another_folder_is_its_own() {
+        let mut project = Project::with_tests();
+        let log = project.sandbox.path("sccache.log");
+        project.env.push(("SCCACHE_LOG", "debug".into()));
+        project.env.push(("SCCACHE_ERROR_LOG", text(&log)));
+        let build = "fn main() { let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                     println!(\"cargo:rustc-link-search=native={dir}/native\") }";
+        project.write("build.rs", build);
+        project.link_number();
+        library(&project.dir().join("native"), 1);
+        assert_eq!(project.number(), "1");
+        // Two libraries, the build script, the program and the test.
+        project.stats("puts", 5);
+        project.copy_to("other-folder-b");
+        library(&project.dir().join("native"), 2);
+        assert_eq!(project.number(), "2");
+        // The test was a hit by its key, and its record, checked with B's files, refused it.
+        let changed = format!(
+            "{}/native/libnumber.a changed since the link",
+            real(&project.dir())
+        );
+        // The store gave all 5 entries; the server took 4 as hits.
+        project.stats("hits", 5);
+        let log = std::fs::read_to_string(&log).unwrap();
+        assert!(log.contains(&changed), "{changed} is not in the log");
+    }
+
+    /// With both folders in `SCCACHE_BASEDIRS`, the record of B checks the files of B, not those
+    /// of the first folder in the list.
+    #[test]
+    fn a_native_library_is_its_own_with_two_folders_in_the_basedirs() {
+        native_library_with_basedirs(|root, a| format!("{root}/{a}:{root}/other-folder-b"));
+    }
+
+    /// Also when a folder that holds both comes first in the list: the record names the longest
+    /// basedir that holds the folder of the build, as the key strips the longest.
+    #[test]
+    fn a_native_library_is_its_own_with_their_parent_first_in_the_basedirs() {
+        native_library_with_basedirs(|root, a| format!("{root}:{root}/{a}:{root}/other-folder-b"));
+    }
+
+    /// A library that the build script copies into `OUT_DIR`, as the `cc` crate does. When the
+    /// target folder moves out of the project, the record checks the copy in the new target
+    /// folder, not the old copy that is still in the project.
+    #[test]
+    fn a_native_library_in_a_moved_target_folder_is_checked_there() {
+        let mut project = Project::with_tests();
+        let build = "fn main() { let out = std::env::var(\"OUT_DIR\").unwrap(); \
+                     std::fs::copy(\"native/libnumber.a\", format!(\"{out}/libnumber.a\")).unwrap(); \
+                     println!(\"cargo:rerun-if-changed=native/libnumber.a\"); \
+                     println!(\"cargo:rustc-link-search=native={out}\") }";
+        project.write("build.rs", build);
+        let main = "#[link(name = \"number\")] unsafe extern \"C\" { fn number() -> u32; } \
+                    fn main() { println!(\"number {}\", unsafe { number() }) }";
+        project.write("src/main.rs", main);
+        let run = |project: &Project, target: &Path| {
+            let out = project
+                .command(env!("CARGO"))
+                .arg("build")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let app = Command::new(target.join("debug/app")).output().unwrap();
+            String::from_utf8(app.stdout).unwrap()
+        };
+        library(&project.dir().join("native"), 1);
+        let _ = std::fs::remove_dir_all(project.dir().join("target"));
+        assert_eq!(run(&project, &project.dir().join("target")), "number 1\n");
+        // The target folder of the first build stays.
+        library(&project.dir().join("native"), 2);
+        let elsewhere = project.sandbox.path("elsewhere");
+        project.env.push(("CARGO_TARGET_DIR", text(&elsewhere)));
+        assert_eq!(run(&project, &elsewhere), "number 2\n");
+    }
+
+    /// A build script that finds a library next to the project, through `..`, as many `-sys`
+    /// crates do. Folder B has another parent, so another library: B must not take A's program.
+    #[test]
+    fn a_native_library_next_to_the_project_is_its_own_in_another_parent_folder() {
+        let mut project = Project::with_tests();
+        let build = "fn main() { let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                     println!(\"cargo:rustc-link-search=native={dir}/../libs\") }";
+        project.write("build.rs", build);
+        let main = "#[link(name = \"number\")] unsafe extern \"C\" { fn number() -> u32; } \
+                    fn main() { println!(\"number {}\", unsafe { number() }) }";
+        project.write("src/main.rs", main);
+        let run = |project: &Project| {
+            let _ = std::fs::remove_dir_all(project.dir().join("target"));
+            let out = project
+                .command(env!("CARGO"))
+                .arg("build")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let app = Command::new(project.dir().join("target/debug/app"))
+                .output()
+                .unwrap();
+            String::from_utf8(app.stdout).unwrap()
+        };
+        library(&project.dir().join("../libs"), 1);
+        assert_eq!(run(&project), "number 1\n");
+        project.copy_to("other-parent/folder-b");
+        library(&project.dir().join("../libs"), 2);
+        assert_eq!(run(&project), "number 2\n");
+    }
+
+    /// `target` is a symlink to another disk, and the build script reaches the profile folder
+    /// with `OUT_DIR/../../..`. The linker follows the symlink before it goes up, so the key
+    /// must keep a path with `..` as it is.
+    #[test]
+    fn a_native_library_through_a_symlinked_target_folder_is_its_own() {
+        let mut project = Project::with_tests();
+        let build = "fn main() { let out = std::env::var(\"OUT_DIR\").unwrap(); \
+                     let up = format!(\"{out}/../../..\"); \
+                     std::fs::copy(\"native/libnumber.a\", format!(\"{up}/libnumber.a\")).unwrap(); \
+                     println!(\"cargo:rerun-if-changed=native/libnumber.a\"); \
+                     println!(\"cargo:rustc-link-search=native={up}\") }";
+        project.write("build.rs", build);
+        let main = "#[link(name = \"number\")] unsafe extern \"C\" { fn number() -> u32; } \
+                    fn main() { println!(\"number {}\", unsafe { number() }) }";
+        project.write("src/main.rs", main);
+        let run = |project: &Project, outside: &str| {
+            let target = project.sandbox.path(outside);
+            let _ = std::fs::remove_dir_all(&target);
+            let _ = std::fs::remove_file(project.dir().join("target"));
+            std::fs::create_dir_all(&target).unwrap();
+            std::os::unix::fs::symlink(&target, project.dir().join("target")).unwrap();
+            let out = project
+                .command(env!("CARGO"))
+                .arg("build")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let app = Command::new(target.join("debug/app")).output().unwrap();
+            String::from_utf8(app.stdout).unwrap()
+        };
+        library(&project.dir().join("native"), 1);
+        assert_eq!(run(&project, "target-a"), "number 1\n");
+        project.copy_to("other-folder-b");
+        library(&project.dir().join("native"), 2);
+        assert_eq!(run(&project, "target-b"), "number 2\n");
+    }
+
+    fn native_library_with_basedirs(basedirs: impl Fn(&str, &str) -> String) {
+        let mut project = Project::with_tests();
+        let root = real(&project.sandbox.path(""));
+        let root = root.trim_end_matches('/');
+        project
+            .env
+            .push(("SCCACHE_BASEDIRS", basedirs(root, &project.folder)));
+        let build = "fn main() { let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                     println!(\"cargo:rustc-link-search=native={dir}/native\") }";
+        project.write("build.rs", build);
+        project.link_number();
+        library(&project.dir().join("native"), 1);
+        assert_eq!(project.number(), "1");
+        project.stats("puts", 5);
+        project.copy_to("other-folder-b");
+        library(&project.dir().join("native"), 2);
+        assert_eq!(project.number(), "2");
     }
 }

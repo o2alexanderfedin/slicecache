@@ -1,38 +1,37 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 3
-current_phase_name: Single-Machine sccache Cache
-current_plan: 01
-status: executing
-stopped_at: Phases 4 and 5 done; only SCC-05 of phase 3 is open
-last_updated: "2026-12-19T11:57:32.367Z"
-last_activity: 2026-12-19
-last_activity_desc: Phases 4 and 5 verified
-state_head: f927859ac227ed427475b42b73879fa83c40e0e2
+status: Awaiting next milestone
+stopped_at: Milestone v1.0 complete
+last_updated: "2026-12-21T23:23:29.442Z"
+last_activity: 2026-12-21
+last_activity_desc: Milestone v1.0 completed and archived
+state_head: bd6992fd90c06c7b83c3cc67c3b837899d8d9e40
 progress:
-  total_phases: 10
-  completed_phases: 9
-  total_plans: 15
-  completed_plans: 15
-  percent: 90
+  total_phases: 11
+  completed_phases: 11
+  total_plans: 17
+  completed_plans: 17
+  percent: 100
+current_phase: null
+current_phase_name: null
+current_plan: null
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-17)
+See: .planning/PROJECT.md (updated 2026-12-21)
 
 **Core value:** The same bytes are stored and sent one time across builds, versions and machines, with no cache service to run: a machine gets what it lacks from its peers, and every chunk is checked by its hash.
-**Current focus:** SCC-05, the daily use for SliceFS
+**Current focus:** Planning next milestone (`/gsd-new-milestone`)
 
 ## Current Position
 
-Phase: 3 (Single-Machine sccache Cache)
-Status: Built. SCC-05 waits for the owner
-Last activity: 2026-12-19, phases 4 and 5 verified
-
-Progress: [█████████░] 90%
+Phase: Milestone v1.0 complete
+Plan: —
+Status: Awaiting next milestone
+Last activity: 2026-12-21 — Milestone v1.0 completed and archived
 
 ## Performance Metrics
 
@@ -67,6 +66,8 @@ Progress: [█████████░] 90%
 | Phase 02 P02 | 18 min | 3 tasks | 14 files |
 | Phase 02 P03 | 25 min | 3 tasks | 18 files |
 | Phase 02 P04 | 12 min | 3 tasks | 22 files |
+| Phase 03.3 P01 | 35min | 2 tasks | 7 files |
+| Phase 03.3 P02 | 3h | 3 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -101,17 +102,22 @@ Recent decisions affecting current work:
 - [Phase 02]: The whole config file must be valid, also when a flag or a variable replaces the wrong value
 - [Phase 02]: An empty or relative HOME counts as absent, like the XDG variables
 - [Phase 02]: Bytes on disk in the stats is the allocated space of chunks/ and index.redb, read at each call
+- [Phase 03.3]: D-09: a worktree is another machine. slicecache sets SCCACHE_BASEDIRS to the cwd and keeps every env! value in the key except OUT_DIR (upstream strips that one). The remap, oso prefix and store guard of plans 03.3-01/02 are dropped (tag attempt/remap-folders)
+- [Phase 03.3]: Link records name a path by role (the longest basedir that holds the cwd, or the build root), whichever is longest; a record path left absolute in another basedir counts as changed
+- [Phase 03.3]: D-10: proc-macro compiles get --remap-path-prefix when basedirs are set (their keys do not change)
 
 ### Pending Todos
 
-- Phase 3, SCC-05: use slicecache for the daily SliceFS builds (the owner sets it up in that clone)
 
 ### Blockers/Concerns
 
-- [Phase 1]: Confirm the exact sccache entry format (zip + zstd) at the pinned sccache version; research read 0.15.0 and 0.21.0
 - [Phase 5]: The two machines were the OrbStack machines `slicecache-a` and `slicecache-b` (user, 2026-12-19). Wi-Fi and the macOS Local Network permission stay untested
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN
 - [Roadmap]: Research measurement-hygiene items are not v1 requirements, so not success criteria: commit script and raw output, measurement plan before the run, hit-count gate before timing, 5+ runs with median and spread, byte-diff of non-identical entries, written design decision. Add as requirements if wanted
+
+### Roadmap Evolution
+
+- Phase 03.3 inserted after Phase 3: Cache keys by file hashes, not by folder: worktrees, clones and other home folders share entries (user request 2026-12-20)
 
 ## Deferred Items
 
@@ -123,6 +129,17 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T08:22:51.814Z
-Stopped at: Phases 4 and 5 done; only SCC-05 of phase 3 is open
+Last session: 2026-12-21
+Stopped at: Milestone v1.0 complete
 Resume file: None
+
+### Quick Tasks Completed
+
+| # | Description | Date | Directory |
+|---|-------------|------|-----------|
+| 261221-fcy | Do not share a crate that keeps its OUT_DIR as data | 2026-12-21 | [261221-fcy](./quick/261221-fcy-do-not-share-a-crate-that-keeps-its-out-/) |
+| 261221-lto | Check bitcode for OUT_DIR, keep recache per checkout | 2026-12-21 | [261221-lto](./quick/261221-lto-check-bitcode-for-out-dir-keep-recache-per-checkout/) |
+
+## Operator Next Steps
+
+- Start the next milestone with /gsd-new-milestone
