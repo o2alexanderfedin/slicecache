@@ -599,6 +599,10 @@ mod linked {
         /// Returns if the tests passed, and what cargo wrote.
         fn clean_test(&self) -> (bool, String) {
             let _ = std::fs::remove_dir_all(self.dir().join("target"));
+            self.test()
+        }
+
+        fn test(&self) -> (bool, String) {
             let mut c = self.command(env!("CARGO"));
             let out = c.args(["test", "--workspace"]).env("RUST_BACKTRACE", "1");
             let out = out.output().unwrap();
@@ -610,6 +614,38 @@ mod linked {
             let (passed, text) = self.clean_test();
             assert!(passed && text.contains("test it ... ok"), "{text}");
         }
+
+        /// The test `it` links `libnumber.a` and prints what its function returns.
+        fn link_number(&self) {
+            let text = "#[link(name = \"number\")] unsafe extern \"C\" { fn number() -> u32; }
+                 #[test] fn it() { println!(\"number {}\", unsafe { number() }); assert_eq!(one::text(), \"abab\") }";
+            self.write("tests/it.rs", text);
+        }
+
+        /// What the test `it` prints, after a build with a clean target folder.
+        fn number(&self) -> String {
+            let _ = std::fs::remove_dir_all(self.dir().join("target"));
+            let mut c = self.command(env!("CARGO"));
+            let out = c
+                .args(["test", "--test", "it", "--", "--nocapture"])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let after = text.split("number ").nth(1).expect(&text).to_owned();
+            after.lines().next().unwrap().to_owned()
+        }
+    }
+
+    /// Make `folder/libnumber.a`, whose function returns `number`.
+    fn library(folder: &Path, number: u32) {
+        std::fs::create_dir_all(folder).unwrap();
+        let script = format!(
+            "echo 'int number(void) {{ return {number}; }}' | cc -x c -c - -o n.o && \
+             rm -f libnumber.a && ar rc libnumber.a n.o && rm n.o"
+        );
+        let mut shell = Command::new("sh");
+        let made = shell.args(["-c", &script]).current_dir(folder);
+        assert!(made.status().unwrap().success());
     }
 
     /// Two libraries, the program, the integration test, and the unit tests of three packages.
@@ -664,16 +700,6 @@ mod linked {
         let project = Project::with_tests();
         let native = project.sandbox.path("native");
         std::fs::create_dir(&native).unwrap();
-        let library = |folder: &Path, number: u32| {
-            std::fs::create_dir_all(folder).unwrap();
-            let script = format!(
-                "echo 'int number(void) {{ return {number}; }}' | cc -x c -c - -o n.o && \
-                 rm -f libnumber.a && ar rc libnumber.a n.o && rm n.o"
-            );
-            let mut shell = Command::new("sh");
-            let made = shell.args(["-c", &script]).current_dir(folder);
-            assert!(made.status().unwrap().success());
-        };
         let (first, second) = (native.join("first"), native.join("second"));
         std::fs::create_dir(&first).unwrap();
         library(&second, 1);
@@ -681,25 +707,8 @@ mod linked {
             "fn main() {{ for d in [{first:?}, {second:?}] {{ println!(\"cargo:rustc-link-search=native={{d}}\") }} println!(\"cargo:rustc-link-arg=-Wl,-rpath,/usr/local/lib\") }}"
         );
         project.write("build.rs", &build);
-        let test = |number: u32| {
-            let text = format!(
-                "#[link(name = \"number\")] unsafe extern \"C\" {{ fn number() -> u32; }}
-                 #[test] fn it() {{ println!(\"number {{}}\", unsafe {{ number() }}); assert_eq!(one::text(), \"abab\"); assert!({number} > 0) }}"
-            );
-            project.write("tests/it.rs", &text);
-        };
-        test(1);
-        let number = || {
-            let _ = std::fs::remove_dir_all(project.dir().join("target"));
-            let mut c = project.command(env!("CARGO"));
-            let out = c
-                .args(["test", "--test", "it", "--", "--nocapture"])
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let after = text.split("number ").nth(1).expect(&text).to_owned();
-            after.lines().next().unwrap().to_owned()
-        };
+        project.link_number();
+        let number = || project.number();
         assert_eq!(number(), "1");
         // Two libraries, the build script, the program and the test.
         project.stats("puts", 5);
@@ -724,5 +733,124 @@ mod linked {
             // Line 2 is only in the debug info, which is in files next to the program.
             assert!(text.contains("tests/it.rs:2:"), "{hits} hits: {text}");
         }
+    }
+
+    /// The worktree flow: B is a copy of A, and A stays.
+    #[test]
+    fn another_folder_never_runs_the_code_of_the_first() {
+        let mut project = Project::with_tests();
+        project.passes();
+        project.stats("puts", ALL);
+        project.copy_to("other-folder-b");
+        project.passes();
+        project.stats("hits", ALL);
+        project.write(
+            "two/src/lib.rs",
+            "pub fn text() -> String { \"xy\".into() }",
+        );
+        // Not a clean build: cargo sees the change through the dep-info, which names B's files.
+        let (passed, text) = project.test();
+        assert!(!passed && text.contains("xyxy"), "{text}");
+        project.folder = "src".into();
+        project.passes();
+    }
+
+    /// The build script names the folder of the native library only when it runs, so it is the
+    /// same program in both folders, and the test has the same key in both.
+    #[test]
+    fn a_native_library_in_another_folder_is_its_own() {
+        let mut project = Project::with_tests();
+        let log = project.sandbox.path("sccache.log");
+        project.env.push(("SCCACHE_LOG", "debug".into()));
+        project.env.push(("SCCACHE_ERROR_LOG", text(&log)));
+        let build = "fn main() { let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                     println!(\"cargo:rustc-link-search=native={dir}/native\") }";
+        project.write("build.rs", build);
+        project.link_number();
+        library(&project.dir().join("native"), 1);
+        assert_eq!(project.number(), "1");
+        // Two libraries, the build script, the program and the test.
+        project.stats("puts", 5);
+        project.copy_to("other-folder-b");
+        library(&project.dir().join("native"), 2);
+        assert_eq!(project.number(), "2");
+        // The test was a hit by its key, and its record, checked with B's files, refused it.
+        let changed = format!(
+            "{}/native/libnumber.a changed since the link",
+            real(&project.dir())
+        );
+        // The store gave all 5 entries; the server took 4 as hits.
+        project.stats("hits", 5);
+        let log = std::fs::read_to_string(&log).unwrap();
+        assert!(log.contains(&changed), "{changed} is not in the log");
+    }
+
+    #[test]
+    fn a_program_from_another_folder_names_lines_inside_the_project() {
+        let mut project = Project::with_tests();
+        let source = "#[test] fn it() {\n    inner()\n}\n#[inline(never)]\nfn inner() {\n    Option::<u8>::None.unwrap();\n}";
+        project.write("tests/it.rs", source);
+        let (passed, out) = project.clean_test();
+        assert!(!passed, "{out}");
+        project.stats("puts", ALL);
+        project.copy_to("other-folder-b");
+        let (passed, out) = project.clean_test();
+        assert!(!passed, "{out}");
+        // All from the cache: a put would mean that a record check failed and B linked again.
+        let stats = project.stats("hits", ALL);
+        assert_eq!(stats["puts"], ALL, "{}", project.show_stats());
+        // Line 2 is only in the debug info.
+        assert!(out.contains("./tests/it.rs:2:"), "{out}");
+        assert!(out.contains("tests/it.rs:6:"), "{out}");
+        let root = project.sandbox.path("");
+        let sandbox = [text(&root), real(&root)].map(|s| s.trim_end_matches('/').to_owned() + "/");
+        for line in out.lines().filter(|line| line.contains("it.rs")) {
+            for folder in &sandbox {
+                assert!(!line.contains(folder.as_str()), "{line}");
+            }
+        }
+        // cargo puts the test program at `target/debug/deps/it-<hash>`, or in its new layout at
+        // `target/debug/build/app/<hash>/out/it-<hash>`.
+        let made = files(&project.dir().join("target"));
+        let program = made.iter().map(|(path, _)| path).find(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name.starts_with("it-") && path.extension().is_none()
+        });
+        let program = program.expect("the test program").clone();
+        let bytes = std::fs::read(&program).unwrap();
+        for folder in &sandbox {
+            for name in ["src", "other-folder-b"] {
+                let folder = format!("{folder}{name}/");
+                assert!(
+                    !holds(&bytes, &folder),
+                    "{} holds {folder}",
+                    program.display()
+                );
+            }
+        }
+        if Command::new("lldb").arg("--version").output().is_err() {
+            println!("note: no lldb, so the breakpoint is not checked");
+            return;
+        }
+        let breakpoint = |cwd: &Path| {
+            let out = Command::new("lldb")
+                .args(["--batch", "-o", "breakpoint set --file it.rs --line 2"])
+                .arg(&program)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let in_project = breakpoint(&project.dir());
+        assert!(
+            in_project.contains("Breakpoint 1: where =") && in_project.contains("it.rs:2"),
+            "{in_project}"
+        );
+        // Debug info is relative to the project folder, so lldb must start there (D-04).
+        let elsewhere = breakpoint(&root);
+        assert!(
+            elsewhere.contains("pending") || elsewhere.contains("no locations"),
+            "{elsewhere}"
+        );
     }
 }
