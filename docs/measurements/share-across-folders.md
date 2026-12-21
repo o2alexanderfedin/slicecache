@@ -1,64 +1,43 @@
 # Sharing across folders: a second SliceFS clone
 
-A clean build of a second clone got 522 of its 564 cacheable compiles from the cache, in 41 s. Before this phase it got 290, in 112 s. The 42 compiles that ran again are all crates that read their folder through an env-dep, as D-03 requires.
+A worktree or a clone in another folder is the same case as the project on another machine. sccache handles that with `SCCACHE_BASEDIRS`, so slicecache uses it: its `sccache` sets `SCCACHE_BASEDIRS` to the folder of each compile. A clean build of a second SliceFS clone then got 432 of its 564 cacheable compiles from the cache. Without it, the clone got 290.
 
-hits: 522 of 564
+hits: 432 of 564
 
 ## Method
 
-Measured on 2026-12-20 with `scripts/measure/share-across-folders.sh` on macOS 26.2, Intel Xeon W-3245 (32 threads), SliceFS at `e510f3ae`. Other programs used many cores (load 50 to 90), and both builds wrote a debug log, so the times are only a rough guide.
+Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 26.2, Intel Xeon W-3245 (32 threads), SliceFS at `e510f3ae`. Other programs used many cores (load 33 to 41), and both builds wrote a debug log, so the times are only a rough guide.
 
-- Two clones, `ca` and `cbbbbb` (names of different length). Each clone has its own `target/`.
+- Two clones, `ca` and `cbbbbb`. Each clone has its own `target/`.
 - The store, socket, config and sccache folders are in `WORK`. No group key, peer or live store is used.
 - Both builds ran `cargo build --locked --workspace --all-targets` with `CARGO_INCREMENTAL=0`. `ca` was built first with an empty store, then `cbbbbb`.
 
-| Build | Hits of 564 | Real time |
+| Build of the second clone | Hits of 564 |
+|---|---|
+| slicecache 0.2.0, no setting | 290 |
+| Same folder again | 564 |
+| **Now: `SCCACHE_BASEDIRS` set by slicecache** | **432** |
+
+## What slicecache sets
+
+- `SCCACHE_BASEDIRS`: the folder of the compile. sccache strips it from the key, as between machines. For programs, the cargo build root counts as one more basedir, as sccache already does for env-deps.
+- `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS`: every variable whose value is an absolute path, except `OUT_DIR`. A crate that reads such a path with `env!` keeps it in its key, so worktree B never runs a program of worktree A through `CARGO_BIN_EXE_<name>`. `OUT_DIR` is stripped, as sccache does: crates use it to `include!` a file, and the key has the hash of that file.
+- Programs (test programs are programs too) use the same basedirs in their key. The record of a link keeps a path in a basedir relative, and checks the file in the folder that builds.
+
+A value that the user sets wins.
+
+## Misses of the second clone (132)
+
+| Class | Compiles | Cause |
 |---|---|---|
-| Second clone, before this phase (CONTEXT) | 290 | 112 s |
-| Same folder again (CONTEXT) | 564 | 39 s |
-| First clone now, empty store | 0 | 157 s |
-| **Second clone now** | **522** | **41 s** |
+| Programs that read their folder | 34 | `CARGO_BIN_EXE_*` or `CARGO_MANIFEST_DIR` through `env!`. Correct: they must build again. |
+| `rustversion` chain | 11 libraries (`arc_swap`, `num_enum`, `fuser`, `slicefs`, `slicefs_cli`, `storage_s3`, the `aws_*` crates) and about 76 programs that link them | The proc macro `rustversion` includes a file from its `OUT_DIR`, so its own output holds the target folder. sccache does not cache proc macros, so each folder makes its own, with other bytes, and the crates that use it get another key. |
 
-## Misses of the second clone (42)
-
-| Class | Compiles | Env-dep that holds the folder |
-|---|---|---|
-| Test programs | 35 | `CARGO_BIN_EXE_*` or `CARGO_MANIFEST_DIR` through `env!` (for example `cli_error_tests`, `tar_view_tests`, `smoke`) |
-| Libraries | 7: `aws_types`, `crc32c`, `ref_cast`, `serde`, `serde_core`, `serde_json`, `thiserror` | `OUT_DIR`: the code that the build script writes is included with `include!(concat!(env!("OUT_DIR"), ...))` |
-
-No other class. The store guard refused no entry in either clone.
-
-## What this phase had to change to get there
-
-A first run of this measurement got 422 of 564. Two causes, both fixed in the sccache fork:
-
-- **Proc macros.** sccache does not cache a proc macro, so its compile got no remap. `rustversion` includes a file from its `OUT_DIR`, so its metadata held the target folder. Each crate that uses it hashes that metadata, so `arc_swap` and `num_enum` missed, and 95 compiles after them. Proc-macro compiles now get the same remap. Their own keys do not change, because they are not cached.
-- **C code in crates of the registry.** The rlibs of `blake3`, `ring` and `zstd_sys` hold the folder of the crate in the cargo registry, from the debug info of the C objects that `cc` builds. The guard refused them, also in the first clone. Now the guard accepts a crate folder under `$CARGO_HOME/registry/src` or `$CARGO_HOME/git/checkouts`: cargo pins its files by checksum or commit, so the path is only a label. The project folder of a workspace and the target folder stay guarded.
-
-## Output path check
-
-0 files in the target folder of the second clone hold the path of the first clone.
-
-## lldb
-
-The program `slicefs` (`crates/slicefs-cli/src/main.rs`) of the second clone came from the cache. lldb started in the folder of the second clone stops at the breakpoint:
-
-```
-(lldb) breakpoint set --file main.rs --line 17
-Breakpoint 1: where = slicefs`slicefs::main + 4 at main.rs:17:5, address = 0x0000000100004214
-(lldb) run
-* thread #1, name = 'main', queue = 'com.apple.main-thread', stop reason = breakpoint 1.1
-    frame #0: 0x0000000100004214 slicefs`slicefs::main at main.rs:17:5
--> 17  	    slicefs_cli::run_main(slicefs_cli::default_app);
-```
-
-Started in the folder above it, the same breakpoint gives `no locations (pending)`.
+Both classes are the same between machines.
 
 ## Limits
 
-- Only code that reads its folder (`env!`, an env-dep) compiles again in another folder.
-- The debug info of a program is relative to the project folder, so start lldb there. lldb started in another folder does not find the source (D-04).
-- A test program of a workspace member shows no file and line for its own frames in a `RUST_BACKTRACE` of `cargo test`, because cargo runs it in the member folder. The panic message still names the file and line (D-08).
-- With a `CARGO_TARGET_DIR` that no project folder holds, programs stay per folder. Libraries are still shared.
-- A proc macro that reads its folder through `std::env` is not seen in the key. The store guard keeps such outputs out of the cache (T-03.3-04).
-- Programs are shared on macOS only. On other systems sccache does not cache programs.
+- Outputs keep the absolute paths of the folder that built them, as between machines: debug info of a program from worktree A names the files of A.
+- A proc macro that writes its folder with `std::env::var` is not seen in the key.
+- With a `CARGO_TARGET_DIR` outside the project, programs that are linked there stay per folder.
+- Programs are cached on macOS only.

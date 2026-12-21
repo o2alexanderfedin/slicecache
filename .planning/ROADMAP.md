@@ -19,7 +19,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 3: Single-Machine sccache Cache** - slicecache is the storage layer inside sccache, with no HTTP and no sccache compression; it gets hits, keeps each chunk one time, fails open
 - [x] **Phase 03.1: Cache Test Programs** - Test programs and other linked programs come from the cache, when the linker reports all files it read (INSERTED) (completed 2026-12-19)
 - [x] **Phase 03.2: Size Limit** - The cache stays near a size that the user sets, and shrinks when the disk is nearly full (INSERTED) (completed 2026-12-19)
-- [ ] **Phase 03.3: Share Across Folders** - Keys by file hashes, not by folder: worktrees, clones and other home folders share libraries and programs, with no setting (INSERTED)
+- [ ] **Phase 03.3: Share Across Folders** - A worktree is another machine: slicecache sets SCCACHE_BASEDIRS itself, so worktrees and clones share libraries and programs, with no setting (INSERTED)
 - [x] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
 - [x] **Phase 04.1: Simple Setup** - One command installs slicecache and switches it on for all cargo projects of the user (INSERTED) (completed 2026-12-19)
 - [x] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated (completed 2026-12-19)
@@ -156,10 +156,10 @@ Plans:
 **Requirements**: SHARE-01, SHARE-02, SHARE-03, SHARE-04
 **Depends on:** Phase 3, Phase 03.1
 **Success Criteria** (what must be TRUE):
-  1. With no setting, a clean build of SliceFS (`cargo build --workspace --all-targets`) in a second clone at the same commit gets at least 520 of its 564 cacheable compiles from the cache (today: 290). Only compiles whose behavior depends on the folder miss.
-  2. Outputs hold no absolute path of the project folder or the target folder, except where the code asks for one (`env!`, `option_env!`); such a compile keeps the path in its key and never hits in another folder.
-  3. A panic shows `./<path in the project>`, and compiler messages are unchanged.
-  4. lldb, started in the project folder, stops at a breakpoint in a program that came from another folder.
+  1. With no setting, a clean build of SliceFS (`cargo build --workspace --all-targets`) in a second clone at the same commit gets more compiles from the cache than 0.2.0 (290 of 564), through the same mechanism as between machines (D-09). Measured: 432 of 564.
+  2. A compile whose code reads its folder (`env!`, `option_env!`) keeps that path in its key and never hits in another folder.
+  3. (Dropped by D-09: outputs keep the paths of the folder that built them, as between machines.)
+  4. (Dropped by D-09.)
   5. A test proves that worktree B never runs code of worktree A: same crate names, one changed line, B builds and runs its own code.
 **Plans:** 2/2 plans executed
 
@@ -169,6 +169,7 @@ Plans:
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [x] 03.3-02-PLAN.md — programs: relative debug map, key item 11, moved link record; B never runs code of A; SliceFS two-clone measurement and report
+- [x] D-09 rework (after verification): SCCACHE_BASEDIRS set by slicecache; programs through the same basedirs; remap removed
 
 ### Phase 4: libp2p Peer Exchange
 **Goal:** As a developer, I want nodes to find peers over libp2p and fetch only missing, verified chunks, so that a miss is served by a peer.

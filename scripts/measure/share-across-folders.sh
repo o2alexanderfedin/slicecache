@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build two clones of a project, one after the other, through slicecache in a store of its own,
-# and count how many compiles of the second clone come from the cache (phase 03.3). All work is
+# and count how many compiles of the second clone come from the cache (phase 03.3). Our sccache
+# sets SCCACHE_BASEDIRS to the folder of each compile, as for another machine. All work is
 # in WORK; the repository REPO is only cloned. Our sccache finds its server by SLICECACHE_STORE,
 # so the live store and server of the user are never used.
 #   WORK=/path/to/share-measure [REPO=~/projects/slicefs] [COMMIT=e510f3ae] share-across-folders.sh
@@ -51,22 +52,14 @@ settle() { # until the puts of the server stay the same for 5 s
     done
     echo "puts $now"
 }
-refused() { # log: crates whose outputs held a folder that the key leaves out, so not stored
-    local n
-    n=$(grep -c 'An output holds a folder that the key leaves out' "$WORK/$1" || true)
-    echo "guard refusals in $1: $n"
-    grep -oE '\[[^]]+\]: An output holds a folder' "$WORK/$1" | sed 's/: An output.*//' | sort | uniq -c || true
-}
 
 cd "$WORK/ca"; cargo fetch --locked -q
 server a.log
 build ca
 settle
-refused a.log
 
 server b.log
 build cbbbbb
-refused b.log
 echo "misses by crate, and whether a .d file of the crate has an env-dep with the folder:"
 { grep -oE '\[[^]]+\]: Cache miss' "$WORK/b.log" || true; } | sed 's/^\[//; s/\]: Cache miss//' | sort | uniq -c |
     while read -r count name; do
@@ -76,6 +69,5 @@ echo "misses by crate, and whether a .d file of the crate has an env-dep with th
         done < <(find "$WORK/cbbbbb/target" -name "$name-*.d" -o -name "$name.d")
         printf '%3d %-40s env-dep with folder: %s\n' "$count" "$name" "$envdep"
     done
-echo "files in the second target folder that hold $WORK/ca/: $(grep -rlF --binary-files=text "$WORK/ca/" "$WORK/cbbbbb/target" | wc -l | tr -d ' ')"
 "$sccache" --stop-server >/dev/null 2>&1 || true
 echo finished
