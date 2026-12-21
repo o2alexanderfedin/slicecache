@@ -56,7 +56,8 @@ pub fn sccache_main() {
 /// the key as it is: its code then holds the value, for example the program of
 /// `CARGO_BIN_EXE_<name>` that a test runs, or a folder inside a longer value. A value that is
 /// the same in each folder costs no hit. `OUT_DIR` is left to sccache, which strips it: crates
-/// use it to `include!` a file, and the key has the hash of that file. Values that the user set
+/// use it to `include!` a file, and the key has the hash of that file. A crate whose outputs keep
+/// the `OUT_DIR` gets a key per folder in our sccache. Values that the user set
 /// win.
 ///
 /// # Safety

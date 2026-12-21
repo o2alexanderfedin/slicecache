@@ -322,6 +322,43 @@ fn a_crate_that_reads_its_folder_compiles_again_in_another_folder() {
     }
 }
 
+/// A crate that keeps its `OUT_DIR` to read a file there at run time holds that folder. In
+/// another folder it compiles again and reads its own file, and each folder then hits its own
+/// entry. A crate that only includes code from its `OUT_DIR` is still shared.
+#[test]
+fn a_crate_that_reads_its_out_dir_at_run_time_is_its_own_in_each_folder() {
+    let mut project = Project::new();
+    let build = "fn main() { let out = std::env::var(\"OUT_DIR\").unwrap(); \
+                 let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                 std::fs::write(format!(\"{out}/data.txt\"), dir).unwrap(); \
+                 std::fs::write(format!(\"{out}/n.rs\"), \"7\").unwrap() }";
+    let lib = "pub fn dir() -> String { \
+               std::fs::read_to_string(concat!(env!(\"OUT_DIR\"), \"/data.txt\")).unwrap() }";
+    project.add_library("three", "", lib, "three::dir()");
+    project.write("three/build.rs", build);
+    let lib = "pub fn n() -> u32 { include!(concat!(env!(\"OUT_DIR\"), \"/n.rs\")) }";
+    project.add_library(
+        "five",
+        "",
+        lib,
+        "format!(\"{}\\n{}\", three::dir(), five::n())",
+    );
+    project.write("five/build.rs", build);
+    let printed = |project: &Project| format!("abab\n{}/three\n7\n", real(&project.dir()));
+    assert_eq!(project.clean_run(), printed(&project));
+    project.stats("puts", 4);
+    project.copy_to("other-folder-b");
+    assert_eq!(project.clean_run(), printed(&project));
+    // All four entries are found; the one of `three` holds the other folder, so `three`
+    // compiles again under the key of this folder.
+    let stats = project.stats("puts", 5);
+    assert_eq!((&stats["hits"], &stats["misses"]), (&4.into(), &5.into()));
+    // Now the entry of this folder is found through the first one.
+    assert_eq!(project.clean_run(), printed(&project));
+    let stats = project.stats("hits", 9);
+    assert_eq!((&stats["misses"], &stats["puts"]), (&5.into(), &5.into()));
+}
+
 /// A proc macro that includes a file from its `OUT_DIR`, as `rustversion` does. sccache does not
 /// cache it, but its metadata must not hold the target folder: else each crate that uses it
 /// compiles again in another folder.

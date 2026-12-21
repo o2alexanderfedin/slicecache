@@ -44,7 +44,7 @@ Milestone 1 is a measurement spike: build just enough to measure dedup and peer 
 ### Share across folders
 
 - [x] **SHARE-01**: The key of a Rust compile does not depend on the project folder or the target folder, with no setting; a second clone at the same commit gets its libraries from the cache
-- [x] **SHARE-02**: A compile whose code reads a path (`env!`, `option_env!`) keeps that path in its key and never hits in another folder. Exception, as upstream sccache does between machines: `env!("OUT_DIR")` is keyed without its folder (D-09)
+- [x] **SHARE-02**: A compile whose code reads a path (`env!`, `option_env!`) keeps that path in its key and never hits in another folder. `env!("OUT_DIR")` is keyed without its folder, as upstream sccache does between machines, but a crate whose outputs keep the `OUT_DIR` gets a key per folder (D-09, quick task 261221-fcy)
 - [x] **SHARE-03**: Programs, test programs included, are shared between folders, and each folder checks its own files before it takes one (debug info clause dropped by D-09)
 - [ ] ~~**SHARE-04**: Outputs hold no absolute path of the project or target folder~~ Dropped by D-09: outputs keep the paths of the folder that built them, as between machines
 
