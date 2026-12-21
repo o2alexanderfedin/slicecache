@@ -807,6 +807,44 @@ mod linked {
         native_library_with_basedirs(|root, a| format!("{root}:{root}/{a}:{root}/other-folder-b"));
     }
 
+    /// A library that the build script copies into `OUT_DIR`, as the `cc` crate does. When the
+    /// target folder moves out of the project, the record checks the copy in the new target
+    /// folder, not the old copy that is still in the project.
+    #[test]
+    fn a_native_library_in_a_moved_target_folder_is_checked_there() {
+        let mut project = Project::with_tests();
+        let build = "fn main() { let out = std::env::var(\"OUT_DIR\").unwrap(); \
+                     std::fs::copy(\"native/libnumber.a\", format!(\"{out}/libnumber.a\")).unwrap(); \
+                     println!(\"cargo:rerun-if-changed=native/libnumber.a\"); \
+                     println!(\"cargo:rustc-link-search=native={out}\") }";
+        project.write("build.rs", build);
+        let main = "#[link(name = \"number\")] unsafe extern \"C\" { fn number() -> u32; } \
+                    fn main() { println!(\"number {}\", unsafe { number() }) }";
+        project.write("src/main.rs", main);
+        let run = |project: &Project, target: &Path| {
+            let out = project
+                .command(env!("CARGO"))
+                .arg("build")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let app = Command::new(target.join("debug/app")).output().unwrap();
+            String::from_utf8(app.stdout).unwrap()
+        };
+        library(&project.dir().join("native"), 1);
+        let _ = std::fs::remove_dir_all(project.dir().join("target"));
+        assert_eq!(run(&project, &project.dir().join("target")), "number 1\n");
+        // The target folder of the first build stays.
+        library(&project.dir().join("native"), 2);
+        let elsewhere = project.sandbox.path("elsewhere");
+        project.env.push(("CARGO_TARGET_DIR", text(&elsewhere)));
+        assert_eq!(run(&project, &elsewhere), "number 2\n");
+    }
+
     fn native_library_with_basedirs(basedirs: impl Fn(&str, &str) -> String) {
         let mut project = Project::with_tests();
         let root = real(&project.sandbox.path(""));

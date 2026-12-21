@@ -23,7 +23,7 @@ Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 2
 
 - `SCCACHE_BASEDIRS`: the folder of the compile. sccache strips it from the key, as between machines. For programs, the cargo build root counts as one more basedir, as sccache already does for env-deps.
 - `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS`: every variable, except `OUT_DIR`. A crate that reads a variable with `env!` keeps its value in its key, also when a folder is only a part of the value, so worktree B never runs a program of worktree A through `CARGO_BIN_EXE_<name>`. A value that is the same in each folder costs no hit. `OUT_DIR` is stripped, as sccache does: crates use it to `include!` a file, and the key has the hash of that file.
-- Programs (test programs are programs too) use the same basedirs in their key. The record of a link keeps a path in the folder of the build or in its build root relative, by role, and checks the file in the folder that builds. With several folders in `SCCACHE_BASEDIRS`, the folder of the build is the longest one that holds its cwd, as for the key.
+- Programs (test programs are programs too) use the same basedirs in their key. The record of a link keeps a path in the folder of the build or in its build root relative, by role, and checks the file in the folder that builds. With several folders in `SCCACHE_BASEDIRS`, the folder of the build is the longest one that holds its cwd, as for the key. A path is named by the longest of these places, as the key strips the longest. A path that the record keeps absolute in another basedir counts as changed, because the key does not hold it.
 
 - A proc macro is not cached, but the crates that use it hash its output. When basedirs are set, its compile gets `--remap-path-prefix` for its cwd and the Cargo build root, so it has the same bytes in each folder. Its own key does not change: it has none.
 
@@ -40,5 +40,5 @@ Before the proc-macro remap, 97 more compiles missed: the proc macro `rustversio
 - Outputs keep the absolute paths of the folder that built them, as between machines: debug info of a program from worktree A names the files of A.
 - A proc macro that writes its folder with `std::env::var` is not seen in the key.
 - `env!("OUT_DIR")` is keyed without its folder, as upstream sccache does between machines (`SCCACHE_BASEDIRS` strips the Cargo build root from env-deps). This lets the many crates that `include!` a file from `OUT_DIR` share (the file itself is in the key). But a crate that uses the `OUT_DIR` path at run time gets the path of the folder that built it. On another machine that path does not exist; on the same machine it holds the data of the other folder.
-- With a `CARGO_TARGET_DIR` outside the project, programs that are linked there stay per folder.
+- Not measured: a `CARGO_TARGET_DIR` outside the project. A test shows that a program is not taken from the cache when its target folder moved and a library changed.
 - Programs are cached on macOS only.

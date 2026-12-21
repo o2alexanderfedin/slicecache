@@ -103,12 +103,9 @@ Recent decisions affecting current work:
 - [Phase 02]: The whole config file must be valid, also when a flag or a variable replaces the wrong value
 - [Phase 02]: An empty or relative HOME counts as absent, like the XDG variables
 - [Phase 02]: Bytes on disk in the stats is the allocated space of chunks/ and index.redb, read at each call
-- [Phase 03.3]: 03.3-01: a user remap is found by option name (--remap-*, -Z/-C remap-*), not by any text, so registry folders like remap-x-1.0 still share
-- [Phase 03.3]: 03.3-01: the store-time folder guard gives NotCacheable; find() gives None when the build root holds the project
-- [Phase 03.3]: 03.3-02: Programs share between folders through -oso_prefix <project>/ and a link record with paths relative to the program folder
-- [Phase 03.3]: 03.3-02: The store guard is per folder and covers programs with a program folder
-- [Phase 03.3]: 03.3-02: Proc-macro compiles get the remap on the client path (their keys do not change)
-- [Phase 03.3]: 03.3-02: The store guard accepts a cargo registry or git-checkout crate folder as a label
+- [Phase 03.3]: D-09: a worktree is another machine. slicecache sets SCCACHE_BASEDIRS to the cwd and keeps every env! value in the key except OUT_DIR (upstream strips that one). The remap, oso prefix and store guard of plans 03.3-01/02 are dropped (tag attempt/remap-folders)
+- [Phase 03.3]: Link records name a path by role (the longest basedir that holds the cwd, or the build root), whichever is longest; a record path left absolute in another basedir counts as changed
+- [Phase 03.3]: D-10: proc-macro compiles get --remap-path-prefix when basedirs are set (their keys do not change)
 
 ### Pending Todos
 
