@@ -140,3 +140,4 @@ Resume file: None
 | # | Description | Date | Directory |
 |---|-------------|------|-----------|
 | 261221-fcy | Do not share a crate that keeps its OUT_DIR as data | 2026-12-21 | [261221-fcy](./quick/261221-fcy-do-not-share-a-crate-that-keeps-its-out-/) |
+| 261221-lto | Check bitcode for OUT_DIR, keep recache per checkout | 2026-12-21 | [261221-lto](./quick/261221-lto-check-bitcode-for-out-dir-keep-recache-per-checkout/) |
