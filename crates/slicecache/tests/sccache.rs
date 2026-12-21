@@ -625,6 +625,21 @@ mod linked {
         assert_eq!((&stats["puts"], &stats["errors"]), (&ALL.into(), &0.into()));
     }
 
+    /// Folder A is gone when the build in folder B runs, so B can only use its own files.
+    #[test]
+    fn test_programs_come_from_slicecache_in_another_folder() {
+        let mut project = Project::with_tests();
+        project.passes();
+        project.stats("puts", ALL);
+        let moved = project.sandbox.path("folder-b-longer");
+        std::fs::rename(project.dir(), &moved).unwrap();
+        project.folder = "folder-b-longer".into();
+        project.passes();
+        let stats = project.stats("hits", ALL);
+        let counts = (&stats["misses"], &stats["puts"], &stats["errors"]);
+        assert_eq!(counts, (&ALL.into(), &ALL.into(), &0.into()));
+    }
+
     #[test]
     fn a_change_deep_in_the_dependencies_reaches_the_test_program() {
         let project = Project::with_tests();
