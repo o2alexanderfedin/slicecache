@@ -1,6 +1,6 @@
 ---
 phase: 02-local-cache-daemon
-verified: 2026-12-21T12:35:00Z
+verified: 2026-12-21T19:41:53Z
 status: passed
 score: 5/5 must-haves verified
 covered_files:
@@ -60,13 +60,15 @@ covered_files:
   - "crates/slicecache/tests/peers.rs"
   - "crates/slicecache/tests/stats.rs"
   - "scripts/check-architecture.sh"
-covered_digest: "v4:sha256:98416610945da4b5018a39c6d8949adeb5ba4b12d565c50e58397658d9b887ac"
+covered_digest: "v4:sha256:3bf0166d243df1e1cc2cebc1845dad21df09a8bbc46d84903ba8858bb03a202a"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
   previous_status: passed
-  previous_score: 27/27
-  previous_reason_for_recheck: "stale: covered files changed in Phases 3, 03.1, 03.2, 03.3, 4 and 04.1"
+  previous_score: 5/5
+  previous_verified: 2026-12-21T12:35:00Z
+  previous_reason_for_recheck: "stale: branch bugfix/out-dir-in-binary (75299bf, efc5b82) changed README.md line 53 (Phase 03.3 OUT_DIR text)"
+  earlier_recheck: "2026-12-21T12:35:00Z report (previous_score 27/27 of 2026-12-19) was stale after Phases 3, 03.1, 03.2, 03.3, 4 and 04.1 changed covered files"
   gaps_closed: []
   gaps_remaining: []
   regressions: []
@@ -75,9 +77,11 @@ re_verification:
 # Phase 2: Local Cache Daemon Verification Report
 
 **Phase Goal:** As a developer, I want to run a daemon that stores and returns entries durably on one machine, so that sccache and peers can rely on it.
-**Verified:** 2026-12-21, commit `22a6b38` (develop), branch `feature/reverify-early-phases`, macOS
+**Verified:** 2026-12-21 19:41 UTC, commit `efc5b82`, branch `bugfix/out-dir-in-binary`, macOS (re-check). The full evidence below is from the run of 12:35 UTC on `22a6b38` (develop, branch `feature/reverify-early-phases`); "this run" in that text means the 12:35 UTC run
 **Status:** passed
-**Re-verification:** Yes. The report of 2026-12-19 (`0157ff6`) was stale, because later phases changed 46 files of the daemon crates. This report checks the 5 roadmap criteria again on the current code. It does not carry over the old probes, the memory table or the release-binary flow; the evidence here is from this run.
+**Re-verification:** Yes, twice on 2026-12-21. The second (19:41 UTC) is the re-check below. For the first: the report of 2026-12-19 (`0157ff6`) was stale, because later phases changed 46 files of the daemon crates. This report checks the 5 roadmap criteria again on the current code. It does not carry over the old probes, the memory table or the release-binary flow; the evidence here is from this run.
+
+**Re-check of 2026-12-21 19:41 UTC (branch `bugfix/out-dir-in-binary`, commit `efc5b82`).** The report below (12:35 UTC) became `stale` because the branch changed `README.md`. `git diff 0373129 HEAD --stat` shows that, of the 56 covered files, only `README.md` changed: one line is replaced by one line at `README.md:53` (the Phase 03.3 note on `env!("OUT_DIR")`), so no line moves and the README lines cited below (`:55`, `:115-122`) are the same. That line is not part of the daemon flow and no Phase 2 criterion rests on it. The branch also changed `crates/slicecache/src/sccache_main.rs`, `crates/slicecache/tests/sccache.rs` and the fork (`third_party/sccache` `f1a5e1e` to `7e10a2cf`); none of these is a Phase 2 file. On `efc5b82`, with `RUSTC_WRAPPER=` (empty): `cargo test --workspace --locked` exit 0, 281 passed, 0 failed, 1 ignored (`mdns_finds_the_peer`), 38 test binaries; the 2 tests more than before are the new Phase 03.3 tests. Every Phase 2 test cited below passed again in that run. `cargo clippy --workspace --all-targets --locked -- -D warnings` exit 0 (the 11 warnings are in the fork lib, all on lines older than the Phase 03.3 base `09009b2`). Format and `check-architecture.sh` were not run again: no Phase 2 code file changed. Result: 5/5, no gap.
 
 **Goal format.** `user-story.validate` gives `valid: true`.
 
@@ -157,8 +161,8 @@ The full run had 0 failures (279 passed, 1 ignored: `mdns_finds_the_peer`), so e
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| Whole suite | `RUSTC_WRAPPER= cargo test --workspace --locked` | 279 passed, 0 failed, 1 ignored | ✓ PASS |
-| Lints | `RUSTC_WRAPPER= cargo clippy --workspace --all-targets --locked -- -D warnings` | clean | ✓ PASS |
+| Whole suite | `RUSTC_WRAPPER= cargo test --workspace --locked` | 279 passed, 0 failed, 1 ignored (12:35 UTC, `22a6b38`); 281 passed, 0 failed, 1 ignored (19:41 UTC, `efc5b82`) | ✓ PASS |
+| Lints | `RUSTC_WRAPPER= cargo clippy --workspace --all-targets --locked -- -D warnings` | clean on both commits (exit 0) | ✓ PASS |
 | Format | `cargo fmt --all --check` | clean | ✓ PASS |
 | Architecture | `bash scripts/check-architecture.sh` | "architecture rules hold" | ✓ PASS |
 
@@ -196,9 +200,9 @@ None. The phase has only command-line output, and each README step maps to a pas
 
 ### Gaps Summary
 
-No gaps. One plan key link no longer matches its text pattern, because Phase 4 renamed `peers_with` to `candidates` on purpose; the link is live.
+No gaps. The README change of `bugfix/out-dir-in-binary` is one line at `README.md:53`, outside the daemon flow; it breaks no criterion. One plan key link no longer matches its text pattern, because Phase 4 renamed `peers_with` to `candidates` on purpose; the link is live.
 
 ---
 
-_Verified: 2026-12-21_
+_Verified: 2026-12-21 (re-checked 19:41:53 UTC on `efc5b82`)_
 _Verifier: Claude (gsd-verifier)_
