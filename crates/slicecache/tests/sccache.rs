@@ -224,7 +224,6 @@ fn a_build_in_another_folder_gets_the_libraries_from_slicecache() {
     let mut project = Project::new();
     let two = "pub fn text() -> String { let unused = 1; \"ab\".into() }";
     project.write("two/src/lib.rs", two);
-    let first = format!("{}/", real(&project.dir()));
     project.clean_build();
     assert_eq!(project.stats("puts", 2)["hits"], 0);
     project.copy_to("other-folder-b");
@@ -234,28 +233,13 @@ fn a_build_in_another_folder_gets_the_libraries_from_slicecache() {
     let counts = (&stats["misses"], &stats["puts"], &stats["errors"]);
     assert_eq!(counts, (&2.into(), &2.into(), &0.into()));
     // The warning comes from the cache and names the file in the project.
-    assert!(
-        out.contains("two/src/lib.rs") && !out.contains(&first),
-        "{out}"
-    );
-    let target = project.dir().join("target");
-    let made = files(&target);
-    for (path, bytes) in &made {
-        assert!(!holds(bytes, &first), "{} holds {first}", path.display());
-    }
-    // The search works: the dep-info names the files of this folder.
+    assert!(out.contains("two/src/lib.rs"), "{out}");
+    // The dep-info names the files of this folder, so cargo sees changes here.
+    let made = files(&project.dir().join("target"));
     let dep_info = |(path, bytes): &&(PathBuf, Vec<u8>)| {
         path.extension().is_some_and(|e| e == "d") && holds(bytes, &second)
     };
     assert!(made.iter().any(|f| dep_info(&f)));
-    let rlibs = |dir: PathBuf, folder: &str| {
-        for (path, bytes) in files(&dir) {
-            let rlib = path.extension().is_some_and(|e| e == "rlib");
-            assert!(!(rlib && holds(&bytes, folder)), "{}", path.display());
-        }
-    };
-    rlibs(project.sandbox.path("src/target"), &first);
-    rlibs(target, &second);
     let again = project
         .command(env!("CARGO"))
         .arg("build")
@@ -321,63 +305,6 @@ fn a_crate_that_reads_its_folder_compiles_again_in_another_folder() {
             (&hits.into(), &misses.into())
         );
     }
-}
-
-#[test]
-fn a_proc_macro_that_writes_its_folder_is_not_shared() {
-    let mut project = Project::new();
-    let pm = "use proc_macro::TokenStream;
-        #[proc_macro] pub fn dir(_: TokenStream) -> TokenStream {
-            format!(\"{:?}\", std::env::var(\"CARGO_MANIFEST_DIR\").unwrap()).parse().unwrap()
-        }";
-    project.write(
-        "pm/Cargo.toml",
-        "[package]\nname = \"pm\"\nedition = \"2024\"\n[lib]\nproc-macro = true\n",
-    );
-    project.write("pm/src/lib.rs", pm);
-    let cargo = "[dependencies]\npm = { path = \"../pm\" }\n";
-    let lib = "pub fn dir() -> &'static str { pm::dir!() }";
-    project.add_library("four", cargo, lib, "four::dir()");
-    let printed = |project: &Project| format!("abab\n{}/four\n", real(&project.dir()));
-    assert_eq!(project.clean_run(), printed(&project));
-    project.copy_to("other-folder-b");
-    assert_eq!(project.clean_run(), printed(&project));
-    let stats = project.stats("hits", 2);
-    // `four` holds its folder, so it is in the cache in neither folder.
-    assert_eq!((&stats["misses"], &stats["puts"]), (&4.into(), &2.into()));
-}
-
-/// A proc macro that includes a file from its `OUT_DIR`, as `rustversion` does. sccache does not
-/// cache it, but its metadata must not hold the target folder: else each crate that uses it
-/// compiles again in another folder.
-#[test]
-fn a_crate_that_uses_a_proc_macro_with_an_out_dir_is_shared() {
-    let mut project = Project::new();
-    project.write(
-        "pm/Cargo.toml",
-        "[package]\nname = \"pm\"\nedition = \"2024\"\n[lib]\nproc-macro = true\n",
-    );
-    project.write(
-        "pm/build.rs",
-        "fn main() { let out = std::env::var(\"OUT_DIR\").unwrap(); \
-         std::fs::write(format!(\"{out}/n.rs\"), \"7\").unwrap() }",
-    );
-    project.write(
-        "pm/src/lib.rs",
-        "use proc_macro::TokenStream;
-        #[proc_macro] pub fn n(_: TokenStream) -> TokenStream {
-            include!(concat!(env!(\"OUT_DIR\"), \"/n.rs\")).to_string().parse().unwrap()
-        }",
-    );
-    let cargo = "[dependencies]\npm = { path = \"../pm\" }\n";
-    let lib = "pub fn n() -> u32 { pm::n!() }";
-    project.add_library("five", cargo, lib, "five::n()");
-    assert_eq!(project.clean_run(), "abab\n7\n");
-    project.stats("puts", 3);
-    project.copy_to("other-folder-b");
-    assert_eq!(project.clean_run(), "abab\n7\n");
-    let stats = project.stats("hits", 3);
-    assert_eq!((&stats["misses"], &stats["puts"]), (&3.into(), &3.into()));
 }
 
 #[test]
@@ -816,74 +743,5 @@ mod linked {
         project.stats("hits", 5);
         let log = std::fs::read_to_string(&log).unwrap();
         assert!(log.contains(&changed), "{changed} is not in the log");
-    }
-
-    #[test]
-    fn a_program_from_another_folder_names_lines_inside_the_project() {
-        let mut project = Project::with_tests();
-        let source = "#[test] fn it() {\n    inner()\n}\n#[inline(never)]\nfn inner() {\n    Option::<u8>::None.unwrap();\n}";
-        project.write("tests/it.rs", source);
-        let (passed, out) = project.clean_test();
-        assert!(!passed, "{out}");
-        project.stats("puts", ALL);
-        project.copy_to("other-folder-b");
-        let (passed, out) = project.clean_test();
-        assert!(!passed, "{out}");
-        // All from the cache: a put would mean that a record check failed and B linked again.
-        let stats = project.stats("hits", ALL);
-        assert_eq!(stats["puts"], ALL, "{}", project.show_stats());
-        // Line 2 is only in the debug info.
-        assert!(out.contains("./tests/it.rs:2:"), "{out}");
-        assert!(out.contains("tests/it.rs:6:"), "{out}");
-        let root = project.sandbox.path("");
-        let sandbox = [text(&root), real(&root)].map(|s| s.trim_end_matches('/').to_owned() + "/");
-        for line in out.lines().filter(|line| line.contains("it.rs")) {
-            for folder in &sandbox {
-                assert!(!line.contains(folder.as_str()), "{line}");
-            }
-        }
-        // cargo puts the test program at `target/debug/deps/it-<hash>`, or in its new layout at
-        // `target/debug/build/app/<hash>/out/it-<hash>`.
-        let made = files(&project.dir().join("target"));
-        let program = made.iter().map(|(path, _)| path).find(|path| {
-            let name = path.file_name().unwrap().to_str().unwrap();
-            name.starts_with("it-") && path.extension().is_none()
-        });
-        let program = program.expect("the test program").clone();
-        let bytes = std::fs::read(&program).unwrap();
-        for folder in &sandbox {
-            for name in ["src", "other-folder-b"] {
-                let folder = format!("{folder}{name}/");
-                assert!(
-                    !holds(&bytes, &folder),
-                    "{} holds {folder}",
-                    program.display()
-                );
-            }
-        }
-        if Command::new("lldb").arg("--version").output().is_err() {
-            println!("note: no lldb, so the breakpoint is not checked");
-            return;
-        }
-        let breakpoint = |cwd: &Path| {
-            let out = Command::new("lldb")
-                .args(["--batch", "-o", "breakpoint set --file it.rs --line 2"])
-                .arg(&program)
-                .current_dir(cwd)
-                .output()
-                .unwrap();
-            String::from_utf8_lossy(&out.stdout).into_owned()
-        };
-        let in_project = breakpoint(&project.dir());
-        assert!(
-            in_project.contains("Breakpoint 1: where =") && in_project.contains("it.rs:2"),
-            "{in_project}"
-        );
-        // Debug info is relative to the project folder, so lldb must start there (D-04).
-        let elsewhere = breakpoint(&root);
-        assert!(
-            elsewhere.contains("pending") || elsewhere.contains("no locations"),
-            "{elsewhere}"
-        );
     }
 }

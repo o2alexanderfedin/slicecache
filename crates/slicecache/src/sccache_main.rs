@@ -22,10 +22,9 @@ use std::sync::Arc;
 use tokio::runtime::Handle;
 
 /// Settings of sccache that are on here, unless the user gives them another value.
-const SWITCHED_ON: [&str; 3] = [
+const SWITCHED_ON: [&str; 2] = [
     "SCCACHE_IGNORE_SERVER_IO_ERROR", // compile when there is no server
     "SCCACHE_CACHE_LINKED",           // cache test programs and other programs
-    "SCCACHE_REMAP_FOLDERS",          // share entries between folders
 ];
 
 pub fn sccache_main() {
@@ -43,12 +42,41 @@ pub fn sccache_main() {
                 std::env::set_var(name, "1");
             }
         }
+        share_between_folders();
         // The server stays also when no build runs here, because other machines need its data.
         if shares && std::env::var_os("SCCACHE_IDLE_TIMEOUT").is_none() {
             std::env::set_var("SCCACHE_IDLE_TIMEOUT", "0");
         }
     }
     sccache::main_with_storage(Box::new(|settings, runtime| Ok(storage(settings, runtime))))
+}
+
+/// A project in another folder is the same as on another machine: the folder of the compile is
+/// a basedir of sccache, so it leaves the key. A variable whose value is an absolute path stays
+/// in the key when the crate reads it (`env!`): its code then holds that path. Values that the
+/// user set win.
+///
+/// # Safety
+/// Only while the program has one thread.
+unsafe fn share_between_folders() {
+    const BASEDIRS: &str = "SCCACHE_BASEDIRS";
+    const VERBATIM: &str = "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS";
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    if std::env::var_os(BASEDIRS).is_none() {
+        // SAFETY: the caller has only this thread.
+        unsafe { std::env::set_var(BASEDIRS, cwd) };
+    }
+    if std::env::var_os(VERBATIM).is_none() {
+        let paths = std::env::vars_os()
+            .filter(|(_, value)| Path::new(value).is_absolute())
+            .filter_map(|(name, _)| name.into_string().ok())
+            .filter(|name| !name.contains(','))
+            .collect::<Vec<_>>();
+        // SAFETY: the caller has only this thread.
+        unsafe { std::env::set_var(VERBATIM, paths.join(",")) };
+    }
 }
 
 /// Each store has its own server. The socket is not in the store folder, because that can be
