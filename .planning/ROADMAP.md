@@ -19,7 +19,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 3: Single-Machine sccache Cache** - slicecache is the storage layer inside sccache, with no HTTP and no sccache compression; it gets hits, keeps each chunk one time, fails open
 - [x] **Phase 03.1: Cache Test Programs** - Test programs and other linked programs come from the cache, when the linker reports all files it read (INSERTED) (completed 2026-12-19)
 - [x] **Phase 03.2: Size Limit** - The cache stays near a size that the user sets, and shrinks when the disk is nearly full (INSERTED) (completed 2026-12-19)
-- [ ] **Phase 03.3: Share Across Folders** - A worktree is another machine: slicecache sets SCCACHE_BASEDIRS itself, so worktrees and clones share libraries and programs, with no setting (INSERTED)
+- [x] **Phase 03.3: Share Across Folders** - A worktree is another machine: slicecache sets SCCACHE_BASEDIRS itself, so worktrees and clones share libraries and programs, with no setting (INSERTED) (completed 2026-12-21)
 - [x] **Phase 4: libp2p Peer Exchange** - Peers found by mDNS or a fixed list; a local miss fetches only missing chunks from peers, each checked by BLAKE3
 - [x] **Phase 04.1: Simple Setup** - One command installs slicecache and switches it on for all cargo projects of the user (INSERTED) (completed 2026-12-19)
 - [x] **Phase 5: Two-Machine LAN Spike** - Run on two machines: data moved and warm-build time on the second machine, with run controls stated (completed 2026-12-19)
@@ -213,7 +213,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 3.1 → 3.2 → 4 → 4.1 → 5
+Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 3.1 → 3.2 → 3.3 → 4 → 4.1 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -224,6 +224,7 @@ Phases execute in numeric order: 1 → 1.1 → 2 → 2.1 → 3 → 3.1 → 3.2 �
 | 3. Single-Machine sccache Cache | no plan files | Built; daily use on SliceFS is open | - |
 | 3.1. Cache Test Programs | 1/1 | Complete | 2026-12-19 |
 | 3.2. Size Limit | 1/1 | Complete | 2026-12-19 |
+| 3.3. Share Across Folders | 2/2 (plans of the dropped design; D-09/D-10 rework) | Complete | 2026-12-21 |
 | 4. libp2p Peer Exchange | 1/1 | Complete | 2026-12-19 |
 | 4.1. Simple Setup | 1/1 | Complete | 2026-12-19 |
 | 5. Two-Machine LAN Spike | 1/1 | Complete | 2026-12-19 |
