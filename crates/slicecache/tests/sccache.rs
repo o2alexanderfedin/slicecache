@@ -880,6 +880,47 @@ mod linked {
         assert_eq!(run(&project), "number 2\n");
     }
 
+    /// `target` is a symlink to another disk, and the build script reaches the profile folder
+    /// with `OUT_DIR/../../..`. The linker follows the symlink before it goes up, so the key
+    /// must keep a path with `..` as it is.
+    #[test]
+    fn a_native_library_through_a_symlinked_target_folder_is_its_own() {
+        let mut project = Project::with_tests();
+        let build = "fn main() { let out = std::env::var(\"OUT_DIR\").unwrap(); \
+                     let up = format!(\"{out}/../../..\"); \
+                     std::fs::copy(\"native/libnumber.a\", format!(\"{up}/libnumber.a\")).unwrap(); \
+                     println!(\"cargo:rerun-if-changed=native/libnumber.a\"); \
+                     println!(\"cargo:rustc-link-search=native={up}\") }";
+        project.write("build.rs", build);
+        let main = "#[link(name = \"number\")] unsafe extern \"C\" { fn number() -> u32; } \
+                    fn main() { println!(\"number {}\", unsafe { number() }) }";
+        project.write("src/main.rs", main);
+        let run = |project: &Project, outside: &str| {
+            let target = project.sandbox.path(outside);
+            let _ = std::fs::remove_dir_all(&target);
+            let _ = std::fs::remove_file(project.dir().join("target"));
+            std::fs::create_dir_all(&target).unwrap();
+            std::os::unix::fs::symlink(&target, project.dir().join("target")).unwrap();
+            let out = project
+                .command(env!("CARGO"))
+                .arg("build")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let app = Command::new(target.join("debug/app")).output().unwrap();
+            String::from_utf8(app.stdout).unwrap()
+        };
+        library(&project.dir().join("native"), 1);
+        assert_eq!(run(&project, "target-a"), "number 1\n");
+        project.copy_to("other-folder-b");
+        library(&project.dir().join("native"), 2);
+        assert_eq!(run(&project, "target-b"), "number 2\n");
+    }
+
     fn native_library_with_basedirs(basedirs: impl Fn(&str, &str) -> String) {
         let mut project = Project::with_tests();
         let root = real(&project.sandbox.path(""));
