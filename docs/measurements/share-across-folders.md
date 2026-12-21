@@ -1,32 +1,39 @@
 # Sharing across folders: a second SliceFS clone
 
-**The target was not reached.** The second clone got 422 of 564 cacheable compiles from the cache. The target is at least 520. Most of the gap (97 compiles) comes from one proc macro, `rustversion`, and the crates that depend on it. The rest is in the expected `env!` class and in 3 crates that the store guard refuses. Even with the `rustversion` chain fixed, the result would be 519. The phase waits for a decision.
+A clean build of a second clone got 522 of its 564 cacheable compiles from the cache, in 41 s. Before this phase it got 290, in 112 s. The 42 compiles that ran again are all crates that read their folder through an env-dep, as D-03 requires.
 
-hits: 422 of 564
+hits: 522 of 564
 
 ## Method
 
-Measured on 2026-12-20 with `scripts/measure/share-across-folders.sh`, macOS, SliceFS at `e510f3ae`. Two clones, `ca` and `cbbbbb`. Each clone has its own `target/`. The store, socket, config and sccache folders are in `WORK`, so no group, peer or live store is used. Both builds ran `cargo build --locked --workspace --all-targets` with `CARGO_INCREMENTAL=0`, and the server wrote a debug log. Other programs used many cores (load about 40), and the debug log costs time, so the times are only a rough guide.
+Measured on 2026-12-20 with `scripts/measure/share-across-folders.sh` on macOS 26.2, Intel Xeon W-3245 (32 threads), SliceFS at `e510f3ae`. Other programs used many cores (load 50 to 90), and both builds wrote a debug log, so the times are only a rough guide.
+
+- Two clones, `ca` and `cbbbbb` (names of different length). Each clone has its own `target/`.
+- The store, socket, config and sccache folders are in `WORK`. No group key, peer or live store is used.
+- Both builds ran `cargo build --locked --workspace --all-targets` with `CARGO_INCREMENTAL=0`. `ca` was built first with an empty store, then `cbbbbb`.
 
 | Build | Hits of 564 | Real time |
 |---|---|---|
 | Second clone, before this phase (CONTEXT) | 290 | 112 s |
 | Same folder again (CONTEXT) | 564 | 39 s |
-| First clone now, empty store | 0 | 171 s |
-| Second clone now | 422 | 135 s |
+| First clone now, empty store | 0 | 157 s |
+| **Second clone now** | **522** | **41 s** |
 
-## Misses of the second clone (142)
+## Misses of the second clone (42)
 
-| Class | Compiles | Cause |
+| Class | Compiles | Env-dep that holds the folder |
 |---|---|---|
-| `rustversion` chain | 97 (2 libraries direct, 9 libraries and 86 test programs after them) | See below |
-| Test programs that hold their folder through `env!` | 35 | Expected (D-03) |
-| Libraries with an env-dep that holds the clone folder | 7: `aws_types`, `crc32c`, `ref_cast`, `serde`, `serde_core`, `serde_json`, `thiserror` | Expected (D-03); probably `OUT_DIR` of a build script. Their rlibs were identical in both clones |
-| Not stored in either clone: the store guard refused them | 3: `blake3`, `ring`, `zstd_sys` | See below |
+| Test programs | 35 | `CARGO_BIN_EXE_*` or `CARGO_MANIFEST_DIR` through `env!` (for example `cli_error_tests`, `tar_view_tests`, `smoke`) |
+| Libraries | 7: `aws_types`, `crc32c`, `ref_cast`, `serde`, `serde_core`, `serde_json`, `thiserror` | `OUT_DIR`: the code that the build script writes is included with `include!(concat!(env!("OUT_DIR"), ...))` |
 
-**The `rustversion` chain.** `rustversion` is a proc macro. Its `.rustc` metadata section differs between the clones; it is the only one of the 14 proc macros where it does. sccache does not cache proc macros, so their compile gets no `--remap-path-prefix`. Probably `rustversion` includes a file from its `OUT_DIR` (in the target folder), so its metadata holds the target folder. `arc_swap` and `num_enum` take it as an extern, so their keys differ. Their rlibs then differ too (32 bytes in the `arc_swap` metadata), and the change goes on through `fuser`, `slicefs`, `slicefs_cli`, the `aws_*` crates and `storage_s3` to 86 test programs. The CONTEXT measurement did not show this, because its wrapper (`wrap2.sh`) added the remap to every rustc call, also to proc macros.
+No other class. The store guard refused no entry in either clone.
 
-**The guard refusals.** The rlibs of `blake3`, `ring` and `zstd_sys` hold the folder of the crate in the cargo registry (4, 42 and 37 matches), which is the project folder of these compiles. They do not hold the target folder. The C code that `cc` builds into them has this path. The guard refused them in **both** clones, also in the first one, so they are not stored at all. With CACHE_VERSION 7 they were stored. This is a regression for builds in one folder too. No program was refused.
+## What this phase had to change to get there
+
+A first run of this measurement got 422 of 564. Two causes, both fixed in the sccache fork:
+
+- **Proc macros.** sccache does not cache a proc macro, so its compile got no remap. `rustversion` includes a file from its `OUT_DIR`, so its metadata held the target folder. Each crate that uses it hashes that metadata, so `arc_swap` and `num_enum` missed, and 95 compiles after them. Proc-macro compiles now get the same remap. Their own keys do not change, because they are not cached.
+- **C code in crates of the registry.** The rlibs of `blake3`, `ring` and `zstd_sys` hold the folder of the crate in the cargo registry, from the debug info of the C objects that `cc` builds. The guard refused them, also in the first clone. Now the guard accepts a crate folder under `$CARGO_HOME/registry/src` or `$CARGO_HOME/git/checkouts`: cargo pins its files by checksum or commit, so the path is only a label. The project folder of a workspace and the target folder stay guarded.
 
 ## Output path check
 
@@ -34,10 +41,24 @@ Measured on 2026-12-20 with `scripts/measure/share-across-folders.sh`, macOS, Sl
 
 ## lldb
 
-Not done on a SliceFS program in this run: the target folders were removed after the gap was found. The integration test `a_program_from_another_folder_names_lines_inside_the_project` checks it on a small project: lldb started in the project folder resolves `it.rs:2`, and from another folder the breakpoint stays pending.
+The program `slicefs` (`crates/slicefs-cli/src/main.rs`) of the second clone came from the cache. lldb started in the folder of the second clone stops at the breakpoint:
 
-## Possible next steps (a decision of the owner)
+```
+(lldb) breakpoint set --file main.rs --line 17
+Breakpoint 1: where = slicefs`slicefs::main + 4 at main.rs:17:5, address = 0x0000000100004214
+(lldb) run
+* thread #1, name = 'main', queue = 'com.apple.main-thread', stop reason = breakpoint 1.1
+    frame #0: 0x0000000100004214 slicefs`slicefs::main at main.rs:17:5
+-> 17  	    slicefs_cli::run_main(slicefs_cli::default_app);
+```
 
-- Add the remap to proc-macro compiles too, which sccache does not cache. This changes no key, but it changes compiles that this phase did not plan to touch.
-- Let the guard accept an output that holds only the registry folder of the crate, or treat that folder in another way. This changes what is stored.
-- Both are needed to reach 520 on this project: 564 − 42 (env-dep) = 522 when the other two classes are gone.
+Started in the folder above it, the same breakpoint gives `no locations (pending)`.
+
+## Limits
+
+- Only code that reads its folder (`env!`, an env-dep) compiles again in another folder.
+- The debug info of a program is relative to the project folder, so start lldb there. lldb started in another folder does not find the source (D-04).
+- A test program of a workspace member shows no file and line for its own frames in a `RUST_BACKTRACE` of `cargo test`, because cargo runs it in the member folder. The panic message still names the file and line (D-08).
+- With a `CARGO_TARGET_DIR` that no project folder holds, programs stay per folder. Libraries are still shared.
+- A proc macro that reads its folder through `std::env` is not seen in the key. The store guard keeps such outputs out of the cache (T-03.3-04).
+- Programs are shared on macOS only. On other systems sccache does not cache programs.
