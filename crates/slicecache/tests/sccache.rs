@@ -265,6 +265,88 @@ fn a_build_in_another_folder_gets_the_libraries_from_slicecache() {
     assert!(!again.contains("Compiling"), "{again}");
 }
 
+impl Project {
+    /// Add a library that `app` uses, and print `text` in `app`.
+    fn add_library(&self, name: &str, cargo: &str, lib: &str, text: &str) {
+        let package = format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n");
+        self.write(&format!("{name}/Cargo.toml"), &(package + cargo));
+        self.write(&format!("{name}/src/lib.rs"), lib);
+        let manifest = self.dir().join("Cargo.toml");
+        let dependency = format!("[dependencies]\n{name} = {{ path = \"{name}\" }}\n");
+        let all = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, all.replace("[dependencies]\n", &dependency)).unwrap();
+        let main =
+            format!("fn main() {{ println!(\"{{}}\", one::text()); println!(\"{{}}\", {text}) }}");
+        self.write("src/main.rs", &main);
+    }
+
+    /// Build with a clean target folder, and return what the program prints.
+    fn clean_run(&self) -> String {
+        let _ = std::fs::remove_dir_all(self.dir().join("target"));
+        let out = self.command(env!("CARGO")).arg("build").output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let app = Command::new(self.dir().join("target/debug/app"))
+            .output()
+            .unwrap();
+        String::from_utf8(app.stdout).unwrap()
+    }
+}
+
+#[test]
+fn a_crate_that_reads_its_folder_compiles_again_in_another_folder() {
+    let mut project = Project::new();
+    let lib = "pub fn dir() -> &'static str { env!(\"CARGO_MANIFEST_DIR\") }";
+    project.add_library("three", "", lib, "three::dir()");
+    let printed = |project: &Project| format!("abab\n{}/three\n", real(&project.dir()));
+    assert_eq!(project.clean_run(), printed(&project));
+    assert_eq!(project.stats("puts", 3)["hits"], 0);
+    project.copy_to("other-folder-b");
+    assert_eq!(project.clean_run(), printed(&project));
+    let stats = project.stats("puts", 4);
+    assert_eq!((&stats["hits"], &stats["misses"]), (&2.into(), &4.into()));
+    // Also when the basedirs of sccache name both folders.
+    let root = real(&project.sandbox.path(""));
+    let folders = ["folder-c", "folder-dd"].map(|f| format!("{root}/{f}"));
+    project.env.push(("SCCACHE_BASEDIRS", folders.join(":")));
+    for (folder, hits, misses) in [("folder-c", 4, 5), ("folder-dd", 6, 6)] {
+        project.copy_to(folder);
+        assert_eq!(project.clean_run(), printed(&project));
+        let stats = project.stats("puts", misses);
+        assert_eq!(
+            (&stats["hits"], &stats["misses"]),
+            (&hits.into(), &misses.into())
+        );
+    }
+}
+
+#[test]
+fn a_proc_macro_that_writes_its_folder_is_not_shared() {
+    let mut project = Project::new();
+    let pm = "use proc_macro::TokenStream;
+        #[proc_macro] pub fn dir(_: TokenStream) -> TokenStream {
+            format!(\"{:?}\", std::env::var(\"CARGO_MANIFEST_DIR\").unwrap()).parse().unwrap()
+        }";
+    project.write(
+        "pm/Cargo.toml",
+        "[package]\nname = \"pm\"\nedition = \"2024\"\n[lib]\nproc-macro = true\n",
+    );
+    project.write("pm/src/lib.rs", pm);
+    let cargo = "[dependencies]\npm = { path = \"../pm\" }\n";
+    let lib = "pub fn dir() -> &'static str { pm::dir!() }";
+    project.add_library("four", cargo, lib, "four::dir()");
+    let printed = |project: &Project| format!("abab\n{}/four\n", real(&project.dir()));
+    assert_eq!(project.clean_run(), printed(&project));
+    project.copy_to("other-folder-b");
+    assert_eq!(project.clean_run(), printed(&project));
+    let stats = project.stats("hits", 2);
+    // `four` holds its folder, so it is in the cache in neither folder.
+    assert_eq!((&stats["misses"], &stats["puts"]), (&4.into(), &2.into()));
+}
+
 #[test]
 fn a_build_gets_the_libraries_from_the_server_of_another_machine() {
     let mut project = Project::new();
