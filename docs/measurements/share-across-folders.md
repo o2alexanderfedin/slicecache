@@ -38,7 +38,8 @@ Before the proc-macro remap, 97 more compiles missed: the proc macro `rustversio
 ## Limits
 
 - Outputs keep the absolute paths of the folder that built them, as between machines: debug info of a program from worktree A names the files of A.
-- A proc macro that writes its folder with `std::env::var` is not seen in the key.
 - `env!("OUT_DIR")` is keyed without its folder, as upstream sccache does between machines (`SCCACHE_BASEDIRS` strips the Cargo build root from env-deps). This lets the many crates that `include!` a file from `OUT_DIR` share (the file itself is in the key). But a crate that uses the `OUT_DIR` path at run time gets the path of the folder that built it. On another machine that path does not exist; on the same machine it holds the data of the other folder.
+- A program that links through a relative `-L` (`native=../libs`) or a path with `..` can miss, also in its own folder. It is never taken with the files of another folder.
+- A proc macro that writes its folder with `std::env::var` makes the crate that uses it print the folder of the build that filled the cache. On one machine that folder exists, so nothing fails.
 - Not measured: a `CARGO_TARGET_DIR` outside the project. A test shows that a program is not taken from the cache when its target folder moved and a library changed.
 - Programs are cached on macOS only.
