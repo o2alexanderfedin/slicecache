@@ -14,6 +14,8 @@ struct Project {
     sandbox: Sandbox,
     /// Settings of sccache and slicecache for each build.
     env: Vec<(&'static str, String)>,
+    /// The folder of the project in the sandbox.
+    folder: String,
 }
 
 /// The server ends with the test. Else it could write into the sandbox while that is removed.
@@ -60,12 +62,56 @@ impl Project {
             // Only libraries, so the counts are the same on each system.
             ("SCCACHE_CACHE_LINKED", "0".into()),
         ];
-        Project { sandbox, env }
+        let folder = "src".into();
+        Project {
+            sandbox,
+            env,
+            folder,
+        }
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.sandbox.path(&self.folder)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.dir().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// Copy the files of the project, not its target folder, to `folder`, and build there.
+    fn copy_to(&mut self, folder: &str) {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let to = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy(&entry.path(), &to);
+                } else {
+                    std::fs::copy(entry.path(), to).unwrap();
+                }
+            }
+        }
+        for entry in std::fs::read_dir(self.dir()).unwrap() {
+            let entry = entry.unwrap();
+            let to = self.sandbox.path(folder).join(entry.file_name());
+            if entry.file_name() == "target" {
+                continue;
+            } else if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &to);
+            } else {
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+        self.folder = folder.into();
     }
 
     fn command(&self, program: &str) -> Command {
         let mut c = Command::new(program);
-        c.current_dir(self.sandbox.path("src"))
+        c.current_dir(self.dir())
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", self.sandbox.path("home"))
@@ -90,9 +136,9 @@ impl Project {
     }
 
     /// Build all from nothing and run the program. The build must pass and give the right
-    /// program in each test, also with a broken cache.
-    fn clean_build(&self) {
-        let target = self.sandbox.path("src/target");
+    /// program in each test, also with a broken cache. Returns what cargo wrote.
+    fn clean_build(&self) -> String {
+        let target = self.dir().join("target");
         if target.exists() {
             std::fs::remove_dir_all(&target).unwrap();
         }
@@ -102,6 +148,7 @@ impl Project {
         let app = Command::new(target.join("debug/app")).output().unwrap();
         assert_eq!(app.stdout, b"abab");
         assert!(!self.sandbox.path("sccache-dir").exists());
+        stderr.into_owned()
     }
 
     /// Wait until the server has ended the puts, which go on after a build.
@@ -146,6 +193,76 @@ fn a_second_clean_build_gets_the_libraries_from_slicecache() {
     let stats = project.stats("hits", 2);
     assert_eq!((&stats["puts"], &stats["errors"]), (&2.into(), &0.into()));
     assert!(project.show_stats().contains("slicecache: "));
+}
+
+/// The files below `dir`, with their bytes.
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all = vec![];
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all.extend(files(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            all.push((path, bytes));
+        }
+    }
+    all
+}
+
+fn holds(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+/// How rustc sees the folder: the cwd that cargo gives it has no symbolic link.
+fn real(path: &Path) -> String {
+    text(&std::fs::canonicalize(path).unwrap())
+}
+
+#[test]
+fn a_build_in_another_folder_gets_the_libraries_from_slicecache() {
+    let mut project = Project::new();
+    let two = "pub fn text() -> String { let unused = 1; \"ab\".into() }";
+    project.write("two/src/lib.rs", two);
+    let first = format!("{}/", real(&project.dir()));
+    project.clean_build();
+    assert_eq!(project.stats("puts", 2)["hits"], 0);
+    project.copy_to("other-folder-b");
+    let second = format!("{}/", real(&project.dir()));
+    let out = project.clean_build();
+    let stats = project.stats("hits", 2);
+    let counts = (&stats["misses"], &stats["puts"], &stats["errors"]);
+    assert_eq!(counts, (&2.into(), &2.into(), &0.into()));
+    // The warning comes from the cache and names the file in the project.
+    assert!(
+        out.contains("two/src/lib.rs") && !out.contains(&first),
+        "{out}"
+    );
+    let target = project.dir().join("target");
+    let made = files(&target);
+    for (path, bytes) in &made {
+        assert!(!holds(bytes, &first), "{} holds {first}", path.display());
+    }
+    // The search works: the dep-info names the files of this folder.
+    let dep_info = |(path, bytes): &&(PathBuf, Vec<u8>)| {
+        path.extension().is_some_and(|e| e == "d") && holds(bytes, &second)
+    };
+    assert!(made.iter().any(|f| dep_info(&f)));
+    let rlibs = |dir: PathBuf, folder: &str| {
+        for (path, bytes) in files(&dir) {
+            let rlib = path.extension().is_some_and(|e| e == "rlib");
+            assert!(!(rlib && holds(&bytes, folder)), "{}", path.display());
+        }
+    };
+    rlibs(project.sandbox.path("src/target"), &first);
+    rlibs(target, &second);
+    let again = project
+        .command(env!("CARGO"))
+        .arg("build")
+        .output()
+        .unwrap();
+    let again = String::from_utf8_lossy(&again.stderr);
+    assert!(!again.contains("Compiling"), "{again}");
 }
 
 #[test]
@@ -397,15 +514,9 @@ mod linked {
             project
         }
 
-        fn write(&self, name: &str, text: &str) {
-            let path = self.sandbox.path("src").join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-
         /// Returns if the tests passed, and what cargo wrote.
         fn clean_test(&self) -> (bool, String) {
-            let _ = std::fs::remove_dir_all(self.sandbox.path("src/target"));
+            let _ = std::fs::remove_dir_all(self.dir().join("target"));
             let mut c = self.command(env!("CARGO"));
             let out = c.args(["test", "--workspace"]).env("RUST_BACKTRACE", "1");
             let out = out.output().unwrap();
@@ -482,7 +593,7 @@ mod linked {
         };
         test(1);
         let number = || {
-            let _ = std::fs::remove_dir_all(project.sandbox.path("src/target"));
+            let _ = std::fs::remove_dir_all(project.dir().join("target"));
             let mut c = project.command(env!("CARGO"));
             let out = c
                 .args(["test", "--test", "it", "--", "--nocapture"])
