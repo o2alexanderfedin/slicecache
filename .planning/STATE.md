@@ -1,38 +1,37 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 3
-current_phase_name: Single-Machine sccache Cache
-status: executing
-stopped_at: Completed 03.3-02-PLAN.md
-last_updated: "2026-12-21T06:53:00.909Z"
-last_activity: 2026-12-19, phases 4 and 5 verified
-state_head: 66976fc2f50dec1e9d5e336ecd53163b4ac5a47f
+status: Awaiting next milestone
+stopped_at: Milestone v1.0 complete
+last_updated: "2026-12-21T23:23:29.442Z"
+last_activity: 2026-12-21
+last_activity_desc: Milestone v1.0 completed and archived
+state_head: bd6992fd90c06c7b83c3cc67c3b837899d8d9e40
 progress:
   total_phases: 11
-  completed_phases: 9
+  completed_phases: 11
   total_plans: 17
   completed_plans: 17
-  percent: 82
-current_plan: 01
-last_activity_desc: Phases 4 and 5 verified
+  percent: 100
+current_phase: null
+current_phase_name: null
+current_plan: null
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-17)
+See: .planning/PROJECT.md (updated 2026-12-21)
 
 **Core value:** The same bytes are stored and sent one time across builds, versions and machines, with no cache service to run: a machine gets what it lacks from its peers, and every chunk is checked by its hash.
-**Current focus:** Milestone 1 audit
+**Current focus:** Planning next milestone (`/gsd-new-milestone`)
 
 ## Current Position
 
-Phase: 3 (Single-Machine sccache Cache)
-Status: Complete. All phases of Milestone 1 are verified
-Last activity: 2026-12-21, SCC-05 closed (SliceFS built through slicecache)
-
-Progress: [██████████] 100%
+Phase: Milestone v1.0 complete
+Plan: —
+Status: Awaiting next milestone
+Last activity: 2026-12-21 — Milestone v1.0 completed and archived
 
 ## Performance Metrics
 
@@ -112,7 +111,6 @@ Recent decisions affecting current work:
 
 ### Blockers/Concerns
 
-- [Phase 1]: Confirm the exact sccache entry format (zip + zstd) at the pinned sccache version; research read 0.15.0 and 0.21.0
 - [Phase 5]: The two machines were the OrbStack machines `slicecache-a` and `slicecache-b` (user, 2026-12-19). Wi-Fi and the macOS Local Network permission stay untested
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN
 - [Roadmap]: Research measurement-hygiene items are not v1 requirements, so not success criteria: commit script and raw output, measurement plan before the run, hit-count gate before timing, 5+ runs with median and spread, byte-diff of non-identical entries, written design decision. Add as requirements if wanted
@@ -131,8 +129,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-21T06:52:59.704Z
-Stopped at: Completed 03.3-02-PLAN.md
+Last session: 2026-12-21
+Stopped at: Milestone v1.0 complete
 Resume file: None
 
 ### Quick Tasks Completed
@@ -141,3 +139,7 @@ Resume file: None
 |---|-------------|------|-----------|
 | 261221-fcy | Do not share a crate that keeps its OUT_DIR as data | 2026-12-21 | [261221-fcy](./quick/261221-fcy-do-not-share-a-crate-that-keeps-its-out-/) |
 | 261221-lto | Check bitcode for OUT_DIR, keep recache per checkout | 2026-12-21 | [261221-lto](./quick/261221-lto-check-bitcode-for-out-dir-keep-recache-per-checkout/) |
+
+## Operator Next Steps
+
+- Start the next milestone with /gsd-new-milestone
