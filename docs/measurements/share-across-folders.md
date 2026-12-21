@@ -1,12 +1,12 @@
 # Sharing across folders: a second SliceFS clone
 
-A worktree or a clone in another folder is the same case as the project on another machine. sccache handles that with `SCCACHE_BASEDIRS`, so slicecache uses it: its `sccache` sets `SCCACHE_BASEDIRS` to the folder of each compile. A clean build of a second SliceFS clone then got 529 of its 564 cacheable compiles from the cache, in 43 s (the first clone: 126 s). Without it, the clone got 290.
+A worktree or a clone in another folder is the same case as the project on another machine. sccache handles that with `SCCACHE_BASEDIRS`, so slicecache uses it: its `sccache` sets `SCCACHE_BASEDIRS` to the folder of each compile. A clean build of a second SliceFS clone then got 529 of its 564 cacheable compiles from the cache, in 43 s (the first clone: 147 s). Without it, the clone got 290.
 
 hits: 529 of 564
 
 ## Method
 
-Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 26.2, Intel Xeon W-3245 (32 threads), SliceFS at `e510f3ae`. Other programs used many cores (load 45 to 53), and both builds wrote a debug log, so the times are only a rough guide. The last run was after the fixes for two folders in `SCCACHE_BASEDIRS` and for a folder inside an `env!` value; the run before them also gave 529 (49 s and 159 s, at load 84 to 87).
+Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 26.2, Intel Xeon W-3245 (32 threads), SliceFS at `e510f3ae`. Other programs used many cores (load 56 to 67), and both builds wrote a debug log, so the times are only a rough guide. The last run was after the fixes that four verifications asked for (several folders in `SCCACHE_BASEDIRS`, a folder inside an `env!` value, a moved target folder, a library path with `..`). Each earlier run also gave 529 (43 s and 126 s; 49 s and 159 s).
 
 - Two clones, `ca` and `cbbbbb`. Each clone has its own `target/`.
 - The store, socket, config and sccache folders are in `WORK`. No group key, peer or live store is used.
@@ -23,7 +23,7 @@ Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 2
 
 - `SCCACHE_BASEDIRS`: the folder of the compile. sccache strips it from the key, as between machines. For programs, the cargo build root counts as one more basedir, as sccache already does for env-deps.
 - `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS`: every variable, except `OUT_DIR`. A crate that reads a variable with `env!` keeps its value in its key, also when a folder is only a part of the value, so worktree B never runs a program of worktree A through `CARGO_BIN_EXE_<name>`. A value that is the same in each folder costs no hit. `OUT_DIR` is stripped, as sccache does: crates use it to `include!` a file, and the key has the hash of that file.
-- Programs (test programs are programs too) use the same basedirs in their key. The record of a link keeps a path in the folder of the build or in its build root relative, by role, and checks the file in the folder that builds. With several folders in `SCCACHE_BASEDIRS`, the folder of the build is the longest one that holds its cwd, as for the key. A path is named by the longest of these places, as the key strips the longest. A path that the record keeps absolute in another basedir counts as changed, because the key does not hold it.
+- Programs (test programs are programs too) use the same basedirs in their key. The record of a link keeps a path in the folder of the build or in its build root relative, by role, and checks the file in the folder that builds. With several folders in `SCCACHE_BASEDIRS`, the folder of the build is the longest one that holds its cwd, as for the key. A path is named by the longest of these places, as the key strips the longest. A path that the record keeps absolute in another basedir counts as changed, because the key does not hold it. In the key of a program, the paths of `-L`, `--extern`, `--out-dir` and `-C link-arg` have `..` resolved, and only the folder of the build and its build root leave them, so a library next to the project (`<project>/../libs`) stays in the key as it is.
 
 - A proc macro is not cached, but the crates that use it hash its output. When basedirs are set, its compile gets `--remap-path-prefix` for its cwd and the Cargo build root, so it has the same bytes in each folder. Its own key does not change: it has none.
 

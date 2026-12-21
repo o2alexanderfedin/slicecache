@@ -845,6 +845,41 @@ mod linked {
         assert_eq!(run(&project, &elsewhere), "number 2\n");
     }
 
+    /// A build script that finds a library next to the project, through `..`, as many `-sys`
+    /// crates do. Folder B has another parent, so another library: B must not take A's program.
+    #[test]
+    fn a_native_library_next_to_the_project_is_its_own_in_another_parent_folder() {
+        let mut project = Project::with_tests();
+        let build = "fn main() { let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                     println!(\"cargo:rustc-link-search=native={dir}/../libs\") }";
+        project.write("build.rs", build);
+        let main = "#[link(name = \"number\")] unsafe extern \"C\" { fn number() -> u32; } \
+                    fn main() { println!(\"number {}\", unsafe { number() }) }";
+        project.write("src/main.rs", main);
+        let run = |project: &Project| {
+            let _ = std::fs::remove_dir_all(project.dir().join("target"));
+            let out = project
+                .command(env!("CARGO"))
+                .arg("build")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let app = Command::new(project.dir().join("target/debug/app"))
+                .output()
+                .unwrap();
+            String::from_utf8(app.stdout).unwrap()
+        };
+        library(&project.dir().join("../libs"), 1);
+        assert_eq!(run(&project), "number 1\n");
+        project.copy_to("other-parent/folder-b");
+        library(&project.dir().join("../libs"), 2);
+        assert_eq!(run(&project), "number 2\n");
+    }
+
     fn native_library_with_basedirs(basedirs: impl Fn(&str, &str) -> String) {
         let mut project = Project::with_tests();
         let root = real(&project.sandbox.path(""));
