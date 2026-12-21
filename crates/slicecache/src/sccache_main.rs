@@ -22,9 +22,10 @@ use std::sync::Arc;
 use tokio::runtime::Handle;
 
 /// Settings of sccache that are on here, unless the user gives them another value.
-const SWITCHED_ON: [&str; 2] = [
+const SWITCHED_ON: [&str; 3] = [
     "SCCACHE_IGNORE_SERVER_IO_ERROR", // compile when there is no server
     "SCCACHE_CACHE_LINKED",           // cache test programs and other programs
+    "SCCACHE_REMAP_FOLDERS",          // share entries between folders
 ];
 
 pub fn sccache_main() {
