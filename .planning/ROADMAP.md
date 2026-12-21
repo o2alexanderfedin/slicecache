@@ -161,10 +161,14 @@ Plans:
   3. A panic shows `./<path in the project>`, and compiler messages are unchanged.
   4. lldb, started in the project folder, stops at a breakpoint in a program that came from another folder.
   5. A test proves that worktree B never runs code of worktree A: same crate names, one changed line, B builds and runs its own code.
-**Plans:** 0 plans
+**Plans:** 2 plans
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 03.3 to break down)
+**Wave 1**
+- [ ] 03.3-01-PLAN.md — tracer: remap of the project and target folders, key without folders, env-deps as they are; libraries shared between folders
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 03.3-02-PLAN.md — programs: relative debug map, key item 11, moved link record; B never runs code of A; SliceFS two-clone measurement and report
 
 ### Phase 4: libp2p Peer Exchange
 **Goal:** As a developer, I want nodes to find peers over libp2p and fetch only missing, verified chunks, so that a miss is served by a peer.
