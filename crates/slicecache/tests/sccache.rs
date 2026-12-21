@@ -322,6 +322,71 @@ fn a_crate_that_reads_its_folder_compiles_again_in_another_folder() {
     }
 }
 
+/// A crate that keeps its `OUT_DIR` to read a file there at run time holds that folder. In
+/// another folder it compiles again and reads its own file, and each folder then hits its own
+/// entry. A crate that only includes code from its `OUT_DIR` is still shared.
+#[test]
+fn a_crate_that_reads_its_out_dir_at_run_time_is_its_own_in_each_folder() {
+    let mut project = Project::new();
+    let build = "fn main() { let out = std::env::var(\"OUT_DIR\").unwrap(); \
+                 let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                 std::fs::write(format!(\"{out}/data.txt\"), dir).unwrap(); \
+                 std::fs::write(format!(\"{out}/n.rs\"), \"7\").unwrap() }";
+    let lib = "pub fn dir() -> String { \
+               std::fs::read_to_string(concat!(env!(\"OUT_DIR\"), \"/data.txt\")).unwrap() }";
+    project.add_library("three", "", lib, "three::dir()");
+    project.write("three/build.rs", build);
+    let lib = "pub fn n() -> u32 { include!(concat!(env!(\"OUT_DIR\"), \"/n.rs\")) }";
+    project.add_library(
+        "five",
+        "",
+        lib,
+        "format!(\"{}\\n{}\", three::dir(), five::n())",
+    );
+    project.write("five/build.rs", build);
+    let printed = |project: &Project| format!("abab\n{}/three\n7\n", real(&project.dir()));
+    assert_eq!(project.clean_run(), printed(&project));
+    project.stats("puts", 4);
+    project.copy_to("other-folder-b");
+    assert_eq!(project.clean_run(), printed(&project));
+    // All four entries are found; the one of `three` holds the other folder, so `three`
+    // compiles again under the key of this folder.
+    let stats = project.stats("puts", 5);
+    assert_eq!((&stats["hits"], &stats["misses"]), (&4.into(), &5.into()));
+    // Now the entry of this folder is found through the first one.
+    assert_eq!(project.clean_run(), printed(&project));
+    let stats = project.stats("hits", 9);
+    assert_eq!((&stats["misses"], &stats["puts"]), (&5.into(), &5.into()));
+    // Cargo sees nothing to do, and the dep-info still names the real files of `OUT_DIR`.
+    let out = project
+        .command(env!("CARGO"))
+        .arg("build")
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("Compiling"));
+    fn dep_infos(dir: &Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dep_infos(&path, found);
+            } else if path.extension().is_some_and(|e| e == "d") {
+                found.push(std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    let mut found = vec![];
+    dep_infos(&project.dir().join("target"), &mut found);
+    let five = found
+        .iter()
+        .find(|d| d.contains("n.rs"))
+        .expect("the dep-info of five");
+    assert!(
+        five.contains(&format!("{}/target/", real(&project.dir()))),
+        "{five}"
+    );
+    assert!(!five.contains("OUT_DIR/n.rs"), "{five}");
+}
+
 /// A proc macro that includes a file from its `OUT_DIR`, as `rustversion` does. sccache does not
 /// cache it, but its metadata must not hold the target folder: else each crate that uses it
 /// compiles again in another folder.
@@ -761,6 +826,42 @@ mod linked {
         assert!(!passed && text.contains("xyxy"), "{text}");
         project.folder = "src".into();
         project.passes();
+    }
+
+    /// A program that reads a file in its `OUT_DIR` at run time, and a library that keeps its
+    /// `OUT_DIR` only in an inlined function, in the metadata: in another folder both compile
+    /// again and read the files of that folder; a third build there hits.
+    #[test]
+    fn a_program_that_reads_its_out_dir_at_run_time_is_its_own_in_each_folder() {
+        let mut project = Project::new();
+        project.env.pop(); // the default is to cache programs
+        let build = "fn main() { let out = std::env::var(\"OUT_DIR\").unwrap(); \
+                     let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(); \
+                     std::fs::write(format!(\"{out}/data.txt\"), dir).unwrap() }";
+        let lib = "#[inline] pub fn out() -> &'static str { env!(\"OUT_DIR\") }";
+        project.add_library("three", "", lib, "0");
+        project.write("three/build.rs", build);
+        project.write("build.rs", build);
+        let main = "fn read(dir: &str) -> String { std::fs::read_to_string(format!(\"{dir}/data.txt\")).unwrap() } \
+                    fn main() { println!(\"{}\", read(env!(\"OUT_DIR\"))); println!(\"{}\", read(three::out())) }";
+        project.write("src/main.rs", main);
+        let printed = |project: &Project| {
+            let dir = real(&project.dir());
+            format!("{dir}\n{dir}/three\n")
+        };
+        assert_eq!(project.clean_run(), printed(&project));
+        // Four crates and two build scripts.
+        project.stats("puts", 6);
+        project.copy_to("other-folder-b");
+        assert_eq!(project.clean_run(), printed(&project));
+        // `three` and the program compile again; the others hit.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let second = project.stats("puts", 8);
+        assert_eq!(second["misses"], 8);
+        assert_eq!(project.clean_run(), printed(&project));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let third = project.stats("puts", 8);
+        assert_eq!(third["misses"], 8);
     }
 
     /// The build script names the folder of the native library only when it runs, so it is the

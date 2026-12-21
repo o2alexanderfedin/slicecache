@@ -1,12 +1,12 @@
 # Sharing across folders: a second SliceFS clone
 
-A worktree or a clone in another folder is the same case as the project on another machine. sccache handles that with `SCCACHE_BASEDIRS`, so slicecache uses it: its `sccache` sets `SCCACHE_BASEDIRS` to the folder of each compile. A clean build of a second SliceFS clone then got 529 of its 564 cacheable compiles from the cache, in 40 s (the first clone: 146 s). Without it, the clone got 290.
+A worktree or a clone in another folder is the same case as the project on another machine. sccache handles that with `SCCACHE_BASEDIRS`, so slicecache uses it: its `sccache` sets `SCCACHE_BASEDIRS` to the folder of each compile. A clean build of a second SliceFS clone then got 529 of its 564 cacheable compiles from the cache, in 53 s (the first clone: 165 s). Without it, the clone got 290.
 
 hits: 529 of 564
 
 ## Method
 
-Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 26.2, Intel Xeon W-3245 (32 threads), SliceFS at `e510f3ae`. Other programs used many cores (load 52 to 65), and both builds wrote a debug log, so the times are only a rough guide. The last run was after the fixes that six verifications asked for (several folders in `SCCACHE_BASEDIRS`, a folder inside an `env!` value, a moved target folder, a library path with `..`, a symlink before `..`, a `+verbatim` static library). Each earlier run also gave 529 (36 s and 127 s; 43 s and 147 s; 43 s and 126 s; 49 s and 159 s).
+Measured on 2026-12-21 with `scripts/measure/share-across-folders.sh` on macOS 26.2, Intel Xeon W-3245 (32 threads), SliceFS at `e510f3ae`. Other programs used many cores (load 70), and both builds wrote a debug log, so the times are only a rough guide. The last run was after the fixes that six verifications asked for (several folders in `SCCACHE_BASEDIRS`, a folder inside an `env!` value, a moved target folder, a library path with `..`, a symlink before `..`, a `+verbatim` static library), and after the check of `OUT_DIR` below. Each earlier run also gave 529 (40 s and 146 s; 36 s and 127 s; 43 s and 147 s; 43 s and 126 s; 49 s and 159 s).
 
 - Two clones, `ca` and `cbbbbb`. Each clone has its own `target/`.
 - The store, socket, config and sccache folders are in `WORK`. No group key, peer or live store is used.
@@ -38,7 +38,7 @@ Before the proc-macro remap, 97 more compiles missed: the proc macro `rustversio
 ## Limits
 
 - Outputs keep the absolute paths of the folder that built them, as between machines: debug info of a program from worktree A names the files of A.
-- `env!("OUT_DIR")` is keyed without its folder, as upstream sccache does between machines (`SCCACHE_BASEDIRS` strips the Cargo build root from env-deps). This lets the many crates that `include!` a file from `OUT_DIR` share (the file itself is in the key). But a crate that uses the `OUT_DIR` path at run time gets the path of the folder that built it. On another machine that path does not exist; on the same machine it holds the data of the other folder.
+- `env!("OUT_DIR")` is keyed without its folder, as upstream sccache does between machines (`SCCACHE_BASEDIRS` strips the Cargo build root from env-deps, #3051). This lets the many crates that `include!` a file from `OUT_DIR` share (the file itself is in the key). A crate that keeps the path as data, for example to read a file at run time, is not shared: rustc gets `--remap-path-prefix` for its `OUT_DIR`, which takes the folder out of file names but not out of `env!` values, and if an output still holds the `OUT_DIR`, each folder or machine gets its own entry. In SliceFS 8 crates use `OUT_DIR` (serde, serde_json, thiserror and others); none keeps it, so all of them are shared. In debug info and panic messages, a file in `OUT_DIR` is now named `OUT_DIR/<file>`. Not found: a value that rustc computes from the path at compile time, for example its length.
 - A program that links through a relative `-L` (`native=../libs`) or a path with `..` can miss, also in its own folder. It is never taken with the files of another folder.
 - A proc macro that writes its folder with `std::env::var` makes the crate that uses it print the folder of the build that filled the cache. On one machine that folder exists, so nothing fails.
 - Not measured: a `CARGO_TARGET_DIR` outside the project. A test shows that a program is not taken from the cache when its target folder moved and a library changed.

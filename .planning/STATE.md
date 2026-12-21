@@ -135,3 +135,9 @@ Items acknowledged and deferred at milestone close, most recent first:
 Last session: 2026-12-21T06:52:59.704Z
 Stopped at: Completed 03.3-02-PLAN.md
 Resume file: None
+
+### Quick Tasks Completed
+
+| # | Description | Date | Directory |
+|---|-------------|------|-----------|
+| 261221-fcy | Do not share a crate that keeps its OUT_DIR as data | 2026-12-21 | [261221-fcy](./quick/261221-fcy-do-not-share-a-crate-that-keeps-its-out-/) |

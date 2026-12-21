@@ -157,7 +157,7 @@ Plans:
 **Depends on:** Phase 3, Phase 03.1
 **Success Criteria** (what must be TRUE):
   1. With no setting, a clean build of SliceFS (`cargo build --workspace --all-targets`) in a second clone at the same commit gets more compiles from the cache than 0.2.0 (290 of 564), through the same mechanism as between machines (D-09). Measured: 529 of 564; the 35 misses all read their folder through `env!`.
-  2. A compile whose code reads its folder (`env!`, `option_env!`) keeps that path in its key and never hits in another folder. Exception, as upstream sccache does between machines: `env!("OUT_DIR")` is keyed without its folder (D-09).
+  2. A compile whose code reads its folder (`env!`, `option_env!`) keeps that path in its key and never hits in another folder. `env!("OUT_DIR")` is keyed without its folder, as upstream sccache does between machines, but a crate whose outputs keep the `OUT_DIR` gets a key per folder (D-09).
   3. (Dropped by D-09: outputs keep the paths of the folder that built them, as between machines.)
   4. (Dropped by D-09.)
   5. A test proves that worktree B never runs code of worktree A: same crate names, one changed line, B builds and runs its own code.
