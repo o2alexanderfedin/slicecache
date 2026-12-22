@@ -16,7 +16,7 @@ use clap::Args;
 use slicecache_net_libp2p::GroupKey;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -416,11 +416,21 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>> {
 }
 
 /// Replace the file in one step. An old file keeps its permissions, but never more than `mode`.
+/// A file with more than one hard link is written in place, so that all its names keep it.
 fn write(path: &Path, text: impl AsRef<[u8]>, mode: u32) -> Result<()> {
     let text = text.as_ref();
     // The file can be a link into a folder of dotfiles, and the link must stay.
     let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    let old = std::fs::metadata(&path).map_or(mode, |old| old.permissions().mode());
+    let metadata = std::fs::metadata(&path);
+    if metadata.as_ref().is_ok_and(|old| old.nlink() > 1) {
+        let in_place = || -> std::io::Result<()> {
+            let mut file = OpenOptions::new().write(true).truncate(true).open(&path)?;
+            file.write_all(text)?;
+            file.sync_all()
+        };
+        return in_place().with_context(|| format!("cannot write {}", path.display()));
+    }
+    let old = metadata.map_or(mode, |old| old.permissions().mode());
     let write = || -> std::io::Result<()> {
         let folder = path.parent().unwrap_or(Path::new("/"));
         std::fs::create_dir_all(folder)?;
@@ -468,6 +478,17 @@ mod tests {
             assert!(!off.contains("sccache"), "{off}");
             assert_eq!(with_our_lines(&off, "/p/sccache").unwrap(), on);
         }
+    }
+
+    #[test]
+    fn a_file_with_a_hard_link_keeps_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let (file, link) = (folder.path().join("profile"), folder.path().join("copy"));
+        std::fs::write(&file, "old\n").unwrap();
+        std::fs::hard_link(&file, &link).unwrap();
+        write(&file, "new\n", 0o644).unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "new\n");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
     }
 
     #[test]
