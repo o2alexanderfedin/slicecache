@@ -12,6 +12,8 @@
 //!    switch.
 //! 2. A rustc line (the program is rustc, or `--crate-name`): no change (D-09, D-10).
 //! 3. Not one C-family `-c` compile, or a prefix map of the user on the line: no basedir.
+//!    A compiler that is not GCC or Clang by its name (`nvcc`, `tcc`, ...): no map, and a key
+//!    per folder as in 6, because it may not take `-ffile-prefix-map`.
 //! 4. The root: `SLICECACHE_PROJECT_ROOT` when it holds the source, else the nearest `.git` above
 //!    the source, else the cwd when it holds the source. A root of `/` is no root.
 //! 5. A root: two maps and two basedirs for it, and also for the cwd when the cwd is outside it.
@@ -115,6 +117,28 @@ const USER_MAPS: [&str; 5] = [
 fn exe_name(exe: &OsStr) -> &str {
     let name = Path::new(exe).file_name().and_then(OsStr::to_str);
     name.unwrap_or_default()
+}
+
+/// Compilers that take `-ffile-prefix-map` (GCC 8 and Clang 10 or newer).
+const MAP_COMPILERS: [&str; 6] = ["cc", "c++", "gcc", "g++", "clang", "clang++"];
+
+/// True when the compiler is GCC or Clang by its name: one of [`MAP_COMPILERS`], also after a
+/// target (`x86_64-linux-gnu-gcc`) and with a version (`gcc-14`, `clang++-18`). The hook runs
+/// before sccache knows the kind of the compiler, so the name decides.
+fn takes_prefix_map(exe: &OsStr) -> bool {
+    let name = exe_name(exe);
+    let name = match name.rsplit_once('-') {
+        Some((head, version))
+            if !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit() || b == b'.') =>
+        {
+            head
+        }
+        _ => name,
+    };
+    MAP_COMPILERS.iter().any(|compiler| {
+        name.strip_suffix(compiler)
+            .is_some_and(|target| target.is_empty() || target.ends_with('-'))
+    })
 }
 
 /// A rustc line: the program is rustc (also with its arguments in an `@file`, which cargo uses
@@ -330,6 +354,9 @@ impl<P: FsProbe> CppPaths<P> {
         let physical = cwd;
         let cwd = self.logical_cwd(physical);
         let source = lexical(&cwd.join(input));
+        if !takes_prefix_map(exe) {
+            return self.per_folder(&source, &cwd, env_vars);
+        }
         let shared = self.root(&source, &cwd, env_vars).and_then(|root| {
             let mut folders = vec![root.clone()];
             // The spellings of the cwd are the logical one and the real one, so both get a map.
@@ -595,6 +622,45 @@ mod tests {
             let (cmdline, env_vars) = compile_with(&hook(root_fs()), exe, text, "/tmp/p", &[]);
             assert_eq!(cmdline, line(text));
             assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some("/tmp/p"), "{exe}");
+        }
+    }
+
+    #[test]
+    fn gcc_and_clang_get_maps_also_with_a_target_or_a_version() {
+        let compilers = [
+            "cc",
+            "c++",
+            "/usr/bin/gcc",
+            "g++-14",
+            "gcc-14.2",
+            "clang",
+            "clang++-18",
+            "/opt/llvm/bin/clang++",
+            "x86_64-linux-gnu-gcc",
+            "aarch64-linux-gnu-g++-12",
+        ];
+        for exe in compilers {
+            let (cmdline, _) = compile_with(&hook(root_fs()), exe, "-c src/a.c", "/tmp/p", &[]);
+            assert_eq!(cmdline[2..], maps(&["/tmp/p", "/private/tmp/p"]), "{exe}");
+        }
+    }
+
+    #[test]
+    fn another_compiler_gets_no_map_and_a_key_per_folder() {
+        let compilers = [
+            "nvcc",
+            "/opt/nvhpc/bin/nvc++",
+            "tcc",
+            "icc",
+            "clang-cl",
+            "gcc-ar",
+        ];
+        for exe in compilers {
+            let text = "-c src/a.c";
+            let (cmdline, env_vars) = compile_with(&hook(root_fs()), exe, text, "/tmp/p", &[]);
+            assert_eq!(cmdline, line(text), "{exe}");
+            assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some(""), "{exe}");
+            assert!(var(&env_vars, BUSTER).is_some(), "{exe}");
         }
     }
 
