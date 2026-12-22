@@ -243,6 +243,41 @@ fn a_root_with_two_spellings_is_shared() {
     assert!(holds(&w, "./src/w.c"));
 }
 
+/// A clone `<clone>` with `.git` and `src/w.c`, whose `build` folder is a link to `scratch`,
+/// a folder outside the clone.
+fn clone_with_linked_build(clone: &Path, scratch: &Path) {
+    clone_with_git(clone);
+    std::fs::create_dir_all(scratch).unwrap();
+    std::os::unix::fs::symlink(scratch, clone.join("build")).unwrap();
+}
+
+#[test]
+fn a_build_folder_that_links_out_of_the_clone_is_shared_with_no_path_of_it() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("one"), cache.path("two"));
+    let (scratch_one, scratch_two) = (cache.path("scratch/one"), cache.path("scratch/two"));
+    clone_with_linked_build(&one, &scratch_one);
+    clone_with_linked_build(&two, &scratch_two);
+    let compile = |clone: &Path| {
+        let build = clone.join("build");
+        let source = text(&clone.join("src/w.c"));
+        // As a shell in the build folder sets it: the link spelling.
+        let pwd = [("PWD", text(&build))];
+        let pwd = pwd
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect::<Vec<_>>();
+        compile_with(&cache, &build, &["-g", "-c", &source, "-o", "w.o"], &pwd);
+        std::fs::read(build.join("w.o")).unwrap()
+    };
+    compile(&one);
+    cache.wait_for("puts", 1);
+    let object = compile(&two);
+    cache.wait_for("hits", 1);
+    names_none_of(&object, &scratch_one);
+    names_none_of(&object, &one);
+}
+
 #[test]
 fn a_tree_without_git_uses_the_override() {
     let cache = CppSandbox::new();

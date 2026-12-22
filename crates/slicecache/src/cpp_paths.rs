@@ -15,6 +15,8 @@
 //! 4. The root: `SLICECACHE_PROJECT_ROOT` when it holds the source, else the nearest `.git` above
 //!    the source, else the cwd when it holds the source. A root of `/` is no root.
 //! 5. A root: two maps and two basedirs for it, and also for the cwd when the cwd is outside it.
+//!    "Outside" is decided on the real folders, because the compiler records the real cwd: a
+//!    build folder that is a link out of the root is outside it.
 //! 6. No root: no basedir, no map, and the folders go into `SCCACHE_C_CUSTOM_CACHE_BUSTER`, so
 //!    another folder misses.
 //!
@@ -232,6 +234,19 @@ impl<P: FsProbe> CppPaths<P> {
         }
     }
 
+    /// True when the real folder of the compile is in the real root. The compiler records this
+    /// folder, not the spelling of `PWD`, because sccache removes `PWD` from the environment of
+    /// the compile. `physical` is the cwd from the system, which has no symbolic link.
+    fn cwd_in_root(&self, root: &Path, physical: &Path) -> bool {
+        let real_cwd = self
+            .probe
+            .canonicalize(physical)
+            .unwrap_or_else(|| physical.to_path_buf());
+        self.probe
+            .canonicalize(root)
+            .is_some_and(|real_root| real_cwd.starts_with(real_root))
+    }
+
     /// True when `folder` holds `path`, as written or with no symbolic links.
     fn holds(&self, folder: &Path, path: &Path) -> bool {
         if path.starts_with(folder) {
@@ -300,11 +315,13 @@ impl<P: FsProbe> CppPaths<P> {
         if has_user_map(cmdline) {
             return Change::no_basedir();
         }
-        let cwd = self.logical_cwd(cwd);
+        let physical = cwd;
+        let cwd = self.logical_cwd(physical);
         let source = lexical(&cwd.join(input));
         let shared = self.root(&source, &cwd, env_vars).and_then(|root| {
             let mut folders = vec![root.clone()];
-            if !self.holds(&root, &cwd) {
+            // The spellings of the cwd are the logical one and the real one, so both get a map.
+            if !self.cwd_in_root(&root, physical) {
                 // A nested folder comes after the one that holds it: GCC takes the last map
                 // that matches, older Clang the longest.
                 let at = if root.starts_with(&cwd) { 0 } else { 1 };
@@ -721,6 +738,22 @@ mod tests {
             basedirs.as_deref(),
             Some("/w/proj:/r/proj:/w/build:/r/build")
         );
+    }
+
+    #[test]
+    fn a_build_folder_that_links_out_of_the_root_gets_maps_and_basedirs() {
+        // `PWD` names the link `/p/build`, but the compiler sees the real folder `/scratch`.
+        let fs = FakeFs::default()
+            .with("/p/.git")
+            .real("/p", "/p")
+            .real("/p/build", "/scratch")
+            .real("/scratch", "/scratch")
+            .same("/p/build", "/scratch");
+        let hook = CppPaths::new(fs, false, Some("/p/build".into()));
+        let (cmdline, env_vars) = compile(&hook, "-c /p/src/a.c", "/scratch", &[]);
+        assert_eq!(cmdline[2..], maps(&["/p", "/p", "/p/build", "/scratch"]));
+        let basedirs = var(&env_vars, BASEDIRS);
+        assert_eq!(basedirs.as_deref(), Some("/p:/p:/p/build:/scratch"));
     }
 
     #[test]
