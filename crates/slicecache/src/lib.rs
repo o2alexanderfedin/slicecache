@@ -2,6 +2,7 @@
 
 mod client;
 mod config;
+mod cpp_paths;
 mod daemon;
 mod http;
 mod late_cache;

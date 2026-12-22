@@ -6,6 +6,7 @@
 //! No fault here may stop a build, and the program never talks to the server of another sccache.
 
 use crate::config;
+use crate::cpp_paths::{CppPaths, RealFs};
 use crate::daemon;
 use crate::http::HttpFrontend;
 use crate::late_cache::LateCache;
@@ -48,7 +49,10 @@ pub fn sccache_main() {
             std::env::set_var("SCCACHE_IDLE_TIMEOUT", "0");
         }
     }
-    sccache::main_with_storage(Box::new(|settings, runtime| Ok(storage(settings, runtime))))
+    sccache::main_with_hooks(
+        Box::new(|settings, runtime| Ok(storage(settings, runtime))),
+        Box::new(CppPaths::new(RealFs)),
+    )
 }
 
 /// A project in another folder is the same as on another machine: the folder of the compile is
