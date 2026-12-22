@@ -9,7 +9,8 @@
 #   series    for each later commit c2..cN: checkout, clean target, build
 #   nocache   a build with the launcher /usr/bin/env, no cache, in its own folder
 #   ccache-ref  stock ccache as a reference (plan 08-02)
-# Each build appends one JSON row to $WORK/runs.jsonl. All work, store, server and logs are in
+# Each build appends one JSON row to $WORK/runs.jsonl. CPU time is the build command plus the
+# sccache server, which runs the compiles; the server is started fresh for each build. All work, store, server and logs are in
 # WORK. The variables of the owner (sccache, ccache, slicecache, CMake launchers) are removed, and
 # each configure names its launcher. The default sccache port 4226 is never started, checked or
 # stopped. bash 3.2 and BSD tools (macOS), and GNU tools (Linux).
@@ -106,9 +107,17 @@ cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)
 
 # ---------------------------------------------------------------- server
 store_alive() { "$SLICECACHE" stats --json >/dev/null 2>&1; }
+# The server runs in the foreground of /usr/bin/time, as a child of this script, so its CPU time
+# and the CPU time of the compilers it runs are measured: a build through a cache launcher runs
+# its compiles in the server, not under the build command.
+SERVER_PID=
 server_stop() {
   local i=0
   "$SCCACHE" --stop-server >/dev/null 2>&1 || true
+  if [ -n "$SERVER_PID" ]; then
+    wait "$SERVER_PID" 2>/dev/null || true
+    SERVER_PID=
+  fi
   while store_alive; do
     i=$((i + 1))
     [ $i -le 30 ] || die "the measurement server on $SLICECACHE_SOCKET does not stop"
@@ -116,8 +125,17 @@ server_stop() {
   done
 }
 server_start() {
+  local i=0
   server_stop
-  "$SCCACHE" --start-server >/dev/null 2>&1 || die "the measurement server does not start"
+  rm -f "$T/server-time"
+  SCCACHE_START_SERVER=1 SCCACHE_NO_DAEMON=1 /usr/bin/time -p -o "$T/server-time" "$SCCACHE" \
+    >>"$WORK/logs/server.out" 2>&1 &
+  SERVER_PID=$!
+  until "$SCCACHE" --show-stats >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ $i -le 60 ] || die "the measurement server does not start (see $WORK/logs/server.out)"
+    sleep 0.5
+  done
 }
 trap 'server_stop' EXIT
 # A server of an earlier run of this WORK: stop it with the same variables, or refuse.
@@ -200,7 +218,7 @@ EOF
   abseil)
     CC=cc CXX=c++
     WARM_RUNS=${WARM_RUNS:-3}
-    GTEST_TAG=${GTEST_TAG:-v1.15.2}
+    GTEST_TAG=${GTEST_TAG:-v1.18.0} # abseil CI uses 1.18.0; 1.15.2 fails on absl::optional_ref tests
     src_prepare() {
       [ -d "$SRC/.git" ] && [ -s "$WORK/commits.txt" ] && [ -d "$WORK/googletest/.git" ] && return 0
       [ -d "$SRC/.git" ] || git clone -q https://github.com/abseil/abseil-cpp.git "$SRC"
@@ -280,7 +298,10 @@ row() {
     settle
     "$SCCACHE" --show-stats --stats-format=json >"$T/sccache.json"
     "$SLICECACHE" stats --json >"$T/slicecache.json"
+    grep -oE '"disk_bytes": *[0-9]+' "$T/slicecache.json" | grep -oE '[0-9]+$' >"$WORK/last-disk.txt" || true
+    server_stop # writes $T/server-time
   else
+    rm -f "$T/server-time"
     echo '{}' >"$T/sccache.json"
     echo '{}' >"$T/slicecache.json"
   fi
@@ -307,7 +328,16 @@ r["commit"] = kv["commit"] or None
 r["rep"] = int(kv.get("rep", "1"))
 r["n"] = int(kv["n"])
 r["wall"] = t.get("real")
-r["cpu"] = round(t.get("user", 0) + t.get("sys", 0), 2)
+r["cpu_build"] = round(t.get("user", 0) + t.get("sys", 0), 2)
+st_ = {}
+sp = os.path.join(tmp, "server-time")
+if os.path.exists(sp):
+    for line in open(sp):
+        parts = line.split()
+        if len(parts) == 2 and parts[0] in ("real", "user", "sys"):
+            st_[parts[0]] = float(parts[1])
+r["cpu_server"] = round(st_.get("user", 0) + st_.get("sys", 0), 2)
+r["cpu"] = round(r["cpu_build"] + r["cpu_server"], 2)
 r["load"] = float(load_avg[0]) if load_avg else None
 reasons = []
 if kv["kind"] == "cache":
@@ -331,6 +361,8 @@ if kv["kind"] == "cache":
         reasons.append("evicted or refused above 0")
     if not s:
         reasons.append("no slicecache stats")
+    if not os.path.exists(sp):
+        reasons.append("no CPU time of the server")
     b = load("baseline.json")
     r["baseline"] = b or None
     nc = sum(r["not_cached"].values())
@@ -363,7 +395,6 @@ PY
 baseline() { # builddir: cumulative per-file zstd baseline of the cache arm
   "$MEASURE" baseline --state "$WORK/baseline-cache.json" "$1" >"$T/baseline.json"
 }
-disk_bytes() { "$SLICECACHE" stats --json 2>/dev/null | grep -oE '"disk_bytes": *[0-9]+' | grep -oE '[0-9]+$' || echo 0; }
 
 # ---------------------------------------------------------------- steps
 step_count() {
@@ -390,9 +421,9 @@ step_cold() {
   safe_rm "$B1"
   rm -f "$WORK/baseline-cache.json"
   git -C "$SRC" checkout -qf "$(commit_of 1)"
-  server_start
   configure "$SRC" "$B1" "$SCCACHE"
-  "$SCCACHE" --zero-stats >/dev/null
+  server_start # after the configure: its compiles count in neither stats nor time
+  "$SCCACHE" --zero-stats >/dev/null 2>&1
   build "$B1" cold
   baseline "$B1"
   row cold c1 "$B1" cache
@@ -405,8 +436,8 @@ step_warm() {
   while [ $i -le "$WARM_RUNS" ]; do
     need_space
     cmake --build "$B1" --target clean >/dev/null
-    "$SCCACHE" --zero-stats >/dev/null 2>&1 || server_start
-    "$SCCACHE" --zero-stats >/dev/null
+    server_start
+    "$SCCACHE" --zero-stats >/dev/null 2>&1
     build "$B1" "warm$i"
     baseline "$B1"
     if [ $i -eq "$WARM_RUNS" ]; then smoke "$B1" >"$T/smoke.json"; fi
@@ -451,9 +482,9 @@ step_folder() {
   [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
   git -C "$SRC" worktree prune
   git -C "$SRC" worktree add -q --detach "$M2" "$(commit_of 1)"
-  "$SCCACHE" --zero-stats >/dev/null 2>&1 || server_start
   configure "$M2" "$B2" "$SCCACHE"
-  "$SCCACHE" --zero-stats >/dev/null
+  server_start
+  "$SCCACHE" --zero-stats >/dev/null 2>&1
   build "$B2" folder
   baseline "$B2"
   local bad compiles
@@ -472,12 +503,11 @@ step_series() {
   while [ $k -le "$total" ]; do
     need_space
     local before
-    "$SCCACHE" --zero-stats >/dev/null 2>&1 || server_start
-    settle
-    before=$(disk_bytes)
     git -C "$SRC" checkout -qf "$(commit_of $k)"
     cmake --build "$B1" --target clean >/dev/null
-    "$SCCACHE" --zero-stats >/dev/null
+    before=$(cat "$WORK/last-disk.txt" 2>/dev/null || echo 0)
+    server_start
+    "$SCCACHE" --zero-stats >/dev/null 2>&1
     build "$B1" "series-c$k"
     baseline "$B1"
     row series "c$k" "$B1" cache "disk_before=$before"

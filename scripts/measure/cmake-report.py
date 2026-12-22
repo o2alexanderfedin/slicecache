@@ -40,8 +40,9 @@ def load_rows(paths):
 def build_table(rows):
     out = [
         "| Step | Commit | Rep | N | C/C++ hits | Misses | Not cacheable | Hit rate | "
-        "disk/entry | baseline zstd/disk | Disk added (MiB) | Wall (s) | CPU (s) | Load | Valid |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "disk/entry | baseline zstd/disk | Disk added (MiB) | Wall (s) | CPU (s) | of it server (s) | "
+        "Load | Valid |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         s = r.get("slicecache") or {}
@@ -50,7 +51,7 @@ def build_table(rows):
         hits = r.get("hits")
         rate = "-" if hits is None or not r["n"] else "{:.1%}".format(float(hits) / r["n"])
         out.append(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
                 r["step"],
                 r["label"],
                 r.get("rep", 1),
@@ -64,6 +65,7 @@ def build_table(rows):
                 mib(r.get("disk_added")),
                 secs(r.get("wall")),
                 secs(r.get("cpu")),
+                secs(r.get("cpu_server")),
                 "-" if r.get("load") is None else "{:.1f}".format(r["load"]),
                 "yes" if r.get("valid") else "**no**: " + "; ".join(r.get("invalid_reasons", [])),
             )
