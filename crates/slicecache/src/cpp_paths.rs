@@ -325,10 +325,14 @@ impl<P: FsProbe> CppPaths<P> {
 
     /// The two spellings of `folder`: as found, then with no symbolic link. `None` when a
     /// spelling cannot be a basedir and a map: it is not UTF-8, it holds the `:` that separates
-    /// basedirs or the `=` where the compiler splits a map, or the folder cannot be resolved.
+    /// basedirs or the `=` where the compiler splits a map, it is `/` (a map `/=.` changes each
+    /// absolute path), or the folder cannot be resolved.
     fn spellings(&self, folder: &Path) -> Option<[String; 2]> {
         let real = self.probe.canonicalize(folder)?;
         let usable = |path: &Path| {
+            if is_slash(path) {
+                return None;
+            }
             let text = path.to_str().filter(|text| !text.contains([':', '=']))?;
             Some(text.to_owned())
         };
@@ -828,6 +832,20 @@ mod tests {
             assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some(""));
             assert!(var(&env_vars, BUSTER).is_some());
         }
+    }
+
+    #[test]
+    fn a_cwd_of_slash_gives_a_key_per_folder() {
+        // A map `/=.` would change each absolute path in the object.
+        let fs = FakeFs::default()
+            .with("/w/proj/.git")
+            .real("/w/proj", "/w/proj")
+            .real("/", "/");
+        let text = "-c w/proj/src/a.c";
+        let (cmdline, env_vars) = compile(&hook(fs), text, "/", &[]);
+        assert_eq!(cmdline, line(text));
+        assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some(""));
+        assert!(var(&env_vars, BUSTER).is_some());
     }
 
     #[test]
