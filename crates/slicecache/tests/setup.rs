@@ -63,8 +63,13 @@ impl Machine {
     }
 
     fn setup(&self, flags: &[&str], input: &str) -> Output {
+        self.setup_with(flags, input, &[])
+    }
+
+    /// `setup`, with more variables after the clean environment.
+    fn setup_with(&self, flags: &[&str], input: &str, env: &[(&str, &str)]) -> Output {
         let mut c = self.command(env!("CARGO_BIN_EXE_slicecache").as_ref());
-        c.arg("setup").args(flags);
+        c.arg("setup").args(flags).envs(env.iter().copied());
         c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -277,6 +282,47 @@ fn c_and_cxx_get_the_launcher_and_off_removes_it() {
 }
 
 #[test]
+fn setup_adds_one_line_to_the_shell_profile_and_off_removes_it() {
+    let machine = Machine::new();
+    let home = machine.0.path("home");
+    let user = "alias ll='ls -l'\n";
+    std::fs::write(home.join(".zshrc"), user).unwrap();
+    let good = |env: &[(&str, &str)]| {
+        let out = machine.setup_with(&[], "", env);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let said = good(&[("SHELL", "/bin/zsh")]);
+    let marked = format!("{} # slicecache setup\n", source_line(&said));
+    let zshrc = machine.read(".zshrc");
+    assert_eq!(zshrc, format!("{user}{marked}"));
+    let zshrc_path = home.join(".zshrc");
+    assert!(said.contains(zshrc_path.to_str().unwrap()), "{said}");
+    good(&[("SHELL", "/bin/zsh")]);
+    assert_eq!(machine.read(".zshrc"), zshrc);
+
+    good(&[("SHELL", "/bin/bash")]);
+    assert!(machine.read(".bashrc").contains(&marked));
+    assert!(machine.read(".profile").contains(&marked));
+    assert!(!home.join(".bash_profile").exists());
+    let out = machine.sh(
+        ". \"$HOME/.profile\" && printf %s \"$CMAKE_CXX_COMPILER_LAUNCHER\"",
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let sccache = machine.program("sccache");
+    assert_eq!(out.stdout, sccache.to_str().unwrap().as_bytes());
+
+    let said = machine.good_setup(&["--off"], "");
+    assert_eq!(machine.read(".zshrc"), user);
+    for file in [".zshrc", ".bashrc", ".bash_profile", ".profile"] {
+        let text = std::fs::read_to_string(home.join(file)).unwrap_or_default();
+        assert!(!text.contains("slicecache"), "{file}: {text}");
+    }
+    assert!(said.contains("Setup removed its line from"), "{said}");
+}
+
+#[test]
 fn a_refusal_changes_nothing() {
     let machine = Machine::new();
     let env = machine.0.path("home").join(ENV);
@@ -288,6 +334,9 @@ fn a_refusal_changes_nothing() {
     assert!(!machine.program("sccache").exists());
     assert!(!machine.setup(&["--off"], "").status.success());
     assert_eq!(machine.read(ENV), "export A=1\n");
+    let zsh = [("SHELL", "/bin/zsh")];
+    assert!(!machine.setup_with(&[], "", &zsh).status.success());
+    assert!(!machine.0.path("home/.zshrc").exists());
     std::fs::remove_file(&env).unwrap();
 
     let cargo = machine.0.path("home/.cargo");

@@ -1,8 +1,12 @@
-//! The environment file for CMake that `slicecache setup` writes, and the line that sources it.
+//! The environment file for CMake that `slicecache setup` writes, the line that sources it, and
+//! the shell profiles that get this line.
 //!
 //! The functions are pure: they read no environment and touch no file.
 
+use super::{MARK, without_our_lines};
 use anyhow::{Result, bail};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// Line 1 of the file. Setup changes or removes only a file that starts with it.
 pub const MARKER: &str = "# Written by slicecache setup. slicecache setup --off removes this file.";
@@ -70,6 +74,29 @@ pub fn source_line(env_file: &str) -> Result<String> {
     one_line(env_file)?;
     let file = quote(env_file);
     Ok(format!("[ -f {file} ] && . {file}"))
+}
+
+/// The profile files that the shell of the user runs, from `SHELL`. Empty for a shell that
+/// setup does not know.
+pub fn profile_files(
+    vars: &BTreeMap<String, String>,
+    home: &Path,
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let _ = (vars, home, exists);
+    Vec::new()
+}
+
+/// All profile files that can have the line, also of a shell that the user used before.
+pub fn all_profile_files(vars: &BTreeMap<String, String>, home: &Path) -> Vec<PathBuf> {
+    let _ = (vars, home);
+    Vec::new()
+}
+
+/// The profile text with one marked line that runs `line`.
+pub fn with_profile_line(text: &str, line: &str) -> String {
+    let _ = (line, MARK, without_our_lines);
+    text.to_owned()
 }
 
 fn one_line(path: &str) -> Result<()> {
@@ -150,6 +177,76 @@ mod tests {
         let out = Command::new("sh").arg("-c").arg(script).output().unwrap();
         assert!(out.status.success(), "{out:?}");
         assert_eq!(out.stdout, path.as_bytes());
+    }
+
+    fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        let pairs = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+        pairs.collect()
+    }
+
+    #[test]
+    fn each_shell_has_its_profile_files() {
+        let home = Path::new("/h");
+        let files = |pairs: &[(&str, &str)], bash_profile: bool| -> Vec<PathBuf> {
+            let exists = |path: &Path| bash_profile && path == Path::new("/h/.bash_profile");
+            profile_files(&vars(pairs), home, exists)
+        };
+        let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(
+            files(&[("SHELL", "/bin/zsh")], false),
+            paths(&["/h/.zshrc"])
+        );
+        let zdot = [("SHELL", "/bin/zsh"), ("ZDOTDIR", "/z")];
+        assert_eq!(files(&zdot, false), paths(&["/z/.zshrc"]));
+        for zdot in ["", "rel"] {
+            let pairs = [("SHELL", "/bin/zsh"), ("ZDOTDIR", zdot)];
+            assert_eq!(files(&pairs, false), paths(&["/h/.zshrc"]));
+        }
+        let bash = [("SHELL", "/usr/local/bin/bash")];
+        assert_eq!(
+            files(&bash, true),
+            paths(&["/h/.bashrc", "/h/.bash_profile"])
+        );
+        assert_eq!(files(&bash, false), paths(&["/h/.bashrc", "/h/.profile"]));
+        for shell in ["/bin/sh", "/bin/dash", "/bin/ksh"] {
+            assert_eq!(files(&[("SHELL", shell)], false), paths(&["/h/.profile"]));
+        }
+        assert!(files(&[], false).is_empty());
+        for shell in ["/usr/bin/fish", "/bin/tcsh"] {
+            assert!(files(&[("SHELL", shell)], true).is_empty());
+        }
+    }
+
+    #[test]
+    fn off_looks_at_the_files_of_all_shells() {
+        let home = Path::new("/h");
+        let all = ["/h/.zshrc", "/h/.bashrc", "/h/.bash_profile", "/h/.profile"];
+        let all: Vec<PathBuf> = all.iter().map(PathBuf::from).collect();
+        assert_eq!(all_profile_files(&vars(&[]), home), all);
+        for zdot in ["/h", "/h/", "", "rel"] {
+            let found = all_profile_files(&vars(&[("ZDOTDIR", zdot)]), home);
+            assert_eq!(found, all, "{zdot}");
+        }
+        let found = all_profile_files(&vars(&[("ZDOTDIR", "/z")]), home);
+        let mut wanted = all.clone();
+        wanted.insert(1, PathBuf::from("/z/.zshrc"));
+        assert_eq!(found, wanted);
+    }
+
+    #[test]
+    fn a_profile_gets_one_marked_line() {
+        let user = "alias ll='ls -l'\n";
+        let on = with_profile_line(user, "L");
+        assert_eq!(on, "alias ll='ls -l'\nL # slicecache setup\n");
+        assert_eq!(with_profile_line(&on, "L"), on);
+        assert_eq!(without_our_lines(&on), user);
+        assert_eq!(
+            with_profile_line("alias ll='ls -l'", "L"),
+            "alias ll='ls -l'\nL # slicecache setup\n"
+        );
+        assert_eq!(with_profile_line("", "L"), "L # slicecache setup\n");
+        let old = "a\nOLD # slicecache setup\nb\n";
+        assert_eq!(with_profile_line(old, "L"), "a\nb\nL # slicecache setup\n");
     }
 
     #[test]
