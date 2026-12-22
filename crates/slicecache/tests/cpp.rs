@@ -290,3 +290,55 @@ fn a_user_basedir_switches_the_rule_off() {
     compile(&two);
     assert_eq!(cache.wait_for("puts", 2)["hits"], 0);
 }
+
+/// A clone with path text that the prefix map does not change: `d.c` returns `DATA_DIR` of a
+/// quoted `-D`, `e.c` the text of an unquoted `-D`, `h.c` a path of its generated `config.h`.
+/// `plain.c` has no path.
+fn clone_with_path_text(root: &Path) {
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let file = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    file("src/d.c", "const char *d(void) { return DATA_DIR; }\n");
+    file(
+        "src/e.c",
+        "#define TEXT2(x) #x\n#define TEXT(x) TEXT2(x)\n\
+         const char *e(void) { return TEXT(DATA_DIR); }\n",
+    );
+    file(
+        "src/h.c",
+        "#include \"config.h\"\nconst char *h(void) { return DATA_FILE; }\n",
+    );
+    file("src/plain.c", "int plain(void) { return 7; }\n");
+    // As CMake writes `${CMAKE_SOURCE_DIR}/data/x.txt` into a configured header.
+    let config = format!("#define DATA_FILE \"{}/data/x.txt\"\n", text(root));
+    file("src/config.h", &config);
+}
+
+#[test]
+fn a_path_in_a_define_or_header_keeps_the_key_per_folder() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("one"), cache.path("two"));
+    clone_with_path_text(&one);
+    clone_with_path_text(&two);
+    let build = |root: &Path| {
+        let source = |name: &str| text(&root.join("src").join(name));
+        let quoted = format!("-DDATA_DIR=\"{}/data\"", text(root));
+        let (d, e) = (source("d.c"), source("e.c"));
+        cache.cc(root, "cc", &["-g", &quoted, "-c", &d, "-o", "d.o"]);
+        let bare = format!("-DDATA_DIR={}/data", text(root));
+        cache.cc(root, "cc", &["-g", &bare, "-c", &e, "-o", "e.o"]);
+        for name in ["h", "plain"] {
+            let (input, object) = (source(&format!("{name}.c")), format!("{name}.o"));
+            cache.cc(root, "cc", &["-g", "-c", &input, "-o", &object]);
+        }
+    };
+    build(&one);
+    cache.wait_for("puts", 4);
+    build(&two);
+    assert_eq!(cache.wait_for("puts", 7)["hits"], 1);
+    for object in ["d.o", "e.o", "h.o"] {
+        let bytes = std::fs::read(two.join(object)).unwrap();
+        assert!(holds(&bytes, &text(&two)), "{object} names its own folder");
+        names_none_of(&bytes, &one);
+    }
+}
