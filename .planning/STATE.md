@@ -78,6 +78,8 @@ Recent decisions affecting current work:
 - [v1.1 Roadmap]: Measurement (Phase 8) comes before the ccache path (Phase 9); its result tells how much the ccache path is worth
 - [Owner 2026-12-21]: Debug info is relative and shared: for C/C++, slicecache adds `-ffile-prefix-map=<root>=.` for both spellings of the root and uses the project root as the basedir (same rule as D-10). This replaces the research advice "do not inject by default" (SUMMARY.md, Conflicts 5 and 6)
 - [Owner 2026-12-21]: CUDA is deferred (CUDA-01): no Linux host with the toolkit, and nothing shows that nvcc works with our storage
+- [Owner 2026-12-21]: sccache before ccache: the clang2rust project needs the sccache C/C++ path ASAP. Order is 6+7 (parallel) -> release 0.4.0 -> 8 (also measured on clang2rust) -> 10 (sccache part) -> 9
+- [Owner 2026-12-21]: root override variable is SLICECACHE_PROJECT_ROOT; setup edits the shell profile by default with a marked line that --off removes; env file ~/.local/share/slicecache/env.sh
 
 From v1.0:
 
