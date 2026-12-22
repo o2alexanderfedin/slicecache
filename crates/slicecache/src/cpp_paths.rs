@@ -691,7 +691,8 @@ mod tests {
 
     #[test]
     fn a_root_of_slash_is_no_root() {
-        let cases: [(FakeFs, &str, &[(&str, &str)]); 3] = [
+        type Env = &'static [(&'static str, &'static str)];
+        let cases: [(FakeFs, &str, Env); 3] = [
             (FakeFs::default().with("/.git"), "/w", &[]),
             (FakeFs::default(), "/", &[]),
             (FakeFs::default(), "/x", &[(PROJECT_ROOT, "/")]),
