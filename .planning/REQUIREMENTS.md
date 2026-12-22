@@ -8,22 +8,22 @@
 
 ### Test isolation
 
-- [ ] **HARN-01**: Every C/C++ and ccache test uses its own store, config file (`SLICECACHE_CONFIG`), socket and `SCCACHE_DIR`, and the linked `sccache` binary; no test reaches port 4226, the user's config or `~/Library/Caches`
-- [ ] **HARN-02**: Test teardown stops the sccache server and the ccache storage helpers that the test started
+- [x] **HARN-01**: Every C/C++ and ccache test uses its own store, config file (`SLICECACHE_CONFIG`), socket and `SCCACHE_DIR`, and the linked `sccache` binary; no test reaches port 4226, the user's config or `~/Library/Caches`
+- [x] **HARN-02**: Test teardown stops the sccache server and the ccache storage helpers that the test started
 
 ### C/C++ through the linked sccache
 
-- [ ] **CPP-01**: A C or C++ compile launched as `sccache cc ...` (clang or gcc) is stored in slicecache and a second compile of the same input is a hit
-- [ ] **CPP-02**: For a C/C++ compile, slicecache uses the project root (not the build folder) as the basedir, with an override variable for trees with no `.git`
-- [ ] **CPP-03**: slicecache adds `-ffile-prefix-map=<root>=.` for both spellings of the root (real path and symlink path, for example `/tmp` and `/private/tmp`), so objects, `__FILE__` and debug info hold paths relative to the project root (decision 2026-12-21, same rule as D-10)
-- [ ] **CPP-04**: A second clone of a project in another folder gets its C/C++ compiles from the cache, for in-tree and out-of-tree build folders, and its objects hold no path of the first clone
-- [ ] **CPP-05**: After a hit from another folder, `ninja -n` and `make -q` report no work (the dependency files are correct)
+- [x] **CPP-01**: A C or C++ compile launched as `sccache cc ...` (clang or gcc) is stored in slicecache and a second compile of the same input is a hit
+- [x] **CPP-02**: For a C/C++ compile, slicecache uses the project root (not the build folder) as the basedir, with an override variable for trees with no `.git`
+- [x] **CPP-03**: slicecache adds `-ffile-prefix-map=<root>=.` for both spellings of the root (real path and symlink path, for example `/tmp` and `/private/tmp`), so objects, `__FILE__` and debug info hold paths relative to the project root (decision 2026-12-21, same rule as D-10)
+- [x] **CPP-04**: A second clone of a project in another folder gets its C/C++ compiles from the cache, for in-tree and out-of-tree build folders, and its objects hold no path of the first clone
+- [x] **CPP-05**: After a hit from another folder, `ninja -n` and `make -q` report no work (the dependency files are correct)
 
 ### Setup
 
-- [ ] **CSET-01**: `slicecache setup` writes an environment file that sets `CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER` to the linked `sccache`, and prints the one line to source it
-- [ ] **CSET-02**: `slicecache setup --off` removes what setup wrote for C/C++ and leaves the `sccache` binary on disk, so a build tree that cached the launcher path still builds
-- [ ] **CSET-03**: Setup warns when `CC`, `CXX`, `CCACHE_*` or another launcher conflicts, and says that an existing build tree needs a new configure
+- [x] **CSET-01**: `slicecache setup` writes an environment file that sets `CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER` to the linked `sccache`, and prints the one line to source it
+- [x] **CSET-02**: `slicecache setup --off` removes what setup wrote for C/C++ and leaves the `sccache` binary on disk, so a build tree that cached the launcher path still builds
+- [x] **CSET-03**: Setup warns when `CC`, `CXX`, `CCACHE_*` or another launcher conflicts, and says that an existing build tree needs a new configure
 
 ### Measurement
 
@@ -62,16 +62,16 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| HARN-01 | Phase 6 | Pending |
-| HARN-02 | Phase 6 | Pending |
-| CPP-01 | Phase 6 | Pending |
-| CPP-02 | Phase 6 | Pending |
-| CPP-03 | Phase 6 | Pending |
-| CPP-04 | Phase 6 | Pending |
-| CPP-05 | Phase 6 | Pending |
-| CSET-01 | Phase 7 | Pending |
-| CSET-02 | Phase 7 | Pending |
-| CSET-03 | Phase 7 | Pending |
+| HARN-01 | Phase 6 | Complete |
+| HARN-02 | Phase 6 | Complete |
+| CPP-01 | Phase 6 | Complete |
+| CPP-02 | Phase 6 | Complete |
+| CPP-03 | Phase 6 | Complete |
+| CPP-04 | Phase 6 | Complete |
+| CPP-05 | Phase 6 | Complete |
+| CSET-01 | Phase 7 | Complete |
+| CSET-02 | Phase 7 | Complete |
+| CSET-03 | Phase 7 | Complete |
 | CMEAS-01 | Phase 8 | Pending |
 | CMEAS-02 | Phase 8 | Pending |
 | CMEAS-03 | Phase 8 | Pending |

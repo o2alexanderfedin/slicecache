@@ -2,6 +2,7 @@
 
 mod client;
 mod config;
+mod cpp_paths;
 mod daemon;
 mod http;
 mod late_cache;
@@ -39,7 +40,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Install the programs and switch the cache on for all cargo projects of this user
+    /// Install the programs and switch the cache on for all cargo projects and CMake builds of this user
     Setup(setup::SetupArgs),
     /// Serve the cache until SIGTERM or SIGINT
     Daemon,

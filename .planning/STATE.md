@@ -2,15 +2,20 @@
 gsd_state_version: "1.0"
 milestone: v1.1
 milestone_name: C/C++ Support
-status: planning
-last_updated: "2026-12-22T00:26:29.000Z"
+current_phase: 08
+current_phase_name: Real CMake Project Measurement
+status: executing
+stopped_at: Phase 7 complete, ready to execute Phase 08
+last_updated: "2026-12-22T06:17:40.494Z"
 last_activity: 2026-12-21
+last_activity_desc: Phase 7 complete, transitioned to Phase 08
+state_head: 415078782b304c8c419e8a9f2768906193c06e16
 progress:
   total_phases: 5
-  completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
-  percent: 0
+  completed_phases: 2
+  total_plans: 8
+  completed_plans: 5
+  percent: 40
 ---
 
 # Project State
@@ -24,17 +29,17 @@ See: .planning/PROJECT.md (updated 2026-12-21)
 
 ## Current Position
 
-Phase: 6 of 10 (C/C++ Through the Linked sccache), the first of 5 phases in v1.1
-Plan: —
-Status: Ready to plan
-Last activity: 2026-12-21 — Roadmap for v1.1 created (Phases 6 to 10)
+Phase: 08 of 10 (Real CMake Project Measurement)
+Plan: Not started
+Status: Ready to execute
+Last activity: 2026-12-21 — Phase 7 complete, transitioned to Phase 08
 
-Progress: [░░░░░░░░░░] 0%
+Progress: [████░░░░░░] 40%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 10
+- Total plans completed: 15
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -45,6 +50,8 @@ Progress: [░░░░░░░░░░] 0%
 | 1 | 5 | - | - |
 | 2 | 4 | - | - |
 | 02.1 | 1 | - | - |
+| 6 | 3 | - | - |
+| 7 | 2 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -78,6 +85,8 @@ Recent decisions affecting current work:
 - [v1.1 Roadmap]: Measurement (Phase 8) comes before the ccache path (Phase 9); its result tells how much the ccache path is worth
 - [Owner 2026-12-21]: Debug info is relative and shared: for C/C++, slicecache adds `-ffile-prefix-map=<root>=.` for both spellings of the root and uses the project root as the basedir (same rule as D-10). This replaces the research advice "do not inject by default" (SUMMARY.md, Conflicts 5 and 6)
 - [Owner 2026-12-21]: CUDA is deferred (CUDA-01): no Linux host with the toolkit, and nothing shows that nvcc works with our storage
+- [Owner 2026-12-21]: sccache before ccache: the clang2rust project needs the sccache C/C++ path ASAP. Order is 6+7 (parallel) -> release 0.4.0 -> 8 (also measured on clang2rust) -> 10 (sccache part) -> 9
+- [Owner 2026-12-21]: root override variable is SLICECACHE_PROJECT_ROOT; setup edits the shell profile by default with a marked line that --off removes; env file ~/.local/share/slicecache/env.sh
 
 From v1.0:
 
@@ -139,7 +148,7 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-21
-Stopped at: Roadmap for milestone v1.1 created
+Stopped at: Phase 7 complete, ready to execute Phase 08
 Resume file: None
 
 ### Quick Tasks Completed

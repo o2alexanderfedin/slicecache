@@ -6,6 +6,7 @@
 //! No fault here may stop a build, and the program never talks to the server of another sccache.
 
 use crate::config;
+use crate::cpp_paths::{CppPaths, RealFs};
 use crate::daemon;
 use crate::http::HttpFrontend;
 use crate::late_cache::LateCache;
@@ -28,6 +29,10 @@ const SWITCHED_ON: [&str; 2] = [
 ];
 
 pub fn sccache_main() {
+    // Before the environment changes: a basedir of the user switches the C/C++ rule off, and
+    // sccache removes PWD from the environment of a compile.
+    let user_basedirs = std::env::var_os("SCCACHE_BASEDIRS").is_some();
+    let hook = CppPaths::new(RealFs, user_basedirs, std::env::var_os("PWD"));
     let socket = server_socket();
     // When this fails, sccache says that it cannot use the socket, and compiles.
     let _ = socket.parent().map(private_dir);
@@ -48,7 +53,10 @@ pub fn sccache_main() {
             std::env::set_var("SCCACHE_IDLE_TIMEOUT", "0");
         }
     }
-    sccache::main_with_storage(Box::new(|settings, runtime| Ok(storage(settings, runtime))))
+    sccache::main_with_hooks(
+        Box::new(|settings, runtime| Ok(storage(settings, runtime))),
+        Box::new(hook),
+    )
 }
 
 /// A project in another folder is the same as on another machine: the folder of the compile is
