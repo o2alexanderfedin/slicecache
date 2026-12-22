@@ -1,0 +1,179 @@
+"""Turn the JSONL rows of cmake-front.sh into the Markdown tables of the report (phase 8).
+
+    python3 -I scripts/measure/cmake-report.py RUNS.jsonl...
+
+Stdlib only. One section per project and platform: the build table (hits against N, non-cacheable
+compiles, disk_bytes/entry_bytes of slicecache, the per-file zstd baseline against disk_bytes, the
+disk bytes each series commit added, wall and CPU time, load), then the non-cacheable reasons and
+the smoke results. Invalid rows are marked.
+"""
+
+import json
+import sys
+
+
+def mib(n):
+    return "-" if n is None else "{:,.1f}".format(n / 1048576.0)
+
+
+def ratio(a, b):
+    if not a or not b:
+        return "-"
+    return "{:.3f}".format(float(a) / float(b))
+
+
+def secs(v):
+    return "-" if v is None else "{:.1f}".format(v)
+
+
+def load_rows(paths):
+    rows = []
+    for p in paths:
+        with open(p) as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    rows.append(json.loads(line))
+    return rows
+
+
+def build_table(rows):
+    out = [
+        "| Step | Commit | Rep | N | C/C++ hits | Misses | Not cacheable | Hit rate | "
+        "disk/entry | baseline zstd/disk | Disk added (MiB) | Wall (s) | CPU (s) | of it server (s) | "
+        "Load | Valid |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        s = r.get("slicecache") or {}
+        b = r.get("baseline") or {}
+        nc = sum((r.get("not_cached") or {}).values()) if r.get("kind") == "cache" else None
+        hits = r.get("hits")
+        rate = "-" if hits is None or not r["n"] else "{:.1%}".format(float(hits) / r["n"])
+        out.append(
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
+                r["step"],
+                r["label"],
+                r.get("rep", 1),
+                r["n"],
+                "-" if hits is None else hits,
+                "-" if r.get("misses") is None else r["misses"],
+                "-" if nc is None else nc,
+                rate,
+                ratio(s.get("disk_bytes"), s.get("entry_bytes")),
+                ratio(b.get("zstd_bytes"), s.get("disk_bytes")),
+                mib(r.get("disk_added")),
+                secs(r.get("wall")),
+                secs(r.get("cpu")),
+                secs(r.get("cpu_server")),
+                "-" if r.get("load") is None else "{:.1f}".format(r["load"]),
+                "yes" if r.get("valid") else "**no**: " + "; ".join(r.get("invalid_reasons", [])),
+            )
+        )
+    return out
+
+
+def store_table(rows):
+    out = [
+        "| After | Entries | Entry bytes (MiB) | Disk bytes (MiB) | disk/entry | "
+        "Baseline files (distinct) | Baseline raw (MiB) | Baseline zstd-1 (MiB) | "
+        "baseline zstd/disk | Evicted | Refused |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        if r.get("kind") != "cache":
+            continue
+        s = r.get("slicecache") or {}
+        b = r.get("baseline") or {}
+        out.append(
+            "| {} {} #{} | {} | {} | {} | {} | {} ({}) | {} | {} | {} | {} | {} |".format(
+                r["step"],
+                r["label"],
+                r.get("rep", 1),
+                s.get("entries", "-"),
+                mib(s.get("entry_bytes")),
+                mib(s.get("disk_bytes")),
+                ratio(s.get("disk_bytes"), s.get("entry_bytes")),
+                b.get("files", "-"),
+                b.get("distinct", "-"),
+                mib(b.get("raw_bytes")),
+                mib(b.get("zstd_bytes")),
+                ratio(b.get("zstd_bytes"), s.get("disk_bytes")),
+                s.get("evicted", "-"),
+                s.get("refused", "-"),
+            )
+        )
+    return out
+
+
+def reasons(rows):
+    total = {}
+    for r in rows:
+        for k, v in (r.get("not_cached") or {}).items():
+            total.setdefault(k, {})[r["step"] + " " + r["label"] + " #" + str(r.get("rep", 1))] = v
+    if not total:
+        return ["No non-cacheable compiles in any row."]
+    out = ["| Reason | Count per build |", "|---|---|"]
+    for k in sorted(total):
+        per = ", ".join("{}: {}".format(b, n) for b, n in sorted(total[k].items()))
+        out.append("| `{}` | {} |".format(k, per))
+    return out
+
+
+def smoke(rows):
+    base = None
+    for r in rows:
+        if r["step"] == "nocache" and r.get("smoke"):
+            base = set(r["smoke"].get("failed", []))
+    out = ["| Build | Tests | Failed | Failed only with the cache |", "|---|---|---|---|"]
+    any_row = False
+    for r in rows:
+        sm = r.get("smoke")
+        if not sm:
+            continue
+        any_row = True
+        failed = sm.get("failed", [])
+        extra = "-" if base is None or r["step"] == "nocache" else (
+            ", ".join(sorted(set(failed) - base)) or "none")
+        out.append("| {} {} #{} | {} | {} | {} |".format(
+            r["step"], r["label"], r.get("rep", 1), sm.get("total", 0),
+            ", ".join(failed) if failed else "none", extra))
+    return out if any_row else []
+
+
+def main(paths):
+    rows = load_rows(paths)
+    groups = {}
+    for r in rows:
+        groups.setdefault((r["project"], r["platform"]), []).append(r)
+    for (project, platform), rs in sorted(groups.items()):
+        first = rs[0]
+        print("### {} on {} ({})".format(project, platform, first.get("compiler", "?")))
+        print()
+        print("slicecache {} ({}), {}.".format(
+            first.get("slicecache_version", "?"), first.get("slicecache_sha", "?")[:10],
+            first.get("cmake", "?")))
+        print()
+        print("\n".join(build_table(rs)))
+        print()
+        print("Store after each build (slicecache stores plain entries; the baseline keeps each "
+              "distinct object file once, zstd level 1):")
+        print()
+        print("\n".join(store_table(rs)))
+        print()
+        print("Non-cacheable reasons:")
+        print()
+        print("\n".join(reasons(rs)))
+        print()
+        sm = smoke(rs)
+        if sm:
+            print("Smoke test (the build's own tests):")
+            print()
+            print("\n".join(sm))
+            print()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit("usage: cmake-report.py RUNS.jsonl...")
+    main(sys.argv[1:])
