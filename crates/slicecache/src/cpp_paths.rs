@@ -162,7 +162,8 @@ fn has_user_map(cmdline: &[OsString]) -> bool {
 }
 
 /// The one C-family input of a compile line, or none when the line is not such a compile: it
-/// needs `-c`, no `-E`, no response file, and one input. The `-x` language in force at the input
+/// needs `-c`, no `-E`, no response file, no `--` (the maps that the hook appends would come
+/// after it and be input files), and one input. The `-x` language in force at the input
 /// decides; with none (or `-x none`) the extension does.
 fn c_family_input(cmdline: &[OsString]) -> Option<&OsStr> {
     let mut compile = false;
@@ -172,7 +173,7 @@ fn c_family_input(cmdline: &[OsString]) -> Option<&OsStr> {
     let mut all = cmdline.iter();
     while let Some(arg) = all.next() {
         let bytes = arg.as_encoded_bytes();
-        if bytes.starts_with(b"@") || arg == "-E" {
+        if bytes.starts_with(b"@") || arg == "-E" || arg == "--" {
             return None;
         }
         if arg == "-c" {
@@ -523,6 +524,8 @@ mod tests {
         assert_eq!(input("-E a.c"), None);
         assert_eq!(input("-c -E a.c"), None);
         assert_eq!(input("-c -o a.c"), None); // the value of -o is no input
+        // After `--`, an appended map would be an input file.
+        assert_eq!(input("-c -o x.o -- src/b.c"), None);
     }
 
     #[test]
