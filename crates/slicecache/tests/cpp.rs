@@ -3,6 +3,7 @@
 mod common;
 
 use common::cpp::{CppSandbox, copy_tree, holds, required};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 /// A C file whose function returns its own path.
@@ -527,4 +528,65 @@ fn direct_mode_stays_off() {
         assert!(run(&cache, &build, "ninja", &["-n"]).contains("no work to do"));
     }
     assert_eq!(direct_cache_hits(&cache), 0);
+}
+
+/// As `ninja -j` at the start of a build: many compiles at once, and no server runs yet. So
+/// several clients start a server, and one of them wins. Each entry must be stored.
+///
+/// A smoke test: on a machine with no other load it passed also before the fixes that it
+/// checks. Under load (three copies of this test binary at once) it lost each put until a
+/// server that loses the socket stopped opening the store. The tests that fail every time are
+/// `a_server_that_loses_the_socket_never_opens_the_store` and the tests in `late_cache.rs`.
+#[test]
+fn a_parallel_build_from_a_cold_start_stores_each_entry() {
+    const FILES: usize = 16;
+    let cache = CppSandbox::new();
+    let root = cache.path("p");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let compiles: Vec<_> = (0..FILES)
+        .map(|n| {
+            let source = format!("s{n}.c");
+            let text = format!("int s{n}(void) {{ return {n}; }}\n");
+            std::fs::write(root.join(&source), text).unwrap();
+            let mut c = cache.command(env!("CARGO_BIN_EXE_sccache"), &root);
+            c.args(["cc", "-c", &source, "-o", &format!("{n}.o")]);
+            c.spawn().unwrap()
+        })
+        .collect();
+    for compile in compiles {
+        let out = compile.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    cache.wait_for("puts", FILES as u64);
+    let shown = cache.show_stats();
+    let errors = shown.lines().find(|l| l.starts_with("Cache write errors"));
+    assert!(errors.unwrap().ends_with(" 0"), "{shown}");
+}
+
+/// A server that cannot have the socket, because another server has it, must not open the
+/// store. If it does, it keeps the store lock until its open ends, and the server that won gets
+/// no cache meanwhile.
+#[test]
+fn a_server_that_loses_the_socket_never_opens_the_store() {
+    let cache = CppSandbox::new();
+    let socket = cache.server_socket();
+    let folder = socket.parent().unwrap();
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(folder); // it can exist
+    let _winner = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let mut server = cache.command(env!("CARGO_BIN_EXE_sccache"), &cache.path(""));
+    server
+        .env("SCCACHE_START_SERVER", "1")
+        .env("SCCACHE_NO_DAEMON", "1");
+    let out = server.output().unwrap();
+    std::fs::remove_file(&socket).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "the server started: {stderr}");
+    assert!(
+        !cache.store().exists(),
+        "the server opened the store: {stderr}"
+    );
 }
