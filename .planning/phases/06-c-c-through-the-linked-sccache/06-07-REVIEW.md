@@ -239,7 +239,7 @@ before each `write` (refuse when the file changed).
 split from its repository copy, and extended attributes/ACLs and a different owner are dropped.
 **Fix:** For profiles, if `nlink > 1`, write in place (`OpenOptions::write().truncate()`) after a
 backup copy, or refuse with a message.
-**Fix status:** fixed (30ffd7e). A file with more than one hard link is written in place. ACLs and extended attributes of a file with one link are still not kept by the rename.
+**Fix status:** fixed (30ffd7e, mode cap in b911872). A file with more than one hard link is written in place, with the same mode cap as before. This write has no backup copy and is not atomic: a crash during it leaves a part of the text. ACLs and extended attributes of a file with one link are still not kept by the rename.
 
 ### IN-02: The guarded source line returns status 1 when `env.sh` is missing
 
@@ -282,7 +282,7 @@ This case is rare.
 `ccache_stays_in_the_sandbox` can skip on a runner without ccache and CI still passes.
 **Fix:** Install ccache in both jobs and set `SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache`, or
 drop the test.
-**Fix status:** fixed (abd67b8). The macOS job installs ccache and requires it; a required ccache without `--stop-storage-helpers` fails the test. The Linux job does not require ccache: Ubuntu packages a ccache older than 4.13. Not verified locally; check the macOS CI job.
+**Fix status:** fixed (abd67b8). The macOS job installs ccache and requires it; a required ccache without `--stop-storage-helpers` fails the test. The Linux job does not require ccache: the packaged ccache of Ubuntu can be older than 4.13 (not checked). Not verified locally; check the macOS CI job.
 
 ### IN-07: Generality without instantiation — `CCACHE_OURS` is an empty list
 
@@ -315,7 +315,7 @@ placeholder for the planned ccache helper, so the lapse is judgment, not proven.
 | WR-08 | eca323f | fixed |
 | WR-09 | 8c57602 | fixed |
 | WR-10 | 3cb3bd3 | fixed |
-| IN-01 | 30ffd7e | fixed |
+| IN-01 | 30ffd7e, b911872 | fixed |
 | IN-02 | dba532d | fixed |
 | IN-03 | 418156a | fixed |
 | IN-04 | fork 726519cc, pointer 5f20079 | fixed |
@@ -328,13 +328,15 @@ placeholder for the planned ccache helper, so the lapse is judgment, not proven.
 
 **Not changed:** `teardown_leaves_nothing_listening` (`tests/cpp.rs`) fails about one run in four with `WouldBlock` on the store lock, also on the code before these fixes (2 of 6 runs at bf09f06). It is a timing fault of the test harness, not of these fixes; it is not fixed here.
 
-**Gates** (main checkout, `RUSTC_WRAPPER=` empty, after the last fix):
+**Gates** (main checkout, `RUSTC_WRAPPER=` empty, one run on the tree of b911872, the last code commit):
 
 - `cargo build --workspace`: pass
 - `cargo clippy --workspace --all-targets -- -D warnings`: pass
 - `cargo fmt --check`: pass
 - `SLICECACHE_TEST_REQUIRE_TOOLS=ninja cargo test --workspace --locked`: pass, 353 passed, 0 failed, 1 ignored (39 test binaries and doc-test runs)
+- CI steps also run: `cargo clippy --workspace --all-targets --locked --no-deps -- -D warnings` and `scripts/check-architecture.sh`: pass
 - Fork: `cargo test --lib compiler::` in `third_party/sccache`: 466 passed, 0 failed
+- Not covered here: GCC (the "last map wins" part of WR-02 has no test that runs GCC; the Linux CI job is the first run of the C tests with GCC), and ccache in CI (IN-06, macOS job).
 
 ---
 
