@@ -1,290 +1,218 @@
 # Feature Research
 
-**Domain:** P2P, content-deduplicated, multi-language build cache for small groups (solo dev with several machines, small team, OSS project with contributors and CI runners). P2P first, optional S3 backend.
-**Researched:** 2026-12-17
-**Confidence:** MEDIUM. Per-tool hook facts are cross-checked from docs and search. A few items rest on one source or on memory. They are tagged LOW in the text and listed under "Gaps".
+**Domain:** C/C++/CUDA compile caching through the linked sccache (CMake, Make, Ninja launcher) and a ccache storage helper, on top of the v1.0 Rust path
+**Researched:** 2026-12-21
+**Confidence:** MEDIUM (the sccache side is HIGH: source read and own runs; the ccache side is LOW to MEDIUM: docs only, no run)
 
-## How to read this file
+Evidence tags: **SRC** source or doc file in this repo or upstream, read today. **EXP** own run today (below). **DOC** official docs page fetched or `cmake --help` on this machine. **SEARCH** web search only. **MEM** from memory, not checked.
 
-- "Hook" means the way a tool lets a cache plug in. The hook decides the front end and how hard it is.
-- Confidence tags: HIGH = official doc read directly and cross-checked. MEDIUM = two or more sources agree, or one official source. LOW = one source, a third party, or memory.
-- Complexity is the cost for slicecache, not for the tool.
+## What I ran (EXP), and its limits
 
-## Prior art that changes the picture
+- Binary: `target/debug/sccache` of this repo (the fork, built 2026-12-21). Compiler: Apple clang 21 on macOS x86_64. Build type Debug (`-g`). New store for each case.
+- Case 1, plain C file, two folders, `SCCACHE_BASEDIRS` set to each folder: folder B got a hit, and its object had the `DW_AT_comp_dir` of folder A.
+- Case 2, same with `-ffile-prefix-map=<folder>=.`: a hit, and `comp_dir` is `.` in both objects. The map is only right when the basedir is the exact folder of the map. With the parent folder as basedir I got 2 misses.
+- Case 3, `-MD -MF` with absolute `-I`: the hit in B wrote a depfile with B's paths. (sccache runs the preprocessor again on each compile, so the depfile is not taken from the cache.)
+- Case 4, a small CMake project (C and C++, a sub-folder, an `include/` folder, `__FILE__` in one file, `target_precompile_headers`), two clones, Ninja and Unix Makefiles, launcher set only by the environment variables `CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER`. The launcher worked (`sccache /usr/bin/cc ...` in the command lines). 7 compile requests in each clone, 0 non-cacheable, 0 unsupported.
 
-These facts move features between "differentiator" and "table stakes".
+| Basedirs | Generator | Hits in clone B (of 7) | `__FILE__` file | `comp_dir` of B's hit objects |
+|----------|-----------|------------------------|-----------------|-------------------------------|
+| Not set: our default, the folder of the compile = the **build** folder | Ninja | 5 | miss (compiled in B) | `A/build` (wrong, from A) |
+| Not set | Makefiles | 5 | miss | `A/build` |
+| Set by hand to the clone root | Ninja | 6 | hit, object holds `A/src/a.cpp` | `A/build` |
+| Set by hand to the clone root | Makefiles | 6 | hit, same | `A/build` |
 
-1. **Chunk dedup is not new on the REAPI side.** The Remote Execution API now has `SplitBlob` and `SpliceBlob` (content-defined chunking). BuildBuddy implements both, and Bazel 8.7 or 9.1+ can use them with `--experimental_remote_cache_chunking`. BuildBuddy reports 40% less data uploaded and a 40% smaller disk cache on its own repo. EngFlow published similar work in July 2026. (MEDIUM: BuildBuddy blog and changelog, EngFlow blog.) So "we dedup" is a differentiator only across the other front ends (sccache, ccache, Go, Gradle, Turborepo, Docker), and only with P2P and no service.
-2. **No P2P build cache was found.** P2P exists for Nix (Peerix, LAN, uses Nix signing keys) and for container images (Spegel, Dragonfly, Kraken, Azure peerd). Build-cache products (sccache, ccache, bazel-remote, NativeLink, BuildBuddy, Depot, Turborepo, Nx, Gradle) all assume a server or a bucket. This search was not exhaustive. (LOW to MEDIUM.)
-3. **Trust in build caches is mostly a write ACL.** Bazel "blindly trusts" `ActionResult` messages (a maintainer in a bazel-discuss thread). Turned-off upload flags are client behavior, not a security barrier. Real control is at the server. Nix is the exception: every entry is signed and clients keep a `trusted-public-keys` list. (MEDIUM.)
-4. **CREEP (CVE-2025-36852) shows the limit of signing.** The poison is made at build time by a legitimate low-privilege writer (anyone who can open a PR). It passes checksums and access control. Nx deprecated its S3, GCS, Azure and file-system cache packages for this reason. Most sources are Nx's own, so treat the severity score as vendor-stated. Lesson: signing proves who wrote an entry. It does not prove the entry is safe. The feature that matters is a trusted-signer list plus rules for who may write for whom. (MEDIUM.)
-
-## Per-tool front end map
-
-One local daemon with several protocol adapters is the likely shape. Many hooks are plain HTTP GET/PUT on a key.
-
-| Ecosystem | Hook (what the tool speaks) | What slicecache must implement | Complexity | Dedup problem | Confidence |
-|-----------|-----------------------------|--------------------------------|------------|---------------|------------|
-| Rust, C/C++, CUDA via sccache | Storage backends built on OpenDAL: S3, GCS, Azure, Redis, Memcached, GHA, WebDAV, OSS, COS. Local disk is an LRU cache. A multi-level chain (`SCCACHE_MULTILEVEL_CHAIN`, for example disk then remote) with backfill, and a read-only wrapper. Docs warn that a slow first level hurts every request. | A local server that looks like WebDAV, S3 or Redis (pick one, WebDAV is the simplest). Or a native backend if upstream accepts one. | MEDIUM | HIGH: sccache stores compressed entries, so chunks do not repeat. May need raw bytes. This is an open question in PROJECT.md. Measure in Milestone 1. | MEDIUM |
-| C/C++ via ccache | Remote storage by URL: `http`, `https`, `redis`, `oci-os`. From ccache 4.13 these run as separate "storage helper" programs over IPC (`crsh:` endpoint). Redis wiki advises a memory cap with LRU. | A small helper that speaks the crsh IPC, or plain HTTP storage. Check both. | MEDIUM | MEDIUM: ccache compresses with zstd by default (memory, unverified). | MEDIUM |
-| Go | `GOCACHEPROG` (Go 1.24+). Go starts a helper. They talk JSON lines on stdin/stdout. The helper lists the commands it supports. Read-only helpers are allowed (no `put` means Go skips writes). The protocol needs files on disk, because the compiler reads them. Implementations: S3 (platacard/cacheprog), Redis (yonesko/gocacheprog), HTTP (vearutop/gocacheprog). | One small helper binary. On `get`, rebuild the file from chunks into a disk path. On `put`, chunk the file. | LOW to MEDIUM | LOW: Go outputs are plain files. Good dedup candidate. | MEDIUM |
-| JVM: Gradle | HTTP build cache: `GET`/`PUT` on `/cache/<key>`. 200 hit, 404 miss, any 2xx on PUT. Basic auth only. Retries 3 times, then disables the remote cache for the rest of the build. Push and pull are separate settings. Gradle's own node is a Docker image with the same GET/PUT. | A local HTTP route. Return 404 fast on miss. Never return 5xx on peer trouble. | LOW | HIGH (LOW confidence: entries are likely gzip archives, not checked this session). | MEDIUM (protocol), LOW (entry format) |
-| JVM: Maven | Build cache extension (Maven 3.9+ and 4). Remote is any Maven Resolver transport, plain HTTP is enough. Only designated CI builds upload (`maven.build.cache.remote.save.enabled=true`). Config in `.mvn/maven-build-cache-config.xml`. | Same HTTP server as Gradle with the Maven route. | LOW | Unknown. | MEDIUM |
-| JS/TS: Turborepo | Documented Remote Cache API: `HEAD`/`GET`/`PUT` on `/artifacts/{hash}`, bearer token, optional `x-artifact-tag` for signed artifacts. Any `turbo` is compatible with the `v8` endpoints. Signing is a shared secret (`TURBO_REMOTE_CACHE_SIGNATURE_KEY`). A failed check is a cache miss. | HTTP route plus pass-through of the tag header. | LOW | LOW to MEDIUM (tar of build outputs). | MEDIUM (routes), LOW (HMAC formula is third-party) |
-| JS/TS: Nx | Since Nx 20.8, a documented OpenAPI spec for a self-hosted server. Env: `NX_SELF_HOSTED_REMOTE_CACHE_SERVER`, `NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN` (bearer). Several community servers exist (Go, Rust, S3). No conformance test suite was found. | HTTP route per the spec. | LOW | LOW to MEDIUM. | MEDIUM |
-| .NET: MSBuild | No standard remote build cache. MSBuild has an experimental project cache plugin API. Microsoft/MSBuildCache is preview (Azure Blob, Azure Pipelines backends, a read-only option). It needs `msbuild /graph /m /reportfileaccesses`. An exception in a plugin fails the build. | A C# plugin that talks to the slicecache daemon. Must never throw. | HIGH | Unknown. | MEDIUM |
-| Scala: sbt 2.x | Built-in cached tasks. A gRPC client compatible with Bazel REAPI. Config: `Global / remoteCache := Some(uri("grpc://localhost:..."))`. `grpcs://` with headers for auth. sbt 1.x needs a different path (not researched). | Nothing extra once the REAPI front end exists. | LOW after REAPI | LOW to MEDIUM. | MEDIUM |
-| Docker builds: BuildKit | Built-in cache exporters and importers: `inline`, `local`, `registry`, `gha`, `s3`, `azblob`. `mode=min` or `mode=max`. Some need a non-default builder driver. No pluggable external protocol was found (negative claim, not verified in docs). | Present one of: an OCI registry endpoint, an S3-compatible endpoint, or the GHA cache API. | HIGH | HIGH: layers are gzip or zstd. Users should set `compression=uncompressed` on export (memory, verify). | MEDIUM (backends), LOW (no plugin point) |
-| REAPI (Bazel, Buck2, Pants, NativeLink-style clients) | gRPC: `ContentAddressableStorage` (`FindMissingBlobs`, `BatchUpdateBlobs`, `BatchReadBlobs`), `ByteStream`, `ActionCache`, `Capabilities`. Optional `SplitBlob`/`SpliceBlob` and zstd transfer compression. Bazel flags: `--remote_cache`, `--remote_cache_compression`, `--experimental_remote_cache_chunking`. bazel-remote also serves HTTP `/ac/` and `/cas/`. | A gRPC server. Cache only. No execution. | HIGH | LOW: REAPI blobs are raw. Best dedup case. | MEDIUM |
-
-Side effect: if the REAPI server works, sbt 2.x works at once, and Bazel, Buck2 and Pants languages come with it.
+Limits. One tiny project, one compiler. GCC on Linux is not tested. The 7 requests are not split into compile, PCH and other calls, so I cannot say that the PCH compile was a hit. The test project fails to link (my error: a missing `extern "C"`); it does not change the compile counts. The machine was busy with other jobs, so I took no times. The first plain `-g` run (2 hits, 0 misses) reused entries of an earlier run, so it shows a hit, not "A misses, B hits".
 
 ## Feature Landscape
 
-### Table Stakes (Users Expect These)
+### How the tools look to a user (what "normal" is)
 
-Missing any of these and the tool feels broken or unsafe.
+| Tool | Setup the user does | What they see | Paths and debug info | Remote or shared |
+|------|---------------------|---------------|----------------------|------------------|
+| sccache (upstream 0.21) | `-DCMAKE_C_COMPILER_LAUNCHER=sccache` (and CXX, CUDA), or `sccache cc` prefix (SRC README) | `sccache --show-stats`: hits, misses, per-language lines, non-cacheable and unsupported counts (EXP) | Key is the preprocessed text. `SCCACHE_BASEDIRS` strips folders from text and flags. cwd is **not** in the key outside direct mode (EXP). A hit gives the first builder's `comp_dir` (EXP) | OpenDAL backends; direct mode only with local disk (SRC Local.md) |
+| ccache 4.14 | Launcher, prefix, or masquerade symlinks; `ccache.conf` | `ccache -s`, `-v` (reasons), `-x` (compression) (DOC) | `hash_dir` is **on**: the cwd is in the key for `-g` builds, so no cross-folder hit unless `-fdebug-prefix-map` or `-fdebug-compilation-dir` is used. `base_dir` rewrites absolute paths to relative (DOC) | Local first, then remote; `reshare`, `remote_only`, `read-only` (DOC). Built-in HTTP and Redis are deprecated; helpers are the way (DOC news 4.14) |
+| buildcache | Wrapper or launcher (MEM) | Not checked | Not checked | Local plus one remote server; direct-style lookup; Lua wrappers; LZ4 or zstd; version 0.x, formats may change (DOC, GitLab README) |
+
+Difference that matters for us: ccache takes the safe road (no cross-folder hit for `-g` unless the user maps the paths). sccache takes the shared road (hit, wrong paths inside). v1.0 Rust took the shared road (Rust.md in the fork says the same).
+
+### Table Stakes (users expect these)
 
 | Feature | Why Expected | Complexity | Notes |
 |---------|--------------|------------|-------|
-| Local cache that works with no peer and no backend | Every product here (sccache disk, ccache, Gradle local, Turbo local) works alone first | LOW | PROJECT.md "Works on one machine". Dedup of chunks still applies. |
-| Fail open: never break or slow a build | Gradle disables the remote after errors. MSBuild plugin exceptions fail the build. Spegel gives a mirror 20 ms, then falls back. sccache docs warn that a slow first level hurts every request. | MEDIUM | Short peer deadline. Quick 404 on miss. Circuit breaker per peer. Daemon down means a miss, not an error. |
-| Offline mode | A laptop on a train must still build from local entries | LOW | No network call on the hot path when peers are unreachable. Cache a "no peers" state. |
-| Integrity check on every chunk | Core Value. Every chunk is checked against its BLAKE3 ID. | LOW | Check before use and before serving on. Reject and mark the peer. |
-| Read/write split per machine or per role | Gradle push/pull, Maven save only on CI, MSBuildCache read-only flag, GOCACHEPROG read-only helpers, sccache read-only wrapper | LOW | A machine can be read-only. Needed for CI on fork PRs. |
-| Size limit and LRU eviction | bazel-remote `max_size` with LRU. sccache disk LRU. GitHub: 10 GB per repo, 7 days idle, oldest first. Redis LRU advised by ccache. | MEDIUM | With dedup you evict entries, then collect unreferenced chunks. Never break an entry that still points to chunks. |
-| Per-tool hook for the main tools (sccache first) | Users will not change their build tool | MEDIUM | See the front end map. Order by Milestone plan below. |
-| Hit rate and bytes counters | sccache and ccache have a stats command. BuildBuddy and bazel-remote expose Prometheus counters for hit, miss, upload and download bytes. | LOW | `slicecache stats`: hits, misses, bytes served from local, peer, backend. JSON output. |
-| Auth between peers | Bearer or basic auth is standard on every remote cache (Turbo, Nx, Gradle, Bazel, Depot token) | MEDIUM | For slicecache this is the signer or peer key, not a password. See Trust. |
-| Signed action-cache entries and a trusted-signer list | Nix does this by default. Bazel does not and users are exposed. Turborepo has a weaker shared-secret form. A P2P cache without it lets any peer poison builds. | MEDIUM to HIGH | Ed25519 is the proposal in PROJECT.md. Unknown signer means a miss, never an error. |
-| LAN discovery plus a static peer list | Peerix uses LAN broadcast. Spegel uses a DHT. Static list is the fallback when multicast is blocked. | MEDIUM | mDNS or UDP broadcast, plus config list. |
-| One config format: flags, env, TOML | sccache uses env vars. Turbo and Nx use env vars. Gradle and Maven use project files. CI needs env. | LOW | Matches the PROJECT.md composition-root constraint. |
-| A CI recipe for GitHub Actions | Most OSS projects and small teams run it. Depot, Turbo and sccache all ship one. | MEDIUM | See the CI section. Hosted runners are ephemeral and behind NAT (reasoned, LOW), so they act as clients, not peers. |
-| Safe default for untrusted CI jobs | GitHub gives low-trust triggers (`pull_request_target`, `issue_comment`, `workflow_run`) read-only access to the default branch scope. Fork PRs are separate. | LOW | Default: untrusted runs read, never write. |
+| One-command setup of the C/C++ launcher, and `--off` | v1.0 has it for cargo; `setup` is the promise of the project | MEDIUM | CMake reads `CMAKE_<LANG>_COMPILER_LAUNCHER` from the environment when the variable is not set (DOC, `cmake --help-variable`). Only the Makefile and Ninja generators run a launcher; Xcode and Visual Studio do not (DOC). Cargo has a user-wide file; I know of no equal file for CMake (MEM, LOW), so the switch is an environment file sourced from the shell rc, with a marker line that `--off` removes (as `MARK` in `setup.rs`). A GUI IDE on macOS does not read the shell rc: say it, offer `launchctl setenv`. Plain Make and autotools: `CC="sccache cc"` style, per project, not user-wide. Also set `CMAKE_CUDA_COMPILER_LAUNCHER`. Needs the `sccache` we install; no new binary |
+| Find the **project root** for the basedir of a C/C++ compile | Without it, "cross-folder hits" in the milestone goal is only half true. EXP: default basedir = build folder gave 5 of 7, and the `__FILE__` file missed | MEDIUM | `share_between_folders()` sets `SCCACHE_BASEDIRS` to the cwd of the client (SRC `sccache_main.rs`). For cargo the cwd is the workspace. For CMake it is the build folder, often inside or beside the source. Take the root from the input file (git top level, or the nearest `CMakeLists.txt`/`.git` above it), keep the user's own `SCCACHE_BASEDIRS` first, and do not change the Rust behaviour. A TU uses at most one basedir: the one that holds the input file, or the cwd (SRC Local.md), so an out-of-tree build folder needs a test |
+| A decision on **debug-info and `__FILE__` paths** on a cross-folder hit | EXP: B gets `comp_dir` of A (debuggers then look in the wrong folder), and `__FILE__`/asserts name A's sources | MEDIUM | Choices: (a) like Rust v1.0: accept, document, give a prefix-map hint; (b) like ccache: put the cwd in the key when the compile has `-g` and no prefix-map, so debug builds do not cross folders, release builds do; (c) inject `-ffile-prefix-map`: shares, but changes what the user's debugger sees. I recommend (b) as the default and (c) as opt-in. This is a product decision, so ask the owner; do not hide it |
+| Hit rate and reasons, per language | Users judge a cache by this number; the milestone asks for it | LOW | Already printed by `sccache --show-stats`, with "Cache hits (C/C++)", "Non-cacheable compilations", "Unsupported compiler calls" (EXP). Add the C/C++ lines to the `slicecache` stats text or point to the command. Peer bytes and disk use come from the existing `slicecache stats` |
+| Non-cacheable flags are a plain compile, never an error | sccache refuses `-fplugin`, `-fprofile-use`, `-fmodules`, `-fmodules-ts`, `-fcallgraph-info`, `-index-store-path`, multiple inputs (SRC `gcc.rs` tests) | LOW | Comes with sccache. Needs a test that the build still passes and the count shows. Fault or timeout in slicecache = miss: exists from v1.0 (SCC-03); EXP also showed that a store folder that is not mode 700, or a missing config file, gives all misses with the reason only in the log (not on screen). Show that reason in `--show-stats` or `slicecache doctor` later |
+| Correct depfiles with Ninja and Make | A wrong `.d` makes Ninja rebuild always, or never | LOW | EXP: correct on a hit, because the preprocessor runs on each compile. This holds only while direct mode is off. Add a regression check: a second `ninja` in the same tree must say "no work to do" |
+| Precompiled headers (CMake `target_precompile_headers`) do not break the build | Common in C++ projects | MEDIUM | EXP: the PCH compile was accepted (0 non-cacheable) and the build of B compiled. Not proven: that a cached `.pch` from A is valid in B (clang checks the input files). sccache knows `-emit-pch`, `-include-pch`, `-fno-pch-timestamp` for clang and handles `#pragma GCC pch_preprocess` for gcc (SRC). ccache needs `sloppiness = pch_defines,time_macros` for PCH (DOC). Test on clang and on GCC; if it fails, leave PCH uncached |
+| `ccache-storage-slicecache` helper that speaks protocol version 1 | The milestone asks for it; it covers the ccache installed base | MEDIUM | Spec (DOC): ccache starts `ccache-storage-<scheme>`, which listens on the Unix socket in `CRSH_IPC_ENDPOINT`; the greeting has version 1 and capabilities; `get` 0x00, `put` 0x01, `remove` 0x02, `stop` 0x03, `info` 0x04, `exists` 0x05; keys at most 255 bytes; a miss is `noop`, a fault is `err` with a short text; socket umask 077; exit after `CRSH_IDLE_TIMEOUT`. Map to a namespace `ccache` and `EntryKey` (up to 1024 bytes in `slicecache-api`, SRC). Thin client of the daemon socket (`client.rs` has `get` and `put`, SRC). Needs a daemon that runs: if no sccache server is up, the helper must start the daemon or answer `noop` (decision) |
+| ccache config that keeps one copy and plain bytes | Chunk dedup needs plain entries; a second local copy doubles disk | LOW | Document and print in setup: `remote_only = true` (no local copy), `compression = false` (default is zstd level 1; DOC). `file_clone` and `hard_link` are off when `remote_storage` is set (DOC), so no clash. Put the helper where ccache looks first: libexec before `PATH` since 4.13.1 (DOC) |
+| Helper answers inside the ccache timeouts | A slow helper holds the build | LOW | ccache defaults: data timeout 10 s, request timeout 1 min, backend marked failed on a fault (DOC). Our `COPY_WAIT` is 30 s for the whole get (PROJECT.md): shorter than the request timeout but longer than the data timeout. The helper needs its own deadline of a few seconds. What ccache does after an `err` answer: **not verified** (gap). 4.13.3 counts an empty reply as a storage error (DOC) |
+| Measurement on a real CMake project | Milestone goal; the only proof of the claim | MEDIUM | See "Definition of done" |
 
-### Differentiators (Competitive Advantage)
-
-These match the Core Value: same bytes stored and sent once, no service, every chunk checked.
+### Differentiators (competitive advantage)
 
 | Feature | Value Proposition | Complexity | Notes |
 |---------|-------------------|------------|-------|
-| Chunk-level dedup across builds, versions and machines for tools with no dedup (sccache, ccache, Go, Gradle, Turbo, Docker) | Gains come from many builds: 8.4 GiB to 3.2 GiB in the PROJECT.md measurement. REAPI vendors do CDC only for REAPI. | HIGH | Depends on getting raw bytes. Compressed entries may give no gain. Decide from Milestone 1 numbers. |
-| P2P first, no service to run | Target groups have no platform team. All competitors need a server or a bucket. | HIGH | Transport, discovery, backend are traits in PROJECT.md. |
-| Ask peers first, then the optional S3 backend | Fast on a LAN, still works when peers are asleep. S3 is an always-on copy, not a requirement. | MEDIUM | Peer deadline then backend. Backfill to local. |
-| Transfer only missing chunks between peers | After a small code change, send a few KiB, not a whole entry | MEDIUM | Needs a chunk-have query by content ID. |
-| Signer trust tiers (who may write for whom) | Answers CREEP, which signing alone does not stop. Example: entries signed by `ci-main` and my laptops are accepted. Entries from a PR runner key are not. | MEDIUM | This is policy on top of signatures. `TrustPolicy` trait. |
-| Simple "add a machine" flow | Open question in PROJECT.md. Nix key lists are manual and a common pitfall (key mismatch, "not signed by any trusted key"). A short invite or key-enroll command is a real gain. | MEDIUM | Do not invent a PKI. Keep a list of public keys. |
-| Bytes-saved report that separates dedup, peer and backend | Competitors show hit rate. None found show "bytes not stored" or "bytes not sent". | LOW to MEDIUM | Logical size vs stored size. Peer vs backend vs local bytes. Print as a GitHub job summary. |
-| Aged-cache dedup gain shown to the user | Proves value over time | LOW | Falls out of the stats. Also the Milestone 1 measurement. |
-| One daemon serves many tools | One cache for a mixed repo (Rust, Go, JS, Docker) | HIGH | Shared store means shared chunks across tools. |
-| REAPI front end that keeps working with CDC clients | Bazel 8.7/9.1+ can send chunks. Accept them and store them in the same chunk store. | HIGH | Later milestone. |
-| Self-hosted runner as a peer | Self-hosted CI runners can join the group as full peers | LOW once P2P works | Hosted runners cannot (see CI section). |
-| `slicecache doctor` and per-tool setup snippets | Config UX is a top complaint with remote caches. Print the exact Gradle, Turbo, sccache or BuildKit lines. | LOW | Also warn about known dedup killers (compressed entries). |
+| Peer sharing of C/C++ objects, no service | The core value; sccache needs S3 or Redis, ccache needs a remote server | LOW | The `Storage` impl is the same as for Rust; EXP shows hits and 0 write errors through it. Peer path is v1.0 code. Needs a measured proof on C/C++ (not shown yet) |
+| Chunk dedup across versions of C/C++ objects | Debug-info-heavy objects of a project that changes every day may share many chunks | MEDIUM (a measurement, not code) | **Hypothesis.** v1.0 numbers are for Rust entries (0.30 of the size). Nobody has shown it for `.o` files. Measure on 3 or more versions of one project. If it is weak, say so |
+| One store and one size limit for Rust, C/C++ and ccache | One disk budget and one peer exchange for all tools | LOW | Free from the design. The same object bytes inside an sccache entry and a ccache entry should dedup by chunks (hypothesis, measure) |
+| Direct mode on slicecache storage | Warm builds skip the preprocessor. EXP: "Direct cache hits" is 0, because `impl PreprocessorCacheStorage for SccacheStorage {}` is empty (SRC), so each hit runs the preprocessor | MEDIUM to HIGH | Needs `get/put_preprocessor_cache_entry` in `slicecache-sccache`. Entries are changed in place (mutable keys), list include files with digests, and with basedirs they can miss a new header that appears earlier in the search path (SRC Local.md). ccache has direct mode on by default, so users compare warm times. Not needed for the milestone goal; do after the measurement shows the preprocessor cost |
+| Root detection plus opt-in prefix-map injection | Cross-folder hits that are also right for debuggers | MEDIUM | Builds on the two table-stake rows. Opt-in flag, not default |
+| Helper brings ccache projects in with no project change | Projects such as llama.cpp turn ccache on by themselves (`GGML_CCACHE` is `ON`, SRC grep) | LOW once the helper exists | Only `ccache.conf` changes |
+| CUDA through nvcc | The milestone names it; sccache has `nvcc.rs`, `cudafe.rs`, `cicc.rs`, `ptxas.rs` (SRC) and README support | MEDIUM | Needs a Linux x86_64 host with the CUDA toolkit (no GPU needed to compile; no toolkit on macOS, MEM). The two OrbStack Linux machines of phase 5 can be used. Large fat-binary objects: check `SLICECACHE_MAX_ENTRY_BYTES` (1 GiB default, fine) and the 10 GiB store limit, and the known debt "near the size limit new entries are not stored" |
 
-### Anti-Features (Commonly Requested, Often Problematic)
+### Anti-Features (commonly requested, often problematic)
 
 | Feature | Why Requested | Why Problematic | Alternative |
 |---------|---------------|-----------------|-------------|
-| Remote execution | Bazel users expect it. NativeLink and BuildBuddy sell it. | A scheduler and workers are a service to run. Out of the target groups' reach. | Cache only (CAS and action cache). |
-| Hosted cache service or accounts, teams, RBAC | Depot, BuildBuddy, Nx Cloud, Gradle node products all have them | Needs a platform team and money. PROJECT.md Out of Scope. | Signer list and a peer list in a config file. |
-| Web dashboard | Hosted products show hit rates in a UI | A web server and UI to maintain. Low value for a group of 2 to 10. | CLI stats, JSON, optional Prometheus text, GitHub job summary. |
-| FUSE mount on the hot path | Looks like the natural way to share a store | Measured about 11% slower than direct disk. | Chunk store as a library. |
-| New cache protocol | A cleaner design is tempting | Every tool already has a hook. A new protocol needs new client code in each. | Reuse sccache, REAPI, Gradle, Turbo/Nx, BuildKit protocols. |
-| Computing cache keys for the tools | Would allow wrapping any command | Key correctness (inputs, env, toolchain) is each tool's job. Getting it wrong gives wrong builds that look fine. | Store what the tool gives. The key is opaque. |
-| Wrap-any-command generic cache | "Cache my shell script" | Needs input tracking. Same wrong-build risk as above. | Out of scope. Use tools that track inputs. |
-| Trust a shared secret only (Turborepo-style HMAC) | Simple to set up | One leaked secret lets anyone forge entries for everyone. No per-writer identity. | Per-signer Ed25519 keys and a trusted list. Pass Turbo's tag header through when the client uses it. |
-| Bucket-only trust, first writer wins | Easy S3 setup | This is the CREEP design. Any PR writer can poison it. | Signed entries, trusted signers, read-only untrusted runs. |
-| Trust on first use for new peers | Fewer prompts | A rogue LAN host gets trusted at once. | Explicit add of a public key. |
-| Global DHT or public peer network | Spegel uses a DHT inside one cluster | Public peers are untrusted and need NAT, abuse and privacy work. | LAN discovery, static list, later an optional relay. |
-| NAT traversal in the first release | Needed for remote contributors | Large cost. Open question in PROJECT.md. | LAN and static peers first. S3 backend for remote people. Relay later. |
-| Own compression layer inside the front end | Saves bytes on the wire | Compressed data defeats chunk dedup. | Chunk raw bytes, zstd per chunk (as SliceFS does). Ask tools to export uncompressed where they allow it. |
-| Telemetry that phones home | Product analytics | Breaks trust with a group that picks "no service" on purpose. | Local stats only. |
-| Predictive warming or prefetch | Faster first build | Needs a model of the build. Not asked for. | Defer. |
+| Masquerade symlinks (`cc`, `gcc`, `clang` on `PATH`) for all projects | "Works for every build tool" | Hijacks the compiler for the whole user; ccache's own manual warns of conflicts with other tools that do the same (DOC); CMake would record the symlink as the compiler | Launcher variables; `CC="sccache cc"` per project |
+| Silently force `-ffile-prefix-map` or `-fdebug-prefix-map` on every compile | Makes cross-folder hits right | Changes debug paths the user did not choose; breakpoints and source view break | Opt-in; the safe default of the table-stake row |
+| `ccache` and `sccache` stacked on the same build | A project's CMake turns ccache on, we add sccache | Two launchers, double work, two stores | Detect and warn in setup/doctor; `-DGGML_CCACHE=OFF` for llama.cpp (MEM for the mechanism; the option is in SRC) |
+| Cache the link step of C/C++ | Rust links are cached (SCC-06) | Big, often not reproducible, `CMAKE_<LANG>_LINKER_LAUNCHER` is a separate hook; the gain is small next to compiles | Compiles only in v1.1 |
+| Loose direct-mode settings by default (`time_macros`, `include_file_mtime`, `skip_system_headers`) | Faster, more hits | Stale objects with no warning (SRC Local.md lists the cases) | Leave sccache defaults |
+| ccache built-in `http://` or `redis://` storage | Works today with a server | Deprecated in 4.14, removal announced (DOC); Redis is out of scope in PROJECT.md | The helper |
+| Own preprocessor, include scanner or compiler-flag parser | "More control" | A second copy of what sccache does and tests | Use the fork; send fixes upstream as for PR #3208 |
+| Distributed compilation (sccache dist, distcc, REAPI execution) | "Faster cold builds" | A different product; REAPI is later in PROJECT.md | Out of scope |
+| Windows, MSVC `/Zi` PDB, Xcode and Visual Studio generators | Large user base | Windows is OPS-04 (later); `/Zi` needs `/Z7` (SRC README); the two generators ignore a launcher (DOC) | Say "not supported" in setup output |
+| Integrate buildcache | Third tool with a remote layer | Version 0.x, formats may change (DOC); no helper protocol; small base | Skip; revisit only if asked |
+| A hit-rate target as a gate before `__FILE__`/PCH cases are known | A clean number | A number from a project with no `__FILE__` and no PCH hides the two main correctness cases | Choose a project and a flag set that has both |
 
 ## Feature Dependencies
 
 ```
-Chunk store (SliceFS crates, BLAKE3 IDs)
-    ├──requires──> Local-only cache (works with no peer and no backend)
-    │                  ├──requires──> Hit rate and bytes counters
-    │                  └──requires──> Size limit and LRU eviction (with chunk GC)
-    ├──requires──> Chunk exchange by content ID
-    │                  ├──requires──> Integrity check on every chunk
-    │                  ├──requires──> LAN discovery + static peer list
-    │                  └──requires──> Fail open: peer deadline, circuit breaker
-    └──requires──> Per-tool front ends
-                       ├── sccache (WebDAV/S3/Redis shape)  --needs--> raw-bytes decision (Milestone 1)
-                       ├── ccache helper
-                       ├── Go GOCACHEPROG                   --needs--> materialize file to disk
-                       ├── HTTP family: Gradle, Maven, Turbo, Nx (one HTTP server, many routes)
-                       ├── BuildKit (registry or S3 shape)  --needs--> uncompressed export
-                       └── REAPI gRPC (CAS + AC)
-                                ├──enables──> sbt 2.x, Bazel, Buck2, Pants
-                                └──enhanced by──> SplitBlob/SpliceBlob
+Launcher setup (env file, --off)
+    └──requires──> sccache fork binary installed (exists in v1.0 `setup`)
+    └──enhances──> stats lines for C/C++ (LOW, mostly text)
 
-Signed action-cache entries
-    ├──requires──> Key generation and trusted-signer list
-    │                  └──requires──> "Add a machine" flow
-    └──enhanced by──> Signer trust tiers (CREEP answer)
-                           └──requires──> Read/write split (untrusted CI = read only)
+Cross-folder hits for C/C++
+    └──requires──> project root detection (new, MEDIUM)
+    └──requires──> debug-path decision (product decision)
+                       └──enhances──> opt-in prefix-map injection
 
-Optional S3 backend ──requires──> Signed entries (bucket alone is the CREEP design)
-Offline mode ──requires──> Local-only cache
-GitHub Actions recipe ──requires──> Read/write split, S3 backend or a reachable self-hosted peer
-Bytes-saved report ──requires──> Counters, chunk store dedup stats
+Measurement (cold, warm, second folder, peer, versions)
+    └──requires──> launcher setup
+    └──requires──> project root detection  (else the "second folder" number is wrong)
+    └──requires──> peer path of v1.0 (exists)
 
-Sealed-compression tools (sccache, BuildKit layers) ──conflicts──> Chunk dedup gain
-Shared-secret-only trust ──conflicts──> Per-signer trust tiers
+ccache helper
+    └──requires──> a running daemon with the store (client.rs socket; auto-start decision)
+    └──requires──> ccache config guidance (remote_only, compression=false)
+    └──enhances──> same store and limit as sccache
+
+Direct mode (differentiator)
+    └──requires──> get/put_preprocessor_cache_entry in slicecache-sccache
+    └──conflicts──> the depfile check passing "by accident" (re-test depfiles)
+
+CUDA check ──requires──> Linux x86_64 with toolkit; ──requires──> launcher setup for CUDA
 ```
 
 ### Dependency Notes
 
-- **Every front end requires the chunk store and the action-cache record.** Build those before any hook.
-- **Eviction requires the chunk reference model.** Decide how entries point to chunks before writing GC. Evict entries in LRU order, then collect chunks no entry points to. If chunks are shared widely, a chunk is kept until its last entry goes.
-- **Signed entries require key management first.** The signature format touches the action-cache record. Change it later and every stored entry is invalid. Fix the format in the early milestones.
-- **REAPI `ActionResult` has no signature field** (not checked in the proto, LOW). Plan for a side record, for example a signature blob in CAS keyed by the action digest. Check this when the REAPI phase starts.
-- **S3 backend requires signed entries.** Without them it repeats the CREEP flaw.
-- **sccache and BuildKit conflict with dedup** unless raw bytes are reachable. This is the main risk to the Core Value. Milestone 1 measures it.
-- **One HTTP server covers Gradle, Maven, Turborepo and Nx.** Routes differ. Plan one HTTP front end crate with route adapters.
-
-## GitHub Actions (CI integration) facts
-
-From the GitHub dependency-caching reference (read directly, MEDIUM to HIGH):
-
-- 10 GB default per repository. Entries idle for 7 days are removed. Over the limit, oldest by last access go first, which can cause cache thrashing.
-- A run reads its own branch and the default branch. A PR run also reads its base branch. Sibling and child branches are not readable.
-- `pull_request` caches are scoped to the merge ref. Low-trust triggers get read-only access to the default branch scope.
-- Rate limits per repo: 200 uploads and 1,500 downloads per minute.
-- The cache service v2 is a Twirp API (`CreateCacheEntry`, `FinalizeCacheEntryUpload`, `GetCacheEntryDownloadURL`). Third-party, MEDIUM. sccache and BuildKit already have a `gha` backend that uses it.
-
-What this means for slicecache:
-
-- **GitHub-hosted runners are ephemeral and behind NAT, so other machines cannot reach them as peers.** This is reasoned, not sourced. Treat it as LOW until tested. So on hosted runners slicecache is a client: it asks a reachable peer, or the S3 backend.
-- A setup action should install the binary, set the env for each tool, set read-only for untrusted triggers, and print stats in the job summary.
-- A cheap fallback with no service: save and restore the chunk store directory with `actions/cache`. Dedup makes the saved store small. This is a candidate, not a researched fact.
-- Self-hosted runners can be full peers.
-
-## Other observability, eviction and config facts
-
-- Observability in the wild: `sccache --show-stats` and `ccache -s` (memory, LOW). BuildBuddy and bazel-remote export Prometheus counters split by action cache vs CAS, and by hit, miss, upload, with sizes and durations. Depot and Gradle products add dashboards. Small groups do not need dashboards.
-- Eviction in the wild: bazel-remote deletes least recently used files to stay under `--max_size`, with zstd storage by default. GitHub combines idle time with size. Redis advice is a memory cap with LRU.
-- Compression in transfer: bazel-remote accepts `Content-Encoding: zstd` on PUT and `Accept-Encoding: zstd` on GET. Chunk transfer with zstd per chunk is the same idea.
-- Depot: a hosted cache with Bazel, Gradle, Maven, Turborepo, sccache (WebDAV env), Go, Pants and moonrepo recipes, token auth and a configurable retention. It shows what "easy setup" means to users: a few lines of config per tool and one token. (MEDIUM, vendor docs.)
-- Gradle's official node and Develocity add a UI, access control and replication (LOW, memory).
+- **Root detection is the main new work on the sccache path.** `share_between_folders()` is shared with Rust; do not change what cargo sees.
+- **Helper depends on the daemon, not on sccache.** sccache hosts the store and the HTTP-on-socket front end inside its server (SRC `open()` in `sccache_main.rs`). With only ccache in use, nothing hosts the store. This is the one open design point of the helper.
+- **Direct mode conflicts with the cheap depfile result.** Today the preprocessor always runs, so the depfile is right. Direct mode changes that.
+- **ccache manifests (direct mode of ccache) are changed in place** (MEM, LOW). Peers may hold different values for one key. ccache checks the include hashes itself, so a stale manifest should be a miss, not a wrong object, but I did not verify it.
 
 ## MVP Definition
 
-This follows PROJECT.md. Milestone 1 is a measurement spike, not a product.
+### Launch With (v1.1)
 
-### Launch With (Milestone 1: spike)
+- [ ] Launcher setup and `--off` for CMake (C, C++, CUDA variables), with the shell and IDE limits written down
+- [ ] Project root as basedir for C/C++ compiles; a test with an out-of-tree build folder
+- [ ] The debug-path decision, with `comp_dir` and `__FILE__` checks in the test
+- [ ] C/C++ lines in the stats the user reads; reason text when slicecache did not start
+- [ ] Measurement on abseil-cpp (macOS and Linux GCC), see below
+- [ ] `ccache-storage-slicecache`: protocol v1, miss as `noop`, own deadline, `remote_only`, `compression = false`
 
-- [ ] Local chunk store used as a library, local-only mode — base for all later work
-- [ ] sccache hook (WebDAV, S3 or Redis shape, pick the cheapest) — the tool in the spike
-- [ ] Chunk exchange by content ID between two machines on one LAN, BLAKE3 check on every chunk — the spike question
-- [ ] Counters: bytes moved, hits, misses, warm-build time on the second machine — the numbers that decide the design
-- [ ] Aged-cache measurement: one cache filled from about 20 commits, plain size vs store size — the dedup question
-- [ ] A check of whether sccache entries can be stored raw (or whether compression kills the gain) — main design risk
+### Add After Validation (v1.x)
 
-### Add After Validation (Milestone 2 and later, v1.x)
-
-- [ ] Static peer list and LAN discovery as a stable feature — after the spike shows P2P gain
-- [ ] Offline mode and fail-open behavior with peer deadline — needed before anyone trusts it on a real build
-- [ ] Signed action-cache entries, trusted-signer list, add-a-machine flow — needed before any shared use
-- [ ] Size limit and LRU eviction with chunk GC — needed before long-running use
-- [ ] Optional S3 backend — after signing, so the bucket is not a CREEP risk
-- [ ] Go GOCACHEPROG helper — low cost, good dedup candidate, early second tool
-- [ ] HTTP family: Gradle, Maven, Turborepo, Nx — one server, many routes
-- [ ] ccache helper
-- [ ] `stats` command with bytes-saved split, `doctor`, per-tool setup snippets
-- [ ] GitHub Actions setup action, read-only for untrusted triggers
-- [ ] Signer trust tiers
+- [ ] CUDA on Linux with llama.cpp (`-DGGML_CUDA=ON -DGGML_CCACHE=OFF`) - needs a toolkit host
+- [ ] PCH proof for GCC and clang across two folders (if the first test is unclear)
+- [ ] Direct mode in `slicecache-sccache` - when the measurement shows the preprocessor as the main warm cost
+- [ ] Opt-in prefix-map injection
+- [ ] ccache `info`/`exists` used for stats and `slicecache doctor` hints
 
 ### Future Consideration (v2+)
 
-- [ ] REAPI CAS and action cache front end — large surface (gRPC, ByteStream, Capabilities). Brings sbt 2.x, Bazel, Buck2, Pants. Add CDC split/splice later.
-- [ ] BuildKit front end — registry or S3 shape, dedup problem with compressed layers
-- [ ] MSBuild plugin (C#) — preview API, HIGH complexity, no standard hook
-- [ ] NAT traversal or relay for peers on other networks
-- [ ] Optional Prometheus endpoint
-- [ ] sbt 1.x path, other no-hook languages — decide per language
+- [ ] Linked C/C++ outputs (linker launcher)
+- [ ] Windows and MSVC; REAPI-based rules for Bazel C++
+- [ ] Signed entries (TRUST-01) before groups of strangers share objects
+
+## Definition of done: a measurement on a real CMake project
+
+**Candidates** (project facts from SRC grep and DOC; sizes are not checked, count them first):
+
+1. **abseil-cpp** (latest LTS tag `20260817.0`, 2026-08-18, SEARCH via GitHub API). Pure C++, CMake, no third-party code for a library-only build, no ccache hook in the top `CMakeLists.txt` (SRC grep). Use `-DBUILD_TESTING=OFF`, or tests with a local googletest (`-DABSL_LOCAL_GOOGLETEST_DIR`, DOC) so that the "run the tests on the cached build" gate works. Older LTS tags give the version series.
+2. **llama.cpp** (C and C++, CMake, optional CUDA with `-DGGML_CUDA=ON`, DOC `docs/build.md`). Changes every day, so a series of commits is easy; the CUDA case is the only one that needs a toolkit host. It has `GGML_CCACHE` default `ON` (SRC grep): set it to `OFF`.
+
+Why not a tiny project (fmt) or a huge one (LLVM, OpenCV): too small to show dedup, or too slow to run six times.
+
+**Runs** (same machine for 1 to 4; a second machine for 5):
+
+| # | Run | Reading |
+|---|-----|---------|
+| 0 | Count: `CMAKE_EXPORT_COMPILE_COMMANDS=ON`, take the number of C and C++ entries from `compile_commands.json`. All rates use this number | The number N |
+| 1 | Cold: empty store, build | Wall and CPU time; misses = N; store bytes |
+| 2 | Warm: same folder, `clean`, build | Hits of N; time |
+| 3 | Second folder: a new clone of the same commit, new build folder | Hits of N; `dwarfdump` `comp_dir` and `__FILE__` as in the decision; a second `ninja` says "no work to do" |
+| 4 | Versions: build 3 or more tags or commits in order (PROJECT.md: one new build gives no gain) | Store bytes against the sum of entry bytes (raw, from `show-stats` and `slicecache stats`) |
+| 5 | Peer: second machine, empty local store, group key set, build | Peer bytes received against entry bytes; wrong chunks = 0; time |
+| 6 | Fault: stop the daemon in the middle of a build | The build ends with no error; the rest are misses |
+| 7 | Same on the ccache path (helper, `remote_only`, `compression = false`) for runs 1 to 3 | Hits from `ccache -s` |
+| 8 | Reference: stock ccache and stock sccache with disk cache, runs 1 to 3 | Warm time and hit rate to compare. We should not be slower in warm time by more than noise; if we are, direct mode moves up |
+
+**Gates (a build fails the check if one is false):**
+- Tests (or a smoke program) pass on the build made from the cache in runs 2, 3 and 5.
+- 0 non-cacheable compiles on the stock flags of the project; every non-cacheable one has a reason in the output.
+- Run 3: `comp_dir` and embedded source paths match the decision (b or c above), and `ninja` has no work after the build.
+- Run 5: 0 wrong chunks (the v1.0 check).
+
+**Numbers to report, with bars proposed from v1.0 (these are my proposal, not a requirement; v1.0 had no fixed bar):** warm hits near all of N (v1.0 SliceFS: 334 of 334); second folder at least 90% (v1.0: 529 of 564 = 94%); disk use as a share of raw entries (v1.0 aged cache: 0.30; for C/C++ say what you get, it may be higher); peer bytes as a share of entry bytes (v1.0: 17%, with dedup and zstd not separated; separate them this time by running once with the decode step off if cheap).
+
+**Host limits:** the Mac is also a work machine with other jobs (I saw 400% CPU of others while running the CMake tests), so repeat each timing and keep CPU time too. All my EXP runs are Apple clang; the first real GCC result must come from the Linux machines. CUDA needs the toolkit on Linux x86_64.
 
 ## Feature Prioritization Matrix
 
 | Feature | User Value | Implementation Cost | Priority |
 |---------|------------|---------------------|----------|
-| Local-only cache on chunk store | HIGH | LOW | P1 |
-| BLAKE3 check per chunk | HIGH | LOW | P1 |
-| Chunk exchange by content ID on LAN | HIGH | MEDIUM | P1 |
-| sccache hook | HIGH | MEDIUM | P1 |
-| Counters (bytes, hits, time) | HIGH | LOW | P1 |
-| Aged-cache dedup measurement | HIGH | LOW | P1 |
-| Fail open and peer deadline | HIGH | MEDIUM | P1 for Milestone 2 |
-| Offline mode | HIGH | LOW | P1 for Milestone 2 |
-| Signed entries and trusted signers | HIGH | MEDIUM to HIGH | P1 for Milestone 2 |
-| Eviction (LRU, chunk GC) | HIGH | MEDIUM | P1 for Milestone 2 |
-| Static peer list and discovery | HIGH | MEDIUM | P1 for Milestone 2 |
-| Read/write split | HIGH | LOW | P1 for Milestone 2 |
-| Optional S3 backend | MEDIUM | MEDIUM | P2 |
-| Go GOCACHEPROG helper | MEDIUM | LOW to MEDIUM | P2 |
-| HTTP family (Gradle, Maven, Turbo, Nx) | HIGH | LOW to MEDIUM | P2 |
-| ccache helper | MEDIUM | MEDIUM | P2 |
-| Bytes-saved report, doctor, snippets | MEDIUM | LOW | P2 |
-| GitHub Actions setup action | HIGH | MEDIUM | P2 |
-| Signer trust tiers | MEDIUM | MEDIUM | P2 |
-| Add-a-machine flow | MEDIUM | MEDIUM | P2 |
-| REAPI front end | MEDIUM | HIGH | P3 |
-| BuildKit front end | MEDIUM | HIGH | P3 |
-| MSBuild plugin | LOW | HIGH | P3 |
-| NAT traversal or relay | MEDIUM | HIGH | P3 |
-| Prometheus endpoint | LOW | LOW | P3 |
-
-**Priority key:**
-- P1: Must have for launch (the spike, then the first usable release)
-- P2: Should have, add when possible
-- P3: Nice to have, future consideration
+| Launcher setup and `--off` | HIGH | MEDIUM | P1 |
+| Project root as basedir | HIGH | MEDIUM | P1 |
+| Debug-path decision and test | HIGH | MEDIUM | P1 |
+| C/C++ stats lines and "did not start" reason | MEDIUM | LOW | P1 |
+| Measurement on abseil-cpp | HIGH | MEDIUM | P1 |
+| ccache helper (protocol v1) | HIGH | MEDIUM | P1 (milestone names it) |
+| ccache config guidance in setup | MEDIUM | LOW | P1 |
+| PCH proof | MEDIUM | MEDIUM | P2 |
+| CUDA on Linux (llama.cpp) | MEDIUM | MEDIUM | P2 |
+| Opt-in prefix-map injection | MEDIUM | MEDIUM | P2 |
+| Direct mode on slicecache storage | MEDIUM | HIGH | P2 |
+| Version dedup report for C/C++ | HIGH (it is the core value) | LOW (measure) | P1 inside the measurement |
+| Linked C/C++ outputs | LOW | HIGH | P3 |
 
 ## Competitor Feature Analysis
 
-| Feature | sccache / ccache | bazel-remote / NativeLink / BuildBuddy | Turborepo / Nx / Gradle node / Depot | Nix + Peerix, Spegel | Our Approach |
-|---------|------------------|----------------------------------------|--------------------------------------|----------------------|--------------|
-| Needs a server or bucket | Bucket or Redis or HTTP | Yes | Yes (Depot, Nx Cloud hosted) | No (P2P) | No. P2P first, S3 optional |
-| Dedup | None | CDC (BuildBuddy, EngFlow) | None | Whole store paths / image layers | Chunk-level, all front ends |
-| Trust of entries | Storage ACL | Write ACL, Bazel trusts results | Bearer token. Turbo has shared-secret tag | Signed, trusted-key list | Signed entries, signer tiers |
-| Eviction | Local LRU | LRU by size (bazel-remote) | Retention (Depot), cleanup | None / registry-driven | Size limit plus LRU, chunk GC |
-| Offline | Local disk | Client falls back to local | Local cache | Peerix works on a LAN | First-class |
-| Observability | Stats command | Prometheus, UI | Dashboards (hosted) | None | CLI stats, bytes saved split |
-| CI | GHA backend (sccache) | Self-hosted or SaaS | Setup docs, tokens | n/a | Setup action, read-only untrusted |
-| Config UX | Env vars | Flags in `.bazelrc` | Env vars, project files | NixOS module | Flags, env, TOML, `doctor` |
-
-## Gaps
-
-- Gradle and sccache entry formats (compressed or not) were not verified. They decide the dedup gain. Milestone 1 should measure them.
-- No source for "GitHub-hosted runners cannot be reached as peers". Test it early.
-- BuildKit has no pluggable cache protocol: a negative claim, not checked in BuildKit source. Check before the BuildKit phase.
-- Turborepo HMAC formula is third-party only. Read the OpenAPI JSON before relying on it.
-- REAPI `ActionResult` signature carriage not checked in the proto.
-- ccache 4.13 storage helper details came from one page. Check the helper IPC spec before the ccache phase.
-- sbt 1.x remote cache path was not researched.
-- Stats command names for sccache and ccache are from memory.
-- Dragonfly, Kraken and Peerix details are from project docs, not tested.
+| Feature | sccache (upstream) | ccache 4.14 | Our approach |
+|---------|--------------------|-------------|--------------|
+| Launcher for CMake | Yes (README) | Yes (launcher, prefix, masquerade) | Env file by `setup`, off by `--off` |
+| Cross-folder hits | `SCCACHE_BASEDIRS`; first builder's `comp_dir` on a hit (EXP) | `base_dir`; `hash_dir` default keeps debug builds apart (DOC) | Root detection plus a clear debug-path rule |
+| Direct mode | Local disk only (SRC) | Default; depend mode too | Off at first; P2 |
+| Remote | OpenDAL (S3, Redis, ...) | Helpers (HTTP, Redis, file, ours) | Peers, no service |
+| Dedup of stored bytes | None; zstd per entry | None; zstd per entry (level 1) | Chunk store, plain entries: to be measured |
+| PCH | clang flags known; GCC pch_preprocess (SRC) | "Limited", needs sloppiness (DOC) | Test, else uncached |
+| CUDA | nvcc, clang CUDA, HIP (SRC) | `compiler_type` nvcc; auto depend mode on Windows (DOC) | Through sccache; Linux check |
+| Stats | `--show-stats` per language | `-s`, `-v`, `-x` | Reuse both |
+| C++20 modules | Partial with clang; GCC and MSVC bypass (SRC README) | Not supported in general; clang module files hashed since 4.14 (DOC) | Whatever sccache does; list in docs |
 
 ## Sources
 
-- [Go cmd/go cacheprog package](https://pkg.go.dev/cmd/go/internal/cacheprog) and Go issue [#59719](https://golang.org/issue/59719). Helpers: [platacard/cacheprog](https://github.com/platacard/cacheprog), [vearutop/gocacheprog](https://pkg.go.dev/github.com/vearutop/gocacheprog), [yonesko/gocacheprog](https://pkg.go.dev/github.com/yonesko/gocacheprog). MEDIUM.
-- [sbt 2.x remote cache setup](https://www.scala-sbt.org/2.x/docs/en/reference/remote-cache-setup.html), [eed3si9n: sbt remote cache with Bazel compat](https://eed3si9n.com/sbt-remote-cache-with-bazel-compat), [bazel-remote](https://github.com/buchgr/bazel-remote). MEDIUM.
-- [Microsoft/MSBuildCache](https://github.com/microsoft/MSBuildCache), [MSBuild ProjectCachePluginBase source](https://source.dot.net/Microsoft.Build/BackEnd/Components/ProjectCache/ProjectCachePluginBase.cs.html). MEDIUM (search summary, pages not opened).
-- [Nx self-hosted caching](https://nx.dev/docs/guides/tasks--caching/self-hosted-caching), [Nx CVE-2025-36852 (CREEP) post](https://nx.dev/blog/cve-2025-36852-critical-cache-poisoning-vulnerability-creep), [NVD CVE-2025-36852](https://nvd.nist.gov/vuln/detail/CVE-2025-36852). MEDIUM (vendor source plus NVD).
-- [Apache Maven Build Cache Extension, remote cache](https://maven.apache.org/extensions/maven-build-cache-extension/remote-cache.html). MEDIUM.
-- [Docker BuildKit cache backends](https://docs.docker.com/build/cache/backends) and [GitHub Actions cache backend](https://docs.docker.com/build/cache/backends/gha/). MEDIUM.
-- [sccache configuration and multi-level docs](https://docs.rs/crate/sccache/0.17.0/source/docs/MultiLevel.md), [ccache storage helpers](https://ccache.dev/storage-helpers.html), [ccache Redis storage](https://github.com/ccache/ccache/wiki/Redis-storage). MEDIUM.
-- [Gradle HttpBuildCache](https://docs.gradle.org/current/javadoc/org/gradle/caching/http/HttpBuildCache.html), [Gradle build cache node forum thread](https://discuss.gradle.org/t/own-build-cache-server-backend/24645). MEDIUM.
-- [Turborepo Remote Cache spec](https://turborepo.dev/api/remote-cache-spec), [vx remote cache design (third-party HMAC formula)](https://vznjs.github.io/vx/design/remote-cache/). MEDIUM (routes), LOW (formula).
-- [BuildBuddy CDC blog](https://buildbuddy.io/blog/content-defined-chunking), [BuildBuddy CDC changelog](https://www.buildbuddy.io/changelog/bazel-remote-cache-cdc/), [EngFlow CDC blog (2026-07-15)](https://blog.engflow.com/2026/07/15/reduce-llvm-build-artifact-storage-costs-by-50-with-content-defined-chunking/), [BuildBuddy Prometheus metrics](https://buildbuddy.io/docs/prometheus-metrics-on-prem). MEDIUM.
-- [Bazel remote caching docs](https://bazel.build/remote/caching), [Securing a shared remote cache](https://bazel.virtuslab.com/book/6~2~3/), [bazel-discuss thread on public HTTP cache risk](https://groups.google.com/g/bazel-discuss/c/0005BAB_mlI). MEDIUM (third-party book and mailing list).
-- [Peerix](https://codeberg.org/mojamed/peerix), [NixOS wiki: signing store paths](https://wiki.nixos.org/wiki/Signing_store_paths), [Spegel](https://github.com/XenitAB/spegel), [Dragonfly docs](https://d7y.io/docs/next), [Azure peerd design](https://github.com/Azure/peerd/blob/main/docs/design.md). MEDIUM.
-- [GitHub dependency caching reference](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching) (read directly). MEDIUM to HIGH.
-- [Depot Cache](https://depot.dev/docs/cache/overview). MEDIUM (vendor).
+- SRC, this repo: `.planning/PROJECT.md`; `crates/slicecache/src/{setup.rs,sccache_main.rs,client.rs,config.rs}`; `crates/slicecache-sccache/src/lib.rs`; fork `third_party/sccache`: `README.md`, `docs/{Local,Caching,Configuration}.md`, `src/compiler/{gcc,clang,c}.rs`, `src/cache/storage.rs`.
+- EXP: the four runs above, with `target/debug/sccache`, CMake 4.4.4, Ninja, Apple clang 21. Scripts and folders were in `/tmp` and are removed.
+- DOC: ccache `doc/remote_storage_helper_spec.md`, `doc/news.adoc` (4.13 to 4.14.4) and the manual (ccache.dev/manual/latest.html; raw `manual.adoc`), read 2026-12-21; `cmake --help-variable CMAKE_<LANG>_COMPILER_LAUNCHER` and `--help-property <LANG>_COMPILER_LAUNCHER` on CMake 4.4.4; llama.cpp `docs/build.md`; abseil `CMake/README.md`; buildcache README (gitlab.com/bits-n-bites/buildcache). The seam tier for web fetches is LOW (not cross-checked); the ccache points are listed as MEDIUM only where the local ccache 4.14.3 and the news file agree, and I did not run the helper protocol.
+- SEARCH: sccache issue 35 and Mozilla bug 1524662 (prefix maps and `-EP` with sccache); GitHub API for the abseil release tag. LOW.
+- MEM, marked in the text: no user-wide CMake config file; ccache manifest behaviour; the exact way `GGML_CCACHE` wraps the compiler.
 
 ---
-*Feature research for: P2P, content-deduplicated, multi-language build cache*
-*Researched: 2026-12-17*
+*Feature research for: C/C++/CUDA caching in slicecache v1.1*
+*Researched: 2026-12-21*

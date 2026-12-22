@@ -2,6 +2,8 @@
 
 #![allow(dead_code)] // each test target uses a part of this file
 
+pub mod cpp;
+
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader};

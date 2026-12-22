@@ -120,7 +120,7 @@ pub fn engine(
         transport,
         clock,
         eviction: Some(Arc::new(LruLimit {
-            max_bytes: config.max_store_bytes.unwrap_or(u64::MAX),
+            size: config.size_limit,
             free_bytes: FREE_BYTES,
             floor_bytes: FLOOR_BYTES,
         })),

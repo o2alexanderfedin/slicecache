@@ -1,488 +1,335 @@
 # Pitfalls Research
 
-**Domain:** P2P, content-deduplicated, multi-language build cache (chunk exchange under sccache, Gradle, Turborepo, BuildKit, REAPI front ends)
-**Researched:** 2026-12-17
-**Confidence:** MEDIUM overall. The sccache facts are HIGH (source read directly at tag v0.21.0). The network and Wi-Fi items are LOW (forum reports, no authoritative source).
+**Domain:** C/C++ and CUDA caching for a P2P chunk-dedup build cache (milestone v1.1), through (1) the linked sccache fork as a compiler launcher and (2) a ccache 4.13+ storage helper
+**Researched:** 2026-12-21
+**Confidence:** MEDIUM-HIGH. The key facts come from the fork source and from runs on this Mac (HIGH for this machine, Apple clang, and the tested versions). Linux/GCC, CUDA, and PCH relocation are untested (LOW).
 
-## How to read this file
+**Source tags** (the project's table, plus one): SRC = source read (the fork in `third_party/sccache`, or ccache `master`), DOC = official docs page, SEARCH = web search only, MEM = training knowledge, not re-checked. **EXP** = run on this machine on 2026-12-21 with `target/debug/sccache` (the slicecache-linked build), ccache 4.14.3, CMake 4.4.4, Ninja 1.13.2, Apple clang (Command Line Tools), every run with its own `SLICECACHE_STORE`, `SLICECACHE_CONFIG` (an own empty file), and `SCCACHE_DIR`. The `research-plan` and `research-store` seam was not used for this file.
 
-- No roadmap exists yet. Phases are named by PROJECT.md topic: **M1 spike**, **sccache front end**, **peer transport and discovery**, **trust and signing**, **eviction**, **BuildKit**, **Gradle/Turborepo**, **REAPI**, **off-LAN peers**.
-- Each critical pitfall says **Spike: HANDLE** (the M1 spike must get it right or its numbers are wrong) or **Spike: RECORD** (write it down, do not build it). Building NAT traversal or signing inside the spike is itself a pitfall: it grows a measurement spike into a product.
-- Confidence tags: the research seam gave WebSearch = LOW (MEDIUM when cross-checked) and WebFetch = LOW. Facts marked "source read directly" come from `curl` of tagged source files. The seam has no provider for that, so the tag is mine. Forum items stay LOW.
+## Experiment record (read first: it changes the plan)
 
-## Facts measured or read that drive this file
+| # | Setup | Result |
+|---|-------|--------|
+| E1 | Real CMake+Ninja project, 3 files, `-DCMAKE_C_COMPILER_LAUNCHER=<linked sccache>`, out-of-tree, folders `a` and `b` under `/tmp`, **no `__FILE__` in the sources**, default wrapper basedir (= cwd = `build/`) | `b`: 2 of 2 hits, ninja `no work to do` afterwards. Cross-folder sharing works with no basedir help, because sccache preprocesses with `-P` (no line markers) and the preprocessor arguments (`-I...`) are not in the key (SRC `gcc.rs` `ignorable_whitespace_flags`; EXP) |
+| E2 | Same, plus `src/w.c` with `return __FILE__;` | Out-of-tree: `b` hit 2, missed `w.c` (per-folder key, safe). In-source build under `/tmp` (the wrapper basedir is the real path `/private/tmp/...`, the literal says `/tmp/...`): `d` hit 2, missed `w.c` (safe by luck of the symlink) |
+| E3 | E2 with in-source builds in two folders under `$HOME` (no symlink) | **`d`: 3 of 3 hits, and `w.c.o` holds `/Users/.../c/proj/src/w.c`, the path of folder `c`.** This is the real defect: the wrapper's default basedir strips the folder inside the string literal of `__FILE__`, so two folders share a key and the second gets the first folder's path baked into its code |
+| E4 | Hand-written compiles (`-g`, absolute paths, `__FILE__` + `assert`), `SCCACHE_BASEDIRS=<a>:<b>` | 1 hit; object holds `/private/tmp/.../a/build` (comp dir) and `/tmp/.../a/src/m.c` (`__FILE__`). `-ffile-prefix-map=<root>=.` with only the `/tmp/...` spelling still left the comp dir as `/private/tmp/...` (the real cwd). With both spellings the object had only `./build`, `./src/m.c` and still hit |
+| E5 | `check_c_source_compiles` during `cmake -S -B` with the launcher set | `Compile requests 0`: the configure-time check did not reach sccache (or is not counted). No cache noise from it |
+| E6 | `Direct cache hits` and `Direct cache misses` in all runs | 0 and 0: the preprocessor cache (direct) mode is not used with the slicecache storage (consistent with the "not using local storage" rule in `docs/Local.md`). Dependency files are therefore produced by local preprocessing |
+| E7 | PCH: `sccache clang -O1 -c -x c-header p.h -o p.pch`, then `-include-pch`; change the body of an inline function in `p.h`, rebuild the PCH, recompile | Both steps cached (2 misses, then 2 more misses); the second object was **correct** (new value). The PCH content reached the key in this case. Without `-c` the PCH step is not a compile and passes through |
+| E8 | ccache 4.14.3, `remote_storage = slicecache://x`, **no** `ccache-storage-slicecache` on PATH | **Exit code 1, no object file:** `ccache: error: unknown remote storage scheme: slicecache`. The build breaks |
+| E9 | Same, stub helper that writes its env and exits at once | Compile succeeds (exit 0) but the first miss takes **10 s**. A second different source takes 10 s again (a new ccache process spawns again). With `data-timeout=1s|request-timeout=2s` still 10 s; with `remote_only=true` still 10 s. A source that is already in the local cache is served without the helper (0 s) |
+| E10 | The same stub: environment of the helper | `CRSH_IPC_ENDPOINT=/tmp/ccache-tmp-501/storage-slicecache-<40 hex>` (79 characters), `CRSH_URL`, `CRSH_IDLE_TIMEOUT=600`, `CRSH_NUM_ATTR=0` |
+| E11 | `remote_storage = slicecache://x|helper=<absolute path>` with the helper not on PATH | Found and used: an absolute `helper=` attribute removes the PATH dependency |
 
-| Fact | Where from | Confidence |
-|------|-----------|------------|
-| A FUSE mount was about 11% slower than direct disk | PROJECT.md (measured, SliceFS issue #705 / PR #707) | HIGH (own measurement) |
-| One fresh cache of one build shows no dedup gain: 239 MiB to 238 MiB | PROJECT.md (measured) | HIGH (own measurement) |
-| Cold compile 125 s, full-cache compile 38 s, 296 objects, about 240 MiB | PROJECT.md (measured, one macOS machine) | HIGH (own measurement) |
-| Old sccache folder 8.4 GiB plain to 3.2 GiB in a SliceFS store; `target/debug` 11.6 GiB to 3.7 GiB | PROJECT.md (measured) | HIGH (own measurement) |
-| sccache entry = ZIP archive whose entries are declared `Stored` but hold zstd data; level from `SCCACHE_CACHE_ZSTD_LEVEL`, default 3; the reader rejects any entry that is not `Stored` | `src/cache/cache_io.rs` at v0.21.0, source read directly | HIGH |
-| sccache gives up on a cache lookup after `SCCACHE_CACHE_READ_TIMEOUT_SECS`, default 60 s, then compiles locally and counts a "cache timeout" | `src/compiler/compiler.rs` at v0.21.0, source read directly | HIGH |
-| sccache v0.21.0 has `get_raw` / `put_raw` on its `Storage` trait and `StorageGetRaw` / `StoragePutRaw` server requests | `src/cache/storage.rs`, `src/server.rs` at v0.21.0, source read directly | HIGH (use not yet tested) |
-| Gradle wraps its tar in gzip | `GZipBuildCacheEntryPacker.java`, master, source read directly | HIGH |
-| Turborepo archives are tar compressed with zstd (level 3, multithreaded); the HMAC covers hash, team id, body length and the artifact body | `turborepo-cache` crate, main, source read directly | MEDIUM (main branch, not a tag) |
-| BuildKit has an internal `Uncompressed` compression type; the Docker docs page lists only gzip, estargz, zstd | `util/compression/compression.go`, master; docs page | MEDIUM. Not tested for the cache exporter. Verify before relying on it. |
-| REAPI digests of compressed blobs are over the uncompressed data; servers must verify | `remote_execution.proto`, main | HIGH |
+---
 
 ## Critical Pitfalls
 
-### Pitfall 1: Chunking bytes that are already compressed (dedup silently becomes zero)
+### Pitfall 1: The wrapper's default basedir makes C/C++ share a key across folders for code that contains its own path (stale `__FILE__`)
 
-**What goes wrong:**
-The chunk store sees opaque, compressed blobs. A one-byte change early in the input changes everything after it in a gzip or zstd stream, so content-defined chunking finds nothing to share. The store is no smaller than the plain cache, and nothing fails loudly. Every tool in scope compresses:
+**What goes wrong:** `share_between_folders()` (`crates/slicecache/src/sccache_main.rs`) sets `SCCACHE_BASEDIRS` to the cwd of the sccache client when the user set none. For C/C++ built in-tree the cwd is the project root, so `strip_basedirs` removes the root from the preprocessed text, including inside string literals (it strips a path after a space, a quote, or `<`; SRC `util.rs`). A source that uses `__FILE__`, `assert`, `__builtin_FILE`, or logging macros then has the same key in every folder, and the second folder receives code with the first folder's path (E3). For Rust, D-09 accepts that outputs keep the paths of the builder's folder, and it keeps `env!` values in the key; the C analogue (`__FILE__` as data in the code) has no such rule yet.
 
-| Tool | What is on the wire or disk | Addressed by | Consequence for slicecache |
-|------|-----------------------------|--------------|----------------------------|
-| sccache | ZIP (Stored) holding zstd, level 3 default | Input key (hash of compiler inputs), not by the blob | Safe to decode on put and re-encode on get. The reader only needs a valid zstd stream. |
-| Gradle | tar inside gzip, over HTTP PUT/GET | Input key | Same as sccache: decode to tar, chunk the tar, re-gzip on get. |
-| Turborepo | tar.zst, and optionally an HMAC tag | Task hash, but the HMAC covers the artifact body | If signature mode is on, the client checks the tag over the bytes it receives. Re-encoded bytes fail the check. Store exact bytes (poor dedup) or keep signature mode off and rely on slicecache's own signing. |
-| BuildKit / OCI | Layer blobs in gzip or zstd | Digest of the compressed blob | Recompression must be byte-exact, or the layer must be exported uncompressed. Different gzip implementations give different bytes. |
-| REAPI | CAS blobs, optionally zstd on the wire | Digest of the uncompressed data | Best case. Store raw, compress on the wire only. |
+**Why it happens:** Basedirs came from the Rust design, where the cwd is the workspace root and the path appears only in debug info and in `env!` values. For C/C++ the preprocessed text has the path in string literals, and the option that removes line markers (`-P`) means the line markers (the part that basedirs was made for) are not in the text at all, so for C/C++ the only text that basedirs changes in the hash is the literals (SRC; E1 shows sharing works without it).
 
-**Why it happens:**
-Every build tool compresses to save bandwidth to a central server. A P2P chunk store wants the opposite: raw bytes, then compress each chunk. sccache has no raw mode. The docs list only a zstd level (1 to 22). Setting the level does not turn compression off.
+**Consequences:** wrong `__FILE__` after a hit; tests that locate data relative to `__FILE__` read another checkout; assertion text names a folder that may not exist on this machine. It is silent.
 
-**How to avoid:**
-- For sccache: decode in slicecache. Unzip, zstd-decode each object, chunk the raw bytes, store chunks (zstd per chunk, as SliceFS does). On get, rebuild the ZIP and re-encode. Budget CPU for this on the hit path. It is part of the "warm build time" the spike measures.
-- Sign and address entries over the **decoded** form (list of chunk IDs of raw bytes), never over the wire bytes. See Pitfall 5.
-- For BuildKit, decide one of: (a) export layers uncompressed (the source has the type, the docs page does not list it, so test it), (b) store compressed layer blobs as opaque and accept poor dedup, (c) deterministic recompression. Pick (a) if it works.
-- Do not claim zstd `--rsyncable` as the fix. A restic user reported it was slow and less efficient than native chunking (anecdotal, LOW). Native chunking of raw bytes is the path.
-- Check whether two entries with identical outputs are byte-identical as stored. The ZIP writer sets no explicit modification time in `cache_io.rs`; what the zip crate writes by default was **not verified**. Test by compiling the same file twice and comparing entries.
+**How to avoid:** Pick one of three states per project, and make it explicit:
+- (a) No basedir and no prefix map. Sources with a path in their text get a per-folder key (safe); other sources share (E1, E2). Debug info keeps the comp dir of the builder (accepted by D-09).
+- (b) A basedir **together with** `-ffile-prefix-map=<root>=.` (both spellings, Pitfall 3). Then `__FILE__` is already `./src/x.c` in the preprocessed text and the key is shared **and** correct (E4). The fork strips basedirs from compiler arguments before hashing (SRC `hash_arguments`), so the flag does not make the key per folder.
+- (c) A basedir with no prefix map. This is the current default for in-tree builds, and it is the defective state (E3). Do not ship it for C/C++.
+- Recommended: for C/C++ the setup sets a basedir only when it also adds the prefix map; otherwise it sets `SCCACHE_BASEDIRS=` (empty turns it off for that compile; SRC `Configuration.md`). A fork change is cleaner: for C/C++ ignore basedirs for the preprocessed text and use them only for arguments.
+- `-ffile-prefix-map` needs GCC 8+, Clang 10+ (MEM; Apple clang floor not checked; Clang here accepted it). It also changes the runtime value of `__FILE__`; tests that open files by it break (document and allow an opt-out).
 
-**Warning signs:**
-- Store size is within a few percent of plain size on an aged cache.
-- Chunk hit rate between consecutive commits is near zero.
-- The chunk size histogram looks like random data (zstd output does not compress again).
+**Warning signs:** `strings -a obj.o | grep <other folder>`; a source with `__FILE__` that hits in a second folder; an `assert` message that names the first folder.
 
-**Phase to address:** M1 spike (sccache decode path, **HANDLE**). BuildKit and Gradle/Turborepo phases (**RECORD** now, decide per tool later). REAPI needs no decode.
+**Phase to address:** Launcher and setup (decide state a/b/c), then the measurement phase (run both folders and compare `strings`). Add a test: two in-tree folders, one source with `__FILE__`, assert that the second folder's object does not contain the first folder's path.
 
 ---
 
-### Pitfall 2: Per-chunk round trips and a slow peer on the build's critical path
+### Pitfall 2: Paths in debug info and the dependency file from a hit
 
 **What goes wrong:**
-The second machine asks for a missing entry chunk by chunk, one round trip each. Small chunks make this worse. Estimate: 240 MiB at 8 KiB average is at least 30,000 chunks (the 240 MiB is stored size, so raw bytes and chunk count are higher). The cache has only 296 objects. The gap between cold (125 s) and full-cache (38 s) is 87 s. At 1 ms per sequential round trip, 30,000 chunks cost about 30 s. At 5 ms (Wi-Fi) they cost about 150 s, which is worse than compiling. The old 8.4 GiB folder would be over 1 million chunks. These are arithmetic estimates, not measurements.
+- `DW_AT_comp_dir` and `DW_AT_name` in a cached object are those of the folder that compiled it (E4). Debuggers and coverage tools look in the wrong folder. This is what D-09 already accepts for Rust; for C/C++ it is reduced by `-ffile-prefix-map` (state b of Pitfall 1), which also maps `__FILE__`. `-fdebug-prefix-map` alone fixes debug info only (DOC ccache manual).
+- macOS: the linked binary keeps `N_OSO` stabs with the absolute paths of the `.o` files; `dsymutil` reads the objects. Linking of C/C++ is not cached (the link command has no `-c`, so it is `NotCompilation`; `linked.rs` is "programs that rustc links", SRC), so the `.o` paths are the local build folder and are fine. `-oso_prefix` and the `dsymutil` object-prefix maps matter only for relocatable debug builds (MEM, LOW); do not add them by default.
+- Dependency files (`-MD -MF`): with local preprocessing sccache keeps the `.d` file that the local preprocessing wrote and does not restore the cached one (SRC `compiler.rs` 712 to 722). Ninja found `no work to do` after a cross-folder hit (E1). In direct (preprocessor cache) mode there is no local preprocessing and the `.d` would be restored from the entry of another folder, naming headers of that folder: GNU Make then stops with "No rule to make target" and Ninja rebuilds on every run (MEM for the Make and Ninja behavior; LOW to MEDIUM). Direct mode is off with the slicecache storage today (E6).
+- `-MP` does not turn off direct mode in the code (`NeedDepTarget`, SRC `gcc.rs` 543 to 551); only `-Xpreprocessor` and `-Wp,` do. `docs/Local.md` lists `-MP` and is wrong (follow the code).
 
-The second trap is the compiler side. sccache waits up to 60 s (default) for a lookup before it compiles locally. A sleeping or unreachable peer can therefore stall one compile unit for up to a minute while parallel jobs also wait. sccache counts these as "cache timeouts" in `sccache --show-stats`.
+**How to avoid:** Keep direct mode off for the slicecache storage and test it (`SCCACHE_DIRECT=false` is the documented override). Regression test for each generator: second-folder hits, then `ninja -n` says "no work to do" and `make -q` is clean. If direct mode is ever wanted, rewrite the stored `.d`.
 
-**Why it happens:**
-Bitswap-style designs fetch each block on its own. Build tools expect an object store answer in a few milliseconds. The default timeout assumes a fast cloud backend, not a P2P lookup that may wait on a dead host.
+**Warning signs:** a build that never reaches "no work to do"; "No rule to make target" naming another folder.
 
-**How to avoid:**
-- Fetch by **entry manifest**: one request returns the chunk list, then ask for missing chunks in large batches over one stream, from one or two peers. Never one request per chunk.
-- Ask the local store first (sub-millisecond), then peers in parallel with a short connect timeout (100 to 200 ms on LAN) and a per-lookup deadline well under sccache's timeout.
-- Keep a peer health state with a circuit breaker. A peer that missed its deadline is skipped for a while.
-- Set `SCCACHE_CACHE_READ_TIMEOUT_SECS` low (a few seconds) in the front-end config, with slicecache's own deadline below it. Large entries need transfer time, so do not set it near zero.
-- Measure two modes in the spike: **lazy** (fetch on lookup) and **eager** (pull the whole manifest set before the build). Eager is the lower bound and shows what the network costs alone.
-- sccache has `get_raw`/`put_raw` in v0.21.0. Evaluate them against a remote-backend shim (WebDAV, S3-style or HTTP through OpenDAL) for the integration seam. Do not assume they fit until tried.
-
-**Warning signs:**
-- `Cache timeouts` or `Cache read errors` above zero in `sccache --show-stats`.
-- Warm build on the second machine is slower than a cold build.
-- Wall time scales with chunk count, not bytes moved.
-- One slow compile unit that blocks for exactly the timeout value.
-
-**Phase to address:** M1 spike (**HANDLE**: batch fetch, deadlines, lazy vs eager). Peer transport and discovery for the circuit breaker.
+**Phase to address:** Cross-folder sharing phase; re-open if anyone enables direct mode.
 
 ---
 
-### Pitfall 3: The spike measures nothing because the second machine gets zero hits
+### Pitfall 3: Symlinked folders: the spelling of the root must match what the compiler records
 
-**What goes wrong:**
-Two machines share chunks, but sccache keys differ, so every lookup misses. Or the second machine hits its own local disk tier and never uses the peer. The result looks like "no benefit" when the test never ran.
+**What goes wrong:** On macOS `/tmp` is `/private/tmp` and `/var` is `/private/var`; many users have symlinked home or source folders. The wrapper sets the basedir from `current_dir()` (the real path), the build tool passes the logical path in `-I` and the source path, and `__FILE__` carries the logical spelling. E2 passed "by luck": basedir `/private/tmp/...` did not match the literal `/tmp/...`, so the key stayed per folder. A prefix map written only with the logical spelling left `/private/tmp/.../build` as the comp dir (E4).
 
-**Why it happens:**
-- **Absolute paths and environment in keys.** sccache keys depend on source paths unless `SCCACHE_BASEDIRS` (config `basedirs`) strips a base. A Mozilla bug report (Bugzilla 2059623, LOW) says the variable is read only when the sccache server starts, so a server already running ignores it until restarted. A Rust forum thread (LOW) reports a worktree setup reaching 100% hit rate with `basedirs`.
-- **Toolchain differences.** Different rustc or compiler versions, targets, flags, or OS give different keys. Debug info embeds the working directory.
-- **Uncacheable floor.** sccache cannot cache crates that invoke the linker: `bin`, `dylib`, `cdylib`, `proc-macro`. Incremental crates are not cached by default (`SCCACHE_ALLOW_INCREMENTAL` changes that). So a "full cache" build still compiles and links these. The 38 s warm time already includes that floor. Do not read it as a fetch cost.
-- **Local disk tier.** If sccache keeps its own disk cache in front, a second run on the same machine hits it and hides the peer path. It also keeps a full second copy, which cancels dedup (see Pitfall 9).
+**How to avoid:** Compute the root once and emit both `realpath` and logical spellings (de-duplicated) for the basedirs and for each prefix map. Keep a trailing slash normalized (the fork's test shows a trailing slash in config breaks matching; SRC `c.rs` `test_hash_key_basedirs`). Test with a root under `/tmp` and one under `$HOME`.
 
-**How to avoid:**
-- Use identical checkout paths and toolchain on both machines first. Add a `basedirs` test (different paths) as a separate, later run.
-- Restart the sccache server after any env change. Record `sccache --show-stats` before and after each run.
-- Verify the hit count equals the expected count (all cacheable units) before reading any timing.
-- Clear sccache's local tier on the second machine before the run, or configure so a peer lookup is the only source.
-- Report the uncacheable floor separately: compile the same commit with a fully warm **local** cache and call that the best possible time.
+**Warning signs:** the same project behaves differently under `/tmp` and under `$HOME`; hits that carry `/private/...`.
 
-**Warning signs:**
-- Hit rate below about 90% of cacheable units on the second machine.
-- Hits on the second machine do not appear in the peer's served-chunk log.
-- `Compile requests not cacheable` is large.
-
-**Phase to address:** M1 spike (**HANDLE**). Per-language front-end phases repeat this "relocatability" test for each tool.
+**Phase to address:** Launcher and setup.
 
 ---
 
-### Pitfall 4: Misreading the dedup numbers (fresh cache, baselines, overhead)
+### Pitfall 4: The ccache helper must exist, start fast, and never die at start (E8, E9)
 
-**What goes wrong:**
-The team measures one fresh cache and sees no gain, or measures with an unfair baseline and sees a large gain, then decides the design on that. Measured facts: **one fresh cache of one build gives no gain (239 MiB to 238 MiB)**. The gain comes from many builds, versions and machines (8.4 GiB to 3.2 GiB; `target/debug` 11.6 GiB to 3.7 GiB).
-
-**Why it happens:**
-- A fresh single-build cache has almost no repeated content. Index and metadata overhead eats the small saving (about 0.4% here).
-- sccache entries are already zstd-compressed, so the "plain" size is a compressed size. A chunk store holding raw bytes plus per-chunk zstd is a different thing. The 8.4 GiB figure came from a folder of already compressed entries. Do not rely on any guess about why it shrank. Measure it again with the treatments below.
-- Dedup on Rust artifacts may be lower for consecutive commits than the older numbers suggest. This is a **hypothesis, not a finding**: a source change can alter symbol hashes and metadata across a whole object file, scattering small diffs every few hundred bytes, which defeats 8 KiB chunks. Only a measurement can say.
+**What goes wrong:** Measured with ccache 4.14.3:
+- A `remote_storage` URL whose helper is not found is **a build error** (exit 1, no object): `unknown remote storage scheme` (E8). The DOC page says ccache "exits with an error" in this case. The cause can be a PATH that differs (IDE, Docker, CI, `sudo`), an uninstall of slicecache, or a moved binary.
+- A helper that exits at start costs **10 s per ccache process that has a local miss**, and the number is not configurable: the code waits `max(10 s, data-timeout)` while it polls for the socket (SRC `helper.cpp`; E9: `data-timeout=1s` still 10 s). A 3,000-file miss build is 8 hours of waiting.
+- After a failure ccache marks the backend failed for the rest of that process and the compile goes on as a miss (SRC `storage.cpp` `mark_backend_as_failed`), so a failure never costs more than one wait per compile, and it is a miss, not an error.
+- Empty responses count as errors since 4.13.3 (news.adoc): the helper must not send `ok` with a zero-length value for a missing key.
 
 **How to avoid:**
-- Report these separately, on both stored (compressed) bytes and decoded bytes:
-  1. whole-entry duplicates (same key, same bytes),
-  2. sub-entry chunk dedup,
-  3. compression gain (zstd per chunk vs zstd per entry).
-- Count everything on disk in the store: index, journal, packfiles. Report allocated size (`du`) and apparent size. Many tiny chunk files lose space to filesystem blocks.
-- Break the result down by file type (`.rlib`, `.rmeta`, `.o`, `.d`). Run a chunk-size sweep (for example 2/4/16 KiB average) next to the FastCDC 4/8/32 default.
-- Say up front that a fresh-cache run is only an overhead check. The aged cache (about 20 consecutive commits) is the one that tests the claim.
-- Record how each commit's cache was built: clean target each time, same path, same toolchain.
+- Write `remote_storage = slicecache://...|helper=<absolute path>` (E11), so PATH never matters, and have setup check that the file exists and runs. `slicecache unsetup` removes the line. Never leave the line in place when the helper is removed.
+- The helper must bind its socket first (within milliseconds) and answer even when the slicecache daemon is down: `err` at once for a dead daemon, `noop` for a miss. It must not exit because the daemon is not up, and it must not do slow work before `bind`.
+- A miss is `noop`; never `err` for a miss.
+- Test with the real ccache (E8 and E9 as regression tests): helper missing, helper exits at start, helper hangs, daemon down, daemon slow.
 
-**Warning signs:**
-- A single number "dedup ratio" with no breakdown.
-- Store size reported without index size.
-- Aged-cache result that shows gain only from whole-entry duplicates (those would dedup in any content-addressed store, with no chunking).
+**Warning signs:** the first miss of every compile is 10 s; `ccache -s` shows `remote_storage_timeout`; `ps` shows no helper while the log says "Spawned helper process".
 
-**Phase to address:** M1 spike (**HANDLE**; this is half the spike).
+**Phase to address:** ccache helper phase. This one decides whether "a fault is a miss" holds for ccache.
 
 ---
 
-### Pitfall 5: Treating "every chunk is checked by its hash" as trust (poisoning, signatures)
+### Pitfall 5: A cache fault must become a miss on every path, including the paths that are not the store
 
-**What goes wrong:**
-BLAKE3 proves the bytes match the ID. It does not prove the **entry** (input key to result) is right. A bad peer or a bad build can store a poisoned result under a valid key with correct chunk hashes. Every machine that asks for that key then gets the poisoned output.
+**What goes wrong:** v1.0 proved this for the sccache `Storage` trait. C/C++ adds paths that bypass it:
+- sccache output restore is atomic (temp file in the output folder, then rename; SRC `cache_io.rs`), but an I/O error while restoring (full disk, read-only folder) returns `Err` and fails the compile unless it is a decompression failure (SRC `compiler.rs` 733 to 742). `SCCACHE_IGNORE_SERVER_IO_ERROR=1` (set ON by the wrapper, SRC `SWITCHED_ON`) covers a dead server only.
+- A server that cannot start leaves the compile to the client: tested in v1.0 for Rust (`a_build_compiles_when_no_server_can_start`); not yet for C/C++.
+- ccache (Pitfall 4).
+- `check_c_source_compiles` (E5) is not a problem; the concern is the first call of a build that starts the server inside a Ninja job (Pitfall 12).
 
-Evidence:
-- Nx's CREEP (CVE-2025-36852, CVSS 9.1 to 9.4): "first-to-cache wins" lets a pull request build poison the cache that protected branches read. The bad artifact is produced during the build, before hashing, so checksums pass. The bucket-based Nx remote cache packages are described as unpatchable by design.
-- Bazel: the client trusts the action cache result. `--remote_upload_local_results=false` is a client-side setting, not an authorization boundary (VirtusLab, Julio Merino; LOW to MEDIUM).
-- Turborepo's HMAC is a **shared** key. Every reader that can verify can also forge. It authenticates "someone with the team key", not "who".
+**How to avoid:** One fault matrix for both front ends, each case asserting exit code 0 and a correct object: daemon killed during the build; truncated entry; missing chunk; peer slow or silent; output folder read-only; disk full; server unable to start (bad `TMPDIR`); helper missing; helper hung. Reuse the v1.0 harness.
 
-**Why signing alone is not enough:**
-A signature proves **who** produced an entry, not that the build was hermetic. A trusted machine with a non-hermetic build signs a wrong or machine-specific result (Pitfall 6). A compromised or careless laptop with a valid key signs a poisoned one.
-
-**How to avoid (for the trust phase):**
-- One Ed25519 key per machine. A trusted-signers list per machine. Never one shared team key.
-- Sign the canonical form: key, list of decoded chunk IDs, signer ID, and a format version. Not the wire bytes (Pitfall 1).
-- Check the signer at **read** time, not only at ingest, so removing a signer takes effect on entries already in the local store. Store signer ID with each entry.
-- Keep trust labels: an entry from a pull request or untrusted source must not be served to a protected build. This is the CREEP lesson. A small group can use two lists (CI signers, developer signers) and let readers pick.
-- Specify how a machine joins before building anything: how it enrolls its key, how another machine confirms it, how a key is revoked. Leave this to the trust phase, but write the design decision before the front ends multiply.
-- On a cache miss or verification failure, compile locally. Never fail the build.
-
-**Warning signs:**
-- A design with one key file copied to every machine.
-- Verification only when chunks arrive, never on entry read.
-- Any "trust the LAN" default that is still on after the spike.
-
-**Phase to address:** Trust and signing (full design). M1 spike: **RECORD**. Run only on a trusted LAN, say so in the results, and do not build signing there.
+**Phase to address:** Launcher phase (sccache) and ccache helper phase; one shared verification.
 
 ---
 
-### Pitfall 6: Non-hermetic builds and unstable keys (correctness, not only hit rate)
+### Pitfall 6: Tests that reach the user's real sccache (port 4226) or real config
 
-**What goes wrong:**
-Two failure directions:
-1. **Key too specific:** absolute paths, timestamps, hostnames in the key give zero sharing across machines (Pitfall 3).
-2. **Key too loose:** a hidden input is not in the key, so a cached result is wrong for a different environment. Examples: toolchain minor version, system library, `apt-get update` in a Docker layer, time macros (`__DATE__`, `__TIME__`), environment variables read by build scripts.
+**What goes wrong:** stock sccache listens on `127.0.0.1:4226` and keeps a disk cache in the user's cache folder. A test that starts or reaches it compiles into, or reads from, a foreign cache. The wrapper forces `SCCACHE_SERVER_UDS` to `/tmp/slicecache-<uid>/<hash>.sock` (SRC `server_socket`), and the v1.0 test `the_server_of_another_sccache_is_never_used` proves it for Rust. Two more traps found here:
+- `SLICECACHE_STORE` alone does **not** isolate: the config file (group key, peers, `mdns`) is read from the user's `~/.config/slicecache/config.toml` unless `SLICECACHE_CONFIG` points at an own file. A test with a real config may start peer sharing. Set `SLICECACHE_CONFIG` to an own, empty file (a missing file is an error and the stats then say `slicecache: none, because the config file ... does not exist`, which is a silent no-cache run).
+- `--show-stats` on the first call starts a server: with the wrong environment the first stats call reported `Local disk` as the cache location (observed once in E1 before the build). Assert the line `Cache location  slicecache: <own store>` after the build.
 
-Both appear in every tool: Gradle warns that wrongly declared inputs with volatile data or absolute paths cause misses and that path-sensitivity must be declared. sccache has special handling for time macros and for debug paths. Docker layers record file modification times and non-reproducible package state.
+**How to avoid:** Every test sets its own `SLICECACHE_STORE`, `SLICECACHE_CONFIG`, `SCCACHE_DIR`; the binary is the linked `sccache` from `CARGO_BIN_EXE_sccache`, never `which sccache`; the harness fails if `4226` appears; teardown runs `--stop-server` and (ccache) `--stop-storage-helpers`. Own URL per ccache test (the endpoint name hashes the URL and attributes, SRC `helper.cpp`).
 
-A P2P cache adds a third case: two machines produce **different** bytes for the same key (non-reproducible output). Which entry wins? "First write wins" is the CREEP design. Last write wins makes the store churn and breaks dedup.
+**Warning signs:** hits in a first run; stats from the stock binary; leftover `ccache-storage-*` processes.
 
-**How to avoid:**
-- Treat the key as owned by the build tool. slicecache must not widen or narrow it. It can only add a namespace (for example OS and CPU) around the key.
-- Add a reproducibility test per front end: build twice at different paths and compare output bytes. Record which tools are not reproducible and tell the user, rather than hiding it.
-- On a key collision with different bytes, keep the first and log a "divergent entry" counter, never overwrite silently. This counter doubles as a hermeticity signal.
-- Do not add slicecache-specific keys such as hostnames.
-
-**Warning signs:**
-- Divergent-entry count above zero.
-- "Works on my machine, miss on yours" with the same commit.
-- Cache hit gives a binary that differs only on one machine.
-
-**Phase to address:** Each front-end phase (sccache, Gradle/Turborepo, BuildKit, REAPI). M1 spike: **RECORD** divergent entries between the two machines if seen.
+**Phase to address:** First phase (test harness before any C/C++ test).
 
 ---
-
-### Pitfall 7: LAN discovery that fails on real networks, and NAT traversal scope creep
-
-**What goes wrong:**
-mDNS works at a desk and fails at the office or on guest Wi-Fi. Peers look reachable but are not. Laptops sleep, so the list holds dead peers. People then add NAT traversal and relays before the core idea is measured.
-
-**Why it happens (and how sure we are):**
-- Wi-Fi and managed networks can drop or alter multicast. Sources conflict. Some say client isolation drops unicast and still passes multicast. Others show multicast-to-unicast settings breaking delivery. **Do not assert a mechanism.** The practical rule is the same: do not rely on mDNS alone. (Vendor and community threads, LOW.)
-- macOS 15 and later has a Local Network privacy permission. Reports say command-line tools run from Terminal behave differently from tools started by launchd or from an IDE. Failures show as "no route to host" or failing multicast sends (Apple developer forum threads, LOW; behavior varies by point release). A cache daemon started at login is the likely case that breaks.
-- mDNS records live until their TTL. A sleeping laptop can stay in the list after it is gone. libp2p-mdns docs say records expire by TTL, not on disconnect (LOW to MEDIUM).
-- NAT traversal: the libp2p DCUtR measurement reports about 70% (plus or minus 7.1) hole-punch success, **conditional on** the earlier steps (relay reservation, address discovery) already succeeding. It is not an end-to-end rate. Plan a relay for off-LAN peers rather than expecting direct paths.
-
-**How to avoid:**
-- Milestone 1: use a **static peer list** (address and port in config). It removes discovery from the measurement.
-- Keep discovery behind the `Discovery` trait. Run mDNS and static list together. Treat mDNS as a hint, never as the only way.
-- Verify each peer with a short health check (an authenticated ping with a deadline) before sending chunk requests. Drop a peer on the first timeout. Re-add on next announcement.
-- Test on macOS when the daemon is started by launchd and by the Terminal. Record the permission prompt behavior.
-- Do not build NAT traversal or a relay in M1. Record "off-LAN peers" as a later phase with its own research.
-
-**Warning signs:**
-- Peers appear in discovery but chunk requests time out.
-- Works from Terminal, fails from the login-started daemon on macOS.
-- Peer count grows when laptops sleep.
-- Any M1 task that mentions STUN, TURN, relay or hole punching.
-
-**Phase to address:** Peer transport and discovery (**RECORD** in M1; static list is the M1 choice). Off-LAN peers (full research).
-
----
-
-### Pitfall 8: Eviction that leaves entries without their data
-
-**What goes wrong:**
-Each machine evicts on its own (least recently used, size limit). Chunks are shared between entries. An entry can survive while one of its chunks is gone, or a peer can advertise an entry whose chunks it has evicted. A requester then gets a partial entry. Bazel has the same failure in its action cache and CAS: an HTTP cache without the link between them deletes blobs that an action result still references, and Bazel trusts the result, so builds fail until retried (Bazel issue and commit discussions, LOW to MEDIUM). The REAPI spec says only that the blobs "SHOULD" stay available "for some period of time".
-
-sccache already treats an unreadable (for example evicted) object as a miss that ends in a compile. Rely on that, but do not make it the main plan.
-
-**Why it happens:**
-- Eviction by entry with no chunk refcount frees nothing, or frees too much.
-- Eviction by chunk breaks entries.
-- Two LRU lists (sccache's own disk tier with a default size limit, and the chunk store) fight, and both hold copies.
-- Peers evict at the same time, so the last copy is lost.
-
-**How to avoid:**
-- Evict by **entry**, with a reference count per chunk. Free a chunk only when the count is zero. This is the only design where "entry present" implies "chunks present".
-- Advertise and serve only complete entries. A missing chunk during a fetch means "miss", then compile. Never return a partial entry.
-- Peers keep their own limits. Do not try cross-peer coordination in the first version. Serving a chunk to a peer counts as a use for recency.
-- Let the optional S3 backend be the last-copy safety net. Document that without it, a chunk can disappear from the group.
-- Size limit counts index and metadata, not only chunk bytes.
-- Test with the virtual clock and in-memory store: evict mid-fetch, evict on the serving peer, evict on the requester.
-
-**Warning signs:**
-- "Entry found, chunk missing" log lines.
-- Store size above the configured limit.
-- Rising miss rate on the second machine after the first machine cleans up.
-
-**Phase to address:** Eviction. M1 spike: **RECORD** (no eviction, but set the size limit high enough that nothing is evicted, and say so).
-
----
-
-### Pitfall 9: Putting a filesystem layer back on the hot path, and keeping two full copies
-
-**What goes wrong:**
-It is tempting to give a tool "zero integration" by mounting the store as a directory the tool already reads. A FUSE mount was measured about **11% slower** than direct disk. On a build where the cache path is the critical path, that cost lands on every hit. FUSE also needs kernel extension or permission steps on macOS, which small teams will not accept.
-
-The quieter form: sccache's own local disk cache stays on and slicecache sits behind it. Then the machine stores the data twice (compressed entries in sccache's directory, chunks in the store), and dedup saves nothing on disk.
-
-**How to avoid:**
-- Keep the chunk store as a library behind the front end. No mount on the hot path (this is already in Out of Scope).
-- Configure sccache so slicecache is the only store: either a remote-backend shim with sccache's disk tier off, or a multi-level chain whose L0 is small. Measure disk used by both.
-- Report disk use for all copies on each machine in the spike.
-
-**Warning signs:**
-- A task proposing a mount "just for compatibility".
-- Disk use on a machine that is the sum of sccache's folder and the store.
-
-**Phase to address:** sccache front end. M1 spike: **HANDLE** (disk accounting).
-
----
-
-### Pitfall 10: A spike that cannot be trusted (measurement hygiene, no pass bar)
-
-**What goes wrong:**
-The spike has no fixed pass bar, which is deliberate. That makes a quiet error in measurement more costly: nothing flags a bad number.
-
-Common errors:
-- **Warm OS page cache.** The serving peer reads chunks from RAM, not disk, which is faster than real use. The requesting machine may read its own just-written files from RAM. On macOS use `purge` (needs sudo); on Linux drop caches. Report both cold and warm runs.
-- **Run-to-run noise.** The same commit built twice gives different times (thermal throttling, background indexing such as Spotlight or backup tools on the store directory, other jobs). Measure a **same-commit-twice noise floor** and report it next to every difference.
-- **Non-reproducible builds.** Build scripts, time macros, and incremental mode change outputs between runs, which changes dedup too (Pitfall 6).
-- **Link type.** LAN (wired) and Wi-Fi give different answers (Pitfall 2). Report wired as the main result and Wi-Fi as a second line. Do not average them. Check that Wi-Fi power-save or sleep does not affect the run. (No source found on power-save and multicast buffering; unverified.)
-- **One machine, one pair.** Existing measurements are on one macOS machine. Use two machines with the same OS and toolchain first, and name the hardware.
-- **Moving the goalposts.** With no pass bar, the numbers get a story after the fact.
-
-**How to avoid:**
-- Before the run, write down the metrics and how each is computed: bytes moved, chunks moved, number of requests, wall time on machine B (cold chunk store, warm and purged page cache), hit count, store size, allocated size, CPU time of decode and encode.
-- Run each configuration at least 5 times. Report median and spread.
-- Script the whole run and commit the script and raw output with the result.
-- Record machine, OS, rustc version, link speed, sccache version, config, commit hashes.
-
-**Warning signs:**
-- A speed-up smaller than the same-commit-twice spread.
-- Different configurations measured on different days.
-- Results without the hit count.
-
-**Phase to address:** M1 spike (**HANDLE**; write the measurement plan first).
 
 ## Moderate Pitfalls
 
-### Pitfall 11: Small-file and fsync overhead in the chunk store
+### Pitfall 7: What the fork does not cache (and how to see it)
 
-**What goes wrong:** One file per chunk and an fsync per chunk make 30,000 or more writes slow, waste filesystem blocks, and blow up directory sizes.
-**Prevention:** Append chunks to packfiles or segments, batch fsync, keep an index. Report allocated and apparent size. Measure write time on the requesting machine separately from network time.
+| Case | Behavior (SRC `gcc.rs`, `clang.rs`, `Caching.md`) | Note |
+|------|---------------------------------------------------|------|
+| No `-c` (compile and link in one command, autoconf `conftest`) | `NotCompilation`, passes through | Keeps configure noise out |
+| `-E -M -MM -P -save-temps -fsyntax-only -frepo -fstack-usage` | `CannotCache` | A Makefile that uses `-M` as the compile never hits |
+| `-MD -MMD -MF -MT -MQ -MP` | Cacheable | Dependency file from local preprocessing (Pitfall 2) |
+| `-fplugin -fcallgraph-info -fmodules -fmodules-ts -index-store-path` | `CannotCache` | C++20 and Clang modules are out |
+| `-fprofile-use` (GCC) | `CannotCache` | Clang hashes the profile file instead |
+| `-fprofile-generate -fprofile-arcs --coverage` | Cacheable, flagged | `.gcno` output; the object holds the `.gcda` path of the builder's folder (MEM) |
+| Several different `-arch` (macOS universal) | **Not cached** unless `SCCACHE_CACHE_MULTIARCH` is set (any value, even `0`) | With it set, the fork preprocesses once per arch (SRC `Caching.md`). Set in setup for macOS and test |
+| `@file` response files | Expanded for gcc/clang (SRC `ResponseFiles.md`); the unit test shows `CannotCache("@")` for an unreadable one; `-include@foo` is not expanded | Test a CMake response file under Ninja and Make |
+| Multiple inputs, no input, unknown language | `CannotCache` | |
+| PCH | Creating (`-c -x c-header`) and using (`-include-pch`) are both cached; the PCH content reached the key in E7 (Apple clang) | Not tested: a PCH moved to another folder, Clang `-Xclang -emit-pch` forms of CMake, GCC `.gch`; a PCH carries absolute paths (MEM) |
+| `-gsplit-dwarf` | Cacheable with an optional `.dwo` | Path mapping as in Pitfall 2 |
 
-### Pitfall 12: Per-chunk metadata bloat
+**How to avoid:** Print the non-cacheable reasons from `--show-stats` next to the hit rate in the measurement, so a low rate is not blamed on slicecache. **Phase:** measurement phase.
 
-**What goes wrong:** At about 8 KiB average chunks, index entries (32-byte ID, offset, length, refcount) become large for multi-GiB caches (over 1 million chunks at 8.4 GiB). Memory use and startup time grow, and the metadata can be a visible part of the store size (Pitfall 4).
-**Prevention:** Count index size in every size report. Keep the index on disk with a bounded memory cache. Test chunk-size sweeps (larger average if the gain is small).
+### Pitfall 8: Compiler identity in the key
 
-### Pitfall 13: sccache server lifecycle surprises
+**What goes wrong:** The key holds the digest of the compiler binary and `__VERSION__` (SRC `c.rs` `CCompiler::new`, `compiler.rs` detection), the assembler for GCC, `plusplus`, and a list of variables (`CPATH`, `C_INCLUDE_PATH`, `SDKROOT`, `MACOSX_DEPLOYMENT_TARGET`, `CCC_OVERRIDE_OPTIONS`, `SCCACHE_C_CUSTOM_CACHE_BUSTER`; SRC `CACHED_ENV_VARS`).
+- `/usr/bin/clang` on macOS is a stub for the active toolchain. Its digest is the same for every Xcode, but `__VERSION__` and the SDK headers (in the preprocessed text) differ, so another Xcode gives another key. That is correct. Peers on different Xcode or SDK builds share nothing: a group needs one toolchain (MEM for the stub, SRC for the key).
+- Apple clang, Homebrew LLVM, and a Homebrew bottle built for another macOS are different binaries; they never share. Do not "unify" them.
+- `DEVELOPER_DIR` is not in the variable list; `__VERSION__` and the headers cover it (MEM, LOW).
+- A compiler path that is a ccache or sccache symlink (Homebrew `ccache/libexec/clang`) would double-cache; the fork resolves compilers avoiding such wrappers (SRC `compiler.rs` 215). One project: one front end.
+- `clang` and `clang++` are one binary; the key holds `plusplus`.
 
-**What goes wrong:** The sccache server starts on first use, stays for an idle timeout (default 600 s), and reads env and config once. A changed setting seems ignored. Tests that run back to back share one server state.
-**Prevention:** Restart the server in every test script. Set `SCCACHE_IDLE_TIMEOUT` deliberately. Log `--show-stats` per run.
+**How to avoid:** Document "same compiler and SDK on all peers"; later, print the compiler digest and `__VERSION__` in a `doctor`. **Phase:** launcher/setup (docs), measurement (two-machine run with equal toolchains).
 
-### Pitfall 14: Decoding cost on the hit path
+### Pitfall 9: Time macros
 
-**What goes wrong:** Decode, chunk, hash and re-encode of every entry adds CPU time to each put and get. Large `.rlib` files make this visible.
-**Prevention:** Measure CPU time of the codec separately. Use a fast zstd level for re-encoding. Cache the re-encoded form for hot entries if needed.
+**What goes wrong:** `__DATE__`, `__TIME__`, `__TIMESTAMP__` are expanded in the preprocessed text, so each build has a new key: always a miss and a new entry per build (not wrong, but store growth). `ignore_time_macros` (sccache) and `sloppiness=time_macros` (ccache) would serve a stale value (DOC). In direct mode both tools stop using it for such files.
+**How to avoid:** do not set either. Projects that want hits set `SOURCE_DATE_EPOCH` in their build (GCC honors it; Clang: not verified, MEM). Report entries that were put and never hit (a "put, never hit" count) in the measurement. **Warning signs:** a few files that never hit in a warm build; growth with each build. **Phase:** measurement.
 
-### Pitfall 15: Unverified or silent downgrade of integrity checks
+### Pitfall 10: ccache helper: socket, lifetime, concurrency
 
-**What goes wrong:** To "make it fast", chunk hash checks are skipped for chunks that came from the local store, or hash failures are logged and ignored. Disk corruption or a partial write then reaches the compiler.
-**Prevention:** Verify chunk bytes on every network receive. Verify on local read at a sampled or startup scrub level. A failed check is a miss, never an error to the build.
+**What goes wrong:**
+- ccache builds the endpoint (not the helper): `/tmp/ccache-tmp-<uid>/storage-<scheme>-<40 hex>` (79 characters measured, E10), else `$XDG_RUNTIME_DIR`, else the temp dir (SRC). ccache has no `sun_path` length check; macOS allows 104 bytes, Linux 108 (MEM). The default is safe; an `XDG_RUNTIME_DIR` of 30 characters or a `$TMPDIR` fallback (`/var/folders/xx/yyyy/T/`) can pass the limit. The spec gives no limit.
+- ccache spawns the helper detached (new session), with stdin, stdout and stderr on `/dev/null` and all fds from 3 closed (SRC). Logging to stderr is lost: write a log file.
+- The default `idle-timeout` is 10 minutes (E10: 600 s); the next ccache respawns the helper after it exits, and the new helper must bind within 10 s. `0` means never exit.
+- One helper serves all ccache processes with the same settings, so 16 parallel compiles share one: accept many connections at once; a slow `put` must not block `get`.
+- A stale socket after a crash: remove it only if `connect` fails (ccache holds a lock on the endpoint path while it spawns; SRC). 4.14 fixed a startup race and 4.14.1 a lock compatibility issue (news).
+- No authentication: any process that reaches the socket has full access. `umask 077` is a MUST in the spec. Never put the endpoint in a shared folder.
+- `Stop` (0x03) must end the helper at once.
 
-## Minor Pitfalls
+**How to avoid:** read `CRSH_IPC_ENDPOINT` only (no own default path); check its length before `bind` and exit with a clear message in the log file; one accept loop with a task per connection; the helper holds no store lock (the daemon owns the lease); require ccache 4.14.x (`exists`, `info`, startup race fix, 4.13.5 timeouts); test teardown runs `ccache --stop-storage-helpers` (4.14.2 news). Test with `XDG_RUNTIME_DIR` set to a 100-character path. **Warning signs:** helper processes that outlive the test; "address already in use". **Phase:** ccache helper.
 
-### Pitfall 16: Clock use in tests and entry expiry
+### Pitfall 11: ccache wire format
 
-**What goes wrong:** Real time in eviction, signature expiry or peer health makes tests flaky.
-**Prevention:** All time goes through the `Clock` trait. Use the virtual clock in tests (already a constraint).
+**What goes wrong:** Keys use a `u8` length (at most 255 bytes) and are **binary**; integers are host byte order; values have a `u64` length with no limit; messages are at most 255 bytes of UTF-8 (SRC spec). Traps: decoding the key as text; big-endian by habit (silent on little-endian hosts); allocating `u64` bytes before checking; mixing ccache keys and sccache keys in one namespace; a put above `max_entry_bytes` (default 1 GiB).
+**How to avoid:** prefix the slicecache action key with a front-end tag (`ccache:` + key bytes); reject a declared length above the limit before allocating and answer `noop`; `from_ne_bytes`; property tests for framing (proptest is in the stack); run the helper against the real ccache in CI. **Phase:** ccache helper.
 
-### Pitfall 17: Peers on a VPN or with several network interfaces
+### Pitfall 12: ccache compression and the local copy
 
-**What goes wrong:** A laptop advertises a VPN or Docker bridge address. Peers try an unroutable address first and wait for the timeout.
-**Prevention:** Advertise all addresses, try them in parallel with short timeouts, remember the one that worked.
+**What goes wrong:** ccache compresses with zstd by default (DOC: `compression` true, level 0 = level 1). Compressed entries have no shared chunks, so dedup is lost (the v1.0 sccache case: decoded entries were 19.1% smaller). ccache also keeps its own local cache, so each entry is stored twice; with remote storage set, `file_clone` and `hard_link` are turned off (DOC). In E9 an object already in the local cache never touched the helper.
+**How to avoid:** setup writes `compression = false`; decide `remote_only = true` (no second copy; every lookup is a local socket call) versus a small local `max_size`, and measure both. The entry format has headers and checksums, and manifests are rewritten when a variant is added (MEM, LOW): measure dedup on real entries before promising a number. **Warning signs:** the store grows by the size of the ccache entries. **Phase:** ccache helper (config and measurement).
 
-### Pitfall 18: Different CPU architectures sharing keys
+### Pitfall 13: ccache sloppiness is per machine but the cache is shared
 
-**What goes wrong:** x86_64 and arm64 machines share one cache namespace. Hits are wrong or confusing.
-**Prevention:** Tools usually put target and compiler in the key. Verify per front end. Add a namespace if needed.
+**What goes wrong:** `time_macros`, `include_file_mtime`, `include_file_ctime`, `file_stat_matches` (stat instead of content: mtimes differ across machines), `system_headers` (stale after an SDK update), `pch_defines`, `locale`, `random_seed`, `gcno_cwd`, `clang_index_store`, `ivfsoverlay`, `modules` (DOC). I believe the setting is not part of the key (MEM; verify in the ccache source), so one machine with a loose setting hands results to a strict machine over peers.
+`hash_dir` (default true) puts the cwd in the key of debug compiles; cross-folder sharing needs `-fdebug-prefix-map` or `-ffile-prefix-map` and `base_dir` set to the real root (DOC; Pitfall 3 and Pitfall 1 apply: ccache `base_dir` also strips literals, check).
+**How to avoid:** the setup sets no sloppiness; groups that need different settings use ccache `namespace` (DOC: added to the hash). **Phase:** ccache helper (defaults).
+
+### Pitfall 14: CMake, generators, and the server start
+
+**What goes wrong:**
+- `CMAKE_<LANG>_COMPILER_LAUNCHER` works for C, CXX, Fortran, HIP, ISPC, OBJC, OBJCXX, CUDA, SYCL with the Makefile and Ninja generators (DOC). Xcode needs a workaround and a server started outside Xcode, else the build hangs while it waits for the idle server (SRC `docs/Xcode.md`). Visual Studio generators have their own path.
+- `CC="sccache cc"` in the CMake compiler variable breaks compiler identification (MEM, LOW): use the launcher variables, or wrap in Meson or Make.
+- A launcher stored in `CMakeCache.txt` holds an absolute path of the binary; if the cache is copied to another machine the path is wrong. Use a program name or a preset.
+- Setup that writes global `CC`/`CXX` changes every project. Scope per project (preset or `-D`), as v1.0 does for cargo, and make the removal complete.
+- If the first sccache call starts the server inside a Ninja or Make job, the server can inherit pipes or the jobserver and the build tool waits (SRC `Xcode.md`). The wrapper sets `SCCACHE_IDLE_TIMEOUT=0` only when sharing is on, so without sharing each build can start the server again.
+- Configure-time checks did not produce compile requests (E5); the earlier concern about cache noise from `try_compile` did not show.
+
+**How to avoid:** start the server before the build (a `slicecache` pre-step); test `ninja` and `make -jN` from a state with no server running, with both generators. **Phase:** launcher and setup.
+
+### Pitfall 15: Big entries and slow puts
+
+**What goes wrong:** LTO objects, PCH, unity builds, and CUDA fatbins can pass `max_entry_bytes` (1 GiB default) or hold a build for `PUT_LIMIT` (60 s; PROJECT.md). **How to avoid:** a skipped entry is a miss and is counted; keep puts time-boxed. **Phase:** measurement.
+
+---
+
+## CUDA / nvcc pitfalls (LOW to MEDIUM: no `nvcc` on this machine; source read only)
+
+### Pitfall 16: nvcc is cached in pieces, and no machine here can test it
+
+**What goes wrong:** The fork splits an nvcc compile into sub-commands (`cudafe++`, `cicc`, `ptxas`, `fatbinary`, `nvlink`) and caches the cacheable ones; `fatbinary` and `nvlink` are not cacheable (SRC `nvcc.rs` 664 to 770). Consequences:
+- Each CUDA compile starts nvcc once more to learn the sub-commands (`--dryrun`; SRC), so a hit still costs an nvcc start.
+- `NVCC_PREPEND_FLAGS` and `NVCC_APPEND_FLAGS` are expanded by the fork (SRC 110 to 186); a flag it does not parse can make a key wrong or the file uncacheable.
+- Many architectures (`-gencode`, `--generate-code`, `CMAKE_CUDA_ARCHITECTURES` with many entries) give many `cicc`/`ptxas` runs and large fatbins and puts.
+- The host compiler (`-ccbin`) is part of the compile; it must be in the key (Pitfall 8). `-rdc=true` needs a device link with `nvlink`, which is not cached: only the `-dc` objects are.
+- A toolkit update changes `cicc`/`ptxas`, so a new key: correct.
+- `CMAKE_CUDA_COMPILER_LAUNCHER` is the CMake variable (DOC). Clang as the CUDA compiler goes through the clang path (`--cuda-gpu-arch` in the args, SRC).
+- Absolute paths (Pitfall 1 and 2) may reach `.ptx`/`.cubin`/fatbin as `.file` or `#line` text; `-ffile-prefix-map` reaches the host compiler only (MEM, LOW).
+
+**How to avoid:** CUDA goes last, after plain C/C++ works; tests are gated by an environment check so the suite passes without a toolkit (as v1.0 gates macOS-only tests); measure per sub-command hits, not only the nvcc total. **Phase:** CUDA phase, with its own research.
+
+---
 
 ## Technical Debt Patterns
 
 | Shortcut | Immediate Benefit | Long-term Cost | When Acceptable |
 |----------|-------------------|----------------|-----------------|
-| Chunk the compressed sccache blobs as they are | No decode code | Dedup near zero; wrong conclusion about the whole idea | Only as one labeled control run in the spike. Never as the design. |
-| Unsigned entries on the LAN | No key management | Anyone on the network can poison every build | M1 spike on a trusted LAN only, stated in the results. Never default-on after. |
-| One shared signing key for the team | Easy setup | Every reader can forge; no revocation | Never |
-| mDNS as the only discovery | No config | Fails on corporate and guest Wi-Fi; sleeping laptops linger | Never as the only path. With a static list, fine. |
-| Per-chunk requests | Simple protocol | Round-trip cost dominates (Pitfall 2) | Never beyond a first prototype. Do not use it for the reported numbers. |
-| Keep sccache's disk tier on | Fast local hits, no change to config | Two full copies, no disk saving, hides the peer path | Only for a labeled comparison run |
-| Write an S3 backend before peers work | Familiar | Contradicts the P2P-first decision; adds a service dependency | Optional backend phase only |
-| Hard-code a chunk size | Fewer options | Cannot tune after measurement | Fine after the sweep shows the result |
+| Keep the wrapper's cwd basedir for C/C++ | No new setup code | Stale `__FILE__` after a cross-folder hit (E3) | Never for C/C++ |
+| `compression = true` in ccache (the default) | Nothing to configure | No chunk dedup; double storage | Never |
+| `remote_storage` with `helper=` by PATH | Shorter config | Build error when PATH differs (E8) | Never; use an absolute `helper=` |
+| Helper exits when the daemon is down | Simple helper | 10 s per miss (E9) | Never |
+| Turn on direct mode for hit speed | Fewer preprocessor runs | `.d` file of another folder (Pitfall 2) | Only with a `.d` rewrite and a Make/Ninja test |
+| `sloppiness=time_macros` / `include_file_mtime` | More hits | Stale objects served to peers | Never in a shared group |
+| Skip CUDA tests when no toolkit | Green CI | CUDA never verified | Only with a gated test that runs on a machine that has nvcc |
 
 ## Integration Gotchas
 
 | Integration | Common Mistake | Correct Approach |
 |-------------|----------------|------------------|
-| sccache | Assume entries are plain bytes. They are ZIP (Stored) holding zstd. | Decode zstd, chunk raw bytes, rebuild the ZIP and re-encode on get. Test round trip with a real sccache read. |
-| sccache | Leave the default 60 s lookup timeout. | Set `SCCACHE_CACHE_READ_TIMEOUT_SECS` low; keep slicecache's own deadline below it. |
-| sccache | Rely on `SCCACHE_BASEDIRS` without restarting the server. | Restart the server after env changes. |
-| sccache | Expect bin, proc-macro and incremental crates to be cached. | Count them as the uncacheable floor. |
-| Gradle HTTP build cache | Ignore that CI should push and developers only read; the default is local push on, remote push off. | Map read/write rights to signer roles. Entries are tar+gzip: decode, chunk, re-gzip. HTTP protocol details beyond GET/PUT/404 not verified. |
-| Turborepo | Re-encode artifacts while HMAC signature mode is on. The tag covers the body bytes. | Store exact bytes, or keep Turborepo signature mode off and sign at the slicecache layer. |
-| BuildKit | Re-compress layers. Layer digests cover the compressed blob. | Export uncompressed if the cache exporter accepts it (verify), else store blobs as opaque. |
-| REAPI | Compress at rest. Digests are over uncompressed data. | Store raw chunks and compress only on the wire. |
-| Go GOCACHEPROG | Not researched here. | Research in its own phase before writing any plan. |
+| CMake | `CC="sccache cc"` or a global `CC` | `CMAKE_<LANG>_COMPILER_LAUNCHER` per project |
+| CMake Xcode generator | Expect the launcher variable to work | Separate workaround, server started before the build |
+| ccache helper | Rely on PATH; own socket path; exit when the daemon is down | Absolute `helper=`; bind `CRSH_IPC_ENDPOINT` first; answer `err` fast |
+| sccache server | Let a build job start it | Start it before the build |
+| macOS paths | One spelling of the root | Both `realpath` and logical |
 
 ## Performance Traps
 
 | Trap | Symptoms | Prevention | When It Breaks |
 |------|----------|------------|----------------|
-| Per-chunk round trips | Wall time scales with chunk count | Manifest plus batched fetch (Pitfall 2) | About 30,000 chunks (240 MiB cache) on Wi-Fi; earlier on slow links. Estimate. |
-| Dead peer on the lookup path | Compile units stall for the timeout | Short deadline, circuit breaker | First sleeping laptop in the peer list |
-| Decode and re-encode CPU | Warm build slower than cold on big crates | Measure codec time; fast zstd level | Large `.rlib` and `.o` files |
-| Index in memory | High memory, slow start | On-disk index with a bounded cache | Over about 1 million chunks (8.4 GiB cache). Estimate. |
-| fsync per chunk | Slow chunk writes | Packfiles, batched fsync | Any large first sync |
-| FUSE on the hot path | About 11% slower than direct disk (measured) | Library, no mount | Always |
+| Helper dead at start | 10 s on each miss | Pitfall 4 | Any build with many misses |
+| Per-build entries from time macros | Store growth, no hits | Pitfall 9 | After many builds |
+| Preprocessing on every compile (direct mode off) | Hit costs a preprocessor run | Accept it; measure the hit time | Large C++ with heavy headers |
+| Large entries and many arch targets | Big puts | Limits and counting | CUDA, LTO, unity builds |
 
 ## Security Mistakes
 
 | Mistake | Risk | Prevention |
 |---------|------|------------|
-| Trust a chunk because its hash matches, and an entry because its chunks do | A poisoned entry with valid chunks (CREEP class) | Signed entries, signer list, read-time check (Pitfall 5) |
-| Shared signing key | Every machine can forge for every other | One Ed25519 key per machine |
-| Sign wire bytes | Recompression breaks signatures or lets two forms differ | Sign key, decoded chunk IDs, signer ID, version |
-| Pull request builds feed protected builds | Poisoning from untrusted code | Trust labels; separate signer lists for CI and developers |
-| Client-only "read-only" flag | Not a security boundary | Enforce at the serving peer and by signer roles |
-| Unauthenticated peer port | Anyone on the LAN can read or fill the cache | Authenticate peers by key; reject unknown peers |
-| Trust the signer, skip hermeticity | A signed non-hermetic result is still wrong | Divergent-entry counter; reproducibility test per front end |
+| ccache socket reachable by other users | Full access to the cache (the spec has no auth) | `umask 077`, endpoint in a private folder |
+| A loose ccache setting on one machine | Poisoned entries for the group | Same settings per group, `namespace` |
+| Peers return an object built with a different compiler binary | Wrong code | The compiler digest is in the key; never normalize it away |
 
 ## UX Pitfalls
 
 | Pitfall | User Impact | Better Approach |
 |---------|-------------|-----------------|
-| Cache problems fail the build | Developers turn the cache off | Any slicecache failure is a miss; the compile still runs |
-| Silent zero hit rate | User thinks it works, sees no speed-up | Show hit, miss, timeout, peer-served counts; one command to print them |
-| macOS Local Network prompt appears from a background daemon | User denies it without noticing; peers vanish | Document it; detect "no route to host" and print a clear hint |
-| Adding a machine needs manual key copying | Teams skip signing | Simple enrollment flow (design in the trust phase) |
-| Sleeping laptop slows everyone | Builds get slow at random | Health state and fast timeouts (Pitfall 2) |
+| Low hit rate with no reason | User blames the cache | Print non-cacheable reasons with the hit rate |
+| Silent `none` cache location after a bad config | A build with no cache | Say so in the setup check and in `doctor` |
+| `__FILE__` changes after the prefix map | Tests that open files fail | Opt-out per project, documented |
 
 ## "Looks Done But Isn't" Checklist
 
-- [ ] **Two-machine share:** Often missing proof that hits came from the peer. Verify served-chunk log on machine A and local-tier-off on machine B.
-- [ ] **Warm build time:** Often missing the uncacheable floor. Verify against a fully warm local cache run.
-- [ ] **Dedup number:** Often missing index size, allocated size, and the split into whole-entry duplicates, chunk dedup and compression. Verify all three are reported on stored and decoded bytes.
-- [ ] **Aged cache:** Often built with a different path or toolchain per commit. Verify one path, one toolchain, 20 consecutive commits, clean target each time.
-- [ ] **sccache round trip:** Often tested by chunk equality only. Verify that sccache reads the re-encoded ZIP and counts a hit.
-- [ ] **Noise:** Often missing. Verify the same-commit-twice spread is reported.
-- [ ] **Wi-Fi vs LAN:** Often one link only. Verify both are named and kept apart.
-- [ ] **Timeouts:** Often defaults. Verify `Cache timeouts` and `Cache read errors` are zero in the reported runs.
-- [ ] **Integrity:** Often only on the happy path. Verify a corrupted chunk gives a miss and a compile, not an error.
-- [ ] **Trusted-LAN statement:** Often forgotten. Verify the spike result says it ran unsigned on a trusted network.
+- [ ] **Cross-folder sharing:** often counted as done when hits appear — verify with `strings -a` that the second folder's objects hold no path of the first, and with a `__FILE__` source (E3)
+- [ ] **Out-of-tree builds:** often tested in-tree only — verify both layouts, under `/tmp` and under `$HOME`
+- [ ] **Dependency files:** often not run through the build tool again — verify `ninja -n` and `make -q` after a cross-folder hit
+- [ ] **ccache helper:** often tested with a running daemon only — verify missing helper (E8), helper that exits (E9), daemon down, daemon slow, with the real ccache 4.14.x
+- [ ] **Isolation:** often reads the user's real config — verify `SLICECACHE_CONFIG`, store, and `SCCACHE_DIR` are test-owned and the stats say `slicecache: <own store>`
+- [ ] **No-server start:** often tested with a warm server — verify a build with no server and with a bad `TMPDIR`
+- [ ] **Setup removal:** often leaves the launcher or the `remote_storage` line — verify `unsetup` removes both and the build still works
+- [ ] **macOS universal build:** often not cached — verify `SCCACHE_CACHE_MULTIARCH`
+- [ ] **CUDA:** often claimed from reading code — verify on a machine with nvcc, per sub-command
 
 ## Recovery Strategies
 
 | Pitfall | Recovery Cost | Recovery Steps |
 |---------|---------------|----------------|
-| Chunked compressed bytes (1) | MEDIUM | Add the decode path; re-ingest the cache from the source tool; dedup comes back after the next fill |
-| Per-chunk protocol (2) | HIGH | Wire format change; add manifest and batch messages; keep old version negotiable |
-| Zero-hit spike (3) | LOW | Fix paths or toolchain, restart the server, rerun |
-| Wrong dedup conclusion (4) | LOW | Rerun with the split reporting; no code change |
-| Poisoned entry reached builds (5) | HIGH | Revoke the signer, purge entries by signer ID, rebuild; needs signer ID stored per entry from the start |
-| Non-hermetic key (6) | MEDIUM | Fix the tool's inputs; bump a namespace to invalidate old entries |
-| Discovery fails on a network (7) | LOW | Fall back to the static peer list |
-| Entry without chunks (8) | MEDIUM | Treat as miss; add refcounted eviction; run a repair scan |
-| FUSE or double copy (9) | MEDIUM | Remove the mount or the second tier; migrate the data |
-| Untrusted measurement (10) | LOW | Rerun with the written plan |
+| Stale `__FILE__` already cached (1) | MEDIUM | Bump `SCCACHE_C_CUSTOM_CACHE_BUSTER` (it is in the key, SRC) or the cache version; clear affected entries |
+| Helper missing, builds failing (4) | LOW | Remove the `remote_storage` line or restore the helper; `ccache --stop-storage-helpers` |
+| `.d` of another folder (2) | LOW | Delete the build's `.ninja_deps` and `.d` files, rebuild with direct mode off |
+| Poisoned entries from loose sloppiness (13) | HIGH | New `namespace`; entries of the old one age out |
+| Leaked helpers and sockets in tests (6, 10) | LOW | `ccache --stop-storage-helpers`; remove `/tmp/ccache-tmp-<uid>/storage-*` |
 
 ## Pitfall-to-Phase Mapping
 
+Phase names are by topic: the v1.1 roadmap does not exist yet and v1.0 already used the numbers 1 to 5.
+
 | Pitfall | Prevention Phase | Verification |
 |---------|------------------|--------------|
-| 1 Compressed bytes defeat dedup | M1 spike (sccache decode); BuildKit; Gradle/Turborepo | Dedup measured on decoded vs stored bytes; sccache reads re-encoded entry as a hit |
-| 2 Round trips and slow peer | M1 spike (batch, deadlines); peer transport and discovery | Requests per entry counted; lazy vs eager times; zero cache timeouts |
-| 3 Zero hits | M1 spike; every front end | Hit count equals cacheable units on machine B |
-| 4 Misread dedup | M1 spike | Three-way split plus index size in the report |
-| 5 Hash is not trust | Trust and signing (spike: RECORD) | Unsigned-LAN statement in M1; later: forged entry rejected in a test |
-| 6 Non-hermetic keys | Each front end | Build twice at two paths; divergent-entry counter |
-| 7 Discovery and NAT | Peer transport and discovery; off-LAN peers (spike: static list) | Works with mDNS off; works from launchd-started daemon on macOS |
-| 8 Eviction inconsistency | Eviction | Virtual-clock test: evict mid-fetch gives a miss, not a partial entry |
-| 9 FUSE and double copy | sccache front end (spike: disk accounting) | Disk use of all copies reported |
-| 10 Measurement hygiene | M1 spike | Written plan, 5 or more runs, noise floor reported |
-| 11-15 Moderate | sccache front end, peer transport | Targeted tests; allocated size and CPU time in reports |
+| 6 Test isolation | Test harness, first | Harness fails if `4226` is used; stats show own store |
+| 1 Stale `__FILE__` | Launcher and setup | Two in-tree folders, `__FILE__` source: no path of folder 1 in object 2 |
+| 3 Symlinks | Launcher and setup | Root under `/tmp` and under `$HOME` |
+| 14 CMake and server start | Launcher and setup | Ninja and Make, no server running, clean state |
+| 2 Debug info and `.d` | Cross-folder sharing | `strings`, `ninja -n`, `make -q` after a hit |
+| 7 Not cacheable | Measurement | Non-cacheable reasons printed next to the hit rate |
+| 8 Compiler identity | Measurement and docs | Two machines with equal toolchains share; unequal do not |
+| 9 Time macros, 15 Big entries | Measurement | "Put, never hit" count; skipped-entry count |
+| 4, 5 Fault is a miss | ccache helper and launcher | Fault matrix with exit code 0 and correct object |
+| 10, 11 Helper protocol | ccache helper | Real ccache 4.14.x in CI; long `XDG_RUNTIME_DIR`; proptest framing |
+| 12, 13 Compression, sloppiness | ccache helper | Dedup measured with compression off; no sloppiness in generated config |
+| 16 CUDA | CUDA, last | Gated test on a machine with nvcc |
 
-## Gaps (not verified)
+## Gaps (resolve in phase research)
 
-- Whether the zip crate writes a modification time into sccache entries, and so whether identical outputs give identical stored bytes. Test by compiling twice.
-- Whether BuildKit's cache exporter accepts an uncompressed layer type (source has it; docs list only gzip, estargz, zstd).
-- Turborepo HMAC coverage was read on `main`, not on a release tag.
-- REAPI: only the digest and compressed-blob rules were read. The zstd compressor name was not seen in the portion fetched.
-- Gradle HTTP protocol details and Go GOCACHEPROG were not researched.
-- Wi-Fi power-save and multicast buffering: no source found.
-- Whether `get_raw`/`put_raw` in sccache v0.21.0 are usable as the integration seam.
-- Whether dedup on consecutive Rust commits is lower than the old multi-version numbers (hypothesis in Pitfall 4).
+- Clang `SOURCE_DATE_EPOCH` support and the Apple clang version floor for `-ffile-prefix-map` (MEM).
+- ccache: whether `sloppiness` and `base_dir` act on string literals; entry format overhead with compression off; direct mode `.d` handling across folders (MEM; read ccache source).
+- PCH moved to another folder, CMake's `-Xclang -emit-pch` forms, GCC `.gch`, `.gcda` paths with `--coverage`, `-fsanitize` embedded paths: untested.
+- Linux and GCC: all runs were Apple clang on macOS (Intel).
+- Whether a fork change "ignore basedirs for the preprocessed text of C/C++" has side effects (needs a prototype and the fork's own `test_hash_key_basedirs`).
+- Windows: not researched (out of scope for v1.1).
+- CUDA: source read only.
 
 ## Sources
 
-- sccache v0.21.0 source, read directly: `src/cache/cache_io.rs` (ZIP Stored with zstd, level env), `src/compiler/compiler.rs` (read timeout, default 60 s, timed-out miss), `src/cache/storage.rs` and `src/server.rs` (raw get/put), `README.md` (uncacheable crate types, incremental) - https://github.com/mozilla/sccache (HIGH)
-- sccache docs: Configuration.md and MultiLevel.md at docs.rs (0.15.0, 0.17.0) - https://docs.rs/crate/sccache/0.17.0/source/docs/MultiLevel.md (MEDIUM, via WebFetch)
-- Mozilla Bugzilla 2059623, `SCCACHE_BASEDIRS` read at server start - https://bugzilla.mozilla.org/show_bug.cgi?id=2059623 (LOW)
-- Rust forum, sccache across git worktrees - https://users.rust-lang.org/t/share-build-cache-with-sccache-across-git-worktrees/143761 (LOW)
-- Gradle build cache user guide - https://docs.gradle.org/current/userguide/build_cache.html (MEDIUM); `GZipBuildCacheEntryPacker.java` in the Gradle repo (source read directly)
-- Turborepo remote caching docs - https://turborepo.dev/docs/core-concepts/remote-caching (MEDIUM); `turborepo-cache` crate, `signature_authentication.rs` (source read directly)
-- Docker build cache backends and exporters - https://docs.docker.com/build/cache/backends/ , https://docs.docker.com/build/exporters/ (MEDIUM); BuildKit `util/compression/compression.go` (source read directly)
-- Bazel Remote Execution API proto - https://github.com/bazelbuild/remote-apis (HIGH for digest and compressed-blob rules)
-- Nx, CVE-2025-36852 (CREEP) - https://nx.dev/blog/cve-2025-36852-critical-cache-poisoning-vulnerability-creep ; NVD https://nvd.nist.gov/vuln/detail/CVE-2025-36852 (MEDIUM; vendor statement on Nx Cloud is vendor-stated)
-- Bazel cache trust and read-only flags: https://groups.google.com/g/bazel-discuss/c/0005BAB_mlI , https://bazel.virtuslab.com/book/6~2~3/ , https://jmmv.dev/2025/09/bazel-remote-caching.html (LOW to MEDIUM)
-- Bazel eviction and AC/CAS mismatch: https://bazel.virtuslab.com/book/6~2~6/ , https://buildfarm.github.io/buildfarm/docs/execution/builds-without-the-bytes (LOW to MEDIUM)
-- libp2p hole punching measurement (conditional 70% +/- 7.1%): https://arxiv.org/html/2510.27500v1 , https://probelab.io/blog/can-libp2p-punch-through-nats/ (MEDIUM)
-- libp2p mDNS record TTL: https://docs.rs/crate/libp2p-mdns/latest/source/src/behaviour.rs (LOW to MEDIUM)
-- macOS Sequoia local network privacy, Apple developer forum threads (LOW): https://developer.apple.com/forums/thread/764374 , https://developer.apple.com/forums/thread/767391 , https://developer.apple.com/forums/thread/809211
-- Wi-Fi multicast and client isolation, vendor and community threads (LOW, results conflict): https://community.cisco.com/t5/wireless/wireless-iosxe-client-ioslation-and-multicast/m-p/5073302 , https://community.zyxel.com/en/discussion/29368/nwa50ax-filtering-blocking-multicast-mdns-traffic/p2
-- Compression and dedup: Borg and restic discussions on compressing before chunking (LOW, anecdotal): https://forum.restic.net/t/adventures-in-compression/3725
-- Own measurements: PROJECT.md (SliceFS issue #705, PR #707)
+- Fork source (SRC, HIGH): `third_party/sccache/src/compiler/{gcc,clang,c,compiler,nvcc,linked,preprocessor_cache}.rs`, `src/util.rs` (`strip_basedirs`, `strip_basedirs_from_arg`), `src/cache/cache_io.rs`, `src/config.rs` (`compile_basedirs`), `docs/{Caching,Local,Configuration,Xcode,ResponseFiles}.md`, `README.md`.
+- slicecache source (SRC, HIGH): `crates/slicecache/src/sccache_main.rs` (`share_between_folders`, `server_socket`, `SWITCHED_ON`), `crates/slicecache/src/config.rs`, `crates/slicecache/tests/sccache.rs`.
+- ccache (SRC, MEDIUM-HIGH): https://raw.githubusercontent.com/ccache/ccache/master/doc/remote_storage_helper_spec.md; `src/ccache/storage/remote/helper.cpp`; `src/ccache/storage/storage.cpp`; `doc/news.adoc` (read to 4.14.4; the last 69 KB were not read). Manual (DOC, MEDIUM): https://ccache.dev/manual/latest.html.
+- CMake (DOC, MEDIUM): https://cmake.org/cmake/help/latest/prop_tgt/LANG_COMPILER_LAUNCHER.html.
+- EXP (HIGH for this machine): runs E1 to E11 above, 2026-12-21. Temp folders were removed afterwards.
+- SEARCH on sccache with CMake `try_compile` found no direct answer; E5 answers it for this setup.
 
 ---
-*Pitfalls research for: P2P content-deduplicated multi-language build cache*
-*Researched: 2026-12-17*
+*Pitfalls research for: C/C++ and CUDA caching (slicecache v1.1)*
+*Researched: 2026-12-21*

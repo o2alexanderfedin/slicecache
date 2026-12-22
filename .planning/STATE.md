@@ -1,20 +1,21 @@
 ---
 gsd_state_version: "1.0"
-status: Awaiting next milestone
-stopped_at: Milestone v1.0 complete
-last_updated: "2026-12-21T23:23:29.442Z"
+milestone: v1.1
+milestone_name: C/C++ Support
+current_phase: 08
+current_phase_name: Real CMake Project Measurement
+status: executing
+stopped_at: Phase 7 complete, ready to execute Phase 08
+last_updated: "2026-12-22T06:17:40.494Z"
 last_activity: 2026-12-21
-last_activity_desc: Milestone v1.0 completed and archived
-state_head: bd6992fd90c06c7b83c3cc67c3b837899d8d9e40
+last_activity_desc: Phase 7 complete, transitioned to Phase 08
+state_head: 415078782b304c8c419e8a9f2768906193c06e16
 progress:
-  total_phases: 11
-  completed_phases: 11
-  total_plans: 17
-  completed_plans: 17
-  percent: 100
-current_phase: null
-current_phase_name: null
-current_plan: null
+  total_phases: 5
+  completed_phases: 2
+  total_plans: 8
+  completed_plans: 5
+  percent: 40
 ---
 
 # Project State
@@ -24,19 +25,21 @@ current_plan: null
 See: .planning/PROJECT.md (updated 2026-12-21)
 
 **Core value:** The same bytes are stored and sent one time across builds, versions and machines, with no cache service to run: a machine gets what it lacks from its peers, and every chunk is checked by its hash.
-**Current focus:** Planning next milestone (`/gsd-new-milestone`)
+**Current focus:** Phase 6: C/C++ Through the Linked sccache
 
 ## Current Position
 
-Phase: Milestone v1.0 complete
-Plan: —
-Status: Awaiting next milestone
-Last activity: 2026-12-21 — Milestone v1.0 completed and archived
+Phase: 08 of 10 (Real CMake Project Measurement)
+Plan: Not started
+Status: Ready to execute
+Last activity: 2026-12-21 — Phase 7 complete, transitioned to Phase 08
+
+Progress: [████░░░░░░] 40%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 10
+- Total plans completed: 15
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -47,6 +50,8 @@ Last activity: 2026-12-21 — Milestone v1.0 completed and archived
 | 1 | 5 | - | - |
 | 2 | 4 | - | - |
 | 02.1 | 1 | - | - |
+| 6 | 3 | - | - |
+| 7 | 2 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -75,6 +80,15 @@ Last activity: 2026-12-21 — Milestone v1.0 completed and archived
 
 Decisions are logged in PROJECT.md Key Decisions table.
 Recent decisions affecting current work:
+
+- [v1.1 Roadmap]: Five phases, 6 to 10, in the order of the research: tests in isolation with the sccache C/C++ path, setup, measurement on a real CMake project, the ccache path (spike first), then faults and docs. The test harness (HARN) is a part of Phase 6, not a phase of its own
+- [v1.1 Roadmap]: Measurement (Phase 8) comes before the ccache path (Phase 9); its result tells how much the ccache path is worth
+- [Owner 2026-12-21]: Debug info is relative and shared: for C/C++, slicecache adds `-ffile-prefix-map=<root>=.` for both spellings of the root and uses the project root as the basedir (same rule as D-10). This replaces the research advice "do not inject by default" (SUMMARY.md, Conflicts 5 and 6)
+- [Owner 2026-12-21]: CUDA is deferred (CUDA-01): no Linux host with the toolkit, and nothing shows that nvcc works with our storage
+- [Owner 2026-12-21]: sccache before ccache: the clang2rust project needs the sccache C/C++ path ASAP. Order is 6+7 (parallel) -> release 0.4.0 -> 8 (also measured on clang2rust) -> 10 (sccache part) -> 9
+- [Owner 2026-12-21]: root override variable is SLICECACHE_PROJECT_ROOT; setup edits the shell profile by default with a marked line that --off removes; env file ~/.local/share/slicecache/env.sh
+
+From v1.0:
 
 - [Roadmap]: Offline aged-cache measurement comes first; it needs no daemon or network and can change the design
 - [Roadmap]: libp2p (QUIC, TCP fallback) for v1, with mDNS, rendezvous and Kademlia behind `Discovery`; this replaces research's "TCP for the spike, iroh later"
@@ -111,6 +125,9 @@ Recent decisions affecting current work:
 
 ### Blockers/Concerns
 
+- [Phase 6]: Open for planning: the root detection is a function in the slicecache client, or it comes from a merge of upstream sccache v0.22.0 (`SCCACHE_BASEDIRS_GIT_ROOT`; the dry merge conflicts in `src/compiler/compiler.rs` and `src/compiler/rust.rs`). Both routes must read the path of the source file, not only the cwd. The merge must not block Phase 6 if the client function is used
+- [Phase 8]: Chunk dedup for C/C++ entries is a hypothesis until the abseil-cpp runs. Each experiment so far used Apple clang on macOS; the first GCC result comes in Phase 8
+- [Phase 9]: Open until the spike (CCH-01): which process hosts and starts the store owner when only ccache runs; `crsh:` or `helper=` in `remote_storage`; `err` or `noop` for a fault; whether a `put` replaces an entry; which capabilities the greeting lists. Until the decision, setup must not start the daemon silently
 - [Phase 5]: The two machines were the OrbStack machines `slicecache-a` and `slicecache-b` (user, 2026-12-19). Wi-Fi and the macOS Local Network permission stay untested
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN
 - [Roadmap]: Research measurement-hygiene items are not v1 requirements, so not success criteria: commit script and raw output, measurement plan before the run, hit-count gate before timing, 5+ runs with median and spread, byte-diff of non-identical entries, written design decision. Add as requirements if wanted
@@ -118,6 +135,7 @@ Recent decisions affecting current work:
 ### Roadmap Evolution
 
 - Phase 03.3 inserted after Phase 3: Cache keys by file hashes, not by folder: worktrees, clones and other home folders share entries (user request 2026-12-20)
+- v1.1 roadmap created 2026-12-21: Phases 6 to 10 map all 20 v1.1 requirements; CUDA-01, CPP-06 and CPP-07 stay future requirements
 
 ## Deferred Items
 
@@ -130,7 +148,7 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-21
-Stopped at: Milestone v1.0 complete
+Stopped at: Phase 7 complete, ready to execute Phase 08
 Resume file: None
 
 ### Quick Tasks Completed
@@ -139,7 +157,8 @@ Resume file: None
 |---|-------------|------|-----------|
 | 261221-fcy | Do not share a crate that keeps its OUT_DIR as data | 2026-12-21 | [261221-fcy](./quick/261221-fcy-do-not-share-a-crate-that-keeps-its-out-/) |
 | 261221-lto | Check bitcode for OUT_DIR, keep recache per checkout | 2026-12-21 | [261221-lto](./quick/261221-lto-check-bitcode-for-out-dir-keep-recache-per-checkout/) |
+| 20261222 | Default size limit follows the free disk space | 2026-12-22 | [20261222](./quick/20261222-size-limit-by-free-space/) |
 
 ## Operator Next Steps
 
-- Start the next milestone with /gsd-new-milestone
+- Discuss Phase 6 with /gsd-discuss-phase 6, or plan it with /gsd-plan-phase 6

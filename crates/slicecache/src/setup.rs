@@ -1,6 +1,14 @@
 //! `slicecache setup`: install the programs, and switch the cache on for all cargo projects of
 //! the user. The switch is in the config file of cargo, so it also works in an IDE, which does
 //! not read the variables of a shell.
+//!
+//! For C/C++, setup writes the file `~/.local/share/slicecache/env.sh`, which sets the compiler
+//! launcher of CMake to the installed `sccache`. It adds one marked line that sources this file
+//! to the shell profile of the user, and prints the line for the shells that are open. It warns
+//! about settings that get in the way of the launcher. `--off` removes the file and the line.
+
+mod conflicts;
+mod launcher;
 
 use crate::config::{self, ConfigArgs};
 use anyhow::{Context, Result, bail};
@@ -8,7 +16,7 @@ use clap::Args;
 use slicecache_net_libp2p::GroupKey;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -25,17 +33,48 @@ pub struct SetupArgs {
     /// Also share the cache with a group that exists. Asks for its group key
     #[arg(long, conflicts_with = "off")]
     join: bool,
-    /// Switch the cache off for cargo. The programs and the cache stay
+    /// Switch the cache off for cargo and C/C++. The programs and the cache stay
     #[arg(long)]
     off: bool,
 }
 
 pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
+    // The prompt waits for the user, so it comes before any file is read: a file that changes
+    // while setup waits is then not written back with its old text.
+    let joined = if args.join {
+        Some(ask_group_key()?)
+    } else {
+        None
+    };
     let programs = config::programs_folder()?;
     let sccache = programs.join("sccache");
     let cargo_file = cargo_file()?;
     let cargo_text = read(&cargo_file)?;
+    let env_file = config::env_file()?;
+    let env_old = read(&env_file)?;
+    let vars = config::variables();
+    let home = config::home()?;
     if args.off {
+        launcher::check_ours(&env_old)
+            .with_context(|| format!("cannot remove {}", env_file.display()))?;
+        let mut profiles = Vec::new();
+        for path in launcher::all_profile_files(&vars, &home) {
+            let Some(old) = read_profile(&path, REMOVE_BY_HAND) else {
+                continue;
+            };
+            let text = without_our_lines_in_bytes(&old);
+            if text != old {
+                profiles.push((path, text, REMOVE_BY_HAND.to_owned()));
+            }
+        }
+        match std::fs::remove_file(&env_file) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("cannot remove {}", env_file.display()));
+            }
+            _ => {}
+        }
+        // Only the marked lines go. A file that is empty now stays.
+        let removed = write_profiles(&profiles);
         let text = without_our_lines(&cargo_text);
         if text != cargo_text {
             write(&cargo_file, &text, 0o644)?;
@@ -47,17 +86,61 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
                 cargo_file.display()
             );
         }
-        println!("slicecache is off for cargo ({}).", cargo_file.display());
+        println!(
+            "slicecache is off for cargo ({}) and for C/C++ ({} is removed).",
+            cargo_file.display(),
+            env_file.display()
+        );
+        if !removed.is_empty() {
+            let files = removed.iter().map(|path| path.display().to_string());
+            let files = files.collect::<Vec<_>>().join(", ");
+            println!("Setup removed its line from {files}.");
+        }
+        println!(
+            "Shells that are open keep the launcher variables. In them, run: \
+             unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER"
+        );
+        println!(
+            "A build folder that was configured with the launcher keeps it, and still uses the \
+             cache, until you configure it again."
+        );
         println!("The programs are still in {}.", programs.display());
         return Ok(());
     }
 
     // All that can be refused comes before the first change.
     let wrapper = sccache.to_str().context("the home folder is not UTF-8")?;
+    let env_str = env_file.to_str().context("the home folder is not UTF-8")?;
     let new_cargo_text = with_our_lines(&cargo_text, wrapper)
         .with_context(|| format!("cannot change {}", cargo_file.display()))?;
+    let new_env = launcher::env_text(wrapper, &env_old)
+        .with_context(|| format!("cannot change {}", env_file.display()))?;
+    let source_line = launcher::source_line(env_str)?;
+    let mut profile_files = launcher::profile_files(&vars, &home, |path| path.exists());
+    let add_by_hand = format!("add this line to it by hand: {source_line}");
+    let mut profiles = Vec::new();
+    profile_files.retain(|path| {
+        let Some(old) = read_profile(path, &add_by_hand) else {
+            return false;
+        };
+        let text = launcher::with_profile_line(&old, &source_line);
+        if text != old {
+            profiles.push((path.clone(), text, add_by_hand.clone()));
+        }
+        true
+    });
+    // The line of an older setup in a file that the shell no longer gets it from.
+    for path in launcher::old_profile_files(&vars, &home) {
+        let Some(old) = read_profile(&path, REMOVE_BY_HAND) else {
+            continue;
+        };
+        let text = without_our_lines_in_bytes(&old);
+        if text != old {
+            profiles.push((path, text, REMOVE_BY_HAND.to_owned()));
+        }
+    }
     let key = if args.share || args.join {
-        Some(new_group_key(args.join, config_args)?)
+        Some(new_group_key(joined, config_args)?)
     } else {
         None
     };
@@ -69,12 +152,41 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     if new_cargo_text != cargo_text {
         write(&cargo_file, &new_cargo_text, 0o644)?;
     }
+    if new_env != env_old {
+        write(&env_file, &new_env, 0o644)?;
+    }
+    let written = write_profiles(&profiles);
+    // A profile that should get the line and could not be written does not run it.
+    profile_files.retain(|path| {
+        let failed = profiles.iter().any(|(p, ..)| p == path) && !written.contains(path);
+        !failed
+    });
     stop_server(&sccache); // the next build starts the new program with the new settings
 
     let slicecache = programs.join("slicecache");
     let slicecache = slicecache.display();
     println!("slicecache is on for all cargo projects of this user. They share one cache.");
     println!("  switch:   {}", cargo_file.display());
+    println!("  C/C++:    {source_line}");
+    if profile_files.is_empty() {
+        println!(
+            "            Run this line now, and add it to your shell profile. CMake then uses \
+             slicecache in new build folders."
+        );
+    } else {
+        let files = profile_files.iter().map(|path| path.display().to_string());
+        let files = files.collect::<Vec<_>>().join(", ");
+        println!(
+            "            Run this line now in the shells that are open. New shells run it from \
+             {files}. CMake then uses slicecache in new build folders."
+        );
+    }
+    let quoted = launcher::quote(wrapper);
+    println!(
+        "            A build folder that exists keeps its old launcher: delete its \
+         CMakeCache.txt, or configure it with -DCMAKE_C_COMPILER_LAUNCHER={quoted} \
+         -DCMAKE_CXX_COMPILER_LAUNCHER={quoted}"
+    );
     println!("  numbers:  {slicecache} stats");
     println!("  off:      {slicecache} setup --off");
     if let Some(key) = key {
@@ -85,6 +197,14 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     }
     for name in config::cargo_overrides(wrapper) {
         eprintln!("warning: the variable {name} is set and wins over this switch; unset it");
+    }
+    let lookup = conflicts::PathPrograms::new(vars.get("PATH").map(String::as_str));
+    let found = conflicts::conflicts(&vars, &lookup, wrapper);
+    for conflict in &found {
+        eprintln!("warning: {conflict}");
+    }
+    if !found.is_empty() {
+        eprintln!("warning: {}", conflicts::RECONFIGURE);
     }
     Ok(())
 }
@@ -140,15 +260,21 @@ impl NewKey {
     }
 }
 
-fn new_group_key(join: bool, config_args: &ConfigArgs) -> Result<NewKey> {
+/// Ask for the group key of `--join`.
+fn ask_group_key() -> Result<String> {
+    eprint!("Group key: ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let line = line.trim();
+    GroupKey::parse(line).context("this is not a group key, which has 64 hex characters")?;
+    Ok(line.to_owned())
+}
+
+/// The key to save: `joined` (the key of `--join`), else the present one, else a new one.
+fn new_group_key(joined: Option<String>, config_args: &ConfigArgs) -> Result<NewKey> {
     let (file, present) = config::group_key_in_file(config_args)?;
-    let key = if join {
-        eprint!("Group key: ");
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line)?;
-        let line = line.trim();
-        GroupKey::parse(line).context("this is not a group key, which has 64 hex characters")?;
-        line.to_owned()
+    let key = if let Some(joined) = joined {
+        joined
     } else if let Some(present) = &present {
         present.clone()
     } else {
@@ -181,9 +307,17 @@ fn cargo_file() -> Result<PathBuf> {
 }
 
 fn without_our_lines(text: &str) -> String {
-    let lines = text.split_inclusive('\n');
+    // Whole lines go, so the rest is UTF-8 still.
+    String::from_utf8_lossy(&without_our_lines_in_bytes(text.as_bytes())).into_owned()
+}
+
+/// [`without_our_lines`] for a shell profile, which need not be UTF-8.
+fn without_our_lines_in_bytes(text: &[u8]) -> Vec<u8> {
+    let lines = text.split_inclusive(|&b| b == b'\n');
     lines
-        .filter(|line| !line.trim_end().ends_with(MARK))
+        .filter(|line| !line.trim_ascii_end().ends_with(MARK.as_bytes()))
+        .flatten()
+        .copied()
         .collect()
 }
 
@@ -237,6 +371,34 @@ fn with_our_lines(text: &str, wrapper: &str) -> Result<String> {
     Ok(text)
 }
 
+/// What the user does by hand when setup cannot remove its line from a profile.
+const REMOVE_BY_HAND: &str = "remove the line that ends in `# slicecache setup` by hand";
+
+/// A shell profile, or `None` with a warning when it cannot be read. A profile is not needed
+/// for cargo, so a fault there does not stop setup; `by_hand` says what to do instead.
+fn read_profile(path: &Path, by_hand: &str) -> Option<Vec<u8>> {
+    match read_bytes(path) {
+        Ok(text) => Some(text),
+        Err(e) => {
+            eprintln!("warning: cannot read {}: {e:#}; {by_hand}", path.display());
+            None
+        }
+    }
+}
+
+/// Write the new texts of shell profiles. A fault is a warning that says what to do by hand,
+/// and the other files are still written. Returns the files that were written.
+fn write_profiles(profiles: &[(PathBuf, Vec<u8>, String)]) -> Vec<PathBuf> {
+    let mut written = Vec::new();
+    for (path, text, by_hand) in profiles {
+        match write(path, text, 0o644) {
+            Ok(()) => written.push(path.clone()),
+            Err(e) => eprintln!("warning: {e:#}; {by_hand}"),
+        }
+    }
+    written
+}
+
 /// An absent file is empty.
 fn read(path: &Path) -> Result<String> {
     match std::fs::read_to_string(path) {
@@ -245,11 +407,34 @@ fn read(path: &Path) -> Result<String> {
     }
 }
 
+/// [`read`] for a shell profile, which need not be UTF-8.
+fn read_bytes(path: &Path) -> Result<Vec<u8>> {
+    match std::fs::read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        other => other.with_context(|| path.display().to_string()),
+    }
+}
+
 /// Replace the file in one step. An old file keeps its permissions, but never more than `mode`.
-fn write(path: &Path, text: &str, mode: u32) -> Result<()> {
+/// A file with more than one hard link is written in place, so that all its names keep it.
+fn write(path: &Path, text: impl AsRef<[u8]>, mode: u32) -> Result<()> {
+    let text = text.as_ref();
     // The file can be a link into a folder of dotfiles, and the link must stay.
     let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    let old = std::fs::metadata(&path).map_or(mode, |old| old.permissions().mode());
+    let metadata = std::fs::metadata(&path);
+    let links = metadata.as_ref().map_or(1, |old| old.nlink());
+    let old = metadata.map_or(mode, |old| old.permissions().mode());
+    if links > 1 {
+        // Not one step, and no backup: a crash in the write leaves a part of the text.
+        let in_place = || -> std::io::Result<()> {
+            let mut file = OpenOptions::new().write(true).truncate(true).open(&path)?;
+            // Before the text, which can be a key.
+            file.set_permissions(Permissions::from_mode(old & mode))?;
+            file.write_all(text)?;
+            file.sync_all()
+        };
+        return in_place().with_context(|| format!("cannot write {}", path.display()));
+    }
     let write = || -> std::io::Result<()> {
         let folder = path.parent().unwrap_or(Path::new("/"));
         std::fs::create_dir_all(folder)?;
@@ -260,7 +445,7 @@ fn write(path: &Path, text: &str, mode: u32) -> Result<()> {
             .mode(0o600)
             .open(&part)?;
         let done = file
-            .write_all(text.as_bytes())
+            .write_all(text)
             .and_then(|()| file.set_permissions(Permissions::from_mode(old & mode)))
             .and_then(|()| file.sync_all())
             .and_then(|()| std::fs::rename(&part, &path));
@@ -297,6 +482,21 @@ mod tests {
             assert!(!off.contains("sccache"), "{off}");
             assert_eq!(with_our_lines(&off, "/p/sccache").unwrap(), on);
         }
+    }
+
+    #[test]
+    fn a_file_with_a_hard_link_keeps_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let (file, link) = (folder.path().join("profile"), folder.path().join("copy"));
+        std::fs::write(&file, "old\n").unwrap();
+        std::fs::hard_link(&file, &link).unwrap();
+        std::fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+        // As for the key file: never more than the mode that is asked for.
+        write(&file, "new\n", 0o600).unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "new\n");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
+        let mode = std::fs::metadata(&link).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
