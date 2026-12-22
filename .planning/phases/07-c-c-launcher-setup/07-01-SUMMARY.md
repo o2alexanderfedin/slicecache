@@ -58,7 +58,7 @@ Tracer gate: the Task 1 `<verify>` passed (6 launcher unit tests, 4 setup tests,
 ## Verification
 
 - `cargo test -p slicecache --lib launcher`: 6 passed
-- `cargo test -p slicecache --test setup`: 5 passed (CMake test about 24 s)
+- `cargo test -p slicecache --test setup`: 4 passed after Task 1; the CMake test passed alone after Task 2 (about 24 s). All setup tests passed together in the full runs of plan 07-02 and of the workspace.
 - `cargo clippy -p slicecache --all-targets --locked --no-deps -- -D warnings`: clean
 - `scripts/check-architecture.sh`: rules hold
 - `cargo fmt --all -- --check`: clean
