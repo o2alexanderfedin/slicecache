@@ -6,16 +6,18 @@ use slicecache_api::{BodyStream, Cache, EntryKey, Error, Hit, Stats};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 /// For this time after the start, a get and a call for the stats wait for the cache, and a
 /// failed open is tried again at once: another process can still have the store.
 const PATIENCE: Duration = Duration::from_secs(5);
 const FIRST_RETRIES: Duration = Duration::from_millis(50);
 const LATER_RETRIES: Duration = Duration::from_secs(10);
-/// The build waits for a put, so a disk that does not answer must not hold it for ever. This
-/// includes the wait for an open that runs.
+/// The build waits for a put, so a disk that does not answer must not hold it for ever.
 const PUT_LIMIT: Duration = Duration::from_secs(60);
+/// A put waits for an open that runs, but only until this time after the start. So an open
+/// that hangs holds the build for this time in total, and not each put for it.
+const OPEN_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 enum State {
@@ -31,12 +33,14 @@ enum State {
 pub struct LateCache {
     state: watch::Receiver<State>,
     patience_ends: Instant,
+    open_limit_ends: Instant,
 }
 
 impl LateCache {
     /// Call `open` in the background until it gives a cache. Call this inside a tokio runtime.
     pub fn start(open: impl Fn() -> Result<Arc<dyn Cache>> + Send + Sync + 'static) -> LateCache {
-        let patience_ends = Instant::now() + PATIENCE;
+        let (patience_ends, open_limit_ends) =
+            (Instant::now() + PATIENCE, Instant::now() + OPEN_LIMIT);
         let (sender, state) = watch::channel(State::Opening("it starts".into()));
         let open = Arc::new(open);
         tokio::spawn(async move {
@@ -66,6 +70,7 @@ impl LateCache {
         LateCache {
             state,
             patience_ends,
+            open_limit_ends,
         }
     }
 
@@ -106,10 +111,9 @@ impl Cache for LateCache {
         // slower than the patience: a busy machine or a large store can make it so. A store
         // that another process keeps, or that cannot open, has failed soon after the patience,
         // so a put to it ends at once.
-        let deadline = Instant::now() + PUT_LIMIT;
-        let cache = self.cache(deadline).await?;
+        let cache = self.cache(self.open_limit_ends).await?;
         let late = |_| Error::Unavailable(format!("the put did not end in {PUT_LIMIT:?}"));
-        timeout_at(deadline, cache.put(key, len, body))
+        timeout(PUT_LIMIT, cache.put(key, len, body))
             .await
             .map_err(late)?
     }
@@ -231,6 +235,35 @@ mod tests {
             "the put did not wait for the open: {early:?}"
         );
         assert_eq!(put.await, Ok(()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_that_hangs_holds_puts_only_until_a_limit_after_the_start() {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        let cache = LateCache::start(move || {
+            let _ = released.lock().unwrap().recv(); // the open runs until the test ends it
+            Ok(Arc::new(Takes) as _)
+        });
+        tokio::time::advance(PATIENCE + FIRST_RETRIES).await;
+        let (key, body) = (key(), stream::empty().boxed());
+        let mut waits = cache.put(&key, None, body);
+        let early = (&mut waits).now_or_never();
+        tokio::time::advance(OPEN_LIMIT).await;
+        let ended = waits.now_or_never();
+        let late = cache
+            .put(&key, None, stream::empty().boxed())
+            .now_or_never();
+        release.send(()).unwrap();
+        assert!(
+            early.is_none(),
+            "the put did not wait for the open: {early:?}"
+        );
+        assert!(
+            matches!(ended, Some(Err(Error::Unavailable(_)))),
+            "{ended:?}"
+        );
+        assert!(matches!(late, Some(Err(Error::Unavailable(_)))), "{late:?}");
     }
 
     #[tokio::test(start_paused = true)]

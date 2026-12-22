@@ -2,7 +2,7 @@
 status: awaiting_human_verify
 trigger: "running 3 copies of the tests/cpp.rs test binary at once, 4 of 6 runs failed: wait_for(\"puts\") timed out, and sccache stats showed \"Cache write errors\" >= 1"
 created: 2026-12-22T05:11:53Z
-updated: 2026-12-22T06:05:00Z
+updated: 2026-12-22T06:30:00Z
 ---
 
 ## Current Focus
@@ -17,8 +17,8 @@ reasoning_checkpoint:
     - "the 24th error says 'another slicecache daemon uses the store folder'; two start_server lines; loser held the lock 49.45 to 57.65; winner went Failed at 53.06"
     - "unloaded cold start of 16 parallel compiles: 13 to 16 servers start; in 2 of 11 runs a loser pid opened the store before the winner (pids 26864 then 26863)"
   falsification_test: "(A) A unit test with an open that blocks past PATIENCE: if the put still fails after the fix, or does not fail before it, A is wrong. Rerun 3 copies: 'it starts' must go to 0. (B) A server that cannot bind (a test listener holds the socket) must not create the store folder; before the fix it must."
-  fix_rationale: "(A) A put waits while the open is in progress (State::Opening), bounded by the existing PUT_LIMIT, so a slow but working open does not drop entries; a busy or failed store is State::Failed after PATIENCE and still fails at once. (B) Bind first, then make the storage: a server that loses the bind never touches the store."
-  blind_spots: "A put that waits for a slow open holds its compile (the client's answer waits for the cache write) for up to PUT_LIMIT when the first open hangs; gets are unchanged. I have not measured opens of large real stores."
+  fix_rationale: "(A) A put waits while the open is in progress (State::Opening), bounded by one deadline (OPEN_LIMIT, 60 s after the start), so a slow but working open does not drop entries; a busy or failed store is State::Failed after PATIENCE and still fails at once. (B) Bind first, then make the storage: a server that loses the bind never touches the store."
+  blind_spots: "A put that waits for a slow open holds its compile (the client's answer waits for the cache write), at most until OPEN_LIMIT after the start when the first open hangs; gets are unchanged. I have not measured opens of large real stores."
   candidate_causes:
     - "code: LateCache deadline counts from the server start, not from the call, and does not tell a running open from a failed one"
     - "code (fork ordering): storage made before the socket bind"
@@ -96,15 +96,17 @@ started: seen during phase 6 verification; normal runs pass
 ## Resolution
 
 root_cause: "Two code defects, each made visible when the open of the store takes longer than 5 s (load makes the open slow: 1.5 s alone, up to 11 s with 45 servers at once). (A) LateCache (crates/slicecache/src/late_cache.rs) waited for the store only until a fixed deadline, 5 s after the server start. A put that came after it, while the first open was still running, failed at once with Unavailable(\"it starts\"), and sccache counted a write error. 23 of 24 errors. (B) The sccache fork (third_party/sccache/src/server.rs, start_server) made the storage before it bound its socket. When several clients start servers at once (normal at the start of a parallel build; 13 to 16 servers for 16 compiles), a server that loses the bind opened the store in the background and held the store lock until its open ended, because the drop of its tokio runtime waits for the blocking open. The winning server gave up after 5 s (State::Failed, next try after 10 s) and lost every put meanwhile. 1 of 24 errors before fix A, all of them after it."
-fix: "(A) LateCache::put waits until the open has ended (State::Open or State::Failed), bounded by the existing PUT_LIMIT of 60 s for the whole put. Gets and stats keep the 5-s patience. A store that another process keeps, or that cannot open, is State::Failed soon after the patience, so a put to it still ends at once. (B) In the fork, start_server binds the listener first (TCP, Unix path, abstract Unix), and only then calls the storage factory and check. A server that loses the address returns AddrInUse and never opens the store."
-trade_off: "A put that waits for a slow open holds its compile, because the sccache client gets its answer only after the cache write (server.rs awaits cache_write before Ok(res)). Before, the compile went on at once and the entry was lost. The wait is bounded by PUT_LIMIT (60 s), the same bound that already applies to a disk that does not answer. If the first open hangs (not fails), each put now waits up to 60 s instead of failing at once after 5 s."
+fix: "(A) LateCache::put waits until the open has ended (State::Open or State::Failed), but only until OPEN_LIMIT (60 s) after the server start: one deadline for all puts, not 60 s per put. The put itself keeps its own PUT_LIMIT. Gets and stats keep the 5-s patience. A store that another process keeps, or that cannot open, is State::Failed soon after the patience, so a put to it still ends at once. (B) In the fork, start_server binds the listener first (TCP, Unix path, abstract Unix), and only then calls the storage factory and check. A server that loses the address returns AddrInUse and never opens the store."
+trade_off: "A put that waits for a slow open holds its compile, because the sccache client gets its answer only after the cache write (server.rs awaits cache_write before Ok(res)). Before, the compile went on at once and the entry was lost. The wait ends at OPEN_LIMIT, 60 s after the server start, for all puts together. So an open that hangs (does not fail) holds the build for at most 60 s in total, and puts after that fail at once as before; before the fix this cost was 5 s. A first version used 60 s per put, which would have held each compile up to 60 s during a long open; review found it, and the test an_open_that_hangs_holds_puts_only_until_a_limit_after_the_start now kills that version."
 oracle_type: specified (LateCache doc: a put stores the entry when the cache can open; a server that is not the server never touches the store)
 verification:
   - "unit: late_cache::tests::a_put_waits_for_an_open_that_is_slow_but_works fails before fix A with the production error 'it starts', passes after"
   - "unit: late_cache::tests::a_put_to_a_store_that_stays_busy_fails_soon_after_the_patience passes before and after (guards the trade-off: a busy store does not make puts wait 60 s)"
+  - "unit: late_cache::tests::an_open_that_hangs_holds_puts_only_until_a_limit_after_the_start: a put during a hung open fails at OPEN_LIMIT after the start, and a later put fails at once; it fails with a per-put deadline (mutation checked)"
   - "integration: tests/cpp.rs a_server_that_loses_the_socket_never_opens_the_store: 0 of 20 before fix B, 20 of 20 after"
   - "smoke: tests/cpp.rs a_parallel_build_from_a_cold_start_stores_each_entry (16 compiles at once, no server): passes unloaded before and after; under 3-copy load it lost all 16 puts in 3 of 3 rounds after fix A alone, and 0 after fix B"
-  - "original reproduction: 3 copies of the cpp test binary at once, 4 rounds: 12 of 12 pass, 0 write errors (before: 3 of 3 copies failed in each of 3 rounds)"
+  - "original reproduction: 3 copies of the cpp test binary at once, 4 rounds: 12 of 12 pass, 0 write errors (before: 3 of 3 copies failed in each of 3 rounds). After the OPEN_LIMIT change: 2 more rounds, 6 of 6 pass"
+  - "not compiled here: the Linux-only abstract-socket arm of start_server (cfg linux/android); it is the same code moved, but only a Linux build checks it"
   - "fork: cargo test --lib server:: in third_party/sccache: 28 passed; fork clippy and fmt clean"
   - "gates: cargo build --workspace, cargo clippy --workspace --all-targets -- -D warnings, cargo fmt --check, SLICECACHE_TEST_REQUIRE_TOOLS=ninja cargo test --workspace --locked"
 harness_note: "Load from 3 test binaries is only the trigger: it makes the open slow. The defects are in the product. A real build hits the same paths when the open is slow (busy machine, slow disk, large store, index repair after a crash) or when several servers start at once (every cold start of a parallel build)."
