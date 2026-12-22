@@ -393,6 +393,20 @@ fn a_profile_that_cannot_be_written_does_not_stop_setup_or_off() {
 }
 
 #[test]
+fn join_asks_for_the_key_before_it_reads_a_file() {
+    // A file that changes while setup waits for the key must not be written back with its old
+    // text, so no file is read before the prompt: the key is refused first.
+    let machine = Machine::new();
+    let cargo = machine.0.path("home/.cargo");
+    std::fs::create_dir_all(&cargo).unwrap();
+    std::fs::write(cargo.join("config.toml"), "not toml").unwrap();
+    let out = machine.setup(&["--join"], "no key\n");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("not a group key"), "{stderr}");
+}
+
+#[test]
 fn a_refusal_changes_nothing() {
     let machine = Machine::new();
     let env = machine.0.path("home").join(ENV);

@@ -39,6 +39,13 @@ pub struct SetupArgs {
 }
 
 pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
+    // The prompt waits for the user, so it comes before any file is read: a file that changes
+    // while setup waits is then not written back with its old text.
+    let joined = if args.join {
+        Some(ask_group_key()?)
+    } else {
+        None
+    };
     let programs = config::programs_folder()?;
     let sccache = programs.join("sccache");
     let cargo_file = cargo_file()?;
@@ -133,7 +140,7 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
         }
     }
     let key = if args.share || args.join {
-        Some(new_group_key(args.join, config_args)?)
+        Some(new_group_key(joined, config_args)?)
     } else {
         None
     };
@@ -253,15 +260,21 @@ impl NewKey {
     }
 }
 
-fn new_group_key(join: bool, config_args: &ConfigArgs) -> Result<NewKey> {
+/// Ask for the group key of `--join`.
+fn ask_group_key() -> Result<String> {
+    eprint!("Group key: ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let line = line.trim();
+    GroupKey::parse(line).context("this is not a group key, which has 64 hex characters")?;
+    Ok(line.to_owned())
+}
+
+/// The key to save: `joined` (the key of `--join`), else the present one, else a new one.
+fn new_group_key(joined: Option<String>, config_args: &ConfigArgs) -> Result<NewKey> {
     let (file, present) = config::group_key_in_file(config_args)?;
-    let key = if join {
-        eprint!("Group key: ");
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line)?;
-        let line = line.trim();
-        GroupKey::parse(line).context("this is not a group key, which has 64 hex characters")?;
-        line.to_owned()
+    let key = if let Some(joined) = joined {
+        joined
     } else if let Some(present) = &present {
         present.clone()
     } else {
