@@ -10,7 +10,7 @@
 //! The rule, in this order:
 //! 1. The user set `SCCACHE_BASEDIRS` (also to the empty value): no change. This is the off
 //!    switch.
-//! 2. A rustc line (`--crate-name`): no change (D-09, D-10).
+//! 2. A rustc line (the program is rustc, or `--crate-name`): no change (D-09, D-10).
 //! 3. Not one C-family `-c` compile, or a prefix map of the user on the line: no basedir.
 //! 4. The root: `SLICECACHE_PROJECT_ROOT` when it holds the source, else the nearest `.git` above
 //!    the source, else the cwd when it holds the source. A root of `/` is no root.
@@ -111,10 +111,21 @@ const USER_MAPS: [&str; 5] = [
     "-fcoverage-prefix-map",
 ];
 
-fn is_rustc(cmdline: &[OsString]) -> bool {
-    cmdline
-        .iter()
-        .any(|arg| arg == "--crate-name" || arg.as_encoded_bytes().starts_with(b"--crate-name="))
+/// The file name of the compiler, or `""`.
+fn exe_name(exe: &OsStr) -> &str {
+    let name = Path::new(exe).file_name().and_then(OsStr::to_str);
+    name.unwrap_or_default()
+}
+
+/// A rustc line: the program is rustc (also with its arguments in an `@file`, which cargo uses
+/// for a long line), or the line has `--crate-name`.
+fn is_rustc(exe: &OsStr, cmdline: &[OsString]) -> bool {
+    let name = exe_name(exe);
+    name.starts_with("rustc")
+        || name.starts_with("clippy-driver")
+        || cmdline.iter().any(|arg| {
+            arg == "--crate-name" || arg.as_encoded_bytes().starts_with(b"--crate-name=")
+        })
 }
 
 fn has_user_map(cmdline: &[OsString]) -> bool {
@@ -302,11 +313,12 @@ impl<P: FsProbe> CppPaths<P> {
 
     fn decide(
         &self,
+        exe: &OsStr,
         cmdline: &[OsString],
         env_vars: &[(OsString, OsString)],
         cwd: &Path,
     ) -> Change {
-        if self.user_basedirs || is_rustc(cmdline) {
+        if self.user_basedirs || is_rustc(exe, cmdline) {
             return Change::default();
         }
         let Some(input) = c_family_input(cmdline) else {
@@ -374,12 +386,12 @@ impl<P: FsProbe> CppPaths<P> {
 impl<P: FsProbe> CompileHook for CppPaths<P> {
     fn before_compile(
         &self,
-        _exe: &OsStr,
+        exe: &OsStr,
         cmdline: &mut Vec<OsString>,
         env_vars: &mut Vec<(OsString, OsString)>,
         cwd: &Path,
     ) {
-        let change = self.decide(cmdline, env_vars, cwd);
+        let change = self.decide(exe, cmdline, env_vars, cwd);
         cmdline.extend(change.flags.into_iter().map(OsString::from));
         if let Some(basedirs) = change.basedirs {
             set_var(env_vars, BASEDIRS, basedirs.into());
@@ -515,10 +527,21 @@ mod tests {
         cwd: &str,
         env: &[(&str, &str)],
     ) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+        compile_with(hook, "cc", text, cwd, env)
+    }
+
+    /// [`compile`] with the compiler `exe`.
+    fn compile_with(
+        hook: &CppPaths<FakeFs>,
+        exe: &str,
+        text: &str,
+        cwd: &str,
+        env: &[(&str, &str)],
+    ) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
         let mut cmdline = line(text);
         let mut env_vars = vec![(OsString::from(BASEDIRS), OsString::from(cwd))];
         env_vars.extend(env.iter().map(|(k, v)| (k.into(), v.into())));
-        hook.before_compile("cc".as_ref(), &mut cmdline, &mut env_vars, Path::new(cwd));
+        hook.before_compile(exe.as_ref(), &mut cmdline, &mut env_vars, Path::new(cwd));
         (cmdline, env_vars)
     }
 
@@ -557,6 +580,21 @@ mod tests {
             let (cmdline, env_vars) = compile(&hook(root_fs()), text, "/tmp/p", &[]);
             assert_eq!(cmdline, line(text));
             assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some("/tmp/p"));
+        }
+    }
+
+    #[test]
+    fn rustc_with_an_argument_file_does_not_change() {
+        // Cargo puts the arguments in a file when the line is too long.
+        for exe in [
+            "rustc",
+            "/h/.rustup/toolchains/x/bin/rustc",
+            "clippy-driver",
+        ] {
+            let text = "@/tmp/args";
+            let (cmdline, env_vars) = compile_with(&hook(root_fs()), exe, text, "/tmp/p", &[]);
+            assert_eq!(cmdline, line(text));
+            assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some("/tmp/p"), "{exe}");
         }
     }
 
