@@ -488,7 +488,7 @@ dependencies = [
 [[package]]
 name = "chunk-store"
 version = "2.7.0"
-source = "git+https://github.com/o2alexanderfedin/slicefs?tag=v2.7.0#223f7a6683e9b4049b92f84efdd6920f4154e3c0"
+source = "git+https://github.com/o2alexanderfedin/slicefs?rev=002cbd0ed150aea3114f159a6fa73640014b2c06#002cbd0ed150aea3114f159a6fa73640014b2c06"
 dependencies = [
  "loom",
  "object-core",
@@ -946,7 +946,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2544,7 +2544,7 @@ dependencies = [
 [[package]]
 name = "object-core"
 version = "2.7.0"
-source = "git+https://github.com/o2alexanderfedin/slicefs?tag=v2.7.0#223f7a6683e9b4049b92f84efdd6920f4154e3c0"
+source = "git+https://github.com/o2alexanderfedin/slicefs?rev=002cbd0ed150aea3114f159a6fa73640014b2c06#002cbd0ed150aea3114f159a6fa73640014b2c06"
 dependencies = [
  "blake3",
  "fastcdc",
@@ -2703,7 +2703,7 @@ dependencies = [
 [[package]]
 name = "pools"
 version = "2.7.0"
-source = "git+https://github.com/o2alexanderfedin/slicefs?tag=v2.7.0#223f7a6683e9b4049b92f84efdd6920f4154e3c0"
+source = "git+https://github.com/o2alexanderfedin/slicefs?rev=002cbd0ed150aea3114f159a6fa73640014b2c06#002cbd0ed150aea3114f159a6fa73640014b2c06"
 
 [[package]]
 name = "portable-atomic"
@@ -2845,7 +2845,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3067,7 +3067,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3536,7 +3536,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "storage"
 version = "2.7.0"
-source = "git+https://github.com/o2alexanderfedin/slicefs?tag=v2.7.0#223f7a6683e9b4049b92f84efdd6920f4154e3c0"
+source = "git+https://github.com/o2alexanderfedin/slicefs?rev=002cbd0ed150aea3114f159a6fa73640014b2c06#002cbd0ed150aea3114f159a6fa73640014b2c06"
 dependencies = [
  "crc32c",
 ]
@@ -3544,7 +3544,7 @@ dependencies = [
 [[package]]
 name = "storage-engine"
 version = "2.7.0"
-source = "git+https://github.com/o2alexanderfedin/slicefs?tag=v2.7.0#223f7a6683e9b4049b92f84efdd6920f4154e3c0"
+source = "git+https://github.com/o2alexanderfedin/slicefs?rev=002cbd0ed150aea3114f159a6fa73640014b2c06#002cbd0ed150aea3114f159a6fa73640014b2c06"
 dependencies = [
  "blake3",
  "libc",
@@ -3687,10 +3687,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4283,7 +4283,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

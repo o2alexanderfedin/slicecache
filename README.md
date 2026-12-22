@@ -158,7 +158,7 @@ A flag wins over a variable, a variable wins over the config file, and the confi
 | Store folder | `--store DIR` | `SLICECACHE_STORE` | `store` | macOS: `~/Library/Caches/slicecache`. Other systems: `$XDG_CACHE_HOME/slicecache`, or `~/.cache/slicecache` |
 | Socket | `--socket PATH` | `SLICECACHE_SOCKET` | `socket` | `daemon.sock` in the store folder |
 | Largest entry in bytes | `--max-entry-bytes N` | `SLICECACHE_MAX_ENTRY_BYTES` | `max_entry_bytes` | 1073741824 (1 GiB) |
-| Disk space of the cache in bytes; 0 is no limit (but the cache always keeps some disk space free, see below) | `--max-store-bytes N` | `SLICECACHE_MAX_STORE_BYTES` | `max_store_bytes` | 10737418240 (10 GiB) |
+| Disk space of the cache in bytes; 0 is no limit (but the cache always keeps some disk space free, see below) | `--max-store-bytes N` | `SLICECACHE_MAX_STORE_BYTES` | `max_store_bytes` | auto: 25% of the space that the cache can have (what it uses and what is free on its disk), at least 10 GiB and at most 200 GiB |
 | Group key | none, because other users can see flags | `SLICECACHE_GROUP_KEY` | `group_key` | none: share nothing |
 | List of machines | `--peers HOST:PORT,...` | `SLICECACHE_PEERS` | `peers` | empty |
 | Port for other machines (UDP and TCP) | `--peer-port PORT` | `SLICECACHE_PEER_PORT` | `peer_port` | any free port |
@@ -176,6 +176,7 @@ max_entry_bytes = 500000000
 ### What to know
 
 - Only your user can open the socket and the store.
+- When you set no limit, the cache calculates it again at each check (about each minute), so it follows the free space of the disk. A value that you set is fixed. The rule below for free disk space applies to both.
 - At 90% of the limit, the cache starts to remove the entries that were not used for the longest time, down to about 80%, and then frees the chunks that no entry needs. Builds go on meanwhile.
 - Each new entry takes its space before it is written. When there is none, the entry is not stored, and the build goes on as without a cache. `slicecache stats` counts these entries as "not stored (full)".
 - Entries that were stored or used in the last hour stay. So if the limit is smaller than one build, the cache keeps the first entries of the build, and the next build finds them.
