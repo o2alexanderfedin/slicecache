@@ -270,6 +270,21 @@ fn a_tree_without_git_or_override_is_kept_per_folder() {
     assert_eq!(cache.wait_for("puts", 2)["hits"], 0);
     assert!(holds(&object, &text(&two.join("proj/src/w.c"))));
     names_none_of(&object, &one);
+    // A file with no path text, by the same relative path in each clone: the line and the
+    // preprocessed text are the same, so only the cache buster keeps the keys apart.
+    for clone in [&one, &two] {
+        std::fs::write(
+            clone.join("proj/src/plain.c"),
+            "int plain(void) { return 7; }\n",
+        )
+        .unwrap();
+        let args = ["-g", "-c", "../proj/src/plain.c", "-o", "plain.o"];
+        compile_with(&cache, &clone.join("build"), &args, &[]);
+    }
+    assert_eq!(cache.wait_for("puts", 4)["hits"], 0);
+    let plain = std::fs::read(two.join("build/plain.o")).unwrap();
+    assert!(holds(&plain, &spellings(&two.join("build"))[1]));
+    names_none_of(&plain, &one);
 }
 
 #[test]
