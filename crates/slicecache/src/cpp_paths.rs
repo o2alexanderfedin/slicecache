@@ -324,12 +324,12 @@ impl<P: FsProbe> CppPaths<P> {
     }
 
     /// The two spellings of `folder`: as found, then with no symbolic link. `None` when a
-    /// spelling cannot be a basedir: it is not UTF-8, it holds the `:` that separates basedirs,
-    /// or the folder cannot be resolved.
+    /// spelling cannot be a basedir and a map: it is not UTF-8, it holds the `:` that separates
+    /// basedirs or the `=` where the compiler splits a map, or the folder cannot be resolved.
     fn spellings(&self, folder: &Path) -> Option<[String; 2]> {
         let real = self.probe.canonicalize(folder)?;
         let usable = |path: &Path| {
-            let text = path.to_str().filter(|text| !text.contains(':'))?;
+            let text = path.to_str().filter(|text| !text.contains([':', '=']))?;
             Some(text.to_owned())
         };
         Some([usable(folder)?, usable(&real)?])
@@ -934,6 +934,10 @@ mod tests {
                 .with("/a:b/p/.git")
                 .real("/a:b/p", "/a:b/p"), // a `:`
             FakeFs::default().with("/p/.git").real("/p", "/x:y/p"), // a `:` in the real path
+            FakeFs::default()
+                .with("/a=b/p/.git")
+                .real("/a=b/p", "/a=b/p"), // an `=`, where the compiler splits the map
+            FakeFs::default().with("/p/.git").real("/p", "/x=y/p"), // an `=` in the real path
         ];
         for fs in cases {
             let cwd = fs
