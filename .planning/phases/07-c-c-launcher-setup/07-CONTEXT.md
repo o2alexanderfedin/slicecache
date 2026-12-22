@@ -23,7 +23,7 @@ Not in this phase: the basedir, the root detection and `-ffile-prefix-map` (Phas
   - For zsh the line goes into `$ZDOTDIR/.zshenv` (`~/.zshenv` when `ZDOTDIR` is not set or not absolute), not `.zshrc`. zsh reads `.zshrc` only in interactive shells, so a configure from a script, an IDE or an agent shell got no launcher and used ccache again with no message. Setup removes the line of an older setup from `.zshrc`. `--off` removes the line from `.zshenv` and `.zshrc`, in the home folder and in `ZDOTDIR`.
   - The line is now `if [ -f F ]; then . F; fi` (IN-02): as the last line of a profile it exits 0 when F is missing, so a `set -e` script that sources the profile does not stop. Setup replaces an old marked line.
   - Login bash reads the first of `.bash_profile`, `.bash_login` and `.profile`; setup now picks `.bash_login` before `.profile`, and `--off` also looks at it (IN-03).
-  - A profile that cannot be read as UTF-8, read, or written no longer stops setup or `--off`: setup warns and prints the line to add or remove by hand (WR-08, WR-09).
+  - A profile that is not UTF-8 is edited as bytes (WR-08). A profile that cannot be read or written no longer stops setup or `--off`: setup warns and says what to add or remove by hand (WR-09).
 
 ### What --off removes
 - `--off` deletes `env.sh` (only when its first line is the slicecache marker), stops the server as today, and keeps `bin/sccache` and `bin/slicecache` and the store. A build tree that cached the launcher path still builds, and still uses the cache, because the linked `sccache` starts its server again on the next compile.
