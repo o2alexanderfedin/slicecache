@@ -9,7 +9,7 @@ use slicecache_api::{
 };
 use slicecache_core::{
     AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Engine, FIND_WAIT, FixedChunker,
-    KEEP_FOR, Limits, LruLimit, MemFrontend, MemIndex, MemStore, MemTransport, Parts, REST,
+    KEEP_FOR, Limits, LruLimit, SizeLimit, MemFrontend, MemIndex, MemStore, MemTransport, Parts, REST,
     VirtualClock,
 };
 use std::collections::HashMap;
@@ -502,7 +502,7 @@ const MB: u64 = 1_000_000;
 /// The disk must have 1 MB free, and 2 MB of entries may always stay.
 fn policy(max_bytes: u64) -> LruLimit {
     LruLimit {
-        max_bytes,
+        size: SizeLimit::Fixed(max_bytes),
         free_bytes: MB,
         floor_bytes: 2 * MB,
     }

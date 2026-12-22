@@ -288,7 +288,7 @@ mod tests {
     use super::*;
 
     const POLICY: LruLimit = LruLimit {
-        max_bytes: 1000,
+        size: SizeLimit::Fixed(1000),
         free_bytes: 100,
         floor_bytes: 50,
     };
@@ -318,5 +318,69 @@ mod tests {
     fn a_full_disk_leaves_the_cache_its_floor() {
         assert_eq!(evicted(40, 0, 5000), 0);
         assert_eq!(evicted(60, 0, 5000), 4); // to 80% of 50
+    }
+
+    /// A quarter of the space that the cache can have, from 100 to 2000.
+    const AUTO: SizeLimit = SizeLimit::FreeShare {
+        percent: 25,
+        min: 100,
+        max: 2000,
+    };
+
+    fn auto(used: u64, free: u64) -> u64 {
+        AUTO.bytes(used, &Volume { free, total: 100_000 })
+    }
+
+    #[test]
+    fn an_auto_limit_is_a_share_of_the_space_that_the_cache_can_have() {
+        assert_eq!(auto(1000, 3000), 1000); // mid disk: 25% of 4000
+        assert_eq!(auto(0, 4000), 1000);
+    }
+
+    #[test]
+    fn an_auto_limit_has_a_minimum_on_a_small_disk() {
+        assert_eq!(auto(100, 100), 100); // 25% is 50
+        assert_eq!(auto(0, 0), 100);
+    }
+
+    #[test]
+    fn an_auto_limit_has_a_maximum_on_a_large_disk() {
+        assert_eq!(auto(1000, 100_000), 2000); // 25% is 25250
+        assert_eq!(auto(u64::MAX, u64::MAX), 2000);
+    }
+
+    #[test]
+    fn an_auto_limit_follows_the_disk() {
+        assert_eq!(auto(1000, 3000), 1000);
+        assert_eq!(auto(1000, 5000), 1500);
+        assert_eq!(auto(1000, 1000), 500);
+    }
+
+    #[test]
+    fn a_fixed_limit_ignores_the_disk() {
+        let fixed = SizeLimit::Fixed(1000);
+        for (used, free) in [(0, 0), (100, 100), (1000, 100_000), (u64::MAX, u64::MAX)] {
+            assert_eq!(fixed.bytes(used, &Volume { free, total: u64::MAX }), 1000);
+        }
+    }
+
+    #[test]
+    fn the_disk_keeps_its_free_space_also_with_an_auto_limit() {
+        let policy = LruLimit {
+            size: AUTO,
+            ..POLICY
+        };
+        let volume = Volume {
+            free: 100,
+            total: 5000,
+        };
+        // The auto limit is its minimum, 100, but the disk must keep 100 free.
+        assert_eq!(policy.size_limit(50, &volume), 100);
+        assert_eq!(policy.limit(50, &volume), 50);
+        let volume = Volume {
+            free: 10_000,
+            total: 20_000,
+        };
+        assert_eq!(policy.limit(1000, &volume), 2000);
     }
 }

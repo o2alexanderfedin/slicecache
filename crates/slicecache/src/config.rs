@@ -299,3 +299,60 @@ fn folder(variable: &str) -> Option<PathBuf> {
 fn absolute(path: &Path) -> Result<PathBuf> {
     std::path::absolute(path).with_context(|| format!("the path {path:?}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slicecache_core::SizeLimit;
+
+    fn args(config: PathBuf, max_store_bytes: Option<u64>) -> ConfigArgs {
+        ConfigArgs {
+            config: Some(config),
+            store: Some(PathBuf::from("/tmp/slicecache-test-store")),
+            socket: None,
+            max_entry_bytes: None,
+            max_store_bytes,
+            peers: None,
+            peer_port: None,
+            mdns: None,
+        }
+    }
+
+    /// The size limit from a flag (or variable) and a config file.
+    fn limit(flag: Option<u64>, file: &str) -> SizeLimit {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        std::fs::write(&path, file).unwrap();
+        resolve(args(path, flag)).unwrap().size_limit
+    }
+
+    #[test]
+    fn with_no_size_limit_set_the_limit_follows_the_free_space() {
+        let auto = SizeLimit::FreeShare {
+            percent: 25,
+            min: 10 << 30,
+            max: 200 << 30,
+        };
+        assert_eq!(limit(None, ""), auto);
+    }
+
+    #[test]
+    fn a_size_limit_that_the_user_sets_is_fixed() {
+        assert_eq!(limit(Some(5 << 30), ""), SizeLimit::Fixed(5 << 30));
+        assert_eq!(
+            limit(None, "max_store_bytes = 1000\n"),
+            SizeLimit::Fixed(1000)
+        );
+        // The flag wins over the file.
+        assert_eq!(
+            limit(Some(7), "max_store_bytes = 1000\n"),
+            SizeLimit::Fixed(7)
+        );
+    }
+
+    #[test]
+    fn a_size_limit_of_zero_is_no_limit() {
+        assert_eq!(limit(Some(0), ""), SizeLimit::Fixed(u64::MAX));
+        assert_eq!(limit(None, "max_store_bytes = 0\n"), SizeLimit::Fixed(u64::MAX));
+    }
+}
