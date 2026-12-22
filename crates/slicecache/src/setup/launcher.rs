@@ -69,11 +69,12 @@ pub fn env_text(sccache: &str, old: &str) -> Result<String> {
     Ok(text)
 }
 
-/// The line that sources the file. It does nothing when the file is not there.
+/// The line that sources the file. It does nothing, and exits 0, when the file is not there:
+/// as the last line of a profile, it gives the status of `. <profile>` in a `set -e` script.
 pub fn source_line(env_file: &str) -> Result<String> {
     one_line(env_file)?;
     let file = quote(env_file);
-    Ok(format!("[ -f {file} ] && . {file}"))
+    Ok(format!("if [ -f {file} ]; then . {file}; fi"))
 }
 
 /// The profile files that the shell of the user runs, from `SHELL`. Empty for a shell that
@@ -289,7 +290,20 @@ mod tests {
     fn the_source_line_is_guarded() {
         assert_eq!(
             source_line("/h/.local/share/slicecache/env.sh").unwrap(),
-            "[ -f '/h/.local/share/slicecache/env.sh' ] && . '/h/.local/share/slicecache/env.sh'"
+            "if [ -f '/h/.local/share/slicecache/env.sh' ]; then \
+             . '/h/.local/share/slicecache/env.sh'; fi"
         );
+    }
+
+    #[test]
+    fn the_source_line_of_a_missing_file_exits_0() {
+        // A script that sources the profile under `set -e` must not stop there. The line is
+        // the last one of the profile, so it gives the status of `. profile`, as of `eval`.
+        let line = source_line("/nowhere/slicecache/env.sh").unwrap();
+        let script = "set -e; eval \"$1\"; printf ok";
+        let mut sh = Command::new("sh");
+        let out = sh.args(["-c", script, "sh", &line]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"ok");
     }
 }
