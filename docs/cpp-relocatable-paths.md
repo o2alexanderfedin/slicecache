@@ -18,7 +18,7 @@ What it costs, measured on a large CMake project (LLVM and clang, about 1,100 co
 | With the change on this page | the target is all of them |
 
 In that project one `-D` line in the tests' CMake file put an absolute path on 724 of 725 test
-compiles. Each new worktree compiled all of them again, which took most of the build time.
+compiles. So each new worktree compiled all 724 again.
 
 Who pays for it:
 
