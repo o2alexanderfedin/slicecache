@@ -2,8 +2,10 @@
 //! the user. The switch is in the config file of cargo, so it also works in an IDE, which does
 //! not read the variables of a shell.
 //!
-//! For C/C++, setup writes the file `env.sh`, which sets the compiler launcher of CMake to the
-//! installed `sccache`, and prints the line that sources it.
+//! For C/C++, setup writes the file `~/.local/share/slicecache/env.sh`, which sets the compiler
+//! launcher of CMake to the installed `sccache`. It adds one marked line that sources this file
+//! to the shell profile of the user, and prints the line for the shells that are open. It warns
+//! about settings that get in the way of the launcher. `--off` removes the file and the line.
 
 mod conflicts;
 mod launcher;
@@ -31,7 +33,7 @@ pub struct SetupArgs {
     /// Also share the cache with a group that exists. Asks for its group key
     #[arg(long, conflicts_with = "off")]
     join: bool,
-    /// Switch the cache off for cargo. The programs and the cache stay
+    /// Switch the cache off for cargo and C/C++. The programs and the cache stay
     #[arg(long)]
     off: bool,
 }

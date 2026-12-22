@@ -423,3 +423,41 @@ fn cmake_uses_the_launcher_and_a_rebuild_gets_hits() {
     // No launcher variable now: the old build folder keeps its launcher.
     ok(machine.sh("cmake --build \"$1/build\"", &[&proj]));
 }
+
+#[test]
+fn conflicts_are_warnings_that_ask_for_a_new_configure() {
+    let machine = Machine::new();
+    let (tools, masq) = (machine.0.path("tools"), machine.0.path("masq"));
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::create_dir_all(&masq).unwrap();
+    std::fs::write(tools.join("ccache"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(tools.join("ccache"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("../tools/ccache", masq.join("cc")).unwrap();
+    let masq = masq.to_str().unwrap();
+    let path = format!("{masq}:/usr/bin:/bin");
+    let env = [
+        ("PATH", path.as_str()),
+        ("CC", "ccache clang"),
+        ("CMAKE_CXX_COMPILER_LAUNCHER", "ccache"),
+        ("CCACHE_DIR", "/x"),
+    ];
+    let out = machine.setup_with(&[], "", &env);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    let lines: Vec<&str> = said.lines().filter(|line| !line.is_empty()).collect();
+    for wanted in [
+        "warning: the variable CMAKE_CXX_COMPILER_LAUNCHER is ccache, and not the sccache of slicecache; the value that is set last wins".to_owned(),
+        "warning: the variable CC names ccache, a compiler cache too; with the launcher, each compile goes through two caches; set CC to the compiler only".to_owned(),
+        format!("warning: cc in PATH is ccache ({masq}/cc); with the launcher, each compile goes through two caches; remove {masq} from PATH"),
+        "warning: the variable CCACHE_DIR of ccache is set; if ccache also wraps your compiler, each compile goes through two caches".to_owned(),
+    ] {
+        assert!(lines.contains(&wanted.as_str()), "no {wanted}: {said}");
+    }
+    assert_eq!(
+        lines.last(),
+        Some(
+            &"warning: a build folder that exists keeps the launcher of its first configure; configure it again after you fix this"
+        ),
+        "{said}"
+    );
+}
