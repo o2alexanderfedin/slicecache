@@ -107,9 +107,10 @@ const TAKES_VALUE: &[&str] = &[
     "-aux-info",
 ];
 
-/// Extensions of C-family sources. Case matters: `.C` is C++ and `.S` is preprocessed assembly.
-const C_FAMILY: [&str; 11] = [
-    "c", "cc", "cp", "cpp", "cxx", "c++", "C", "m", "mm", "S", "sx",
+/// Extensions of C-family sources, as GCC knows them. Case matters: `.C` and `.CPP` are C++,
+/// `.M` is Objective-C++ and `.S` is preprocessed assembly.
+const C_FAMILY: [&str; 13] = [
+    "c", "cc", "cp", "cpp", "cxx", "c++", "C", "CPP", "m", "mm", "M", "S", "sx",
 ];
 
 /// Languages of `-x` that the rule accepts, for an input with any extension.
@@ -527,6 +528,8 @@ mod tests {
         assert_eq!(input("-o a.c.o -c b.cpp").as_deref(), Some("b.cpp"));
         assert_eq!(input("-c a.C").as_deref(), Some("a.C"));
         assert_eq!(input("-c a.S").as_deref(), Some("a.S"));
+        assert_eq!(input("-c a.CPP").as_deref(), Some("a.CPP"));
+        assert_eq!(input("-c a.M").as_deref(), Some("a.M"));
         for extension in C_FAMILY {
             let file = format!("a.{extension}");
             assert_eq!(input(&format!("-c {file}")), Some(file));
