@@ -91,13 +91,13 @@ pub fn profile_files(
     {
         Some("zsh") => vec![zdotdir(vars, home).join(".zshrc")],
         Some("bash") => {
-            let login = home.join(".bash_profile");
-            let login = if exists(&login) {
-                login
-            } else {
-                home.join(".profile")
-            };
-            vec![home.join(".bashrc"), login]
+            // Login bash reads the first of these that exists.
+            let login = [".bash_profile", ".bash_login"].map(|name| home.join(name));
+            let login = login.into_iter().find(|file| exists(file));
+            vec![
+                home.join(".bashrc"),
+                login.unwrap_or_else(|| home.join(".profile")),
+            ]
         }
         Some("sh" | "dash" | "ksh") => vec![home.join(".profile")],
         _ => Vec::new(),
@@ -111,7 +111,8 @@ pub fn all_profile_files(vars: &BTreeMap<String, String>, home: &Path) -> Vec<Pa
     if !files.contains(&zshrc) {
         files.push(zshrc);
     }
-    files.extend([".bashrc", ".bash_profile", ".profile"].map(|name| home.join(name)));
+    let bash = [".bashrc", ".bash_profile", ".bash_login", ".profile"];
+    files.extend(bash.map(|name| home.join(name)));
     files
 }
 
@@ -224,40 +225,45 @@ mod tests {
     #[test]
     fn each_shell_has_its_profile_files() {
         let home = Path::new("/h");
-        let files = |pairs: &[(&str, &str)], bash_profile: bool| -> Vec<PathBuf> {
-            let exists = |path: &Path| bash_profile && path == Path::new("/h/.bash_profile");
+        let files = |pairs: &[(&str, &str)], existing: &[&str]| -> Vec<PathBuf> {
+            let exists = |path: &Path| existing.iter().any(|file| path == Path::new(file));
             profile_files(&vars(pairs), home, exists)
         };
         let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
-        assert_eq!(
-            files(&[("SHELL", "/bin/zsh")], false),
-            paths(&["/h/.zshrc"])
-        );
+        assert_eq!(files(&[("SHELL", "/bin/zsh")], &[]), paths(&["/h/.zshrc"]));
         let zdot = [("SHELL", "/bin/zsh"), ("ZDOTDIR", "/z")];
-        assert_eq!(files(&zdot, false), paths(&["/z/.zshrc"]));
+        assert_eq!(files(&zdot, &[]), paths(&["/z/.zshrc"]));
         for zdot in ["", "rel"] {
             let pairs = [("SHELL", "/bin/zsh"), ("ZDOTDIR", zdot)];
-            assert_eq!(files(&pairs, false), paths(&["/h/.zshrc"]));
+            assert_eq!(files(&pairs, &[]), paths(&["/h/.zshrc"]));
         }
+        // Login bash reads the first of .bash_profile, .bash_login and .profile.
         let bash = [("SHELL", "/usr/local/bin/bash")];
-        assert_eq!(
-            files(&bash, true),
-            paths(&["/h/.bashrc", "/h/.bash_profile"])
-        );
-        assert_eq!(files(&bash, false), paths(&["/h/.bashrc", "/h/.profile"]));
+        let both = ["/h/.bash_profile", "/h/.bash_login"];
+        let wanted = paths(&["/h/.bashrc", "/h/.bash_profile"]);
+        assert_eq!(files(&bash, &both), wanted);
+        let wanted = paths(&["/h/.bashrc", "/h/.bash_login"]);
+        assert_eq!(files(&bash, &["/h/.bash_login"]), wanted);
+        assert_eq!(files(&bash, &[]), paths(&["/h/.bashrc", "/h/.profile"]));
         for shell in ["/bin/sh", "/bin/dash", "/bin/ksh"] {
-            assert_eq!(files(&[("SHELL", shell)], false), paths(&["/h/.profile"]));
+            assert_eq!(files(&[("SHELL", shell)], &[]), paths(&["/h/.profile"]));
         }
-        assert!(files(&[], false).is_empty());
+        assert!(files(&[], &[]).is_empty());
         for shell in ["/usr/bin/fish", "/bin/tcsh"] {
-            assert!(files(&[("SHELL", shell)], true).is_empty());
+            assert!(files(&[("SHELL", shell)], &both).is_empty());
         }
     }
 
     #[test]
     fn off_looks_at_the_files_of_all_shells() {
         let home = Path::new("/h");
-        let all = ["/h/.zshrc", "/h/.bashrc", "/h/.bash_profile", "/h/.profile"];
+        let all = [
+            "/h/.zshrc",
+            "/h/.bashrc",
+            "/h/.bash_profile",
+            "/h/.bash_login",
+            "/h/.profile",
+        ];
         let all: Vec<PathBuf> = all.iter().map(PathBuf::from).collect();
         assert_eq!(all_profile_files(&vars(&[]), home), all);
         for zdot in ["/h", "/h/", "", "rel"] {
