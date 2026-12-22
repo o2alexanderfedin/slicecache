@@ -34,6 +34,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked --no-deps -- -D warnings
       - name: Architecture
         run: scripts/check-architecture.sh
+      # ccache is not required here: the ccache of Ubuntu is older than 4.13 and has no
+      # storage helpers, so the ccache test runs on macOS.
       - name: Install ninja
         run: |
           sudo apt-get update
@@ -64,9 +66,9 @@ jobs:
           submodules: true
       - name: Install the pinned toolchain
         run: rustup toolchain install 1.100.1 --profile minimal
-      - name: Install ninja
-        run: brew install ninja
+      - name: Install ninja and ccache
+        run: brew install ninja ccache
       - name: Test
         run: cargo test --workspace --locked
         env:
-          SLICECACHE_TEST_REQUIRE_TOOLS: ninja
+          SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache

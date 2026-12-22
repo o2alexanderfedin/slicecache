@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::cpp::{CppSandbox, copy_tree, holds};
+use common::cpp::{CppSandbox, copy_tree, holds, required};
 use std::path::{Path, PathBuf};
 
 /// A C file whose function returns its own path.
@@ -126,6 +126,11 @@ fn ccache_stays_in_the_sandbox() {
         .arg("--help")
         .output();
     if !String::from_utf8_lossy(&help.unwrap().stdout).contains("--stop-storage-helpers") {
+        assert!(
+            !required("ccache"),
+            "this ccache has no --stop-storage-helpers (4.13 or newer has it), and \
+             SLICECACHE_TEST_REQUIRE_TOOLS requires ccache"
+        );
         eprintln!("skipped: this ccache has no --stop-storage-helpers");
         return;
     }

@@ -147,8 +147,7 @@ impl CppSandbox {
             let metadata = std::fs::metadata(folder.join(name));
             metadata.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         });
-        let required = std::env::var(REQUIRE_TOOLS).unwrap_or_default();
-        if !found && required.split(',').any(|tool| tool.trim() == name) {
+        if !found && required(name) {
             panic!("{name} is not on PATH, and {REQUIRE_TOOLS} requires it");
         }
         if !found {
@@ -189,6 +188,12 @@ impl Drop for CppSandbox {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// True when the CI variable [`REQUIRE_TOOLS`] names the program `name`.
+pub fn required(name: &str) -> bool {
+    let required = std::env::var(REQUIRE_TOOLS).unwrap_or_default();
+    required.split(',').any(|tool| tool.trim() == name)
 }
 
 /// True when `bytes` hold `text`.
