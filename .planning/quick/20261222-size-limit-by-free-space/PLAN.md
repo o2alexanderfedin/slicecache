@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: complete
 ---
 
 # Quick task 20261222: the default size limit follows the free disk space
