@@ -3,7 +3,39 @@
 This page is for the owner of a C or C++ project. It tells you what to change in the project so
 that slicecache can share the project's compiles between worktrees, clones and machines.
 
-## Why a project may need a change
+## Why it is needed
+
+**Without this change, each new worktree, clone, CI runner and machine compiles these files again,
+also when no source changed.** The cache cannot help them, and the change is the only safe way to
+make it help.
+
+What it costs, measured on a large CMake project (LLVM and clang, about 1,100 compiles):
+
+| Second worktree of the project | Test compiles from the cache |
+|---|---|
+| No change in the project | 0 of 724 (slicecache before rule K) |
+| No change in the project, with rule K | 71 of 724 |
+| With the change on this page | the target is all of them |
+
+In that project one `-D` line in the tests' CMake file put an absolute path on 724 of 725 test
+compiles. Each new worktree compiled all of them again, which took most of the build time.
+
+Who pays for it:
+
+- **Each new worktree or clone.** Agents and developers who work in several worktrees at the same
+  time pay the full compile time for each one.
+- **Each machine and CI runner** with the project in another folder (another user name, another
+  workspace path). The peer-to-peer sharing of slicecache gives them nothing for these compiles.
+- **The cache itself.** Each folder stores its own copy of the same objects, so the disk fills
+  faster and other entries are removed sooner.
+
+Why slicecache does not fix it alone: the path is real data for the program, not only a name. A
+test reads fixtures from it, writes scratch files into it, or runs a program from it. If the cache
+gave worktree B the object of worktree A, B's tests would read A's files and run A's programs,
+and could pass or fail for the wrong reason with no error. So slicecache must keep such a compile
+per folder. Only the project can make the path independent of the folder.
+
+## How the cache key sees a path
 
 A build cache uses the compile command line as part of the key. A compile hits only when another
 folder had the same key.
