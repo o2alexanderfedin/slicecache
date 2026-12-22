@@ -367,6 +367,32 @@ fn a_profile_that_is_not_utf8_gets_and_loses_the_line() {
 }
 
 #[test]
+fn a_profile_that_cannot_be_written_does_not_stop_setup_or_off() {
+    let machine = Machine::new();
+    // As a manager of dotfiles links it into a store that cannot be written.
+    let store = machine.0.path("ro");
+    std::fs::create_dir_all(&store).unwrap();
+    let marked = "OLD # slicecache setup\n";
+    std::fs::write(store.join("profile"), marked).unwrap();
+    std::os::unix::fs::symlink(store.join("profile"), machine.0.path("home/.profile")).unwrap();
+    let mode = |mode| std::fs::set_permissions(&store, std::fs::Permissions::from_mode(mode));
+    mode(0o555).unwrap();
+    let sh = [("SHELL", "/bin/sh")];
+    let on = machine.setup_with(&[], "", &sh);
+    let off = machine.setup_with(&["--off"], "", &sh);
+    mode(0o755).unwrap();
+    for out in [&on, &off] {
+        assert!(out.status.success(), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("by hand"), "{stderr}");
+    }
+    // Cargo was switched on, and off again.
+    assert!(!machine.read(".cargo/config.toml").contains("slicecache"));
+    assert!(!machine.0.path("home").join(ENV).exists());
+    assert_eq!(machine.read(".profile"), marked);
+}
+
+#[test]
 fn a_refusal_changes_nothing() {
     let machine = Machine::new();
     let env = machine.0.path("home").join(ENV);

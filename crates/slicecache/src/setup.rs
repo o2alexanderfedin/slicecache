@@ -52,10 +52,12 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
             .with_context(|| format!("cannot remove {}", env_file.display()))?;
         let mut profiles = Vec::new();
         for path in launcher::all_profile_files(&vars, &home) {
-            let old = read_bytes(&path)?;
+            let Some(old) = read_profile(&path, REMOVE_BY_HAND) else {
+                continue;
+            };
             let text = without_our_lines_in_bytes(&old);
             if text != old {
-                profiles.push((path, text));
+                profiles.push((path, text, REMOVE_BY_HAND.to_owned()));
             }
         }
         match std::fs::remove_file(&env_file) {
@@ -65,9 +67,7 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
             _ => {}
         }
         // Only the marked lines go. A file that is empty now stays.
-        for (path, text) in &profiles {
-            write(path, text, 0o644)?;
-        }
+        let removed = write_profiles(&profiles);
         let text = without_our_lines(&cargo_text);
         if text != cargo_text {
             write(&cargo_file, &text, 0o644)?;
@@ -84,8 +84,8 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
             cargo_file.display(),
             env_file.display()
         );
-        if !profiles.is_empty() {
-            let files = profiles.iter().map(|(path, _)| path.display().to_string());
+        if !removed.is_empty() {
+            let files = removed.iter().map(|path| path.display().to_string());
             let files = files.collect::<Vec<_>>().join(", ");
             println!("Setup removed its line from {files}.");
         }
@@ -109,21 +109,27 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     let new_env = launcher::env_text(wrapper, &env_old)
         .with_context(|| format!("cannot change {}", env_file.display()))?;
     let source_line = launcher::source_line(env_str)?;
-    let profile_files = launcher::profile_files(&vars, &home, |path| path.exists());
+    let mut profile_files = launcher::profile_files(&vars, &home, |path| path.exists());
+    let add_by_hand = format!("add this line to it by hand: {source_line}");
     let mut profiles = Vec::new();
-    for path in &profile_files {
-        let old = read_bytes(path)?;
+    profile_files.retain(|path| {
+        let Some(old) = read_profile(path, &add_by_hand) else {
+            return false;
+        };
         let text = launcher::with_profile_line(&old, &source_line);
         if text != old {
-            profiles.push((path.clone(), text));
+            profiles.push((path.clone(), text, add_by_hand.clone()));
         }
-    }
+        true
+    });
     // The line of an older setup in a file that the shell no longer gets it from.
     for path in launcher::old_profile_files(&vars, &home) {
-        let old = read_bytes(&path)?;
+        let Some(old) = read_profile(&path, REMOVE_BY_HAND) else {
+            continue;
+        };
         let text = without_our_lines_in_bytes(&old);
         if text != old {
-            profiles.push((path, text));
+            profiles.push((path, text, REMOVE_BY_HAND.to_owned()));
         }
     }
     let key = if args.share || args.join {
@@ -142,9 +148,12 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     if new_env != env_old {
         write(&env_file, &new_env, 0o644)?;
     }
-    for (path, text) in &profiles {
-        write(path, text, 0o644)?;
-    }
+    let written = write_profiles(&profiles);
+    // A profile that should get the line and could not be written does not run it.
+    profile_files.retain(|path| {
+        let failed = profiles.iter().any(|(p, ..)| p == path) && !written.contains(path);
+        !failed
+    });
     stop_server(&sccache); // the next build starts the new program with the new settings
 
     let slicecache = programs.join("slicecache");
@@ -347,6 +356,34 @@ fn with_our_lines(text: &str, wrapper: &str) -> Result<String> {
         bail!("write its `build` settings as a table `[build]`, and run setup again");
     }
     Ok(text)
+}
+
+/// What the user does by hand when setup cannot remove its line from a profile.
+const REMOVE_BY_HAND: &str = "remove the line that ends in `# slicecache setup` by hand";
+
+/// A shell profile, or `None` with a warning when it cannot be read. A profile is not needed
+/// for cargo, so a fault there does not stop setup; `by_hand` says what to do instead.
+fn read_profile(path: &Path, by_hand: &str) -> Option<Vec<u8>> {
+    match read_bytes(path) {
+        Ok(text) => Some(text),
+        Err(e) => {
+            eprintln!("warning: cannot read {}: {e:#}; {by_hand}", path.display());
+            None
+        }
+    }
+}
+
+/// Write the new texts of shell profiles. A fault is a warning that says what to do by hand,
+/// and the other files are still written. Returns the files that were written.
+fn write_profiles(profiles: &[(PathBuf, Vec<u8>, String)]) -> Vec<PathBuf> {
+    let mut written = Vec::new();
+    for (path, text, by_hand) in profiles {
+        match write(path, text, 0o644) {
+            Ok(()) => written.push(path.clone()),
+            Err(e) => eprintln!("warning: {e:#}; {by_hand}"),
+        }
+    }
+    written
 }
 
 /// An absent file is empty.
