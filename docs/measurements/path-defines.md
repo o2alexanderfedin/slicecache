@@ -124,7 +124,8 @@ away, and ran them from `/`. All 15 programs passed, 176 test cases.
 ## What the owner of a project can do
 
 Rule K shares only the compiles that do not use the path. A compile that uses the path stays per
-folder. To share it too, give the path to the program at run time, not in a `-D` value:
+folder. To share it too, give the path to the program at run time, not in a `-D` value. The
+steps, with CMake and C++ code, are in [cpp-relocatable-paths.md](../cpp-relocatable-paths.md). In short:
 
 - A scratch folder: keep a `-D` with only the leaf, and get the base from an environment variable
   that the test runner sets. With CTest:
