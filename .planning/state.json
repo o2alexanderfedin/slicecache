@@ -1,68 +1,12 @@
 {
   "contract": "1.0.0",
   "flavor": "core",
-  "milestone": null,
-  "phases": [
-    {
-      "number": "1",
-      "name": "Aged-Cache Dedup Measurement",
-      "status": "complete"
-    },
-    {
-      "number": "1.1",
-      "name": "Target Folder Sharing Test",
-      "status": "complete"
-    },
-    {
-      "number": "2",
-      "name": "Local Cache Daemon",
-      "status": "complete"
-    },
-    {
-      "number": "2.1",
-      "name": "Share Target Command",
-      "status": "complete"
-    },
-    {
-      "number": "3",
-      "name": "Single-Machine sccache Cache",
-      "status": "complete"
-    },
-    {
-      "number": "3.1",
-      "name": "Cache Test Programs",
-      "status": "complete"
-    },
-    {
-      "number": "3.2",
-      "name": "Size Limit",
-      "status": "complete"
-    },
-    {
-      "number": "3.3",
-      "name": "Share Across Folders",
-      "status": "complete"
-    },
-    {
-      "number": "4",
-      "name": "libp2p Peer Exchange",
-      "status": "complete"
-    },
-    {
-      "number": "4.1",
-      "name": "Simple Setup",
-      "status": "complete"
-    },
-    {
-      "number": "5",
-      "name": "Two-Machine LAN Spike",
-      "status": "complete"
-    }
-  ],
+  "milestone": "v1.1",
+  "phases": [],
   "next": {
-    "command": "/gsd-progress",
-    "label": "Show progress",
-    "reason": "Unsure of state — showing progress"
+    "command": "/gsd-discuss-phase",
+    "label": "Discuss the first phase",
+    "reason": "Project initialized — plan your first phase"
   },
-  "updated_at": "2026-12-21T23:23:29.598Z"
+  "updated_at": "2026-12-21T23:53:42.300Z"
 }

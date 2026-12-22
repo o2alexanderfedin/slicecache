@@ -12,6 +12,17 @@ The same bytes are stored and sent one time across builds, versions and machines
 
 v1.0 supports this value. On an aged sccache cache the store needs 30% of the space that sccache uses. In the two-machine spike (two virtual machines on one Mac), machine B used entries of 1,417 MB and received 243 MB (17%) from machine A. The 17% comes from dedup and zstd together; the run does not separate them.
 
+## Current Milestone: v1.1 C/C++ Support
+
+**Goal:** C and C++ builds (CMake, Make, and CUDA through nvcc) use slicecache and share their compiles across folders and peers, as Rust builds do today (GitHub issue #33, FRONT-01).
+
+**Target features:**
+- The linked sccache fork caches C/C++ compiles: the setup command also sets the C/C++ compiler launcher (for example `CMAKE_C_COMPILER_LAUNCHER`, `CMAKE_CXX_COMPILER_LAUNCHER`, or `CC`/`CXX` wrappers)
+- Share across folders and machines for C/C++ (`SCCACHE_BASEDIRS`, prefix-map flags), as D-09 does for Rust
+- A `ccache-storage-slicecache` helper for the ccache 4.13+ storage-helper protocol, with ccache compression off
+- Measurement on a real CMake project: hit rate, disk use and peer bytes; cold and warm; a second folder and a peer
+- A fault or timeout in slicecache is a miss, never a build error
+
 ## Requirements
 
 ### Validated
@@ -40,7 +51,8 @@ Next milestone candidates (v2 requirements in the archived `milestones/v1.0-REQU
 - [ ] A circuit breaker per peer, so a slow peer never slows a build past a short deadline (RES-02); this also closes the NET-06 gap
 - [ ] Peers on other networks: rendezvous, Kademlia DHT, and NAT traversal or a relay (NET-03, NET-04, RES-03). Today the transport is IPv4 only
 - [ ] Optional backend: S3-compatible object store as an always-on copy, asked after peers, only after trust ships; then Azure Blob Storage and Google Cloud Storage (BACK-01, BACK-02)
-- [ ] Front ends through native cache hooks: ccache (storage helper), Go GOCACHEPROG, Gradle and Maven build caches, Turborepo/Nx remote cache, BuildKit cache for Docker builds (FRONT-01 to FRONT-04, FRONT-06)
+- [ ] **v1.1:** C/C++ and CUDA through the linked sccache and a ccache storage helper (FRONT-01, issue #33)
+- [ ] Front ends through native cache hooks: Go GOCACHEPROG, Gradle and Maven build caches, Turborepo/Nx remote cache, BuildKit cache for Docker builds (FRONT-02 to FRONT-04, FRONT-06; issues #34 to #36, #38)
 - [ ] Front end: Remote Execution API cache (CAS and action cache) for Bazel, Buck2, Pants and other clients (FRONT-05)
 - [ ] Languages with no native hook (for example C#/F# MSBuild, Scala): path chosen per language — REAPI-based build rules or a hook of our own (FRONT-07)
 - [ ] Operations: CI recipe, `slicecache doctor`, a bytes-saved report, and Windows support (OPS-01 to OPS-04)
@@ -136,4 +148,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-21 after v1.0 milestone*
+*Last updated: 2026-12-21 after start of milestone v1.1*
