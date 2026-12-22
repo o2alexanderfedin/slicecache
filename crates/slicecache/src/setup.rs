@@ -5,6 +5,7 @@
 //! For C/C++, setup writes the file `env.sh`, which sets the compiler launcher of CMake to the
 //! installed `sccache`, and prints the line that sources it.
 
+mod conflicts;
 mod launcher;
 
 use crate::config::{self, ConfigArgs};
