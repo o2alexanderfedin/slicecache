@@ -422,15 +422,19 @@ fn write(path: &Path, text: impl AsRef<[u8]>, mode: u32) -> Result<()> {
     // The file can be a link into a folder of dotfiles, and the link must stay.
     let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
     let metadata = std::fs::metadata(&path);
-    if metadata.as_ref().is_ok_and(|old| old.nlink() > 1) {
+    let links = metadata.as_ref().map_or(1, |old| old.nlink());
+    let old = metadata.map_or(mode, |old| old.permissions().mode());
+    if links > 1 {
+        // Not one step, and no backup: a crash in the write leaves a part of the text.
         let in_place = || -> std::io::Result<()> {
             let mut file = OpenOptions::new().write(true).truncate(true).open(&path)?;
+            // Before the text, which can be a key.
+            file.set_permissions(Permissions::from_mode(old & mode))?;
             file.write_all(text)?;
             file.sync_all()
         };
         return in_place().with_context(|| format!("cannot write {}", path.display()));
     }
-    let old = metadata.map_or(mode, |old| old.permissions().mode());
     let write = || -> std::io::Result<()> {
         let folder = path.parent().unwrap_or(Path::new("/"));
         std::fs::create_dir_all(folder)?;
@@ -486,9 +490,13 @@ mod tests {
         let (file, link) = (folder.path().join("profile"), folder.path().join("copy"));
         std::fs::write(&file, "old\n").unwrap();
         std::fs::hard_link(&file, &link).unwrap();
-        write(&file, "new\n", 0o644).unwrap();
+        std::fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+        // As for the key file: never more than the mode that is asked for.
+        write(&file, "new\n", 0o600).unwrap();
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "new\n");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
+        let mode = std::fs::metadata(&link).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
