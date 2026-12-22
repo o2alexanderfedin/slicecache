@@ -66,7 +66,7 @@ impl FsProbe for RealFs {
 }
 
 /// Flags of C compilers that take the next argument as their value.
-const TAKES_VALUE: [&str; 21] = [
+const TAKES_VALUE: &[&str] = &[
     "-o",
     "-MF",
     "-MT",
@@ -88,6 +88,23 @@ const TAKES_VALUE: [&str; 21] = [
     "-Xlinker",
     "-F",
     "-L",
+    "-iframework",
+    "-include-pch",
+    "--param",
+    "-iprefix",
+    "-iwithprefix",
+    "-iwithprefixbefore",
+    "-iwithsysroot",
+    "-ivfsoverlay",
+    "-isystem-after",
+    "-cxx-isystem",
+    "-MJ",
+    "--sysroot",
+    "-index-store-path",
+    "--serialize-diagnostics",
+    "-dumpdir",
+    "-dumpbase",
+    "-aux-info",
 ];
 
 /// Extensions of C-family sources. Case matters: `.C` is C++ and `.S` is preprocessed assembly.
@@ -192,6 +209,10 @@ fn c_family_input(cmdline: &[OsString]) -> Option<&OsStr> {
         }
     }
     let [(input, language)] = inputs[..] else {
+        if compile && inputs.len() > 1 {
+            // Maybe the value of an option that is not in TAKES_VALUE.
+            tracing::debug!("no shared key: this compile seems to have inputs {inputs:?}");
+        }
         return None;
     };
     let accepted = match language {
@@ -526,6 +547,33 @@ mod tests {
         assert_eq!(input("-c -o a.c"), None); // the value of -o is no input
         // After `--`, an appended map would be an input file.
         assert_eq!(input("-c -o x.o -- src/b.c"), None);
+    }
+
+    #[test]
+    fn the_value_of_an_option_is_no_input() {
+        let options = [
+            "-iframework /F",
+            "-include-pch /p.pch",
+            "--param max-inline-insns-single=100",
+            "-iprefix /p/",
+            "-iwithprefix inc",
+            "-iwithprefixbefore inc",
+            "-iwithsysroot /inc",
+            "-ivfsoverlay /v.yaml",
+            "-isystem-after /inc",
+            "-cxx-isystem /inc",
+            "-MJ a.json",
+            "--sysroot /sdk",
+            "-index-store-path /idx",
+            "--serialize-diagnostics a.dia",
+            "-dumpdir out/",
+            "-dumpbase a",
+            "-aux-info a.aux",
+        ];
+        for option in options {
+            let text = format!("-c {option} a.c");
+            assert_eq!(input(&text).as_deref(), Some("a.c"), "{option}");
+        }
     }
 
     #[test]
