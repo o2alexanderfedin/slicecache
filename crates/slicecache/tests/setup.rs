@@ -8,6 +8,19 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+/// The file for `sh` that setup writes for CMake, in the home folder.
+const ENV: &str = ".local/share/slicecache/env.sh";
+
+/// The line that sources the env file, as setup prints it.
+fn source_line(stdout: &str) -> String {
+    let line = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("  C/C++:"));
+    line.unwrap_or_else(|| panic!("no C/C++ line: {stdout}"))
+        .trim()
+        .to_owned()
+}
+
 struct Machine(Sandbox);
 
 /// The server ends with the test.
@@ -151,8 +164,75 @@ fn share_makes_one_private_key_and_join_takes_it() {
 }
 
 #[test]
+fn c_and_cxx_get_the_launcher_and_off_removes_it() {
+    let machine = Machine::new();
+    let said = machine.good_setup(&[], "");
+    let sccache = machine.program("sccache");
+    let sccache = sccache.to_str().unwrap();
+    let env = machine.read(ENV);
+    assert_eq!(
+        env.lines().next(),
+        Some("# Written by slicecache setup. slicecache setup --off removes this file.")
+    );
+    assert!(env.contains(sccache), "{env}");
+    let line = source_line(&said);
+    let print = |line: &str| {
+        let script = format!(
+            "{line} && printf '%s\\n%s\\n' \"$CMAKE_C_COMPILER_LAUNCHER\" \"$CMAKE_CXX_COMPILER_LAUNCHER\""
+        );
+        machine
+            .command("sh".as_ref())
+            .arg("-c")
+            .arg(script)
+            .output()
+            .unwrap()
+    };
+    let out = print(&line);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{sccache}\n{sccache}\n")
+    );
+
+    machine.good_setup(&[], "");
+    assert_eq!(machine.read(ENV), env);
+
+    let said = machine.good_setup(&["--off"], "");
+    assert!(!machine.0.path("home").join(ENV).exists());
+    assert!(machine.program("sccache").exists());
+    assert!(machine.program("slicecache").exists());
+    assert!(
+        said.contains("unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER"),
+        "{said}"
+    );
+    // A shell profile that keeps the line still starts with no error.
+    let script = format!(
+        "{line}; printf '%s%s' \"$CMAKE_C_COMPILER_LAUNCHER\" \"$CMAKE_CXX_COMPILER_LAUNCHER\""
+    );
+    let out = machine
+        .command("sh".as_ref())
+        .arg("-c")
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+}
+
+#[test]
 fn a_refusal_changes_nothing() {
     let machine = Machine::new();
+    let env = machine.0.path("home").join(ENV);
+    std::fs::create_dir_all(env.parent().unwrap()).unwrap();
+    std::fs::write(&env, "export A=1\n").unwrap();
+    assert!(!machine.setup(&[], "").status.success());
+    assert_eq!(machine.read(ENV), "export A=1\n");
+    assert!(!machine.0.path("home/.cargo/config.toml").exists());
+    assert!(!machine.program("sccache").exists());
+    assert!(!machine.setup(&["--off"], "").status.success());
+    assert_eq!(machine.read(ENV), "export A=1\n");
+    std::fs::remove_file(&env).unwrap();
+
     let cargo = machine.0.path("home/.cargo");
     std::fs::create_dir_all(&cargo).unwrap();
     let other = "[build]\nrustc-wrapper = \"other\"\n";

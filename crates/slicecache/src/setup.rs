@@ -1,6 +1,11 @@
 //! `slicecache setup`: install the programs, and switch the cache on for all cargo projects of
 //! the user. The switch is in the config file of cargo, so it also works in an IDE, which does
 //! not read the variables of a shell.
+//!
+//! For C/C++, setup writes the file `env.sh`, which sets the compiler launcher of CMake to the
+//! installed `sccache`, and prints the line that sources it.
+
+mod launcher;
 
 use crate::config::{self, ConfigArgs};
 use anyhow::{Context, Result, bail};
@@ -35,7 +40,17 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     let sccache = programs.join("sccache");
     let cargo_file = cargo_file()?;
     let cargo_text = read(&cargo_file)?;
+    let env_file = config::env_file()?;
+    let env_old = read(&env_file)?;
     if args.off {
+        launcher::check_ours(&env_old)
+            .with_context(|| format!("cannot remove {}", env_file.display()))?;
+        match std::fs::remove_file(&env_file) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("cannot remove {}", env_file.display()));
+            }
+            _ => {}
+        }
         let text = without_our_lines(&cargo_text);
         if text != cargo_text {
             write(&cargo_file, &text, 0o644)?;
@@ -47,15 +62,31 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
                 cargo_file.display()
             );
         }
-        println!("slicecache is off for cargo ({}).", cargo_file.display());
+        println!(
+            "slicecache is off for cargo ({}) and for C/C++ ({} is removed).",
+            cargo_file.display(),
+            env_file.display()
+        );
+        println!(
+            "Shells that are open keep the launcher variables. In them, run: \
+             unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER"
+        );
+        println!(
+            "A build folder that was configured with the launcher keeps it, and still uses the \
+             cache, until you configure it again."
+        );
         println!("The programs are still in {}.", programs.display());
         return Ok(());
     }
 
     // All that can be refused comes before the first change.
     let wrapper = sccache.to_str().context("the home folder is not UTF-8")?;
+    let env_str = env_file.to_str().context("the home folder is not UTF-8")?;
     let new_cargo_text = with_our_lines(&cargo_text, wrapper)
         .with_context(|| format!("cannot change {}", cargo_file.display()))?;
+    let new_env = launcher::env_text(wrapper, &env_old)
+        .with_context(|| format!("cannot change {}", env_file.display()))?;
+    let source_line = launcher::source_line(env_str)?;
     let key = if args.share || args.join {
         Some(new_group_key(args.join, config_args)?)
     } else {
@@ -69,12 +100,26 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     if new_cargo_text != cargo_text {
         write(&cargo_file, &new_cargo_text, 0o644)?;
     }
+    if new_env != env_old {
+        write(&env_file, &new_env, 0o644)?;
+    }
     stop_server(&sccache); // the next build starts the new program with the new settings
 
     let slicecache = programs.join("slicecache");
     let slicecache = slicecache.display();
     println!("slicecache is on for all cargo projects of this user. They share one cache.");
     println!("  switch:   {}", cargo_file.display());
+    println!("  C/C++:    {source_line}");
+    println!(
+        "            Run this line now, and add it to your shell profile. CMake then uses \
+         slicecache in new build folders."
+    );
+    let quoted = launcher::quote(wrapper);
+    println!(
+        "            A build folder that exists keeps its old launcher: delete its \
+         CMakeCache.txt, or configure it with -DCMAKE_C_COMPILER_LAUNCHER={quoted} \
+         -DCMAKE_CXX_COMPILER_LAUNCHER={quoted}"
+    );
     println!("  numbers:  {slicecache} stats");
     println!("  off:      {slicecache} setup --off");
     if let Some(key) = key {

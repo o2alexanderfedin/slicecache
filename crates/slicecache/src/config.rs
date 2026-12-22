@@ -139,6 +139,12 @@ pub fn programs_folder() -> Result<PathBuf> {
     Ok(home.join(".local/share/slicecache/bin"))
 }
 
+/// The file for `sh` that `slicecache setup` writes for CMake, next to the programs folder.
+pub fn env_file() -> Result<PathBuf> {
+    let home = folder("HOME").context("HOME is not set")?;
+    Ok(home.join(".local/share/slicecache/env.sh"))
+}
+
 /// The folder of the settings of cargo that are for all projects.
 pub fn cargo_home() -> Result<PathBuf> {
     match std::env::var_os("CARGO_HOME").filter(|path| !path.is_empty()) {
