@@ -211,7 +211,7 @@ EOF
       git -C "$SRC" log --reverse --format=%H >"$WORK/commits.txt"
     }
     configure_extra() { :; }
-    smoke() { # builddir -> JSON
+    smoke() { # builddir name -> JSON
       if "$1/tiny" >/dev/null 2>&1; then echo '{"ok":true,"failed":[],"total":1}'; else echo '{"ok":false,"failed":["tiny"],"total":1}'; fi
     }
     ;;
@@ -235,16 +235,18 @@ EOF
       echo -DCMAKE_CXX_STANDARD=17 -DBUILD_TESTING=ON -DABSL_BUILD_TESTING=ON \
         -DABSL_USE_GOOGLETEST_HEAD=OFF "-DABSL_LOCAL_GOOGLETEST_DIR=$WORK/googletest"
     }
-    smoke() { # builddir -> JSON: ctest on all cores
-      local log=$T/ctest.log
+    smoke() { # builddir name -> JSON: ctest on all cores; the log stays in WORK/logs
+      local log=$WORK/logs/ctest-$2.log
       (cd "$1" && ctest -j"$cores" --timeout 300 >"$log" 2>&1) || true
       python3 -I -c '
 import json, re, sys
 text = open(sys.argv[1], errors="replace").read()
-m = re.search(r"tests passed, (\d+) tests failed out of (\d+)", text)
+# CTest 4 prints "100% tests passed out of N" when none failed.
+m = re.search(r"\d+% tests passed(?:, (\d+) tests? failed)? out of (\d+)", text)
 failed = sorted(set(re.findall(r"^\s*\d+ - (\S+) \(", text, re.M)))
 total = int(m.group(2)) if m else 0
-print(json.dumps({"ok": bool(m) and int(m.group(1)) == 0, "failed": failed, "total": total}))
+nfail = int(m.group(1) or 0) if m else -1
+print(json.dumps({"ok": nfail == 0, "failed": failed, "total": total}))
 ' "$log"
     }
     ;;
@@ -382,6 +384,8 @@ for k in ("gate_path_objects", "gate_ninja_compiles"):
 sm = load("smoke.json")
 if sm:
     r["smoke"] = sm
+    if not sm.get("total"):
+        reasons.append("smoke result not read")
 r["valid"] = not reasons
 r["invalid_reasons"] = reasons
 with open(rows, "a") as f:
@@ -440,7 +444,7 @@ step_warm() {
     "$SCCACHE" --zero-stats >/dev/null 2>&1
     build "$B1" "warm$i"
     baseline "$B1"
-    if [ $i -eq "$WARM_RUNS" ]; then smoke "$B1" >"$T/smoke.json"; fi
+    if [ $i -eq "$WARM_RUNS" ]; then smoke "$B1" "warm$i" >"$T/smoke.json"; fi
     row warm c1 "$B1" cache "rep=$i"
     i=$((i + 1))
   done
@@ -490,7 +494,7 @@ step_folder() {
   local bad compiles
   bad=$(path_gate "$B2" /.claude/worktrees/m2 "$SRC" "$WORK_GIVEN/src" 2>"$WORK/logs/folder-gate.log")
   compiles=$( (cd "$B2" && ninja -n) | grep -cE 'Building (C|CXX) object' || true)
-  smoke "$B2" >"$T/smoke.json"
+  smoke "$B2" folder >"$T/smoke.json"
   row folder c1 "$B2" cache "gate_path_objects=$bad" "gate_ninja_compiles=$compiles"
   git -C "$SRC" worktree remove --force "$M2"
   git -C "$SRC" worktree prune
@@ -523,7 +527,7 @@ step_nocache() {
   git -C "$SRC" checkout -qf "$(commit_of 1)"
   configure "$SRC" "$b" /usr/bin/env
   build "$b" nocache
-  smoke "$b" >"$T/smoke.json"
+  smoke "$b" nocache >"$T/smoke.json"
   row nocache c1 "$b" nocache
   safe_rm "$b"
 }
