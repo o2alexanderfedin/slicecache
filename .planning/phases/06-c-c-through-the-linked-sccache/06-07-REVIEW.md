@@ -29,6 +29,10 @@ findings:
   total: 18
   necessity: 1
 status: issues_found
+fix_status: all_fixed
+fixed_at: 2026-12-22
+findings_fixed: 18
+findings_skipped: 0
 ---
 
 # Phase 6 + 7: Code Review Report
@@ -91,6 +95,7 @@ if !cwd_inside {
 }
 ```
 Add an integration test that uses a symlinked `build` folder and sets `PWD` to the link spelling.
+**Fix status:** fixed: requires human verification (d0ba4f1). `decide` compares the real cwd with the real root; a cwd outside it gets both spellings mapped and stripped. Tests `a_build_folder_that_links_out_of_the_root_gets_maps_and_basedirs` (unit) and `a_build_folder_that_links_out_of_the_clone_is_shared_with_no_path_of_it` (end to end, through sccache). Before the fix, the end-to-end test reproduced the wrong hit: the second clone hit and its object named `scratch/one`.
 
 ## Warnings
 
@@ -110,6 +115,7 @@ build").
 removed) is one of `cc|c++|gcc|g++|clang|clang++`. When the deferred version check is added, probe
 once per compiler (path+mtime) with `-ffile-prefix-map=/a=b -x c -fsyntax-only /dev/null` and fall
 back to `no_basedir()` when the probe fails.
+**Fix status:** fixed: requires human verification (1882b6a). The hook runs before sccache knows the compiler kind (`commands.rs:1048`), so the file name decides: `cc`, `c++`, `gcc`, `g++`, `clang`, `clang++`, also with a target prefix (`x86_64-linux-gnu-gcc`) or a version suffix (`gcc-14`). Another compiler gets no map and a key per folder (the cache buster), not only `no_basedir()`. The probe of the compiler version is still deferred.
 
 ### WR-02: Prefix maps match by string, not by path component, so siblings and the GCC map order produce garbled paths
 
@@ -127,6 +133,7 @@ picks the most specific map whatever the order, so this part affects GCC only (f
 a longer, more specific prefix always comes later, and GCC (last wins) and Clang (longest wins) both
 pick it. Document the sibling limit, or add an identity map (`-ffile-prefix-map=<sibling>=<sibling>`)
 for the folders of `-I`/`-isystem` values that share a string prefix with a mapped folder.
+**Fix status:** fixed: requires human verification (6b6c4fd). The spellings are sorted by length, shortest first. They are not deduplicated: the number of maps is part of the key (`hash_arguments`), and `equal_spellings_still_give_two_maps` keeps a clone through a link and a plain clone on the same key. The sibling limit is documented in the code; no identity maps for `-I` siblings. The GCC part (last map wins) was not run here: no GCC on this machine.
 
 ### WR-03: A root or cwd path that contains `=` produces a wrong map
 
@@ -136,6 +143,7 @@ value of `-ffile-prefix-map` at the first `=`. Verified: a root `<d>/a=b` gives
 `-ffile-prefix-map=<d>/a=b=.`, and `__FILE__` becomes `"b=.=b/src/x.c"`.
 **Fix:** `path.to_str().filter(|t| !t.contains([':', '=']))`. Such a folder then falls through to
 `per_folder`, which is correct.
+**Fix status:** fixed (c961087). `spellings` refuses `=` as well as `:`.
 
 ### WR-04: A `--` on the compile line turns the appended flags into input file names (build error)
 
@@ -146,6 +154,7 @@ appends the maps after it. Verified with clang:
 This is rare on Unix, but some generators and wrappers do emit it, and the result is a hard failure.
 **Fix:** In `c_family_input`, return `None` on `arg == "--"` (the safe choice), or insert the flags before
 the first `--` and not at the end.
+**Fix status:** fixed (972d288). `c_family_input` returns `None` on `--`.
 
 ### WR-05: A cwd of `/` (or a far ancestor) is mapped and made a basedir
 
@@ -156,6 +165,7 @@ check. In `cd / && cc -c home/u/proj/src/a.c` the folders become `["/", root]`. 
 becomes `".U/.../root.c"`), and the basedir `/` (normalised to `//` in `config.rs:1376-1380`).
 **Fix:** When `is_slash(&cwd)` (or `spellings(&cwd)` yields `/`), do not add the cwd. Use
 `per_folder` for the compile.
+**Fix status:** fixed (2bd172c). `spellings` refuses `/`, so a cwd of `/` (or a real cwd of `/`) gives a key per folder.
 
 ### WR-06: Common options that take a value are missing, so the value counts as a second input and the compile silently loses sharing
 
@@ -168,6 +178,7 @@ becomes `".U/.../root.c"`), and the basedir `/` (normalised to `//` in `config.r
 defeats the phase goal for those projects.
 **Fix:** Add these options to `TAKES_VALUE`, and log (debug) when a `-c` line with a C-family-looking input
 is refused because it seems to have two inputs.
+**Fix status:** fixed (1fbe93e). All listed options, and `-dumpdir`, `-dumpbase`, `-aux-info`, are in `TAKES_VALUE`. A `-c` line with more than one input is logged at debug level.
 
 ### WR-07: rustc called with an `@argfile` gets its basedirs cleared, which breaks rule 2
 
@@ -180,6 +191,7 @@ cross-folder sharing. The module doc (rule 2) says rustc lines are not changed.
 **Fix:** Before any other check, return `Change::default()` when the file name of `exe` starts with `rustc`, or
 when any `@file` argument's contents have `--crate-name` (sccache already parses these:
 `rust.rs:1516-1565`).
+**Fix status:** fixed (7aef320). A program whose file name starts with `rustc` or `clippy-driver` is a rustc line; the `@file` contents are not read.
 
 ### WR-08: A shell profile that is not UTF-8 stops setup and also stops `setup --off` for cargo
 
@@ -191,6 +203,7 @@ impossible to switch the cache off, also for cargo, which has nothing to do with
 **Fix:** Read profiles as bytes (`std::fs::read`), and run the marked-line filter on byte lines.
 Or catch a read/decode error per profile, warn ("cannot edit X; remove the line ending in
 `# slicecache setup` by hand"), and continue.
+**Fix status:** fixed (eca323f). Profiles are read and edited as bytes.
 
 ### WR-09: A profile that cannot be written fails setup after cargo and `env.sh` are already changed
 
@@ -205,6 +218,7 @@ failed profile write then returns before the cargo lines are removed, and the ca
 temp file, or test `metadata().permissions().readonly()` and the filesystem). Or make profile
 edits best-effort: warn and print the line to add by hand, and do not fail. On `--off`, remove the cargo
 lines before the C/C++ part, or collect the errors and continue.
+**Fix status:** fixed (8c57602). A profile that cannot be read or written is a warning that says what to do by hand; setup and `--off` finish the other changes. Test with a profile that links into a read-only folder.
 
 ### WR-10: Profile, `env.sh` and cargo text are read before the interactive `--join` prompt and written after it
 
@@ -214,6 +228,7 @@ computed before the prompt, so if the user edits `.zshrc` (or another installer 
 setup waits, `write()` replaces the file with the old text plus our line, and the edit is lost.
 **Fix:** Ask for the group key before any file is read, or read the file again and compare just
 before each `write` (refuse when the file changed).
+**Fix status:** fixed (3cb3bd3). The `--join` prompt is the first step of `run`, before any file (also the key file) is read.
 
 ## Info
 
@@ -224,6 +239,7 @@ before each `write` (refuse when the file changed).
 split from its repository copy, and extended attributes/ACLs and a different owner are dropped.
 **Fix:** For profiles, if `nlink > 1`, write in place (`OpenOptions::write().truncate()`) after a
 backup copy, or refuse with a message.
+**Fix status:** fixed (30ffd7e). A file with more than one hard link is written in place. ACLs and extended attributes of a file with one link are still not kept by the rename.
 
 ### IN-02: The guarded source line returns status 1 when `env.sh` is missing
 
@@ -232,6 +248,7 @@ backup copy, or refuse with a message.
 (for example a `ZDOTDIR` profile that `--off` did not see, or a manual delete). A script that runs
 `. ~/.profile` under `set -e` then exits.
 **Fix:** `if [ -f F ]; then . F; fi`.
+**Fix status:** fixed (dba532d). The line is `if [ -f F ]; then . F; fi`. Setup replaces an old marked line.
 
 ### IN-03: bash login file choice ignores `~/.bash_login`
 
@@ -239,6 +256,7 @@ backup copy, or refuse with a message.
 **Issue:** bash reads the first of `.bash_profile`, `.bash_login`, `.profile`. With only
 `.bash_login` present, setup writes `.profile`, which login bash never reads.
 **Fix:** Check `.bash_login` between the other two. Include it in `all_profile_files`.
+**Fix status:** fixed (418156a). `.bash_login` comes before `.profile`, and `--off` looks at it.
 
 ### IN-04: `holds_basedir` skips all `#` lines, also `#ident`, which goes into the object
 
@@ -247,6 +265,7 @@ backup copy, or refuse with a message.
 `.comment`. A path to a basedir there is stripped from the key but is not counted, so another clone gets it.
 This case is rare.
 **Fix:** Skip only line markers (`# <digit>` / `#line`) and `#pragma`, not every line that starts with `#`.
+**Fix status:** fixed (fork 726519cc on `slicecache-linked`, pushed; submodule pointer 5f20079). Only line markers (`# 12`, `#line`) and `#pragma` lines are skipped.
 
 ### IN-05: Uppercase C++ extensions are not recognised
 
@@ -254,6 +273,7 @@ This case is rare.
 **Issue:** GCC treats `.CPP` (and `.CXX`/`.CC` on some toolchains) as C++. Such sources get
 `no_basedir()` and lose sharing with no message.
 **Fix:** Add `"CPP"` (and decide on `"CXX"`, `"CC"`, `"M"`).
+**Fix status:** fixed (18ae4a0). `.CPP` and `.M` are known. `.CXX` and `.CC` are not: GCC does not document them.
 
 ### IN-06: The ccache sandbox test is silently skipped in CI
 
@@ -262,6 +282,7 @@ This case is rare.
 `ccache_stays_in_the_sandbox` can skip on a runner without ccache and CI still passes.
 **Fix:** Install ccache in both jobs and set `SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache`, or
 drop the test.
+**Fix status:** fixed (abd67b8). The macOS job installs ccache and requires it; a required ccache without `--stop-storage-helpers` fails the test. The Linux job does not require ccache: Ubuntu packages a ccache older than 4.13. Not verified locally; check the macOS CI job.
 
 ### IN-07: Generality without instantiation — `CCACHE_OURS` is an empty list
 
@@ -271,6 +292,49 @@ drop the test.
 filter excludes nothing. Nothing in this diff writes a `CCACHE_` variable. It is probably a
 placeholder for the planned ccache helper, so the lapse is judgment, not proven.
 **Fix:** Remove the constant and the filter until slicecache writes a `CCACHE_` variable.
+**Fix status:** fixed: requires human verification (54d26d9). The constant and its filter are removed; this removes code, so the owner confirms it (it can come back with the ccache helper).
+
+## REVIEW-FIX
+
+**Fixed at:** 2026-12-22
+**Scope:** all 18 findings (CR-01, WR-01..WR-10, IN-01..IN-07), and one item from the phase 7 verification.
+**Where:** the main checkout, branch `feature/v1.1-phases-6-7` (no worktree), and the fork `third_party/sccache`, branch `slicecache-linked`. The gates ran in the main checkout.
+
+**Summary:** 18 fixed, 0 skipped. Each fix has a regression test that failed before the fix, except IN-06 (a CI change) and IN-07 (a removal). Logic fixes (CR-01, WR-01, WR-02) and the IN-07 removal need a human check.
+
+| Finding | Commit | Status |
+|---------|--------|--------|
+| CR-01 | d0ba4f1 | fixed: requires human verification |
+| WR-01 | 1882b6a | fixed: requires human verification |
+| WR-02 | 6b6c4fd | fixed: requires human verification |
+| WR-03 | c961087 | fixed |
+| WR-04 | 972d288 | fixed |
+| WR-05 | 2bd172c | fixed |
+| WR-06 | 1fbe93e | fixed |
+| WR-07 | 7aef320 | fixed |
+| WR-08 | eca323f | fixed |
+| WR-09 | 8c57602 | fixed |
+| WR-10 | 3cb3bd3 | fixed |
+| IN-01 | 30ffd7e | fixed |
+| IN-02 | dba532d | fixed |
+| IN-03 | 418156a | fixed |
+| IN-04 | fork 726519cc, pointer 5f20079 | fixed |
+| IN-05 | 18ae4a0 | fixed |
+| IN-06 | abd67b8 | fixed (check the macOS CI job) |
+| IN-07 | 54d26d9 | fixed: requires human verification (a removal) |
+| zsh profile (verification) | 9d47ce1 | fixed |
+
+**Extra item from verification (9d47ce1):** for zsh, setup writes the marked line into `$ZDOTDIR/.zshenv` (`~/.zshenv` when `ZDOTDIR` is not set or not absolute), not `.zshrc`, because zsh reads `.zshrc` only in interactive shells. Setup removes the line of an older setup from `.zshrc`. `--off` removes the line from `.zshenv` and `.zshrc`, in the home folder and in `ZDOTDIR`. The test checks that a `zsh -c` in the sandbox home gets the launcher. `07-CONTEXT.md` and `07-VERIFICATION.md` have a dated amendment; the 07 PLAN and SUMMARY files are history and are not changed.
+
+**Not changed:** `teardown_leaves_nothing_listening` (`tests/cpp.rs`) fails about one run in four with `WouldBlock` on the store lock, also on the code before these fixes (2 of 6 runs at bf09f06). It is a timing fault of the test harness, not of these fixes; it is not fixed here.
+
+**Gates** (main checkout, `RUSTC_WRAPPER=` empty, after the last fix):
+
+- `cargo build --workspace`: pass
+- `cargo clippy --workspace --all-targets -- -D warnings`: pass
+- `cargo fmt --check`: pass
+- `SLICECACHE_TEST_REQUIRE_TOOLS=ninja cargo test --workspace --locked`: pass, 353 passed, 0 failed, 1 ignored (39 test binaries and doc-test runs)
+- Fork: `cargo test --lib compiler::` in `third_party/sccache`: 466 passed, 0 failed
 
 ---
 
