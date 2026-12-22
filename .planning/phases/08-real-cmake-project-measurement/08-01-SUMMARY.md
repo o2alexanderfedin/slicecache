@@ -133,6 +133,8 @@ One script measures a CMake project through the linked sccache (cold, 3 warm, a 
 
 ## Findings for later plans
 
+- **Baseline scope (for 08-02):** an sccache entry holds the object file and its dependency file; `baseline` counts only `*.o`. In abseil the entries are 4.9% larger than the distinct objects, and dependency files were 6.7% of a 16-compile sample, so baseline/disk is a few points low (0.84 would be about 0.86 to 0.88). The report says so in Limits and uses "about 15%". `baseline.rs` was left as the plan defines it (no rerun); for clang2rust, consider counting `*.o.d` from the compile (ninja deletes them) or stating the same limit.
+
 - With abseil, chunk dedup does not beat per-file zstd for one build (0.84); it halves the bytes of a header change. The Phase 9 verdict should wait for the clang2rust series (08-02).
 - The store opens lazily: `slicecache stats` fails until the first compile reaches a fresh server. Scripts must not read stats right after `--start-server`.
 - `HttpFrontend::bind` needs a private (0700) parent folder for `SLICECACHE_SOCKET`; with a 0755 WORK, `slicecache stats` silently does not work with the sccache server (only a warn in the server log).
@@ -142,4 +144,5 @@ One script measures a CMake project through the linked sccache (cold, 3 warm, a 
 - Files: all 6 created files exist; `bash -n` passes; the tiny self-test assertions of Task 1 pass; the Task 3 and Task 4 verify commands pass.
 - Commits 8cbd0ed, 52180cf, d0b0afc, 6533613, a986c19, 1a0c658, e3f91b4 are on `feature/v1.1-phase-08`.
 - Workspace gates (RUSTC_WRAPPER= empty): `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` pass; `cargo test --workspace --locked` passed on the second run. The first run had one failure in an unchanged product test under load (`setup.rs` `cmake_uses_the_launcher_and_a_rebuild_gets_hits`: puts 4, misses 3); it passed 3 of 3 alone and in the full rerun. Logged in `deferred-items.md`.
+- WORK guards: `WORK=/`, `WORK=<this worktree>/x` and `WORK=<main repo>/zz` each exit 1 with a refusal and create nothing.
 - Plan verification: `git diff --name-only` over `*Cargo.toml`, `Cargo.lock`, `third_party` and the product crates prints nothing.

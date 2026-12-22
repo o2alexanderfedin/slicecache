@@ -1,6 +1,6 @@
 # C/C++ through slicecache: real CMake projects
 
-abseil-cpp with Apple clang on macOS: every warm build and the build in a second folder got all 439 compiles from the cache, and used 4.5 times less CPU than a build with no cache. The store keeps the plain entries in 0.23 of their size, but for one build a cache that keeps each object file once with zstd level 1 is 16% smaller; chunk dedup only pays across versions (after 4 commits: 0.97).
+abseil-cpp with Apple clang on macOS: every warm build and the build in a second folder got all 439 compiles from the cache, and used 4.5 times less CPU than a build with no cache. The store keeps the plain entries in 0.23 of their size, but for one build a cache that keeps each object file once with zstd level 1 is about 15% smaller; chunk dedup only pays across versions (after 4 commits: 0.97).
 
 ## abseil-cpp on macOS (Apple clang)
 
@@ -60,7 +60,7 @@ slicecache stores sccache entries as plain bytes, so `entry_bytes` is the size o
 | Series c3 | 498 | 1,037.7 | 183.9 | 0.177 | 472 | 179.2 | 0.974 |
 | Series c4 | 498 | 1,037.7 | 183.9 | 0.177 | 472 | 179.2 | 0.974 |
 
-- One build: the store uses 0.225 of the plain entry bytes. The baseline is smaller still: 136.3 MiB against 162.1 MiB. In one build the objects have few equal chunks, and zstd over a whole file packs better than zstd over chunks of about 8 KiB. **Within one build, chunk dedup gives nothing against per-file zstd; the store is 19% larger.**
+- One build: the store uses 0.225 of the plain entry bytes. The baseline is smaller still: 136.3 MiB against 162.1 MiB. In one build the objects have few equal chunks, and zstd over a whole file packs better than zstd over chunks of about 8 KiB. **Within one build, chunk dedup gives nothing against per-file zstd; the store is about 15 to 19% larger** (the baseline counts only the object files; see Limits).
 - A new version: c3 recompiled 62 objects (62 new entries), but only 36 of them were new files; the other 26 had the bytes of an object that the baseline already had (a new key, the same object). The store added 21.6 MiB; the baseline added 42.7 MiB. **For a commit that changes a header, chunk dedup halved the bytes that the commit added.** The gap closes from 0.84 to 0.97 after 4 commits.
 - No eviction and no refusal in any row (`SLICECACHE_MAX_STORE_BYTES` was 200 GiB).
 
@@ -106,5 +106,5 @@ Measured in plan 08-03.
 - Debug builds only, one machine, no network.
 - Wall times are rough: other work used the Mac at the same time. CPU time is less sensitive to that, but not free of it (cache effects, turbo clock).
 - The baseline counts apparent file sizes; the store counts allocated disk space of its chunk files. The difference is small here (the store packs chunks into about 370 files).
-- The compiler checks of each configure also go through the launcher and put a few small entries into the store; they are in `entry_bytes` and `disk_bytes`, but not in the hits or in the time.
+- An sccache entry holds the object file and the dependency file of the compile (`-MD`), the baseline counts only the object files. In abseil the entries are 4.9% larger than the distinct objects (719.2 against 683.8 MiB); in a sample of 16 compiles the dependency files were 6.7% of object plus dependency bytes. So the baseline is a few percent too small, and baseline/disk is a few points too low (with the dependency files, 0.84 would be about 0.86 to 0.88). The direction of the result does not change.
 - 4 commits are a short series. Longer series, and many builds of an aged cache, are not measured here.
