@@ -1,6 +1,6 @@
 //! The environment file for CMake that `slicecache setup` writes, the line that sources it, and
-//! the shell profiles that get this line (for zsh `.zshenv`, which also a shell that is not
-//! interactive reads).
+//! the shell profiles that get this line (for zsh `~/.zshenv`, and `$ZDOTDIR/.zshenv` when
+//! ZDOTDIR is set: zsh reads `.zshenv` also when it is not interactive).
 //!
 //! The functions are pure: they read no environment and touch no file.
 
@@ -91,8 +91,11 @@ pub fn profile_files(
         .and_then(|name| name.to_str())
     {
         // Not .zshrc: zsh reads it only when it is interactive, so a script, an IDE or an
-        // agent shell would not get the launcher.
-        Some("zsh") => vec![zdotdir(vars, home).join(".zshenv")],
+        // agent shell would not get the launcher. Always ~/.zshenv: a new zsh reads it, also
+        // when it sets ZDOTDIR there (the XDG layout), and then never reads $ZDOTDIR/.zshenv.
+        // Also $ZDOTDIR/.zshenv: a zsh that gets ZDOTDIR from its parent reads only that one.
+        // A shell that reads both sources the env file two times, which does no harm.
+        Some("zsh") => zsh_files(vars, home, &[".zshenv"]),
         Some("bash") => {
             // Login bash reads the first of these that exists.
             let login = [".bash_profile", ".bash_login"].map(|name| home.join(name));
@@ -107,8 +110,9 @@ pub fn profile_files(
     }
 }
 
-/// Profile files of the shell of the user where an older setup put the line: `.zshrc` for zsh.
-/// Setup removes the line from them, because the line is now in `.zshenv`.
+/// Profile files of the shell of the user where an older setup put the line: `.zshrc` for zsh,
+/// in the home folder and in ZDOTDIR. Setup removes the line from them, because the line is
+/// now in `.zshenv`.
 pub fn old_profile_files(vars: &BTreeMap<String, String>, home: &Path) -> Vec<PathBuf> {
     let shell = vars.get("SHELL").map(Path::new);
     match shell
