@@ -150,3 +150,143 @@ fn ccache_stays_in_the_sandbox() {
         .find(|(c, _)| c.contains("--stop-storage-helpers"));
     assert!(helpers.expect("teardown stops the helpers").1.success());
 }
+
+/// `sccache cc <args>` in `cwd`, with more variables for this compile only. It must pass.
+fn compile_with(cache: &CppSandbox, cwd: &Path, args: &[&str], env: &[(&str, &str)]) {
+    let mut c = cache.command(env!("CARGO_BIN_EXE_sccache"), cwd);
+    c.arg("cc").args(args).envs(env.iter().copied());
+    let out = c.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `sccache cc -g -c <proj>/src/w.c -o w.o` in `<clone>/build`, a build folder beside the
+/// project `<clone>/proj`. Returns the object.
+fn build_out_of_tree(cache: &CppSandbox, clone: &Path, env: &[(&str, &str)]) -> Vec<u8> {
+    let build = clone.join("build");
+    std::fs::create_dir_all(&build).unwrap();
+    let source = text(&clone.join("proj/src/w.c"));
+    compile_with(cache, &build, &["-g", "-c", &source, "-o", "w.o"], env);
+    std::fs::read(build.join("w.o")).unwrap()
+}
+
+/// A project with `src/w.c` at `<clone>/proj`, with or without `.git`.
+fn out_of_tree_clone(clone: &Path, git: bool) {
+    let proj = clone.join("proj");
+    std::fs::create_dir_all(proj.join("src")).unwrap();
+    std::fs::write(proj.join("src/w.c"), NAMES_ITS_PATH).unwrap();
+    if git {
+        std::fs::create_dir_all(proj.join(".git")).unwrap();
+    }
+}
+
+/// `object` holds none of the spellings of `folder`.
+fn names_none_of(object: &[u8], folder: &Path) {
+    for spelling in spellings(folder) {
+        assert!(!holds(object, &spelling), "the object names {spelling}");
+    }
+}
+
+#[test]
+fn an_out_of_tree_build_beside_the_clone_is_shared() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("one"), cache.path("two"));
+    out_of_tree_clone(&one, true);
+    out_of_tree_clone(&two, true);
+    build_out_of_tree(&cache, &one, &[]);
+    cache.wait_for("puts", 1);
+    let object = build_out_of_tree(&cache, &two, &[]);
+    cache.wait_for("hits", 1);
+    assert!(holds(&object, "./src/w.c"));
+    names_none_of(&object, &one.join("proj"));
+    names_none_of(&object, &one.join("build"));
+    names_none_of(&object, &one);
+}
+
+#[test]
+fn a_root_with_two_spellings_is_shared() {
+    let cache = CppSandbox::new();
+    let one_real = cache.path("real/one");
+    clone_with_git(&one_real);
+    std::fs::write(
+        one_real.join("src/v.c"),
+        "const char *v(void) { return __FILE__; }\n",
+    )
+    .unwrap();
+    // Clone two is a copy in the real spelling of the sandbox: one spelling on each system.
+    let two = std::fs::canonicalize(cache.path("")).unwrap().join("two");
+    copy_tree(&one_real, &two);
+    std::os::unix::fs::symlink(cache.path("real"), cache.path("link")).unwrap();
+    let one = cache.path("link/one");
+    let compile = |root: &Path, pwd: &[(&str, &str)]| {
+        let w = text(&root.join("src/w.c"));
+        compile_with(&cache, root, &["-g", "-c", &w, "-o", "w.o"], pwd);
+        compile_with(&cache, root, &["-g", "-c", "src/v.c", "-o", "v.o"], pwd);
+    };
+    // As a shell sets it in the link spelling of the folder.
+    compile(&one, &[("PWD", &text(&one))]);
+    cache.wait_for("puts", 2);
+    compile(&two, &[]);
+    cache.wait_for("hits", 2);
+    for object in ["w.o", "v.o"] {
+        for clone in [&one, &two] {
+            let bytes = std::fs::read(clone.join(object)).unwrap();
+            names_none_of(&bytes, &one);
+            names_none_of(&bytes, &one_real);
+            names_none_of(&bytes, &two);
+        }
+    }
+    let w = std::fs::read(two.join("w.o")).unwrap();
+    assert!(holds(&w, "./src/w.c"));
+}
+
+#[test]
+fn a_tree_without_git_uses_the_override() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("one"), cache.path("two"));
+    out_of_tree_clone(&one, false);
+    out_of_tree_clone(&two, false);
+    let root = |clone: &Path| text(&clone.join("proj"));
+    build_out_of_tree(&cache, &one, &[("SLICECACHE_PROJECT_ROOT", &root(&one))]);
+    cache.wait_for("puts", 1);
+    let object = build_out_of_tree(&cache, &two, &[("SLICECACHE_PROJECT_ROOT", &root(&two))]);
+    cache.wait_for("hits", 1);
+    assert!(holds(&object, "./src/w.c"));
+    names_none_of(&object, &one);
+}
+
+#[test]
+fn a_tree_without_git_or_override_is_kept_per_folder() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("one"), cache.path("two"));
+    out_of_tree_clone(&one, false);
+    out_of_tree_clone(&two, false);
+    build_out_of_tree(&cache, &one, &[]);
+    cache.wait_for("puts", 1);
+    let object = build_out_of_tree(&cache, &two, &[]);
+    assert_eq!(cache.wait_for("puts", 2)["hits"], 0);
+    assert!(holds(&object, &text(&two.join("proj/src/w.c"))));
+    names_none_of(&object, &one);
+}
+
+#[test]
+fn a_user_basedir_switches_the_rule_off() {
+    let mut cache = CppSandbox::new();
+    cache.env("SCCACHE_BASEDIRS", "");
+    let (one, two) = (cache.path("one"), cache.path("two"));
+    clone_with_git(&one);
+    copy_tree(&one, &two);
+    let compile = |root: &Path| {
+        let source = text(&root.join("src/w.c"));
+        cache.cc(root, "cc", &["-g", "-c", &source, "-o", "w.o"]);
+    };
+    compile(&one);
+    cache.wait_for("puts", 1);
+    let object = std::fs::read(one.join("w.o")).unwrap();
+    assert!(holds(&object, &text(&one.join("src/w.c"))));
+    compile(&two);
+    assert_eq!(cache.wait_for("puts", 2)["hits"], 0);
+}
