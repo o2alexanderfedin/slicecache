@@ -98,10 +98,12 @@ pub struct ConfigArgs {
     #[arg(long, global = true, value_name = "BOOL", env = "SLICECACHE_MDNS")]
     mdns: Option<bool>,
     /// C/C++: the macros (globs, or all) whose path values get a padded path, so that clones in
-    /// other folders share the object. Opt-in: the program sees the padded path [default: none]
+    /// other folders share the object. Hidden: a compile gets no flags of slicecache, so only
+    /// the variable and the file reach it.
     #[arg(
         long,
         global = true,
+        hide = true,
         value_name = "LIST",
         env = "SLICECACHE_CPP_PATH_SWAP",
         value_delimiter = ','

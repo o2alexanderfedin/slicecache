@@ -105,4 +105,4 @@
 
 ---
 *Requirements defined: 2026-12-21*
-*Last updated: 2026-12-22 after the P spike (CPATH-03 in progress)*
+*Last updated: 2026-12-22 after plan 08.1-02 (CPATH-03 in progress: built opt-in, PRs open)*
