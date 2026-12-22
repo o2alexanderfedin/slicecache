@@ -3,9 +3,10 @@
 mod common;
 
 use common::{GROUP_KEY, Sandbox};
+use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 /// The file for `sh` that setup writes for CMake, in the home folder.
@@ -110,6 +111,62 @@ impl Machine {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         panic!("{name} is not {wanted}: {stats}");
+    }
+
+    /// One call of `stats --json`. With no server, all numbers are 0.
+    fn stats(&self) -> serde_json::Value {
+        let mut c = self.command(&self.program("slicecache"));
+        let out = c.args(["stats", "--json"]).output().unwrap();
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| serde_json::json!({"hits": 0, "misses": 0, "puts": 0}))
+    }
+
+    /// Wait for the numbers, because puts go on after a build.
+    fn wait_until(
+        &self,
+        what: &str,
+        test: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        let mut stats = serde_json::Value::Null;
+        for _ in 0..200 {
+            stats = self.stats();
+            if test(&stats) {
+                return stats;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("not {what}: {stats}");
+    }
+
+    /// The default store of the sandbox.
+    fn store(&self) -> PathBuf {
+        let caches = if cfg!(target_os = "macos") {
+            "home/Library/Caches"
+        } else {
+            "home/.cache"
+        };
+        self.0.path(caches).join("slicecache")
+    }
+
+    /// The next compile must not meet a server that still holds the store.
+    fn stop_server(&self) {
+        let out = self
+            .command(&self.program("sccache"))
+            .arg("--stop-server")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        {
+            let lock = File::open(self.store().join("daemon.lock")).unwrap();
+            lock.lock().unwrap(); // the server has it to its end
+        }
+    }
+
+    /// `sh -c script`, with the paths as `$1`, `$2` and so on.
+    fn sh(&self, script: &str, args: &[&Path]) -> Output {
+        let mut c = self.command("sh".as_ref());
+        c.arg("-c").arg(script).arg("sh").args(args);
+        c.output().unwrap()
     }
 }
 
@@ -245,4 +302,75 @@ fn a_refusal_changes_nothing() {
     std::fs::write(cargo.join("config"), "").unwrap();
     assert!(!machine.setup(&[], "").status.success());
     assert!(!machine.program("sccache").exists());
+}
+
+#[test]
+fn cmake_uses_the_launcher_and_a_rebuild_gets_hits() {
+    let found = |tool: &str| {
+        let out = Command::new(tool).arg("--version").output();
+        out.is_ok_and(|out| out.status.success())
+    };
+    if !found("cmake") || !found("make") {
+        let note = "skip: cmake and make are needed for this test";
+        if std::env::var_os("CI").is_some() {
+            panic!("{note}");
+        }
+        eprintln!("{note}");
+        return;
+    }
+    let machine = Machine::new();
+    let proj = machine.0.path("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let file = |name: &str, text: &str| std::fs::write(proj.join(name), text).unwrap();
+    file(
+        "CMakeLists.txt",
+        "cmake_minimum_required(VERSION 3.17)\nproject(p C CXX)\nadd_library(p STATIC a.c b.cpp)\n",
+    );
+    file("a.c", "int a(int x) { return x + 1; }\n");
+    let cpp = "int b(int x) { return x * 2; }\n";
+    file("b.cpp", cpp);
+    let ok = |out: Output| assert!(out.status.success(), "{out:?}");
+
+    let line = source_line(&machine.good_setup(&[], ""));
+    let configure = format!("{line} && cmake -S \"$1\" -B \"$1/build\" -G \"Unix Makefiles\"");
+    let build = format!("{line} && cmake --build \"$1/build\" -j 2");
+    ok(machine.sh(
+        &format!("{configure} && cmake --build \"$1/build\" -j 2"),
+        &[&proj],
+    ));
+    let cache = std::fs::read_to_string(proj.join("build/CMakeCache.txt")).unwrap();
+    let sccache = machine.program("sccache");
+    let sccache = sccache.to_str().unwrap();
+    for language in ["C", "CXX"] {
+        let wanted = format!("CMAKE_{language}_COMPILER_LAUNCHER:STRING={sccache}");
+        assert!(cache.lines().any(|line| line == wanted), "no {wanted}");
+    }
+    let number = |stats: &serde_json::Value, name: &str| stats[name].as_u64().unwrap_or_default();
+    machine.wait_until("all misses put", |s| {
+        number(s, "misses") >= 2 && number(s, "puts") == number(s, "misses")
+    });
+
+    machine.stop_server();
+    std::fs::remove_dir_all(proj.join("build")).unwrap();
+    ok(machine.sh(&configure, &[&proj]));
+    let before = machine.stats();
+    let (h0, m0) = (number(&before, "hits"), number(&before, "misses"));
+    ok(machine.sh(&build, &[&proj]));
+    let after = machine.wait_until("2 more hits", |s| number(s, "hits") >= h0 + 2);
+    assert_eq!(number(&after, "misses"), m0, "{after}");
+    let out = machine
+        .command(sccache.as_ref())
+        .arg("--show-stats")
+        .output()
+        .unwrap();
+    let shown = String::from_utf8(out.stdout).unwrap();
+    let store = format!("slicecache: {}", machine.store().display());
+    assert!(shown.contains(&store), "no {store}: {shown}");
+
+    machine.good_setup(&["--off"], "");
+    assert!(!machine.0.path("home").join(ENV).exists());
+    assert!(machine.program("sccache").exists());
+    file("b.cpp", &format!("{cpp}int c(int x) {{ return x * 3; }}\n"));
+    // No launcher variable now: the old build folder keeps its launcher.
+    ok(machine.sh("cmake --build \"$1/build\"", &[&proj]));
 }
