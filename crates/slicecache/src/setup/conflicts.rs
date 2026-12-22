@@ -54,9 +54,6 @@ pub const COMPILER_CACHES: [&str; 5] = ["ccache", "sccache", "distcc", "icecc", 
 /// The compilers that a folder of ccache links, for example `/usr/lib/ccache`.
 const COMPILERS: [&str; 6] = ["cc", "c++", "gcc", "g++", "clang", "clang++"];
 
-/// The `CCACHE_` variables that slicecache writes itself.
-pub const CCACHE_OURS: [&str; 0] = [];
-
 /// The last warning line when there is a conflict.
 pub const RECONFIGURE: &str = "a build folder that exists keeps the launcher of its first configure; configure it again after you fix this";
 
@@ -169,9 +166,7 @@ pub fn conflicts(
             });
         }
     }
-    let names = vars
-        .keys()
-        .filter(|name| name.starts_with("CCACHE_") && !CCACHE_OURS.contains(&name.as_str()));
+    let names = vars.keys().filter(|name| name.starts_with("CCACHE_"));
     let names: Vec<String> = names.cloned().collect(); // sorted, from the BTreeMap
     if !names.is_empty() {
         found.push(Conflict::Ccache(names));
