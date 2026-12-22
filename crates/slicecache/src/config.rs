@@ -34,6 +34,9 @@ pub struct Config {
     pub size_limit: SizeLimit,
     /// `None`: this machine is alone, and nothing listens.
     pub network: Option<Network>,
+    /// Option P of C/C++ compiles: globs of the macros whose path values get the padded root,
+    /// or `all`. Empty is off.
+    pub cpp_path_swap: Vec<String>,
 }
 
 /// How to share the cache with other machines.
@@ -94,6 +97,18 @@ pub struct ConfigArgs {
     /// Find other machines in the local network [default: true]
     #[arg(long, global = true, value_name = "BOOL", env = "SLICECACHE_MDNS")]
     mdns: Option<bool>,
+    /// C/C++: the macros (globs, or all) whose path values get a padded path, so that clones in
+    /// other folders share the object. Hidden: a compile gets no flags of slicecache, so only
+    /// the variable and the file reach it.
+    #[arg(
+        long,
+        global = true,
+        hide = true,
+        value_name = "LIST",
+        env = "SLICECACHE_CPP_PATH_SWAP",
+        value_delimiter = ','
+    )]
+    cpp_path_swap: Option<Vec<String>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -107,6 +122,7 @@ struct FileConfig {
     peers: Option<Vec<String>>,
     peer_port: Option<u16>,
     mdns: Option<bool>,
+    cpp_path_swap: Option<Vec<String>>,
 }
 
 /// The settings of a program that has no flags of slicecache.
@@ -225,6 +241,11 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         Some(key) => Some(key.to_string_lossy().into_owned()),
         None => file.group_key,
     };
+    let mut cpp_path_swap = args
+        .cpp_path_swap
+        .or(file.cpp_path_swap)
+        .unwrap_or_default();
+    cpp_path_swap.retain(|glob| !glob.is_empty()); // SLICECACHE_CPP_PATH_SWAP= is off
     let mut peers = args.peers.or(file.peers).unwrap_or_default();
     peers.retain(|peer| !peer.is_empty()); // SLICECACHE_PEERS= is an empty list
     let network = match group_key.filter(|key| !key.is_empty()) {
@@ -246,6 +267,7 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         max_entry_bytes: max_entry_bytes.unwrap_or(MAX_ENTRY_BYTES),
         size_limit,
         network,
+        cpp_path_swap,
     })
 }
 
@@ -327,6 +349,7 @@ mod tests {
             peers: None,
             peer_port: None,
             mdns: None,
+            cpp_path_swap: None,
         }
     }
 
@@ -360,6 +383,24 @@ mod tests {
             limit(Some(7), "max_store_bytes = 1000\n"),
             SizeLimit::Fixed(7)
         );
+    }
+
+    #[test]
+    fn the_path_swap_list_comes_from_the_flag_or_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        let list = |flag: Option<&[&str]>| {
+            let mut args = args(path.clone(), None);
+            args.cpp_path_swap = flag.map(|f| f.iter().map(|s| s.to_string()).collect());
+            resolve(args).unwrap().cpp_path_swap
+        };
+        std::fs::write(&path, "").unwrap();
+        assert!(list(None).is_empty(), "off by default");
+        std::fs::write(&path, "cpp_path_swap = [\"*_DIR\", \"DATA\"]\n").unwrap();
+        assert_eq!(list(None), ["*_DIR", "DATA"]);
+        // The flag (or variable) wins; an empty variable is an empty list.
+        assert_eq!(list(Some(&["all"])), ["all"]);
+        assert!(list(Some(&[""])).is_empty());
     }
 
     #[test]

@@ -64,6 +64,63 @@ Before Phase 8.1, an unquoted `-DX=<root>/a` (and a `-Wp,-DX=...`) was already o
 with `-g3`. The object of the second folder then held the path of the first folder in its macro
 debug info. Now such a compile misses.
 
+## Option P: share the compiles that use the path (opt-in)
+
+With `SLICECACHE_CPP_PATH_SWAP` (or `cpp_path_swap` in the config file) set to macro names
+(`*` and `?` match any text and one character) or to `all`, slicecache also shares compiles
+that use the path of a listed `-D` value:
+
+- The compile gets the root of the clone padded in front to 200 bytes (for example
+  `/./././.../home/me/proj/data`). It names the same folder, so the program finds its files.
+  The key gets a placeholder of the same length in its place.
+- On a miss, a second compile (the check) runs with another spelling of the same length, a link
+  in `/tmp/slicecache-<uid>/swap` to the same folder. It differs from the first spelling at each
+  byte after the first `/`. slicecache shares the object only when both objects are equal after
+  each spelling becomes the placeholder, both hold the spelling the same number of times, and
+  the object holds no LTO bitcode, no UTF-16 or UTF-32 form of the path, and no other path of
+  the clone. Else the entry stays with its folder, and other folders compile their own.
+- On a hit, slicecache puts the padded root of this clone into the object, stdout and stderr,
+  and checks the count first. When the count is not the same, the hit is a miss.
+- No swap with `-flto`, bitcode flags, `-g3` and the other macro debug info flags, compressed or
+  split debug info, `-save-temps`, `-Xclang`, a path that is not at the start of the value or is
+  there two times, or a root longer than about 170 bytes. These compiles stay as with rule K.
+- The check costs one more compile for each miss of such a file. Hits cost nothing more.
+
+Without the setting, nothing changes: the keys are the same as without option P (a test pins
+them).
+
+### Measurement of option P
+
+The same tmp clone, commit and method as above (each run with its own empty store):
+
+| Build of the test objects in worktree 2 | Hits | Misses |
+|---|---|---|
+| Rule K (no option) | 71 | 653 |
+| Rule K and option P, `all` | 724 | 0 |
+| Rule K and option P, only the macro of the scratch folders | 226 | 498 |
+
+The rule K row is the run above (same commit). With `all`, each of the 724 test compiles of the
+second worktree came from the cache. No object of the second worktree holds a path of the first
+worktree or the placeholder. The check compiles ran in the first worktree, one for each miss.
+With only the macro of the scratch folders listed, the compiles that also use another path
+macro stay per folder.
+
+Run time check: in the second worktree, I linked 15 test programs whose code uses a path macro at
+run time (files in the scratch folder, data files), moved the build folder of the first worktree
+away, and ran them from `/`. All 15 programs passed, 176 test cases.
+
+### Known risks of option P
+
+- A value that the code folds from the bytes of the path, where both spellings give the same
+  result but another clone does not, is not found. For example
+  `DATA_DIR[sizeof(DATA_DIR) - 2] == 'w'` is false for both spellings and true in a clone whose
+  path ends in `w`. That clone then gets the object of the first clone, and the program gives
+  the answer of the first clone. A test shows this. Do not list such macros.
+- The program sees the padded path, for example in its messages and logs. Code that compares
+  the path with another spelling of the folder, or that counts its length, sees a difference.
+- The padded path is 200 bytes long. A path that the program makes from it can be too long for
+  a system limit sooner (for example 104 bytes for a Unix socket on macOS).
+
 ## What the owner of a project can do
 
 Rule K shares only the compiles that do not use the path. A compile that uses the path stays per

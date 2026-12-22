@@ -76,7 +76,7 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
 ### Phase 8.1: C/C++ Path Defines Across Folders (INSERTED)
 **Goal**: A C/C++ compile whose `-D` path value does not reach its output is shared between folders and machines. A compile whose output holds the path stays per folder. No option may give a wrong object.
 **Depends on**: Phase 8 (the two-folder measurement found that path defines split the key)
-**Requirements**: CPATH-01, CPATH-02, CPATH-04, CPATH-05 (CPATH-03 and CPATH-06 deferred)
+**Requirements**: CPATH-01, CPATH-02, CPATH-03 (opt-in, plan 02), CPATH-04, CPATH-05 (CPATH-06 deferred)
 **Success Criteria** (what must be TRUE):
   1. A two-folder test shows that a compile with an unused `-DX="<root>/a"` misses before the change
   2. With the change, that compile hits in the second clone, and its object is byte-identical to a build without the cache there
@@ -87,6 +87,7 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
 
 Plans:
 - [x] 08.1-01-PLAN.md - Rule K in the fork with its guards, tests first, measurement and docs
+- [x] 08.1-02-PLAN.md - Opt-in path swap P (padded, with a check compile), tests first, measurement and docs
 
 ### Phase 9: ccache Storage Helper
 **Goal**: A user of ccache 4.13 or later points ccache at slicecache with one setup command; ccache entries go to the same store with ccache compression off, and other folders and peers get them from the cache.
@@ -121,6 +122,6 @@ Phases execute in numeric order: 6 → 7 → 8 → 8.1 → 9 → 10
 | 6. C/C++ Through the Linked sccache | v1.1 | 3/3 | Complete    | 2026-12-21 |
 | 7. C/C++ Launcher Setup | v1.1 | 2/2 | Complete    | 2026-12-21 |
 | 8. Real CMake Project Measurement | v1.1 | 0/TBD | Not started | - |
-| 8.1. C/C++ Path Defines Across Folders | v1.1 | 1/1 | Complete (K; P deferred) | 2026-12-22 |
+| 8.1. C/C++ Path Defines Across Folders | v1.1 | 2/2 | Plans done (K; P opt-in), PRs open | - |
 | 9. ccache Storage Helper | v1.1 | 0/TBD | Not started | - |
 | 10. Faults and Documentation | v1.1 | 0/TBD | Not started | - |
