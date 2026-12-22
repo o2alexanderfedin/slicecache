@@ -229,18 +229,58 @@ slicecache does not replace your build tools. It gives them a cache in the forms
 
 ## Measured facts
 
-These numbers are from one macOS machine and the SliceFS workspace. See [SliceFS issue #705](https://github.com/o2alexanderfedin/slicefs/issues/705) and [SliceFS PR #707](https://github.com/o2alexanderfedin/slicefs/pull/707).
+All numbers are from real builds on macOS (Intel Xeon W-3245, 32 threads) unless the row says Linux. Other programs used the machine at the same time, so small differences in time mean little. "CPU" is the CPU time of the compilers and the cache server together.
+
+### Rust: the SliceFS workspace
+
+`cargo build --workspace --all-targets`, with test programs in the cache. Details: [sccache-front.md](docs/measurements/sccache-front.md), [share-across-folders.md](docs/measurements/share-across-folders.md).
+
+| Build | Hits | Time | CPU |
+|---|---|---|---|
+| No cache | none | 71, 64, 68 s | about 950 s |
+| Full cache, same folder | 552 of 552 lookups | 32, 31, 36 s | about 56 s for cargo and rustc |
+| Second clone in another folder (a worktree is the same case) | 529 of 564 | 53 s (first clone: 165 s) | |
+
+### Rust: two machines
+
+Machine B builds slicecache with an empty cache and gets the results from peer A. Two Linux machines (OrbStack) on one Mac; `tc netem` limits the network. Details: the Phase 5 summary in `.planning/milestones/v1.0-phases/05-two-machine-lan-spike/`.
+
+| Build on B (`cargo build`, debug, median of 3) | Time | Against no cache |
+|---|---|---|
+| No cache | 47.5 s | 100% |
+| Empty cache, peer A, full speed | 23.6 s | 50% |
+| Empty cache, peer A, 1 Gbit/s | 26.8 s | 56% |
+| Empty cache, peer A, 100 Mbit/s | 36.9 s | 78% |
+| Full local cache | 11.8 s | 25% |
+
+B got 804 of 809 requests from the cache, with 0 wrong chunks. It used 1,417 MB of entries and received 243 MB (17%), because equal chunks are sent one time and chunks are compressed.
+
+### C/C++: abseil-cpp
+
+Debug build with tests, 439 compiles, Apple clang 21, through the CMake launcher that `slicecache setup` sets. Details: [cmake-front.md](docs/measurements/cmake-front.md).
+
+| Build | Hits | Time | CPU |
+|---|---|---|---|
+| No cache | none | 90 s | 1567 s |
+| Empty cache | 1 | 134 s | 1726 s |
+| Full cache, 3 builds | 439 of 439 | 27, 17, 18 s | 335, 356, 352 s |
+| Second folder (git worktree) | 439 of 439 | 16 s | 365 s |
+| Next commits c2, c3, c4 | 438, 377, 439 | 17, 51, 16 s | 350, 804, 361 s |
+
+A build with a full cache uses about 4.5 times less CPU than a build with no cache. No object of the second folder holds a path of the first folder, and the abseil tests pass (359 of 359) on the cached builds.
+
+### Disk space
 
 | Measurement | Result |
 |---|---|
-| Compile with an empty cache | 125 s wall time, 794 s CPU |
-| Compile with a full cache | 38 s wall time, 153 s CPU |
-| Old local sccache folder: plain, then in a SliceFS store | 8.4 GiB, then 3.2 GiB |
+| Old local sccache folder (Rust): plain, then in a SliceFS store | 8.4 GiB, then 3.2 GiB |
 | One `target/debug` folder: plain, then in a SliceFS store | 11.6 GiB, then 3.7 GiB |
+| abseil-cpp, 4 commits: plain entries, then in the store | the store holds them in 22.5% of their size |
+| abseil-cpp, one changed commit (c3): added to the store, against one zstd file for each object | 21.6 MiB, against 42.7 MiB |
 | One new cache of one build: plain, then in a SliceFS store | 239 MiB, then 238 MiB |
 | sccache cache folder on a SliceFS FUSE mount, against direct disk | about 11% slower |
 
-The gain comes from many builds, versions and machines, not from one build. The cost of a FUSE mount is the reason that slicecache uses the chunk store as a library.
+The gain in disk space comes from many builds, versions and machines, not from one build. The cost of a FUSE mount is the reason that slicecache uses the chunk store as a library. Earlier numbers: [SliceFS issue #705](https://github.com/o2alexanderfedin/slicefs/issues/705) and [SliceFS PR #707](https://github.com/o2alexanderfedin/slicefs/pull/707).
 
 ## License
 
