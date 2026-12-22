@@ -361,16 +361,20 @@ impl<P: FsProbe> CppPaths<P> {
             let mut folders = vec![root.clone()];
             // The spellings of the cwd are the logical one and the real one, so both get a map.
             if !self.cwd_in_root(&root, physical) {
-                // A nested folder comes after the one that holds it: GCC takes the last map
-                // that matches, older Clang the longest.
-                let at = if root.starts_with(&cwd) { 0 } else { 1 };
-                folders.insert(at, cwd.clone());
+                folders.push(cwd.clone());
             }
             let spellings = folders
                 .iter()
                 .map(|folder| self.spellings(folder))
                 .collect::<Option<Vec<_>>>()?;
-            Some(spellings.concat())
+            let mut spellings = spellings.concat();
+            // Both compilers compare a map by text, not by path component. GCC takes the last
+            // map that matches and Clang the longest, so the longer spelling comes later. Equal
+            // spellings stay: the number of maps is part of the key. A folder whose name only
+            // starts with a mapped name (`proj-src` beside `proj`) still gets `.-src/...` in
+            // its paths, but such a path is no basedir, so the key holds it.
+            spellings.sort_by_key(String::len);
+            Some(spellings)
         });
         match shared {
             Some(spellings) => Change {
@@ -869,6 +873,28 @@ mod tests {
             .real("/w", "/w");
         let (cmdline, _) = compile(&hook(fs), "-c proj/src/a.c", "/w", &[]);
         assert_eq!(cmdline[2..], maps(&["/w", "/w", "/w/proj", "/w/proj"]));
+    }
+
+    #[test]
+    fn a_shorter_spelling_comes_first_also_when_it_is_only_a_text_prefix() {
+        // GCC takes the last map that matches by text, so `/w/proj=.` after `/w/proj-src=.`
+        // would make `/w/proj-src/a.c` into `.-src/a.c`.
+        let fs = FakeFs::default()
+            .with("/w/proj-src/.git")
+            .real("/w/proj-src", "/w/proj-src")
+            .real("/w/proj", "/w/proj");
+        let (cmdline, env_vars) = compile(&hook(fs), "-c /w/proj-src/a.c", "/w/proj", &[]);
+        let wanted = ["/w/proj", "/w/proj", "/w/proj-src", "/w/proj-src"];
+        assert_eq!(cmdline[2..], maps(&wanted));
+        assert_eq!(var(&env_vars, BASEDIRS), Some(wanted.join(":")));
+        // A link spelling that is a text prefix of the real one.
+        let fs = FakeFs::default()
+            .with("/w/p.link/.git")
+            .real("/w/p.link", "/w/p")
+            .same("/w/p.link", "/w/p");
+        let hook = CppPaths::new(fs, false, Some("/w/p.link".into()));
+        let (cmdline, _) = compile(&hook, "-c src/a.c", "/w/p", &[]);
+        assert_eq!(cmdline[2..], maps(&["/w/p", "/w/p.link"]));
     }
 
     #[test]
