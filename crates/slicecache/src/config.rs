@@ -5,6 +5,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser};
 use serde::Deserialize;
+use slicecache_core::SizeLimit;
 use slicecache_net_libp2p::GroupKey;
 use slicecache_store_slicefs::StoreFolder;
 use std::collections::BTreeMap;
@@ -13,8 +14,14 @@ use std::path::{Path, PathBuf};
 
 const MAX_ENTRY_BYTES: u64 = 1 << 30;
 
-/// The default of sccache too.
-const MAX_STORE_BYTES: u64 = 10 << 30;
+/// With no size limit set, the cache may use this share of the disk space that it can have
+/// (what it uses and what is free), but at least 10 GiB and at most 200 GiB. One large build
+/// makes more than 10 GiB.
+const AUTO_LIMIT: SizeLimit = SizeLimit::FreeShare {
+    percent: 25,
+    min: 10 << 30,
+    max: 200 << 30,
+};
 
 /// The settings of one daemon. Each subcommand uses the same ones, so a client finds the
 /// daemon that was started with them.
@@ -23,8 +30,8 @@ pub struct Config {
     pub socket: PathBuf,
     /// The daemon refuses a larger entry.
     pub max_entry_bytes: u64,
-    /// Over this size, the entries that were not used for the longest time go. `None`: no limit.
-    pub max_store_bytes: Option<u64>,
+    /// Over this size, the entries that were not used for the longest time go.
+    pub size_limit: SizeLimit,
     /// `None`: this machine is alone, and nothing listens.
     pub network: Option<Network>,
 }
@@ -62,7 +69,8 @@ pub struct ConfigArgs {
     )]
     max_entry_bytes: Option<u64>,
     /// The disk space of the cache. Over it, old entries are removed. 0 is no limit
-    /// [default: 10737418240]
+    /// [default: 25% of the space that the cache can have (what it uses and what is free), at
+    /// least 10 GiB and at most 200 GiB]
     #[arg(
         long,
         global = true,
@@ -208,7 +216,11 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
     };
     let max_entry_bytes = args.max_entry_bytes.or(file.max_entry_bytes);
     let max_store_bytes = args.max_store_bytes.or(file.max_store_bytes);
-    let max_store_bytes = max_store_bytes.unwrap_or(MAX_STORE_BYTES);
+    let size_limit = match max_store_bytes {
+        None => AUTO_LIMIT,
+        Some(0) => SizeLimit::Fixed(u64::MAX),
+        Some(bytes) => SizeLimit::Fixed(bytes),
+    };
     let group_key = match std::env::var_os("SLICECACHE_GROUP_KEY") {
         Some(key) => Some(key.to_string_lossy().into_owned()),
         None => file.group_key,
@@ -232,7 +244,7 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         store,
         socket,
         max_entry_bytes: max_entry_bytes.unwrap_or(MAX_ENTRY_BYTES),
-        max_store_bytes: (max_store_bytes > 0).then_some(max_store_bytes),
+        size_limit,
         network,
     })
 }
@@ -298,4 +310,64 @@ fn folder(variable: &str) -> Option<PathBuf> {
 
 fn absolute(path: &Path) -> Result<PathBuf> {
     std::path::absolute(path).with_context(|| format!("the path {path:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slicecache_core::SizeLimit;
+
+    fn args(config: PathBuf, max_store_bytes: Option<u64>) -> ConfigArgs {
+        ConfigArgs {
+            config: Some(config),
+            store: Some(PathBuf::from("/tmp/slicecache-test-store")),
+            socket: None,
+            max_entry_bytes: None,
+            max_store_bytes,
+            peers: None,
+            peer_port: None,
+            mdns: None,
+        }
+    }
+
+    /// The size limit from a flag (or variable) and a config file.
+    fn limit(flag: Option<u64>, file: &str) -> SizeLimit {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        std::fs::write(&path, file).unwrap();
+        resolve(args(path, flag)).unwrap().size_limit
+    }
+
+    #[test]
+    fn with_no_size_limit_set_the_limit_follows_the_free_space() {
+        let auto = SizeLimit::FreeShare {
+            percent: 25,
+            min: 10 << 30,
+            max: 200 << 30,
+        };
+        assert_eq!(limit(None, ""), auto);
+    }
+
+    #[test]
+    fn a_size_limit_that_the_user_sets_is_fixed() {
+        assert_eq!(limit(Some(5 << 30), ""), SizeLimit::Fixed(5 << 30));
+        assert_eq!(
+            limit(None, "max_store_bytes = 1000\n"),
+            SizeLimit::Fixed(1000)
+        );
+        // The flag wins over the file.
+        assert_eq!(
+            limit(Some(7), "max_store_bytes = 1000\n"),
+            SizeLimit::Fixed(7)
+        );
+    }
+
+    #[test]
+    fn a_size_limit_of_zero_is_no_limit() {
+        assert_eq!(limit(Some(0), ""), SizeLimit::Fixed(u64::MAX));
+        assert_eq!(
+            limit(None, "max_store_bytes = 0\n"),
+            SizeLimit::Fixed(u64::MAX)
+        );
+    }
 }
