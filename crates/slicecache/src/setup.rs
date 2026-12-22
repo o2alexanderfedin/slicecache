@@ -172,6 +172,14 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     for name in config::cargo_overrides(wrapper) {
         eprintln!("warning: the variable {name} is set and wins over this switch; unset it");
     }
+    let lookup = conflicts::PathPrograms::new(vars.get("PATH").map(String::as_str));
+    let found = conflicts::conflicts(&vars, &lookup, wrapper);
+    for conflict in &found {
+        eprintln!("warning: {conflict}");
+    }
+    if !found.is_empty() {
+        eprintln!("warning: {}", conflicts::RECONFIGURE);
+    }
     Ok(())
 }
 

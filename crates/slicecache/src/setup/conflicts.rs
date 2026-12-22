@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// Finds programs. The real one looks in the folders of `PATH`.
@@ -23,21 +24,27 @@ pub struct PathPrograms {
 impl PathPrograms {
     /// A relative folder, such as `.`, is skipped, so the current folder is never searched.
     pub fn new(path: Option<&str>) -> PathPrograms {
-        let _ = path;
+        let folders = path.unwrap_or_default().split(':').map(PathBuf::from);
         PathPrograms {
-            folders: Vec::new(),
+            folders: folders.filter(|folder| folder.is_absolute()).collect(),
         }
     }
 }
 
 impl Programs for PathPrograms {
     fn find(&self, name: &str) -> Option<PathBuf> {
-        let _ = (name, &self.folders);
-        None
+        let program = |path: &PathBuf| {
+            let file = std::fs::metadata(path);
+            file.is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+        };
+        self.folders
+            .iter()
+            .map(|folder| folder.join(name))
+            .find(program)
     }
 
     fn real(&self, path: &Path) -> PathBuf {
-        path.to_owned()
+        path.canonicalize().unwrap_or_else(|_| path.to_owned())
     }
 }
 
@@ -72,8 +79,48 @@ pub enum Conflict {
 
 impl fmt::Display for Conflict {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let _ = (f, COMPILERS);
-        Ok(())
+        // The texts come from the environment, and a control character must not drive the
+        // terminal.
+        let shown = |text: &str| text.escape_debug().to_string();
+        let path = |path: &Path| shown(&path.display().to_string());
+        let two = "with the launcher, each compile goes through two caches";
+        match self {
+            Conflict::Launcher { name, value } => write!(
+                f,
+                "the variable {name} is {}, and not the sccache of slicecache; the value that \
+                 is set last wins",
+                shown(value)
+            ),
+            Conflict::CompilerCache { name, tool } => write!(
+                f,
+                "the variable {name} names {tool}, a compiler cache too; {two}; set {name} to \
+                 the compiler only"
+            ),
+            Conflict::OnPath {
+                cc,
+                tool,
+                path: found,
+                folder,
+            } => write!(
+                f,
+                "{cc} in PATH is {tool} ({}); {two}; remove {} from PATH",
+                path(found),
+                path(folder)
+            ),
+            Conflict::Ccache(names) => {
+                let (variables, are) = if names.len() == 1 {
+                    ("variable", "is")
+                } else {
+                    ("variables", "are")
+                };
+                let names = shown(&names.join(", "));
+                write!(
+                    f,
+                    "the {variables} {names} of ccache {are} set; if ccache also wraps your \
+                     compiler, each compile goes through two caches"
+                )
+            }
+        }
     }
 }
 
@@ -83,8 +130,71 @@ pub fn conflicts(
     programs: &impl Programs,
     ours: &str,
 ) -> Vec<Conflict> {
-    let _ = (vars, programs.find(ours), CCACHE_OURS);
-    Vec::new()
+    let mut found = Vec::new();
+    for name in ["CMAKE_C_COMPILER_LAUNCHER", "CMAKE_CXX_COMPILER_LAUNCHER"] {
+        if let Some(value) = vars.get(name)
+            && !value.is_empty()
+            && value != ours
+        {
+            let (name, value) = (name.to_owned(), value.clone());
+            found.push(Conflict::Launcher { name, value });
+        }
+    }
+    for name in ["CC", "CXX"] {
+        let word = vars
+            .get(name)
+            .and_then(|value| value.split_whitespace().next());
+        if let Some(tool) = word.and_then(|word| cache_in(word, programs)) {
+            let name = name.to_owned();
+            found.push(Conflict::CompilerCache { name, tool });
+        }
+    }
+    let mut folders = Vec::new();
+    for cc in COMPILERS {
+        let Some(path) = programs.find(cc) else {
+            continue;
+        };
+        let Some(tool) = cache_name(&programs.real(&path)) else {
+            continue;
+        };
+        let folder = path.parent().unwrap_or(Path::new("/")).to_owned();
+        if !folders.contains(&folder) {
+            folders.push(folder.clone());
+            let cc = cc.to_owned();
+            found.push(Conflict::OnPath {
+                cc,
+                tool,
+                path,
+                folder,
+            });
+        }
+    }
+    let names = vars
+        .keys()
+        .filter(|name| name.starts_with("CCACHE_") && !CCACHE_OURS.contains(&name.as_str()));
+    let names: Vec<String> = names.cloned().collect(); // sorted, from the BTreeMap
+    if !names.is_empty() {
+        found.push(Conflict::Ccache(names));
+    }
+    found
+}
+
+/// The compiler cache that the first word of `CC` or `CXX` is, by its name or by its file.
+fn cache_in(word: &str, programs: &impl Programs) -> Option<String> {
+    cache_name(Path::new(word)).or_else(|| {
+        let path = if word.contains('/') {
+            Some(PathBuf::from(word))
+        } else {
+            programs.find(word)
+        };
+        cache_name(&programs.real(&path?))
+    })
+}
+
+/// The name of the file, when it is a compiler cache.
+fn cache_name(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    COMPILER_CACHES.contains(&name).then(|| name.to_owned())
 }
 
 #[cfg(test)]
