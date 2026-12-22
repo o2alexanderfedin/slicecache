@@ -25,6 +25,13 @@
 //! "No basedir" is `SCCACHE_BASEDIRS` set to the empty value, never removed: an absent variable
 //! gives the basedirs of the server. No fault here may stop a build: when a path cannot be read,
 //! the compile gets no basedir and no map.
+//!
+//! Option P, the path swap, is opt-in (see [`SwapOption`]): a listed `-D` whose value starts
+//! with the root gets the real root padded in front to [`SWAP_LENGTH`] bytes (A), the compile
+//! gets `-ffile-prefix-map=<A>=.` last, and the fork gets A and a check spelling Bp in
+//! `SCCACHE_C_PATH_SWAP`. The fork then makes the key without A and checks each miss with a
+//! compile that uses Bp. A flag that hides the path from that check, or a value with the root
+//! not at its start, leaves the compile as it is.
 
 use sccache::CompileHook;
 use std::ffi::{OsStr, OsString};
@@ -32,6 +39,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 const BASEDIRS: &str = "SCCACHE_BASEDIRS";
+/// The swap request for the fork: A, a newline, Bp.
+const SWAP_VAR: &str = "SCCACHE_C_PATH_SWAP";
+/// The length of A and Bp. It goes into the key, so all folders must use the same one.
+pub const SWAP_LENGTH: usize = 200;
 const BUSTER: &str = "SCCACHE_C_CUSTOM_CACHE_BUSTER";
 /// The root of the project, for a tree with no `.git`.
 const PROJECT_ROOT: &str = "SLICECACHE_PROJECT_ROOT";
@@ -245,11 +256,40 @@ fn is_slash(path: &Path) -> bool {
     path == Path::new("/")
 }
 
+/// Option P: the macros whose path values get the padded root. Empty is off.
+#[derive(Debug, Clone, Default)]
+pub struct SwapOption {
+    /// Globs of macro names (`*`, `?`), or `all`.
+    pub macros: Vec<String>,
+    /// The folder of the check link that the fork makes: short and private.
+    pub link_dir: PathBuf,
+    /// A number of this compile, for the name of the check link.
+    pub id: u64,
+}
+
+/// True when `name` matches `pattern`, where `*` is any text and `?` one byte.
+fn glob(pattern: &str, name: &str) -> bool {
+    let _ = (pattern, name);
+    false
+}
+
+/// A, the real root padded in front to [`SWAP_LENGTH`] bytes, and Bp, a path in `link_dir` of
+/// the same length that differs from A at every byte after the first. `None` when the root is
+/// too long for this link folder.
+fn swap_spellings(real_root: &str, link_dir: &str, id: u64) -> Option<(String, String)> {
+    let _ = (real_root, link_dir, id);
+    None
+}
+
 /// The change to one compile.
 #[derive(Debug, Default, PartialEq)]
 struct Change {
+    /// Arguments to replace: the index and the new argument.
+    rewrites: Vec<(usize, String)>,
     /// Arguments to append.
     flags: Vec<String>,
+    /// The value of `SCCACHE_C_PATH_SWAP`, which is removed when this is `None`.
+    swap: Option<String>,
     /// The new value of `SCCACHE_BASEDIRS`.
     basedirs: Option<String>,
     /// The new value of `SCCACHE_C_CUSTOM_CACHE_BUSTER`.
@@ -273,14 +313,16 @@ pub struct CppPaths<P: FsProbe> {
     user_basedirs: bool,
     /// `PWD` of the process, which sccache removes from the environment of the compile.
     pwd: Option<OsString>,
+    swap: SwapOption,
 }
 
 impl<P: FsProbe> CppPaths<P> {
-    pub fn new(probe: P, user_basedirs: bool, pwd: Option<OsString>) -> Self {
+    pub fn new(probe: P, user_basedirs: bool, pwd: Option<OsString>, swap: SwapOption) -> Self {
         CppPaths {
             probe,
             user_basedirs,
             pwd,
+            swap,
         }
     }
 
@@ -410,7 +452,7 @@ impl<P: FsProbe> CppPaths<P> {
                     .map(|folder| format!("-ffile-prefix-map={folder}=."))
                     .collect(),
                 basedirs: Some(spellings.join(":")),
-                buster: None,
+                ..Change::default()
             },
             None => self.per_folder(&source, &cwd, env_vars),
         }
@@ -450,6 +492,9 @@ impl<P: FsProbe> CompileHook for CppPaths<P> {
         cwd: &Path,
     ) {
         let change = self.decide(exe, cmdline, env_vars, cwd);
+        for (index, arg) in change.rewrites {
+            cmdline[index] = arg.into();
+        }
         cmdline.extend(change.flags.into_iter().map(OsString::from));
         if let Some(basedirs) = change.basedirs {
             set_var(env_vars, BASEDIRS, basedirs.into());
@@ -605,7 +650,7 @@ mod tests {
     }
 
     fn hook(fs: FakeFs) -> CppPaths<FakeFs> {
-        CppPaths::new(fs, false, None)
+        CppPaths::new(fs, false, None, SwapOption::default())
     }
 
     /// The hook on `text` in `cwd`, with `SCCACHE_BASEDIRS` set to the cwd, as
@@ -656,7 +701,7 @@ mod tests {
     #[test]
     fn a_user_basedir_switches_the_rule_off() {
         // `share_between_folders` keeps the value of the user, here `/tmp/p`.
-        let hook = CppPaths::new(root_fs(), true, None);
+        let hook = CppPaths::new(root_fs(), true, None, SwapOption::default());
         let (cmdline, env_vars) = compile(&hook, "-c src/a.c", "/tmp/p", &[]);
         assert_eq!(cmdline, line("-c src/a.c"));
         assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some("/tmp/p"));
@@ -778,7 +823,7 @@ mod tests {
             .with("/l/p/.git")
             .real("/l/p", "/r/p")
             .same("/l/p", "/r/p");
-        let hook = CppPaths::new(fs, false, Some("/l/p".into()));
+        let hook = CppPaths::new(fs, false, Some("/l/p".into()), SwapOption::default());
         let (cmdline, _) = compile(&hook, "-c src/a.c", "/r/p", &[]);
         assert_eq!(cmdline[2..], maps(&["/l/p", "/r/p"]));
     }
@@ -787,7 +832,7 @@ mod tests {
     fn pwd_of_another_folder_or_relative_is_not_used() {
         let fs = || FakeFs::default().with("/r/p/.git").real("/r/p", "/r/p");
         for pwd in ["/other", "l/p"] {
-            let hook = CppPaths::new(fs(), false, Some(pwd.into()));
+            let hook = CppPaths::new(fs(), false, Some(pwd.into()), SwapOption::default());
             let (cmdline, _) = compile(&hook, "-c src/a.c", "/r/p", &[]);
             assert_eq!(cmdline[2..], maps(&["/r/p", "/r/p"]), "{pwd}");
         }
@@ -929,7 +974,7 @@ mod tests {
             .real("/p/build", "/scratch")
             .real("/scratch", "/scratch")
             .same("/p/build", "/scratch");
-        let hook = CppPaths::new(fs, false, Some("/p/build".into()));
+        let hook = CppPaths::new(fs, false, Some("/p/build".into()), SwapOption::default());
         let (cmdline, env_vars) = compile(&hook, "-c /p/src/a.c", "/scratch", &[]);
         assert_eq!(cmdline[2..], maps(&["/p", "/p", "/p/build", "/scratch"]));
         let basedirs = var(&env_vars, BASEDIRS);
@@ -964,7 +1009,7 @@ mod tests {
             .with("/w/p.link/.git")
             .real("/w/p.link", "/w/p")
             .same("/w/p.link", "/w/p");
-        let hook = CppPaths::new(fs, false, Some("/w/p.link".into()));
+        let hook = CppPaths::new(fs, false, Some("/w/p.link".into()), SwapOption::default());
         let (cmdline, _) = compile(&hook, "-c src/a.c", "/w/p", &[]);
         assert_eq!(cmdline[2..], maps(&["/w/p", "/w/p.link"]));
     }
@@ -1026,5 +1071,201 @@ mod tests {
             assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some(""));
             assert!(var(&env_vars, BUSTER).is_some());
         }
+    }
+
+    const LINKS: &str = "/tmp/slicecache-501/swap";
+
+    fn swap_hook(macros: &[&str]) -> CppPaths<FakeFs> {
+        let swap = SwapOption {
+            macros: macros.iter().map(|m| m.to_string()).collect(),
+            link_dir: LINKS.into(),
+            id: 7,
+        };
+        CppPaths::new(root_fs(), false, None, swap)
+    }
+
+    /// A and Bp of the real root of [`root_fs`].
+    fn a_and_bp() -> (String, String) {
+        swap_spellings("/private/tmp/p", LINKS, 7).expect("spellings")
+    }
+
+    fn arg(text: &str) -> OsString {
+        OsString::from(text)
+    }
+
+    #[test]
+    fn with_no_list_the_compile_is_as_before_and_a_stale_request_goes() {
+        let text = "-c src/a.c -DDATA=\"/tmp/p/data\" -o a.o";
+        let stale = [(SWAP_VAR, "x\ny")];
+        for hook in [hook(root_fs()), swap_hook(&[])] {
+            let (cmdline, env_vars) = compile(&hook, text, "/tmp/p", &stale);
+            let mut want = line(text);
+            want.extend(maps(&["/tmp/p", "/private/tmp/p"]));
+            assert_eq!(cmdline, want);
+            assert_eq!(var(&env_vars, SWAP_VAR), None);
+            let basedirs = var(&env_vars, BASEDIRS);
+            assert_eq!(basedirs.as_deref(), Some("/tmp/p:/private/tmp/p"));
+        }
+    }
+
+    #[test]
+    fn a_listed_define_gets_the_padded_root_and_the_map_of_a_comes_last() {
+        let (a, bp) = a_and_bp();
+        let text = "-c src/a.c -DDATA=\"/tmp/p/data\" -DOTHER=\"/tmp/p/x\" -o a.o";
+        let (cmdline, env_vars) = compile(&swap_hook(&["DATA"]), text, "/tmp/p", &[]);
+        let mut want = line(text);
+        want[2] = arg(&format!("-DDATA=\"{a}/data\""));
+        want.extend(maps(&["/tmp/p", "/private/tmp/p"]));
+        want.push(arg(&format!("-ffile-prefix-map={a}=.")));
+        assert_eq!(cmdline, want);
+        assert_eq!(var(&env_vars, SWAP_VAR), Some(format!("{a}\n{bp}")));
+        // The basedirs do not change.
+        let basedirs = var(&env_vars, BASEDIRS);
+        assert_eq!(basedirs.as_deref(), Some("/tmp/p:/private/tmp/p"));
+    }
+
+    #[test]
+    fn each_form_of_a_define_is_swapped() {
+        let (a, _) = a_and_bp();
+        let cases = [
+            (
+                "-c src/a.c -D DATA=\"/tmp/p/data\"",
+                3,
+                format!("DATA=\"{a}/data\""),
+            ),
+            (
+                "-c src/a.c -DDATA=/private/tmp/p/data",
+                2,
+                format!("-DDATA={a}/data"),
+            ),
+            ("-c src/a.c -DDATA=\"/tmp/p\"", 2, format!("-DDATA=\"{a}\"")),
+            ("-c src/a.c -DDATA=/tmp/p", 2, format!("-DDATA={a}")),
+        ];
+        for (text, index, swapped) in cases {
+            let (cmdline, env_vars) = compile(&swap_hook(&["DATA"]), text, "/tmp/p", &[]);
+            assert_eq!(cmdline[index], arg(&swapped), "{text}");
+            assert!(var(&env_vars, SWAP_VAR).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn globs_choose_the_macros() {
+        assert!(glob("DATA", "DATA"));
+        assert!(glob("D*", "DATA"));
+        assert!(glob("*_DIR", "SCRATCH_DIR"));
+        assert!(glob("?ATA", "DATA"));
+        assert!(glob("*", "X"));
+        assert!(glob("*A*T*", "DATA"));
+        assert!(!glob("D?", "DATA"));
+        assert!(!glob("DATA", "DATA2"));
+        assert!(!glob("*_DIR", "DIR"));
+        let text = "-c src/a.c -DSCRATCH_DIR=\"/tmp/p/s\" -DDATA=\"/tmp/p/d\"";
+        let (a, _) = a_and_bp();
+        let (cmdline, _) = compile(&swap_hook(&["*_DIR"]), text, "/tmp/p", &[]);
+        assert_eq!(cmdline[2], arg(&format!("-DSCRATCH_DIR=\"{a}/s\"")));
+        assert_eq!(cmdline[3], arg("-DDATA=\"/tmp/p/d\""));
+        let (cmdline, _) = compile(&swap_hook(&["all"]), text, "/tmp/p", &[]);
+        assert_eq!(cmdline[3], arg(&format!("-DDATA=\"{a}/d\"")));
+    }
+
+    /// The hook with the list `DATA` leaves `text` as it is, but for the maps.
+    fn no_swap(text: &str) {
+        let (cmdline, env_vars) = compile(&swap_hook(&["DATA"]), text, "/tmp/p", &[]);
+        let mut want = line(text);
+        want.extend(maps(&["/tmp/p", "/private/tmp/p"]));
+        assert_eq!(cmdline, want, "{text}");
+        assert_eq!(var(&env_vars, SWAP_VAR), None, "{text}");
+    }
+
+    #[test]
+    fn a_flag_that_hides_the_path_from_the_check_keeps_the_line() {
+        let flags = [
+            "-flto",
+            "-flto=thin",
+            "-ffat-lto-objects",
+            "-emit-llvm",
+            "-fembed-bitcode",
+            "-g3",
+            "-ggdb3",
+            "-fdebug-macro",
+            "-gz",
+            "-gz=zlib",
+            "-gsplit-dwarf",
+            "-save-temps",
+            "-Xclang -fno-pch-timestamp",
+        ];
+        for flag in flags {
+            no_swap(&format!("-c src/a.c {flag} -DDATA=\"/tmp/p/data\""));
+        }
+        let text = "-c src/a.c -gz=none -DDATA=\"/tmp/p/data\"";
+        let (_, env_vars) = compile(&swap_hook(&["DATA"]), text, "/tmp/p", &[]);
+        assert!(var(&env_vars, SWAP_VAR).is_some());
+    }
+
+    #[test]
+    fn a_root_not_at_the_start_or_twice_keeps_the_line() {
+        no_swap("-c src/a.c -DDATA=\"x:/tmp/p/a\"");
+        no_swap("-c src/a.c -DDATA=\"/tmp/p/a:/tmp/p/b\"");
+        no_swap("-c src/a.c -DDATA=\"/tmp/p/a\" -DDATA2=\"x/tmp/p\" -DDATA=\"/tmp/p/a/tmp/p\"");
+        // Another folder whose name starts with the root, or no path at all.
+        no_swap("-c src/a.c -DDATA=\"/tmp/px/a\"");
+        no_swap("-c src/a.c -DDATA=1");
+        no_swap("-c src/a.c");
+    }
+
+    #[test]
+    fn a_root_too_long_for_the_padded_length_gets_no_swap() {
+        let long = format!("/w/{}", "n".repeat(SWAP_LENGTH - 10));
+        let fs = FakeFs::default()
+            .with(&format!("{long}/.git"))
+            .real(&long, &long);
+        let swap = SwapOption {
+            macros: vec!["DATA".into()],
+            link_dir: LINKS.into(),
+            id: 7,
+        };
+        let hook = CppPaths::new(fs, false, None, swap);
+        let text = format!("-c src/a.c -DDATA=\"{long}/data\"");
+        let (cmdline, env_vars) = compile(&hook, &text, &long, &[]);
+        assert_eq!(cmdline[2], arg(&format!("-DDATA=\"{long}/data\"")));
+        assert_eq!(var(&env_vars, SWAP_VAR), None);
+    }
+
+    #[test]
+    fn a_and_bp_name_the_root_and_differ_at_every_byte_after_the_first() {
+        let long = format!("/Users/someone/{}", "w".repeat(120));
+        let roots = [
+            "/private/tmp/p",
+            "/Users/someone/projects/a-much-longer-worktree-name/x",
+            long.as_str(),
+        ];
+        let links = [LINKS, "/tmp/slicecache-1234567/swap", "/tmp/s.l/swap"];
+        for root in roots {
+            for link_dir in links {
+                let (a, bp) = swap_spellings(root, link_dir, 7).expect("spellings");
+                let case = format!("{root} in {link_dir}");
+                assert_eq!(a.len(), SWAP_LENGTH, "{case}");
+                assert_eq!(bp.len(), SWAP_LENGTH, "{case}");
+                assert_eq!(lexical(Path::new(&a)), Path::new(root), "{case}");
+                assert!(a.starts_with("/.") && !a.contains(".."), "{case}: {a}");
+                assert!(a.ends_with(root), "{case}");
+                let name = bp
+                    .strip_prefix(&format!("{link_dir}/"))
+                    .expect("in the folder");
+                assert!(!name.contains(['/', '.']) && name.len() <= 255, "{case}");
+                let same = (1..SWAP_LENGTH).find(|&i| a.as_bytes()[i] == bp.as_bytes()[i]);
+                assert_eq!(same, None, "{case}");
+                let (_, other) = swap_spellings(root, link_dir, 8).unwrap();
+                assert_ne!(bp, other, "{case}: one link per compile");
+            }
+        }
+        // A link folder that leaves no room, or that is not a plain absolute path.
+        assert_eq!(
+            swap_spellings(&long, &format!("/{}", "l".repeat(70)), 7),
+            None
+        );
+        assert_eq!(swap_spellings("/p", "tmp/swap", 7), None);
+        assert_eq!(swap_spellings("/p", "/tmp//swap", 7), None);
+        assert_eq!(swap_spellings("/p", "/.tmp/swap", 7), None);
     }
 }

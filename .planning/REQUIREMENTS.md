@@ -43,7 +43,7 @@
 
 - [x] **CPATH-01**: A `-D` or `-U` value with a basedir does not split the key when the preprocessed text holds no basedir, except with `-g3` or `-fdebug-macro`, a recorded command line, PCH, `-Wp,-D` or `-Xpreprocessor`, module flags, `rewrite_includes_only` mode, or in the preprocessor-cache key
 - [x] **CPATH-02**: A basedir anywhere in the preprocessed text outside line markers (pragma lines included) keeps the `-D` values in the key as written
-- [ ] **CPATH-03**: (deferred: separate spike decides) Opt-in same-length path swap for listed macros or targets, with a check compile, a count check, a UTF-16/32 search, and refusal for LTO, `-g3`, ELF `-gz` and long roots
+- [ ] **CPATH-03**: (in progress, plan 08.1-02) Opt-in same-length path swap for listed macros or targets, with a check compile, a count check, a UTF-16/32 search, and refusal for LTO, `-g3`, ELF `-gz` and long roots
 - [x] **CPATH-04**: The gain is measured on a real CMake project in two worktrees, as test-compile hits in the second worktree before and after the change
 - [x] **CPATH-05**: The documentation gives the limit and the owner-side CMake pattern (a path at run time, not in a `-D`)
 - [ ] **CPATH-06**: (deferred) Rust: `CARGO_MANIFEST_DIR` gets the `OUT_DIR` scan rule
@@ -86,7 +86,7 @@
 | CMEAS-03 | Phase 8 | Pending |
 | CPATH-01 | Phase 8.1 | Complete |
 | CPATH-02 | Phase 8.1 | Complete |
-| CPATH-03 | Phase 8.1 | Pending (deferred) |
+| CPATH-03 | Phase 8.1 | In progress |
 | CPATH-04 | Phase 8.1 | Complete |
 | CPATH-05 | Phase 8.1 | Complete |
 | CPATH-06 | Phase 8.1 | Pending (deferred) |
@@ -105,4 +105,4 @@
 
 ---
 *Requirements defined: 2026-12-21*
-*Last updated: 2026-12-22 after inserting Phase 8.1 (CPATH-01 to CPATH-06)*
+*Last updated: 2026-12-22 after the P spike (CPATH-03 in progress)*

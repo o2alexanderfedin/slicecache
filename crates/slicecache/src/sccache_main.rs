@@ -6,7 +6,7 @@
 //! No fault here may stop a build, and the program never talks to the server of another sccache.
 
 use crate::config;
-use crate::cpp_paths::{CppPaths, RealFs};
+use crate::cpp_paths::{CppPaths, RealFs, SwapOption};
 use crate::daemon;
 use crate::http::HttpFrontend;
 use crate::late_cache::LateCache;
@@ -32,7 +32,12 @@ pub fn sccache_main() {
     // Before the environment changes: a basedir of the user switches the C/C++ rule off, and
     // sccache removes PWD from the environment of a compile.
     let user_basedirs = std::env::var_os("SCCACHE_BASEDIRS").is_some();
-    let hook = CppPaths::new(RealFs, user_basedirs, std::env::var_os("PWD"));
+    let hook = CppPaths::new(
+        RealFs,
+        user_basedirs,
+        std::env::var_os("PWD"),
+        SwapOption::default(),
+    );
     let socket = server_socket();
     // When this fails, sccache says that it cannot use the socket, and compiles.
     let _ = socket.parent().map(private_dir);
