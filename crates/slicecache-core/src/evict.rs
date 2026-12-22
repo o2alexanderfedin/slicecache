@@ -34,10 +34,33 @@ pub const KEEP_FOR: Duration = Duration::from_secs(60 * 60);
 /// space that it cannot give.
 pub const BLIND_FOR: Duration = Duration::from_secs(60 * 60);
 
-/// Keeps the cache below `max_bytes`, and the disk from being full. Over the limit it evicts down
-/// to 80%, so that the next build does not need it again at once.
+/// How large the cache may be, before the rule that the disk keeps free space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeLimit {
+    /// This many bytes. `u64::MAX` is no limit.
+    Fixed(u64),
+    /// `percent` of the disk space that the cache can have, which is what it uses and what is
+    /// free, but at least `min` and at most `max`. It follows the disk.
+    FreeShare { percent: u64, min: u64, max: u64 },
+}
+
+impl SizeLimit {
+    pub fn bytes(&self, used: u64, volume: &Volume) -> u64 {
+        match *self {
+            SizeLimit::Fixed(bytes) => bytes,
+            SizeLimit::FreeShare { percent, min, max } => {
+                let space = u128::from(used) + u128::from(volume.free);
+                let share = space * u128::from(percent) / 100;
+                u64::try_from(share).unwrap_or(u64::MAX).max(min).min(max)
+            }
+        }
+    }
+}
+
+/// Keeps the cache below its size limit, and the disk from being full. Over the limit it evicts
+/// down to 80%, so that the next build does not need it again at once.
 pub struct LruLimit {
-    pub max_bytes: u64,
+    pub size: SizeLimit,
     /// The disk must have this much free space, or a tenth of its size if that is less. If not,
     /// the cache gets smaller.
     pub free_bytes: u64,
@@ -50,7 +73,12 @@ impl EvictionPolicy for LruLimit {
     fn limit(&self, used: u64, volume: &Volume) -> u64 {
         let keep_free = self.free_bytes.min(volume.total / 10);
         let room = used.saturating_add(volume.free).saturating_sub(keep_free);
-        self.max_bytes.min(room.max(self.floor_bytes))
+        self.size_limit(used, volume)
+            .min(room.max(self.floor_bytes))
+    }
+
+    fn size_limit(&self, used: u64, volume: &Volume) -> u64 {
+        self.size.bytes(used, volume)
     }
 
     /// The estimate is that each byte of an entry needs the same disk space. When it is wrong,
@@ -142,7 +170,7 @@ impl Drop for AtEnd {
 #[derive(Clone, Copy)]
 struct Usage {
     used: u64,
-    free: u64,
+    volume: Volume,
     limit: u64,
     refused: bool,
 }
@@ -203,7 +231,7 @@ impl Evictor {
             }
         }
         let without_pressure = Usage {
-            limit: self.policy.limit(before.used, &NO_PRESSURE),
+            limit: self.policy.size_limit(before.used, &before.volume),
             ..before
         };
         if without_pressure.is_near_the_limit() {
@@ -211,17 +239,20 @@ impl Evictor {
         }
         let after = self.usage(blind, refused)?;
         let given = before.used.saturating_sub(after.used);
-        let seen = after.free.saturating_sub(before.free);
+        let seen = after.volume.free.saturating_sub(before.volume.free);
         Ok(given == 0 || seen > given / 2)
     }
 
     fn usage(&self, blind: bool, refused: bool) -> Result<Usage> {
         let (used, volume) = self.room.measure()?;
-        let counts = if blind { &NO_PRESSURE } else { &volume };
+        let limit = match blind {
+            true => self.policy.size_limit(used, &volume),
+            false => self.policy.limit(used, &volume),
+        };
         Ok(Usage {
             used,
-            free: volume.free,
-            limit: self.policy.limit(used, counts),
+            volume,
+            limit,
             refused,
         })
     }
@@ -277,12 +308,6 @@ impl Evictor {
     }
 }
 
-/// A disk on which only the size limit counts.
-const NO_PRESSURE: Volume = Volume {
-    free: u64::MAX,
-    total: u64::MAX,
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,7 +353,13 @@ mod tests {
     };
 
     fn auto(used: u64, free: u64) -> u64 {
-        AUTO.bytes(used, &Volume { free, total: 100_000 })
+        AUTO.bytes(
+            used,
+            &Volume {
+                free,
+                total: 100_000,
+            },
+        )
     }
 
     #[test]
@@ -360,7 +391,16 @@ mod tests {
     fn a_fixed_limit_ignores_the_disk() {
         let fixed = SizeLimit::Fixed(1000);
         for (used, free) in [(0, 0), (100, 100), (1000, 100_000), (u64::MAX, u64::MAX)] {
-            assert_eq!(fixed.bytes(used, &Volume { free, total: u64::MAX }), 1000);
+            assert_eq!(
+                fixed.bytes(
+                    used,
+                    &Volume {
+                        free,
+                        total: u64::MAX
+                    }
+                ),
+                1000
+            );
         }
     }
 

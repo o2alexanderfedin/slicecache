@@ -9,8 +9,8 @@ use slicecache_api::{
 };
 use slicecache_core::{
     AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Engine, FIND_WAIT, FixedChunker,
-    KEEP_FOR, Limits, LruLimit, SizeLimit, MemFrontend, MemIndex, MemStore, MemTransport, Parts, REST,
-    VirtualClock,
+    KEEP_FOR, Limits, LruLimit, MemFrontend, MemIndex, MemStore, MemTransport, Parts, REST,
+    SizeLimit, VirtualClock,
 };
 use std::collections::HashMap;
 use std::sync::Arc;

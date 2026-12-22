@@ -249,6 +249,10 @@ pub trait EvictionPolicy: Send + Sync {
     /// The most disk space for the cache. It uses `used` now.
     fn limit(&self, used: u64, volume: &Volume) -> u64;
 
+    /// The same limit when the disk does not have to keep free space. It counts when the free
+    /// space of the disk cannot be trusted.
+    fn size_limit(&self, used: u64, volume: &Volume) -> u64;
+
     /// How many entries must go, so that the cache is well below `limit`. `lens` has the length of each entry, the least recently used
     /// first, and they go in this order. Entries share chunks, so nobody knows how much disk
     /// space one of them frees.
