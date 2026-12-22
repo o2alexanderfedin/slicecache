@@ -62,8 +62,32 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| (filled by the roadmap) | | |
+| HARN-01 | Phase 6 | Pending |
+| HARN-02 | Phase 6 | Pending |
+| CPP-01 | Phase 6 | Pending |
+| CPP-02 | Phase 6 | Pending |
+| CPP-03 | Phase 6 | Pending |
+| CPP-04 | Phase 6 | Pending |
+| CPP-05 | Phase 6 | Pending |
+| CSET-01 | Phase 7 | Pending |
+| CSET-02 | Phase 7 | Pending |
+| CSET-03 | Phase 7 | Pending |
+| CMEAS-01 | Phase 8 | Pending |
+| CMEAS-02 | Phase 8 | Pending |
+| CMEAS-03 | Phase 8 | Pending |
+| CCH-01 | Phase 9 | Pending |
+| CCH-02 | Phase 9 | Pending |
+| CCH-03 | Phase 9 | Pending |
+| CCH-04 | Phase 9 | Pending |
+| CCH-05 | Phase 9 | Pending |
+| CFLT-01 | Phase 10 | Pending |
+| CFLT-02 | Phase 10 | Pending |
+
+**Coverage:**
+- v1.1 requirements: 20 total
+- Mapped to phases: 20
+- Unmapped: 0
 
 ---
 *Requirements defined: 2026-12-21*
-*Last updated: 2026-12-21 after definition*
+*Last updated: 2026-12-21 after roadmap creation (Phases 6 to 10)*
