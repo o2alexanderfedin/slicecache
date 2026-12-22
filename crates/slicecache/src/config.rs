@@ -7,6 +7,7 @@ use clap::{Args, Parser};
 use serde::Deserialize;
 use slicecache_net_libp2p::GroupKey;
 use slicecache_store_slicefs::StoreFolder;
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -133,10 +134,27 @@ pub fn group_key_in_file(args: &ConfigArgs) -> Result<(PathBuf, Option<String>)>
     Ok((path, key.filter(|key| !key.is_empty())))
 }
 
+/// The home folder of the user.
+pub fn home() -> Result<PathBuf> {
+    folder("HOME").context("HOME is not set")
+}
+
 /// Where `slicecache setup` puts the programs.
 pub fn programs_folder() -> Result<PathBuf> {
-    let home = folder("HOME").context("HOME is not set")?;
-    Ok(home.join(".local/share/slicecache/bin"))
+    Ok(home()?.join(".local/share/slicecache/bin"))
+}
+
+/// The file for `sh` that `slicecache setup` writes for CMake, next to the programs folder.
+pub fn env_file() -> Result<PathBuf> {
+    Ok(home()?.join(".local/share/slicecache/env.sh"))
+}
+
+/// The variables of the environment of this program, minus those that are not UTF-8. Setup
+/// sees only these: not the variables of other shells, or of an IDE.
+pub fn variables() -> BTreeMap<String, String> {
+    let vars = std::env::vars_os();
+    vars.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect()
 }
 
 /// The folder of the settings of cargo that are for all projects.

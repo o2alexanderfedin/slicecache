@@ -3,10 +3,24 @@
 mod common;
 
 use common::{GROUP_KEY, Sandbox};
+use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+/// The file for `sh` that setup writes for CMake, in the home folder.
+const ENV: &str = ".local/share/slicecache/env.sh";
+
+/// The line that sources the env file, as setup prints it.
+fn source_line(stdout: &str) -> String {
+    let line = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("  C/C++:"));
+    line.unwrap_or_else(|| panic!("no C/C++ line: {stdout}"))
+        .trim()
+        .to_owned()
+}
 
 struct Machine(Sandbox);
 
@@ -49,8 +63,13 @@ impl Machine {
     }
 
     fn setup(&self, flags: &[&str], input: &str) -> Output {
+        self.setup_with(flags, input, &[])
+    }
+
+    /// `setup`, with more variables after the clean environment.
+    fn setup_with(&self, flags: &[&str], input: &str, env: &[(&str, &str)]) -> Output {
         let mut c = self.command(env!("CARGO_BIN_EXE_slicecache").as_ref());
-        c.arg("setup").args(flags);
+        c.arg("setup").args(flags).envs(env.iter().copied());
         c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -97,6 +116,62 @@ impl Machine {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         panic!("{name} is not {wanted}: {stats}");
+    }
+
+    /// One call of `stats --json`. With no server, all numbers are 0.
+    fn stats(&self) -> serde_json::Value {
+        let mut c = self.command(&self.program("slicecache"));
+        let out = c.args(["stats", "--json"]).output().unwrap();
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| serde_json::json!({"hits": 0, "misses": 0, "puts": 0}))
+    }
+
+    /// Wait for the numbers, because puts go on after a build.
+    fn wait_until(
+        &self,
+        what: &str,
+        test: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        let mut stats = serde_json::Value::Null;
+        for _ in 0..200 {
+            stats = self.stats();
+            if test(&stats) {
+                return stats;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("not {what}: {stats}");
+    }
+
+    /// The default store of the sandbox.
+    fn store(&self) -> PathBuf {
+        let caches = if cfg!(target_os = "macos") {
+            "home/Library/Caches"
+        } else {
+            "home/.cache"
+        };
+        self.0.path(caches).join("slicecache")
+    }
+
+    /// The next compile must not meet a server that still holds the store.
+    fn stop_server(&self) {
+        let out = self
+            .command(&self.program("sccache"))
+            .arg("--stop-server")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        {
+            let lock = File::open(self.store().join("daemon.lock")).unwrap();
+            lock.lock().unwrap(); // the server has it to its end
+        }
+    }
+
+    /// `sh -c script`, with the paths as `$1`, `$2` and so on.
+    fn sh(&self, script: &str, args: &[&Path]) -> Output {
+        let mut c = self.command("sh".as_ref());
+        c.arg("-c").arg(script).arg("sh").args(args);
+        c.output().unwrap()
     }
 }
 
@@ -151,8 +226,119 @@ fn share_makes_one_private_key_and_join_takes_it() {
 }
 
 #[test]
+fn c_and_cxx_get_the_launcher_and_off_removes_it() {
+    let machine = Machine::new();
+    let said = machine.good_setup(&[], "");
+    let sccache = machine.program("sccache");
+    let sccache = sccache.to_str().unwrap();
+    let env = machine.read(ENV);
+    assert_eq!(
+        env.lines().next(),
+        Some("# Written by slicecache setup. slicecache setup --off removes this file.")
+    );
+    assert!(env.contains(sccache), "{env}");
+    let line = source_line(&said);
+    let print = |line: &str| {
+        let script = format!(
+            "{line} && printf '%s\\n%s\\n' \"$CMAKE_C_COMPILER_LAUNCHER\" \"$CMAKE_CXX_COMPILER_LAUNCHER\""
+        );
+        machine
+            .command("sh".as_ref())
+            .arg("-c")
+            .arg(script)
+            .output()
+            .unwrap()
+    };
+    let out = print(&line);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{sccache}\n{sccache}\n")
+    );
+
+    machine.good_setup(&[], "");
+    assert_eq!(machine.read(ENV), env);
+
+    let said = machine.good_setup(&["--off"], "");
+    assert!(!machine.0.path("home").join(ENV).exists());
+    assert!(machine.program("sccache").exists());
+    assert!(machine.program("slicecache").exists());
+    assert!(
+        said.contains("unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER"),
+        "{said}"
+    );
+    // A shell profile that keeps the line still starts with no error.
+    let script = format!(
+        "{line}; printf '%s%s' \"$CMAKE_C_COMPILER_LAUNCHER\" \"$CMAKE_CXX_COMPILER_LAUNCHER\""
+    );
+    let out = machine
+        .command("sh".as_ref())
+        .arg("-c")
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+}
+
+#[test]
+fn setup_adds_one_line_to_the_shell_profile_and_off_removes_it() {
+    let machine = Machine::new();
+    let home = machine.0.path("home");
+    let user = "alias ll='ls -l'\n";
+    std::fs::write(home.join(".zshrc"), user).unwrap();
+    let good = |env: &[(&str, &str)]| {
+        let out = machine.setup_with(&[], "", env);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let said = good(&[("SHELL", "/bin/zsh")]);
+    let marked = format!("{} # slicecache setup\n", source_line(&said));
+    let zshrc = machine.read(".zshrc");
+    assert_eq!(zshrc, format!("{user}{marked}"));
+    let zshrc_path = home.join(".zshrc");
+    assert!(said.contains(zshrc_path.to_str().unwrap()), "{said}");
+    good(&[("SHELL", "/bin/zsh")]);
+    assert_eq!(machine.read(".zshrc"), zshrc);
+
+    good(&[("SHELL", "/bin/bash")]);
+    assert!(machine.read(".bashrc").contains(&marked));
+    assert!(machine.read(".profile").contains(&marked));
+    assert!(!home.join(".bash_profile").exists());
+    let out = machine.sh(
+        ". \"$HOME/.profile\" && printf %s \"$CMAKE_CXX_COMPILER_LAUNCHER\"",
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let sccache = machine.program("sccache");
+    assert_eq!(out.stdout, sccache.to_str().unwrap().as_bytes());
+
+    let said = machine.good_setup(&["--off"], "");
+    assert_eq!(machine.read(".zshrc"), user);
+    for file in [".zshrc", ".bashrc", ".bash_profile", ".profile"] {
+        let text = std::fs::read_to_string(home.join(file)).unwrap_or_default();
+        assert!(!text.contains("slicecache"), "{file}: {text}");
+    }
+    assert!(said.contains("Setup removed its line from"), "{said}");
+}
+
+#[test]
 fn a_refusal_changes_nothing() {
     let machine = Machine::new();
+    let env = machine.0.path("home").join(ENV);
+    std::fs::create_dir_all(env.parent().unwrap()).unwrap();
+    std::fs::write(&env, "export A=1\n").unwrap();
+    assert!(!machine.setup(&[], "").status.success());
+    assert_eq!(machine.read(ENV), "export A=1\n");
+    assert!(!machine.0.path("home/.cargo/config.toml").exists());
+    assert!(!machine.program("sccache").exists());
+    assert!(!machine.setup(&["--off"], "").status.success());
+    assert_eq!(machine.read(ENV), "export A=1\n");
+    let zsh = [("SHELL", "/bin/zsh")];
+    assert!(!machine.setup_with(&[], "", &zsh).status.success());
+    assert!(!machine.0.path("home/.zshrc").exists());
+    std::fs::remove_file(&env).unwrap();
+
     let cargo = machine.0.path("home/.cargo");
     std::fs::create_dir_all(&cargo).unwrap();
     let other = "[build]\nrustc-wrapper = \"other\"\n";
@@ -165,4 +351,113 @@ fn a_refusal_changes_nothing() {
     std::fs::write(cargo.join("config"), "").unwrap();
     assert!(!machine.setup(&[], "").status.success());
     assert!(!machine.program("sccache").exists());
+}
+
+#[test]
+fn cmake_uses_the_launcher_and_a_rebuild_gets_hits() {
+    let found = |tool: &str| {
+        let out = Command::new(tool).arg("--version").output();
+        out.is_ok_and(|out| out.status.success())
+    };
+    if !found("cmake") || !found("make") {
+        let note = "skip: cmake and make are needed for this test";
+        if std::env::var_os("CI").is_some() {
+            panic!("{note}");
+        }
+        eprintln!("{note}");
+        return;
+    }
+    let machine = Machine::new();
+    let proj = machine.0.path("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let file = |name: &str, text: &str| std::fs::write(proj.join(name), text).unwrap();
+    file(
+        "CMakeLists.txt",
+        "cmake_minimum_required(VERSION 3.17)\nproject(p C CXX)\nadd_library(p STATIC a.c b.cpp)\n",
+    );
+    file("a.c", "int a(int x) { return x + 1; }\n");
+    let cpp = "int b(int x) { return x * 2; }\n";
+    file("b.cpp", cpp);
+    let ok = |out: Output| assert!(out.status.success(), "{out:?}");
+
+    let line = source_line(&machine.good_setup(&[], ""));
+    let configure = format!("{line} && cmake -S \"$1\" -B \"$1/build\" -G \"Unix Makefiles\"");
+    let build = format!("{line} && cmake --build \"$1/build\" -j 2");
+    ok(machine.sh(
+        &format!("{configure} && cmake --build \"$1/build\" -j 2"),
+        &[&proj],
+    ));
+    let cache = std::fs::read_to_string(proj.join("build/CMakeCache.txt")).unwrap();
+    let sccache = machine.program("sccache");
+    let sccache = sccache.to_str().unwrap();
+    for language in ["C", "CXX"] {
+        let wanted = format!("CMAKE_{language}_COMPILER_LAUNCHER:STRING={sccache}");
+        assert!(cache.lines().any(|line| line == wanted), "no {wanted}");
+    }
+    let number = |stats: &serde_json::Value, name: &str| stats[name].as_u64().unwrap_or_default();
+    machine.wait_until("all misses put", |s| {
+        number(s, "misses") >= 2 && number(s, "puts") == number(s, "misses")
+    });
+
+    machine.stop_server();
+    std::fs::remove_dir_all(proj.join("build")).unwrap();
+    ok(machine.sh(&configure, &[&proj]));
+    let before = machine.stats();
+    let (h0, m0) = (number(&before, "hits"), number(&before, "misses"));
+    ok(machine.sh(&build, &[&proj]));
+    let after = machine.wait_until("2 more hits", |s| number(s, "hits") >= h0 + 2);
+    assert_eq!(number(&after, "misses"), m0, "{after}");
+    let out = machine
+        .command(sccache.as_ref())
+        .arg("--show-stats")
+        .output()
+        .unwrap();
+    let shown = String::from_utf8(out.stdout).unwrap();
+    let store = format!("slicecache: {}", machine.store().display());
+    assert!(shown.contains(&store), "no {store}: {shown}");
+
+    machine.good_setup(&["--off"], "");
+    assert!(!machine.0.path("home").join(ENV).exists());
+    assert!(machine.program("sccache").exists());
+    file("b.cpp", &format!("{cpp}int c(int x) {{ return x * 3; }}\n"));
+    // No launcher variable now: the old build folder keeps its launcher.
+    ok(machine.sh("cmake --build \"$1/build\"", &[&proj]));
+}
+
+#[test]
+fn conflicts_are_warnings_that_ask_for_a_new_configure() {
+    let machine = Machine::new();
+    let (tools, masq) = (machine.0.path("tools"), machine.0.path("masq"));
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::create_dir_all(&masq).unwrap();
+    std::fs::write(tools.join("ccache"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(tools.join("ccache"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("../tools/ccache", masq.join("cc")).unwrap();
+    let masq = masq.to_str().unwrap();
+    let path = format!("{masq}:/usr/bin:/bin");
+    let env = [
+        ("PATH", path.as_str()),
+        ("CC", "ccache clang"),
+        ("CMAKE_CXX_COMPILER_LAUNCHER", "ccache"),
+        ("CCACHE_DIR", "/x"),
+    ];
+    let out = machine.setup_with(&[], "", &env);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    let lines: Vec<&str> = said.lines().filter(|line| !line.is_empty()).collect();
+    for wanted in [
+        "warning: the variable CMAKE_CXX_COMPILER_LAUNCHER is ccache, and not the sccache of slicecache; the value that is set last wins".to_owned(),
+        "warning: the variable CC names ccache, a compiler cache too; with the launcher, each compile goes through two caches; set CC to the compiler only".to_owned(),
+        format!("warning: cc in PATH is ccache ({masq}/cc); with the launcher, each compile goes through two caches; remove {masq} from PATH"),
+        "warning: the variable CCACHE_DIR of ccache is set; if ccache also wraps your compiler, each compile goes through two caches".to_owned(),
+    ] {
+        assert!(lines.contains(&wanted.as_str()), "no {wanted}: {said}");
+    }
+    assert_eq!(
+        lines.last(),
+        Some(
+            &"warning: a build folder that exists keeps the launcher of its first configure; configure it again after you fix this"
+        ),
+        "{said}"
+    );
 }
