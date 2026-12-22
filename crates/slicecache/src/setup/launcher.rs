@@ -83,20 +83,56 @@ pub fn profile_files(
     home: &Path,
     exists: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
-    let _ = (vars, home, exists);
-    Vec::new()
+    let shell = vars.get("SHELL").map(Path::new);
+    match shell
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+    {
+        Some("zsh") => vec![zdotdir(vars, home).join(".zshrc")],
+        Some("bash") => {
+            let login = home.join(".bash_profile");
+            let login = if exists(&login) {
+                login
+            } else {
+                home.join(".profile")
+            };
+            vec![home.join(".bashrc"), login]
+        }
+        Some("sh" | "dash" | "ksh") => vec![home.join(".profile")],
+        _ => Vec::new(),
+    }
 }
 
 /// All profile files that can have the line, also of a shell that the user used before.
 pub fn all_profile_files(vars: &BTreeMap<String, String>, home: &Path) -> Vec<PathBuf> {
-    let _ = (vars, home);
-    Vec::new()
+    let mut files = vec![home.join(".zshrc")];
+    let zshrc = zdotdir(vars, home).join(".zshrc");
+    if !files.contains(&zshrc) {
+        files.push(zshrc);
+    }
+    files.extend([".bashrc", ".bash_profile", ".profile"].map(|name| home.join(name)));
+    files
+}
+
+/// The folder of the files of zsh: `ZDOTDIR` when it is absolute, else the home folder.
+fn zdotdir(vars: &BTreeMap<String, String>, home: &Path) -> PathBuf {
+    let folder = vars.get("ZDOTDIR").map(PathBuf::from);
+    folder
+        .filter(|folder| folder.is_absolute())
+        .unwrap_or_else(|| home.to_owned())
 }
 
 /// The profile text with one marked line that runs `line`.
 pub fn with_profile_line(text: &str, line: &str) -> String {
-    let _ = (line, MARK, without_our_lines);
-    text.to_owned()
+    let marked = format!("{line} {MARK}");
+    if text.lines().any(|old| old == marked) {
+        return text.to_owned();
+    }
+    let mut text = without_our_lines(text);
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text + &marked + "\n"
 }
 
 fn one_line(path: &str) -> Result<()> {

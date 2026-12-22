@@ -42,14 +42,28 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     let cargo_text = read(&cargo_file)?;
     let env_file = config::env_file()?;
     let env_old = read(&env_file)?;
+    let vars = config::variables();
+    let home = config::home()?;
     if args.off {
         launcher::check_ours(&env_old)
             .with_context(|| format!("cannot remove {}", env_file.display()))?;
+        let mut profiles = Vec::new();
+        for path in launcher::all_profile_files(&vars, &home) {
+            let old = read(&path)?;
+            let text = without_our_lines(&old);
+            if text != old {
+                profiles.push((path, text));
+            }
+        }
         match std::fs::remove_file(&env_file) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
                 return Err(e).with_context(|| format!("cannot remove {}", env_file.display()));
             }
             _ => {}
+        }
+        // Only the marked lines go. A file that is empty now stays.
+        for (path, text) in &profiles {
+            write(path, text, 0o644)?;
         }
         let text = without_our_lines(&cargo_text);
         if text != cargo_text {
@@ -67,6 +81,11 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
             cargo_file.display(),
             env_file.display()
         );
+        if !profiles.is_empty() {
+            let files = profiles.iter().map(|(path, _)| path.display().to_string());
+            let files = files.collect::<Vec<_>>().join(", ");
+            println!("Setup removed its line from {files}.");
+        }
         println!(
             "Shells that are open keep the launcher variables. In them, run: \
              unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER"
@@ -87,6 +106,15 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     let new_env = launcher::env_text(wrapper, &env_old)
         .with_context(|| format!("cannot change {}", env_file.display()))?;
     let source_line = launcher::source_line(env_str)?;
+    let profile_files = launcher::profile_files(&vars, &home, |path| path.exists());
+    let mut profiles = Vec::new();
+    for path in &profile_files {
+        let old = read(path)?;
+        let text = launcher::with_profile_line(&old, &source_line);
+        if text != old {
+            profiles.push((path, text));
+        }
+    }
     let key = if args.share || args.join {
         Some(new_group_key(args.join, config_args)?)
     } else {
@@ -103,6 +131,9 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     if new_env != env_old {
         write(&env_file, &new_env, 0o644)?;
     }
+    for (path, text) in &profiles {
+        write(path, text, 0o644)?;
+    }
     stop_server(&sccache); // the next build starts the new program with the new settings
 
     let slicecache = programs.join("slicecache");
@@ -110,10 +141,19 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     println!("slicecache is on for all cargo projects of this user. They share one cache.");
     println!("  switch:   {}", cargo_file.display());
     println!("  C/C++:    {source_line}");
-    println!(
-        "            Run this line now, and add it to your shell profile. CMake then uses \
-         slicecache in new build folders."
-    );
+    if profile_files.is_empty() {
+        println!(
+            "            Run this line now, and add it to your shell profile. CMake then uses \
+             slicecache in new build folders."
+        );
+    } else {
+        let files = profile_files.iter().map(|path| path.display().to_string());
+        let files = files.collect::<Vec<_>>().join(", ");
+        println!(
+            "            Run this line now in the shells that are open. New shells run it from \
+             {files}. CMake then uses slicecache in new build folders."
+        );
+    }
     let quoted = launcher::quote(wrapper);
     println!(
         "            A build folder that exists keeps its old launcher: delete its \
