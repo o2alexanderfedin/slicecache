@@ -34,8 +34,14 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked --no-deps -- -D warnings
       - name: Architecture
         run: scripts/check-architecture.sh
+      - name: Install ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
       - name: Test
         run: cargo test --workspace --locked
+        env:
+          SLICECACHE_TEST_REQUIRE_TOOLS: ninja
       # The disk of the runner cannot share blocks, so these tests run again on Btrfs.
       - name: Test share-target on Btrfs
         run: |
@@ -58,5 +64,9 @@ jobs:
           submodules: true
       - name: Install the pinned toolchain
         run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Install ninja
+        run: brew install ninja
       - name: Test
         run: cargo test --workspace --locked
+        env:
+          SLICECACHE_TEST_REQUIRE_TOOLS: ninja

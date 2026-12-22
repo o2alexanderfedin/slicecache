@@ -4,16 +4,26 @@ use super::Sandbox;
 use serde_json::Value;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, ExitStatus, Output};
+
+/// The CI variable: a comma list of tools that must be on `PATH`. A test that needs one of them
+/// fails when it is missing, and does not skip.
+pub const REQUIRE_TOOLS: &str = "SLICECACHE_TEST_REQUIRE_TOOLS";
 
 /// The sandbox of one C/C++ test. Each child process starts from an empty environment and gets
 /// only paths in the sandbox, so it cannot reach the sccache, the config or the caches of the
-/// user. Drop stops the server of the sandbox store.
+/// user. Drop stops what the test started (see [`CppSandbox::stop`]).
 pub struct CppSandbox {
     pub sandbox: Sandbox,
     /// Variables that the test adds to each child, after the sandbox variables.
     extra: Vec<(OsString, OsString)>,
+    /// The test uses ccache, so teardown stops its storage helpers.
+    ccache: bool,
+    /// Teardown ran.
+    stopped: bool,
 }
 
 impl CppSandbox {
@@ -22,10 +32,24 @@ impl CppSandbox {
         std::fs::create_dir_all(sandbox.path("home")).unwrap();
         // An empty file: a missing file gives a run with no cache.
         std::fs::write(sandbox.path("config.toml"), "").unwrap();
+        std::fs::write(sandbox.path("sccache.conf"), "").unwrap();
+        std::fs::create_dir_all(sandbox.path("tmp")).unwrap();
         CppSandbox {
             sandbox,
             extra: Vec::new(),
+            ccache: false,
+            stopped: false,
         }
+    }
+
+    /// Also the variables of ccache, with its cache and config in the sandbox. Teardown then
+    /// also stops the storage helpers of ccache.
+    pub fn with_ccache(mut self) -> Self {
+        std::fs::write(self.path("ccache.conf"), "").unwrap();
+        let (dir, conf) = (self.path("ccache"), self.path("ccache.conf"));
+        self.env("CCACHE_DIR", dir).env("CCACHE_CONFIGPATH", conf);
+        self.ccache = true;
+        self
     }
 
     /// A path in the sandbox.
@@ -58,7 +82,10 @@ impl CppSandbox {
             .env("SLICECACHE_STORE", self.store())
             .env("SLICECACHE_CONFIG", self.path("config.toml"))
             // It must stay empty: the own cache of sccache is off.
-            .env("SCCACHE_DIR", self.path("sccache-dir"));
+            .env("SCCACHE_DIR", self.path("sccache-dir"))
+            .env("SCCACHE_CONF", self.path("sccache.conf"))
+            // Short, because the sandbox is below /tmp.
+            .env("TMPDIR", self.path("tmp"));
         c.envs(self.extra.iter().map(|(name, value)| (name, value)));
         c
     }
@@ -102,18 +129,65 @@ impl CppSandbox {
     pub fn show_stats(&self) -> String {
         String::from_utf8(self.sccache(&["--show-stats"]).stdout).unwrap()
     }
+
+    /// The socket of the sccache server of this store, made as `server_socket()` in
+    /// `sccache_main.rs` makes it.
+    pub fn server_socket(&self) -> PathBuf {
+        let mut hasher = DefaultHasher::new();
+        self.store().hash(&mut hasher);
+        let folder = format!("/tmp/slicecache-{}", rustix::process::getuid().as_raw());
+        Path::new(&folder).join(format!("{:016x}.sock", hasher.finish()))
+    }
+
+    /// True when the program `name` is on `PATH`. When it is not, a test that needs it skips,
+    /// unless the CI variable [`REQUIRE_TOOLS`] names it: then it fails.
+    pub fn require_tool(&self, name: &str) -> bool {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let found = std::env::split_paths(&path).any(|folder| {
+            let metadata = std::fs::metadata(folder.join(name));
+            metadata.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        });
+        let required = std::env::var(REQUIRE_TOOLS).unwrap_or_default();
+        if !found && required.split(',').any(|tool| tool.trim() == name) {
+            panic!("{name} is not on PATH, and {REQUIRE_TOOLS} requires it");
+        }
+        if !found {
+            eprintln!("skipped: {name} is not on PATH");
+        }
+        found
+    }
+
+    /// Stop what the test started, one time: the storage helpers of ccache (when the test uses
+    /// ccache), then the sccache server, then wait until the server gives the store lock back.
+    /// Returns each command that ran, with its exit status.
+    pub fn stop(&mut self) -> Vec<(String, ExitStatus)> {
+        if std::mem::replace(&mut self.stopped, true) {
+            return Vec::new();
+        }
+        let mut statuses = Vec::new();
+        if self.ccache {
+            let mut c = self.command("ccache", &self.path(""));
+            if let Ok(status) = c.arg("--stop-storage-helpers").status() {
+                statuses.push(("ccache --stop-storage-helpers".to_owned(), status));
+            }
+        }
+        let stopped = self.sccache(&["--stop-server"]);
+        statuses.push(("sccache --stop-server".to_owned(), stopped.status));
+        // When the thread panics, the server can be one of other settings, and would hold the
+        // lock.
+        if !std::thread::panicking()
+            && let Ok(lock) = File::open(self.path("store/daemon.lock"))
+        {
+            let _ = lock.lock(); // the server has it to its end
+        }
+        statuses
+    }
 }
 
 /// The server ends with the test. Else it could write into the sandbox while that is removed.
 impl Drop for CppSandbox {
     fn drop(&mut self) {
-        let _ = self.sccache(&["--stop-server"]);
-        if std::thread::panicking() {
-            return; // the server can be one of other settings, and would hold the lock
-        }
-        if let Ok(lock) = File::open(self.path("store/daemon.lock")) {
-            let _ = lock.lock(); // the server has it to its end
-        }
+        self.stop();
     }
 }
 
