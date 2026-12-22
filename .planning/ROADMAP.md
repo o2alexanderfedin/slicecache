@@ -30,8 +30,8 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
 
 **Milestone Goal:** C and C++ builds (CMake, Make) use slicecache and share their compiles across folders and peers, as Rust builds do today (GitHub issue #33, FRONT-01). There are two paths: the linked sccache as the compiler launcher, and a helper for the ccache storage-helper protocol (ccache 4.13 and later). CUDA is deferred (CUDA-01, decision of 2026-12-21).
 
-- [ ] **Phase 6: C/C++ Through the Linked sccache** - Isolated tests; C/C++ compiles get hits, also from a second folder, with paths relative to the project root and correct dependency files
-- [ ] **Phase 7: C/C++ Launcher Setup** - `slicecache setup` sets the CMake compiler launcher, `--off` removes it, and setup warns about conflicts
+- [x] **Phase 6: C/C++ Through the Linked sccache** - Isolated tests; C/C++ compiles get hits, also from a second folder, with paths relative to the project root and correct dependency files (completed 2026-12-21)
+- [x] **Phase 7: C/C++ Launcher Setup** - `slicecache setup` sets the CMake compiler launcher, `--off` removes it, and setup warns about conflicts (completed 2026-12-21)
 - [ ] **Phase 8: Real CMake Project Measurement** - Hit rate, disk use, time and peer bytes on abseil-cpp, on macOS with Apple clang and on Linux with GCC
 - [ ] **Phase 9: ccache Storage Helper** - Spike with real ccache, the protocol, store access through the lease owner, setup and install, hits from a second folder and a peer
 - [ ] **Phase 10: Faults and Documentation** - A stopped, slow or full slicecache is a miss on both paths; the docs tell how to use C/C++ caching and its limits
@@ -102,8 +102,8 @@ Phases execute in numeric order: 6 → 7 → 8 → 9 → 10
 
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
-| 6. C/C++ Through the Linked sccache | v1.1 | 0/TBD | Not started | - |
-| 7. C/C++ Launcher Setup | v1.1 | 0/TBD | Not started | - |
+| 6. C/C++ Through the Linked sccache | v1.1 | 3/3 | Complete    | 2026-12-21 |
+| 7. C/C++ Launcher Setup | v1.1 | 2/2 | Complete    | 2026-12-21 |
 | 8. Real CMake Project Measurement | v1.1 | 0/TBD | Not started | - |
 | 9. ccache Storage Helper | v1.1 | 0/TBD | Not started | - |
 | 10. Faults and Documentation | v1.1 | 0/TBD | Not started | - |
