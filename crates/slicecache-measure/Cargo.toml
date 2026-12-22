@@ -6,7 +6,8 @@ license = "MIT"
 publish = false            # a git dependency cannot be published
 
 [dependencies]
-chunk-store = { git = "https://github.com/o2alexanderfedin/slicefs", tag = "v2.7.0" }
+# SliceFS v2.8 (several mounts), untagged; move to the v2.8.0 tag when it exists.
+chunk-store = { git = "https://github.com/o2alexanderfedin/slicefs", rev = "002cbd0ed150aea3114f159a6fa73640014b2c06" }
 zip         = { version = "9", default-features = false }
 zstd        = "0.13"
 blake3      = "1"
