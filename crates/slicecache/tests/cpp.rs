@@ -590,3 +590,135 @@ fn a_server_that_loses_the_socket_never_opens_the_store() {
         "the server opened the store: {stderr}"
     );
 }
+
+/// A C file that does not use the macro `ROOT`.
+const UNUSED_ROOT: &str = "int u(void) { return 1; }\n";
+
+/// `-DROOT="<root>/a"`, a path of the clone in a quoted define, as CMake writes it.
+fn root_define(root: &Path) -> String {
+    format!("-DROOT=\"{}/a\"", text(root))
+}
+
+/// The `-ffile-prefix-map` flags that slicecache adds for a clone at `root`, in its order.
+fn prefix_maps(root: &Path) -> Vec<String> {
+    let mut spellings = spellings(root).to_vec();
+    spellings.sort_by_key(String::len);
+    spellings
+        .iter()
+        .map(|s| format!("-ffile-prefix-map={s}=."))
+        .collect()
+}
+
+#[test]
+fn an_unused_path_define_is_shared_and_equals_a_build_without_the_cache() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("one"), cache.path("two"));
+    for root in [&one, &two] {
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/u.c"), UNUSED_ROOT).unwrap();
+    }
+    let args = |root: &Path| {
+        let source = text(&root.join("src/u.c"));
+        vec!["-g".to_owned(), root_define(root), "-c".into(), source]
+    };
+    let compile = |root: &Path| {
+        let mut a = args(root);
+        a.extend(["-o".into(), "u.o".into()]);
+        cache.cc(root, "cc", &a);
+    };
+    compile(&one);
+    cache.wait_for("puts", 1);
+    compile(&two);
+    cache.wait_for("hits", 1);
+    // A build without the cache in clone two, with the maps that slicecache adds.
+    let mut native = args(&two);
+    native.extend(prefix_maps(&two));
+    native.extend(["-o".into(), "native.o".into()]);
+    let out = cache.command("cc", &two).args(&native).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let hit = std::fs::read(two.join("u.o")).unwrap();
+    assert!(hit == std::fs::read(two.join("native.o")).unwrap());
+    names_none_of(&hit, &one);
+}
+
+/// The cases of a path define that reaches the object, as (source name, text, flags). Each must
+/// miss in a second clone.
+const REACHES_THE_OBJECT: &[(&str, &str, &[&str])] = &[
+    ("string.c", "const char *s(void) { return ROOT; }\n", &[]),
+    (
+        "pragma.c",
+        "#pragma message(ROOT)\nint p(void) { return 2; }\n",
+        &[],
+    ),
+    (
+        "include_flag.c",
+        "const char *i(void) { return \"-I\" ROOT; }\n",
+        &[],
+    ),
+    (
+        "wide.c",
+        "const __WCHAR_TYPE__ *w(void) { return L\"\" ROOT; }\n",
+        &[],
+    ),
+    (
+        "size.c",
+        "unsigned long n(void) { return sizeof(ROOT); }\n",
+        &[],
+    ),
+    ("g3.c", UNUSED_ROOT, &["-g3"]),
+    ("record.c", UNUSED_ROOT, &["-grecord-command-line"]),
+];
+
+#[test]
+fn a_path_define_that_reaches_the_object_stays_per_folder() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("one"), cache.path("two"));
+    for root in [&one, &two] {
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        for (name, source, _) in REACHES_THE_OBJECT {
+            std::fs::write(root.join("src").join(name), source).unwrap();
+        }
+        // The control: the same macro, unused, with no flag that records it.
+        std::fs::write(root.join("src/control.c"), UNUSED_ROOT).unwrap();
+        std::fs::write(root.join("src/wp.c"), UNUSED_ROOT).unwrap();
+        std::fs::write(root.join("src/bare_g3.c"), UNUSED_ROOT).unwrap();
+    }
+    let build = |root: &Path| {
+        let source = |name: &str| text(&root.join("src").join(name));
+        let define = root_define(root);
+        let compile = |name: &str, flags: &[&str]| {
+            let mut a: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
+            let object = name.replace(".c", ".o");
+            a.extend(["-g".into(), "-c".into(), source(name), "-o".into(), object]);
+            cache.cc(root, "cc", &a);
+        };
+        for (name, _, flags) in REACHES_THE_OBJECT {
+            let mut f = vec![define.as_str()];
+            f.extend_from_slice(flags);
+            compile(name, &f);
+        }
+        compile("control.c", &[&define]);
+        // The define goes to the preprocessor through -Wp.
+        let wp = format!("-Wp,-DROOT=\"{}/a\"", text(root));
+        compile("wp.c", &[&wp, "-g3"]);
+        // An unquoted path define, which the old rule already took out of the key.
+        let bare = format!("-DROOT={}/a", text(root));
+        compile("bare_g3.c", &[&bare, "-g3"]);
+    };
+    let n = REACHES_THE_OBJECT.len() as u64 + 3;
+    build(&one);
+    cache.wait_for("puts", n);
+    build(&two);
+    // Only the control is a hit.
+    assert_eq!(cache.wait_for("puts", 2 * n - 1)["hits"], 1);
+    for (name, _, _) in REACHES_THE_OBJECT {
+        let object = std::fs::read(two.join(name.replace(".c", ".o"))).unwrap();
+        names_none_of(&object, &one);
+    }
+}

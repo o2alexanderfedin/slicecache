@@ -39,6 +39,15 @@
 - [ ] **CCH-04**: `slicecache setup --ccache` configures ccache to use slicecache with `compression = false`, and the release packages and `install.sh` install what the chosen URL form needs
 - [ ] **CCH-05**: A C/C++ project built with ccache gets hits from a second folder and from a peer, measured with the CMEAS script
 
+### C/C++ path defines
+
+- [ ] **CPATH-01**: A `-D` or `-U` value with a basedir does not split the key when the preprocessed text holds no basedir, except with `-g3` or `-fdebug-macro`, a recorded command line, PCH, `-Wp,-D` or `-Xpreprocessor`, module flags, `rewrite_includes_only` mode, or in the preprocessor-cache key
+- [ ] **CPATH-02**: A basedir anywhere in the preprocessed text outside line markers (pragma lines included) keeps the `-D` values in the key as written
+- [ ] **CPATH-03**: (deferred: separate spike decides) Opt-in same-length path swap for listed macros or targets, with a check compile, a count check, a UTF-16/32 search, and refusal for LTO, `-g3`, ELF `-gz` and long roots
+- [ ] **CPATH-04**: The gain is measured on a real CMake project in two worktrees, as test-compile hits in the second worktree before and after the change
+- [ ] **CPATH-05**: The documentation gives the limit and the owner-side CMake pattern (a path at run time, not in a `-D`)
+- [ ] **CPATH-06**: (deferred) Rust: `CARGO_MANIFEST_DIR` gets the `OUT_DIR` scan rule
+
 ### Faults
 
 - [ ] **CFLT-01**: On both paths, a stopped, slow or full slicecache makes the compile a miss, never a build error, and a `get` gives up before ccache's 10 s data timeout
@@ -75,6 +84,12 @@
 | CMEAS-01 | Phase 8 | Pending |
 | CMEAS-02 | Phase 8 | Pending |
 | CMEAS-03 | Phase 8 | Pending |
+| CPATH-01 | Phase 8.1 | Pending |
+| CPATH-02 | Phase 8.1 | Pending |
+| CPATH-03 | Phase 8.1 | Pending (deferred) |
+| CPATH-04 | Phase 8.1 | Pending |
+| CPATH-05 | Phase 8.1 | Pending |
+| CPATH-06 | Phase 8.1 | Pending (deferred) |
 | CCH-01 | Phase 9 | Pending |
 | CCH-02 | Phase 9 | Pending |
 | CCH-03 | Phase 9 | Pending |
@@ -84,10 +99,10 @@
 | CFLT-02 | Phase 10 | Pending |
 
 **Coverage:**
-- v1.1 requirements: 20 total
-- Mapped to phases: 20
+- v1.1 requirements: 26 total
+- Mapped to phases: 26
 - Unmapped: 0
 
 ---
 *Requirements defined: 2026-12-21*
-*Last updated: 2026-12-21 after roadmap creation (Phases 6 to 10)*
+*Last updated: 2026-12-22 after inserting Phase 8.1 (CPATH-01 to CPATH-06)*
