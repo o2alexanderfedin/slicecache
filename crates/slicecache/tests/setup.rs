@@ -286,7 +286,10 @@ fn setup_adds_one_line_to_the_shell_profile_and_off_removes_it() {
     let machine = Machine::new();
     let home = machine.0.path("home");
     let user = "alias ll='ls -l'\n";
-    std::fs::write(home.join(".zshrc"), user).unwrap();
+    // An older setup put its line into .zshrc.
+    let older = "[ -f '/old/env.sh' ] && . '/old/env.sh' # slicecache setup\n";
+    std::fs::write(home.join(".zshrc"), format!("{user}{older}")).unwrap();
+    std::fs::write(home.join(".zshenv"), user).unwrap();
     let good = |env: &[(&str, &str)]| {
         let out = machine.setup_with(&[], "", env);
         assert!(out.status.success(), "{out:?}");
@@ -294,12 +297,23 @@ fn setup_adds_one_line_to_the_shell_profile_and_off_removes_it() {
     };
     let said = good(&[("SHELL", "/bin/zsh")]);
     let marked = format!("{} # slicecache setup\n", source_line(&said));
-    let zshrc = machine.read(".zshrc");
-    assert_eq!(zshrc, format!("{user}{marked}"));
-    let zshrc_path = home.join(".zshrc");
-    assert!(said.contains(zshrc_path.to_str().unwrap()), "{said}");
+    let zshenv = machine.read(".zshenv");
+    assert_eq!(zshenv, format!("{user}{marked}"));
+    assert_eq!(machine.read(".zshrc"), user);
+    let zshenv_path = home.join(".zshenv");
+    assert!(said.contains(zshenv_path.to_str().unwrap()), "{said}");
     good(&[("SHELL", "/bin/zsh")]);
-    assert_eq!(machine.read(".zshrc"), zshrc);
+    assert_eq!(machine.read(".zshenv"), zshenv);
+    // A zsh that is not interactive, as a script or an IDE runs it, gets the launcher.
+    let sccache = machine.program("sccache");
+    let zsh = machine
+        .command("zsh".as_ref())
+        .args(["-c", "printf %s \"$CMAKE_CXX_COMPILER_LAUNCHER\""])
+        .output();
+    match zsh {
+        Ok(out) => assert_eq!(out.stdout, sccache.to_str().unwrap().as_bytes()),
+        Err(e) => eprintln!("no zsh check: {e}"),
+    }
 
     good(&[("SHELL", "/bin/bash")]);
     assert!(machine.read(".bashrc").contains(&marked));
@@ -310,12 +324,22 @@ fn setup_adds_one_line_to_the_shell_profile_and_off_removes_it() {
         &[],
     );
     assert!(out.status.success(), "{out:?}");
-    let sccache = machine.program("sccache");
     assert_eq!(out.stdout, sccache.to_str().unwrap().as_bytes());
 
+    // Also an old line in .zshrc goes.
+    std::fs::write(home.join(".zshrc"), format!("{user}{older}")).unwrap();
     let said = machine.good_setup(&["--off"], "");
+    assert_eq!(machine.read(".zshenv"), user);
     assert_eq!(machine.read(".zshrc"), user);
-    for file in [".zshrc", ".bashrc", ".bash_profile", ".profile"] {
+    let files = [
+        ".zshenv",
+        ".zshrc",
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".profile",
+    ];
+    for file in files {
         let text = std::fs::read_to_string(home.join(file)).unwrap_or_default();
         assert!(!text.contains("slicecache"), "{file}: {text}");
     }
@@ -336,7 +360,7 @@ fn a_refusal_changes_nothing() {
     assert_eq!(machine.read(ENV), "export A=1\n");
     let zsh = [("SHELL", "/bin/zsh")];
     assert!(!machine.setup_with(&[], "", &zsh).status.success());
-    assert!(!machine.0.path("home/.zshrc").exists());
+    assert!(!machine.0.path("home/.zshenv").exists());
     std::fs::remove_file(&env).unwrap();
 
     let cargo = machine.0.path("home/.cargo");

@@ -115,6 +115,14 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
         let old = read(path)?;
         let text = launcher::with_profile_line(&old, &source_line);
         if text != old {
+            profiles.push((path.clone(), text));
+        }
+    }
+    // The line of an older setup in a file that the shell no longer gets it from.
+    for path in launcher::old_profile_files(&vars, &home) {
+        let old = read(&path)?;
+        let text = without_our_lines(&old);
+        if text != old {
             profiles.push((path, text));
         }
     }

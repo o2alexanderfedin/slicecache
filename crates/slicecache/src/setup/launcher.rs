@@ -1,5 +1,6 @@
 //! The environment file for CMake that `slicecache setup` writes, the line that sources it, and
-//! the shell profiles that get this line.
+//! the shell profiles that get this line (for zsh `.zshenv`, which also a shell that is not
+//! interactive reads).
 //!
 //! The functions are pure: they read no environment and touch no file.
 
@@ -89,7 +90,9 @@ pub fn profile_files(
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
     {
-        Some("zsh") => vec![zdotdir(vars, home).join(".zshrc")],
+        // Not .zshrc: zsh reads it only when it is interactive, so a script, an IDE or an
+        // agent shell would not get the launcher.
+        Some("zsh") => vec![zdotdir(vars, home).join(".zshenv")],
         Some("bash") => {
             // Login bash reads the first of these that exists.
             let login = [".bash_profile", ".bash_login"].map(|name| home.join(name));
@@ -104,15 +107,39 @@ pub fn profile_files(
     }
 }
 
-/// All profile files that can have the line, also of a shell that the user used before.
-pub fn all_profile_files(vars: &BTreeMap<String, String>, home: &Path) -> Vec<PathBuf> {
-    let mut files = vec![home.join(".zshrc")];
-    let zshrc = zdotdir(vars, home).join(".zshrc");
-    if !files.contains(&zshrc) {
-        files.push(zshrc);
+/// Profile files of the shell of the user where an older setup put the line: `.zshrc` for zsh.
+/// Setup removes the line from them, because the line is now in `.zshenv`.
+pub fn old_profile_files(vars: &BTreeMap<String, String>, home: &Path) -> Vec<PathBuf> {
+    let shell = vars.get("SHELL").map(Path::new);
+    match shell
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+    {
+        Some("zsh") => zsh_files(vars, home, &[".zshrc"]),
+        _ => Vec::new(),
     }
+}
+
+/// All profile files that can have the line, also of a shell that the user used before, and
+/// `.zshrc`, where an older setup put it.
+pub fn all_profile_files(vars: &BTreeMap<String, String>, home: &Path) -> Vec<PathBuf> {
+    let mut files = zsh_files(vars, home, &[".zshenv", ".zshrc"]);
     let bash = [".bashrc", ".bash_profile", ".bash_login", ".profile"];
     files.extend(bash.map(|name| home.join(name)));
+    files
+}
+
+/// The files `names` of zsh in the home folder and in `ZDOTDIR`, with no duplicates.
+fn zsh_files(vars: &BTreeMap<String, String>, home: &Path, names: &[&str]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for name in names {
+        for folder in [home.to_owned(), zdotdir(vars, home)] {
+            let file = folder.join(name);
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+    }
     files
 }
 
@@ -230,12 +257,13 @@ mod tests {
             profile_files(&vars(pairs), home, exists)
         };
         let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
-        assert_eq!(files(&[("SHELL", "/bin/zsh")], &[]), paths(&["/h/.zshrc"]));
+        // .zshenv, because zsh reads .zshrc only when it is interactive.
+        assert_eq!(files(&[("SHELL", "/bin/zsh")], &[]), paths(&["/h/.zshenv"]));
         let zdot = [("SHELL", "/bin/zsh"), ("ZDOTDIR", "/z")];
-        assert_eq!(files(&zdot, &[]), paths(&["/z/.zshrc"]));
+        assert_eq!(files(&zdot, &[]), paths(&["/z/.zshenv"]));
         for zdot in ["", "rel"] {
             let pairs = [("SHELL", "/bin/zsh"), ("ZDOTDIR", zdot)];
-            assert_eq!(files(&pairs, &[]), paths(&["/h/.zshrc"]));
+            assert_eq!(files(&pairs, &[]), paths(&["/h/.zshenv"]));
         }
         // Login bash reads the first of .bash_profile, .bash_login and .profile.
         let bash = [("SHELL", "/usr/local/bin/bash")];
@@ -258,6 +286,7 @@ mod tests {
     fn off_looks_at_the_files_of_all_shells() {
         let home = Path::new("/h");
         let all = [
+            "/h/.zshenv",
             "/h/.zshrc",
             "/h/.bashrc",
             "/h/.bash_profile",
@@ -272,8 +301,20 @@ mod tests {
         }
         let found = all_profile_files(&vars(&[("ZDOTDIR", "/z")]), home);
         let mut wanted = all.clone();
-        wanted.insert(1, PathBuf::from("/z/.zshrc"));
+        wanted.insert(1, PathBuf::from("/z/.zshenv"));
+        wanted.insert(3, PathBuf::from("/z/.zshrc"));
         assert_eq!(found, wanted);
+    }
+
+    #[test]
+    fn zsh_loses_the_line_of_an_older_setup_in_zshrc() {
+        let home = Path::new("/h");
+        let old = |pairs: &[(&str, &str)]| old_profile_files(&vars(pairs), home);
+        let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(old(&[("SHELL", "/bin/zsh")]), paths(&["/h/.zshrc"]));
+        let zdot = [("SHELL", "/bin/zsh"), ("ZDOTDIR", "/z")];
+        assert_eq!(old(&zdot), paths(&["/h/.zshrc", "/z/.zshrc"]));
+        assert!(old(&[("SHELL", "/bin/bash")]).is_empty());
     }
 
     #[test]
