@@ -7,19 +7,38 @@
 //! always go together: a basedir without a map gives another clone an object with the paths of
 //! the first clone.
 //!
-//! No fault here may stop a build: when a path cannot be read, the compile stays as it is.
+//! The rule, in this order:
+//! 1. The user set `SCCACHE_BASEDIRS` (also to the empty value): no change. This is the off
+//!    switch.
+//! 2. A rustc line (`--crate-name`): no change (D-09, D-10).
+//! 3. Not one C-family `-c` compile, or a prefix map of the user on the line: no basedir.
+//! 4. The root: `SLICECACHE_PROJECT_ROOT` when it holds the source, else the nearest `.git` above
+//!    the source, else the cwd when it holds the source. A root of `/` is no root.
+//! 5. A root: two maps and two basedirs for it, and also for the cwd when the cwd is outside it.
+//! 6. No root: no basedir, no map, and the folders go into `SCCACHE_C_CUSTOM_CACHE_BUSTER`, so
+//!    another folder misses.
+//!
+//! "No basedir" is `SCCACHE_BASEDIRS` set to the empty value, never removed: an absent variable
+//! gives the basedirs of the server. No fault here may stop a build: when a path cannot be read,
+//! the compile gets no basedir and no map.
 
 use sccache::CompileHook;
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
 
 const BASEDIRS: &str = "SCCACHE_BASEDIRS";
+const BUSTER: &str = "SCCACHE_C_CUSTOM_CACHE_BUSTER";
+/// The root of the project, for a tree with no `.git`.
+const PROJECT_ROOT: &str = "SLICECACHE_PROJECT_ROOT";
 
 /// What the rule needs to know of the file system.
 pub trait FsProbe: Send + Sync {
     fn exists(&self, path: &Path) -> bool;
     /// The path with no symbolic link, or `None` when it cannot be found.
     fn canonicalize(&self, path: &Path) -> Option<PathBuf>;
+    /// True when the two paths name the same folder.
+    fn same_folder(&self, a: &Path, b: &Path) -> bool;
 }
 
 /// The file system of the machine.
@@ -33,10 +52,17 @@ impl FsProbe for RealFs {
     fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
         std::fs::canonicalize(path).ok()
     }
+
+    fn same_folder(&self, a: &Path, b: &Path) -> bool {
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+            _ => false,
+        }
+    }
 }
 
 /// Flags of C compilers that take the next argument as their value.
-const TAKES_VALUE: [&str; 22] = [
+const TAKES_VALUE: [&str; 21] = [
     "-o",
     "-MF",
     "-MT",
@@ -50,7 +76,6 @@ const TAKES_VALUE: [&str; 22] = [
     "-iquote",
     "-idirafter",
     "-isysroot",
-    "-x",
     "-arch",
     "-target",
     "-Xclang",
@@ -66,61 +91,266 @@ const C_FAMILY: [&str; 11] = [
     "c", "cc", "cp", "cpp", "cxx", "c++", "C", "m", "mm", "S", "sx",
 ];
 
-/// The one C-family input of a compile line, or none when the line is not such a compile.
+/// Languages of `-x` that the rule accepts, for an input with any extension.
+const C_LANGUAGES: [&str; 5] = [
+    "c",
+    "c++",
+    "objective-c",
+    "objective-c++",
+    "assembler-with-cpp",
+];
+
+/// Path maps of the user. A line with one keeps its paths as the user wants them.
+const USER_MAPS: [&str; 5] = [
+    "-ffile-prefix-map",
+    "-fdebug-prefix-map",
+    "-fmacro-prefix-map",
+    "-fprofile-prefix-map",
+    "-fcoverage-prefix-map",
+];
+
+fn is_rustc(cmdline: &[OsString]) -> bool {
+    cmdline
+        .iter()
+        .any(|arg| arg == "--crate-name" || arg.as_encoded_bytes().starts_with(b"--crate-name="))
+}
+
+fn has_user_map(cmdline: &[OsString]) -> bool {
+    cmdline.iter().any(|arg| {
+        let bytes = arg.as_encoded_bytes();
+        USER_MAPS
+            .iter()
+            .any(|map| bytes.starts_with(map.as_bytes()))
+    })
+}
+
+/// The one C-family input of a compile line, or none when the line is not such a compile: it
+/// needs `-c`, no `-E`, no response file, and one input. The `-x` language in force at the input
+/// decides; with none (or `-x none`) the extension does.
 fn c_family_input(cmdline: &[OsString]) -> Option<&OsStr> {
     let mut compile = false;
+    // `None`: by extension; else whether the language of `-x` is accepted.
+    let mut language: Option<bool> = None;
     let mut inputs = Vec::new();
     let mut all = cmdline.iter();
     while let Some(arg) = all.next() {
         let bytes = arg.as_encoded_bytes();
-        if arg == "--crate-name" || bytes.starts_with(b"--crate-name=") || bytes.starts_with(b"@") {
+        if bytes.starts_with(b"@") || arg == "-E" {
             return None;
         }
         if arg == "-c" {
             compile = true;
+        } else if arg == "-x" || bytes.starts_with(b"-x") {
+            let value = if arg == "-x" {
+                all.next()?.to_str()?
+            } else {
+                arg.to_str()?.strip_prefix("-x")?
+            };
+            language = (value != "none").then(|| C_LANGUAGES.contains(&value));
         } else if TAKES_VALUE.iter().any(|f| arg == *f) {
             all.next();
         } else if !bytes.starts_with(b"-") {
-            inputs.push(arg.as_os_str());
+            inputs.push((arg.as_os_str(), language));
         }
     }
-    let [input] = inputs[..] else {
+    let [(input, language)] = inputs[..] else {
         return None;
     };
-    let extension = Path::new(input).extension()?.to_str()?;
-    (compile && C_FAMILY.contains(&extension)).then_some(input)
-}
-
-/// The nearest folder above `source` that holds a `.git` entry. A `.git` file (a worktree or a
-/// submodule) counts, so a submodule is its own root.
-fn find_root(source: &Path, probe: &dyn FsProbe) -> Option<PathBuf> {
-    source
-        .ancestors()
-        .skip(1)
-        .find(|folder| probe.exists(&folder.join(".git")))
-        .map(Path::to_path_buf)
-}
-
-/// The two spellings of `folder`: as found, then with no symbolic link. `None` when a spelling
-/// cannot be a basedir: it is not UTF-8, it holds the `:` that separates basedirs, or the folder
-/// cannot be resolved.
-fn spellings(folder: &Path, probe: &dyn FsProbe) -> Option<[String; 2]> {
-    let real = probe.canonicalize(folder)?;
-    let usable = |path: &Path| {
-        let text = path.to_str().filter(|text| !text.contains(':'))?;
-        Some(text.to_owned())
+    let accepted = match language {
+        Some(accepted) => accepted,
+        None => {
+            let extension = Path::new(input).extension().and_then(OsStr::to_str);
+            extension.is_some_and(|e| C_FAMILY.contains(&e))
+        }
     };
-    Some([usable(folder)?, usable(&real)?])
+    (compile && accepted).then_some(input)
+}
+
+/// `path` with `.` and `..` removed, without a look at the file system.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn is_slash(path: &Path) -> bool {
+    path == Path::new("/")
+}
+
+/// The change to one compile.
+#[derive(Debug, Default, PartialEq)]
+struct Change {
+    /// Arguments to append.
+    flags: Vec<String>,
+    /// The new value of `SCCACHE_BASEDIRS`.
+    basedirs: Option<String>,
+    /// The new value of `SCCACHE_C_CUSTOM_CACHE_BUSTER`.
+    buster: Option<OsString>,
+}
+
+impl Change {
+    /// No basedir and no map.
+    fn no_basedir() -> Change {
+        Change {
+            basedirs: Some(String::new()),
+            ..Change::default()
+        }
+    }
 }
 
 /// The C/C++ path rule as the hook of the linked sccache.
 pub struct CppPaths<P: FsProbe> {
     probe: P,
+    /// The user set `SCCACHE_BASEDIRS` before slicecache changed the environment.
+    user_basedirs: bool,
+    /// `PWD` of the process, which sccache removes from the environment of the compile.
+    pwd: Option<OsString>,
 }
 
 impl<P: FsProbe> CppPaths<P> {
-    pub fn new(probe: P) -> Self {
-        CppPaths { probe }
+    pub fn new(probe: P, user_basedirs: bool, pwd: Option<OsString>) -> Self {
+        CppPaths {
+            probe,
+            user_basedirs,
+            pwd,
+        }
+    }
+
+    /// The cwd as the shell spells it: `PWD` when it names the same folder, else `cwd`.
+    fn logical_cwd(&self, cwd: &Path) -> PathBuf {
+        match self.pwd.as_deref().map(Path::new) {
+            Some(pwd) if pwd.is_absolute() && self.probe.same_folder(pwd, cwd) => lexical(pwd),
+            _ => lexical(cwd),
+        }
+    }
+
+    /// True when `folder` holds `path`, as written or with no symbolic links.
+    fn holds(&self, folder: &Path, path: &Path) -> bool {
+        if path.starts_with(folder) {
+            return true;
+        }
+        let real = |p: &Path| self.probe.canonicalize(p);
+        matches!((real(folder), real(path)), (Some(f), Some(p)) if p.starts_with(&f))
+    }
+
+    /// The nearest folder above `source` that holds a `.git` entry. A `.git` file (a worktree or
+    /// a submodule) counts, so a submodule is its own root.
+    fn git_root(&self, source: &Path) -> Option<PathBuf> {
+        source
+            .ancestors()
+            .skip(1)
+            .find(|folder| self.probe.exists(&folder.join(".git")))
+            .map(Path::to_path_buf)
+    }
+
+    /// The root of the project of `source`, or `None`.
+    fn root(
+        &self,
+        source: &Path,
+        cwd: &Path,
+        env_vars: &[(OsString, OsString)],
+    ) -> Option<PathBuf> {
+        let wanted = env_vars.iter().find(|(k, _)| k == PROJECT_ROOT);
+        let wanted = wanted.map(|(_, v)| lexical(Path::new(v)));
+        if let Some(root) = wanted
+            && root.is_absolute()
+            && !is_slash(&root)
+            && self.holds(&root, source)
+        {
+            return Some(root);
+        }
+        if let Some(root) = self.git_root(source) {
+            return (!is_slash(&root)).then_some(root);
+        }
+        (!is_slash(cwd) && self.holds(cwd, source)).then(|| cwd.to_path_buf())
+    }
+
+    /// The two spellings of `folder`: as found, then with no symbolic link. `None` when a
+    /// spelling cannot be a basedir: it is not UTF-8, it holds the `:` that separates basedirs,
+    /// or the folder cannot be resolved.
+    fn spellings(&self, folder: &Path) -> Option<[String; 2]> {
+        let real = self.probe.canonicalize(folder)?;
+        let usable = |path: &Path| {
+            let text = path.to_str().filter(|text| !text.contains(':'))?;
+            Some(text.to_owned())
+        };
+        Some([usable(folder)?, usable(&real)?])
+    }
+
+    fn decide(
+        &self,
+        cmdline: &[OsString],
+        env_vars: &[(OsString, OsString)],
+        cwd: &Path,
+    ) -> Change {
+        if self.user_basedirs || is_rustc(cmdline) {
+            return Change::default();
+        }
+        let Some(input) = c_family_input(cmdline) else {
+            return Change::no_basedir();
+        };
+        if has_user_map(cmdline) {
+            return Change::no_basedir();
+        }
+        let cwd = self.logical_cwd(cwd);
+        let source = lexical(&cwd.join(input));
+        let shared = self.root(&source, &cwd, env_vars).and_then(|root| {
+            let mut folders = vec![root.clone()];
+            if !self.holds(&root, &cwd) {
+                // A nested folder comes after the one that holds it: GCC takes the last map
+                // that matches, older Clang the longest.
+                let at = if root.starts_with(&cwd) { 0 } else { 1 };
+                folders.insert(at, cwd.clone());
+            }
+            let spellings = folders
+                .iter()
+                .map(|folder| self.spellings(folder))
+                .collect::<Option<Vec<_>>>()?;
+            Some(spellings.concat())
+        });
+        match shared {
+            Some(spellings) => Change {
+                flags: spellings
+                    .iter()
+                    .map(|folder| format!("-ffile-prefix-map={folder}=."))
+                    .collect(),
+                basedirs: Some(spellings.join(":")),
+                buster: None,
+            },
+            None => self.per_folder(&source, &cwd, env_vars),
+        }
+    }
+
+    /// No root: the key holds the real cwd and the real folder of the source, after a value
+    /// that the user set.
+    fn per_folder(&self, source: &Path, cwd: &Path, env_vars: &[(OsString, OsString)]) -> Change {
+        let real = |p: &Path| {
+            self.probe
+                .canonicalize(p)
+                .unwrap_or_else(|| p.to_path_buf())
+        };
+        let folder = source.parent().unwrap_or(source);
+        let mut buster = env_vars
+            .iter()
+            .find(|(k, _)| k == BUSTER)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        for part in [real(cwd), real(folder)] {
+            buster.push(":");
+            buster.push(part);
+        }
+        Change {
+            buster: Some(buster),
+            ..Change::no_basedir()
+        }
     }
 }
 
@@ -132,30 +362,22 @@ impl<P: FsProbe> CompileHook for CppPaths<P> {
         env_vars: &mut Vec<(OsString, OsString)>,
         cwd: &Path,
     ) {
-        let Some(input) = c_family_input(cmdline) else {
-            return;
-        };
-        let source = cwd.join(input);
-        let Some(root) = find_root(&source, &self.probe) else {
-            return;
-        };
-        let Some(spellings) = spellings(&root, &self.probe) else {
-            return;
-        };
-        cmdline.extend(
-            spellings
-                .iter()
-                .map(|folder| format!("-ffile-prefix-map={folder}=.").into()),
-        );
-        set_var(env_vars, BASEDIRS, spellings.join(":"));
+        let change = self.decide(cmdline, env_vars, cwd);
+        cmdline.extend(change.flags.into_iter().map(OsString::from));
+        if let Some(basedirs) = change.basedirs {
+            set_var(env_vars, BASEDIRS, basedirs.into());
+        }
+        if let Some(buster) = change.buster {
+            set_var(env_vars, BUSTER, buster);
+        }
     }
 }
 
 /// Set `name` in `env_vars`: replace the value that is there, or add the variable.
-fn set_var(env_vars: &mut Vec<(OsString, OsString)>, name: &str, value: String) {
+fn set_var(env_vars: &mut Vec<(OsString, OsString)>, name: &str, value: OsString) {
     match env_vars.iter_mut().find(|(k, _)| k == name) {
-        Some((_, v)) => *v = value.into(),
-        None => env_vars.push((name.into(), value.into())),
+        Some((_, v)) => *v = value,
+        None => env_vars.push((name.into(), value)),
     }
 }
 
@@ -164,11 +386,13 @@ mod tests {
     use super::*;
     use std::collections::{HashMap, HashSet};
 
-    /// A file system in memory: paths that exist, and the real path of some.
+    /// A file system in memory: paths that exist, the real path of some, and pairs of paths that
+    /// name the same folder.
     #[derive(Default)]
     struct FakeFs {
         existing: HashSet<PathBuf>,
         real: HashMap<PathBuf, PathBuf>,
+        same: HashSet<(PathBuf, PathBuf)>,
     }
 
     impl FakeFs {
@@ -181,6 +405,11 @@ mod tests {
             self.real.insert(path.into(), real.into());
             self
         }
+
+        fn same(mut self, a: &str, b: &str) -> Self {
+            self.same.insert((a.into(), b.into()));
+            self
+        }
     }
 
     impl FsProbe for FakeFs {
@@ -190,6 +419,10 @@ mod tests {
 
         fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
             self.real.get(path).cloned()
+        }
+
+        fn same_folder(&self, a: &Path, b: &Path) -> bool {
+            self.same.contains(&(a.into(), b.into()))
         }
     }
 
@@ -208,69 +441,350 @@ mod tests {
         assert_eq!(input("-o a.c.o -c b.cpp").as_deref(), Some("b.cpp"));
         assert_eq!(input("-c a.C").as_deref(), Some("a.C"));
         assert_eq!(input("-c a.S").as_deref(), Some("a.S"));
+        for extension in C_FAMILY {
+            let file = format!("a.{extension}");
+            assert_eq!(input(&format!("-c {file}")), Some(file));
+        }
     }
 
     #[test]
     fn other_lines_have_no_input() {
         assert_eq!(input("a.o b.o -o app"), None); // a link
-        assert_eq!(input("--crate-name x src/lib.rs -c x"), None);
-        assert_eq!(input("--crate-name=x -c a.c"), None);
         assert_eq!(input("-c a.c b.c"), None);
         assert_eq!(input("-c k.cu -o k.o"), None);
         assert_eq!(input("-c a.s"), None);
+        assert_eq!(input("-c a.txt"), None);
         assert_eq!(input("@args.rsp"), None);
         assert_eq!(input("-c @args.rsp a.c"), None);
+        assert_eq!(input("-E a.c"), None);
+        assert_eq!(input("-c -E a.c"), None);
         assert_eq!(input("-c -o a.c"), None); // the value of -o is no input
     }
 
     #[test]
-    fn the_nearest_git_entry_gives_the_root() {
-        let fs = FakeFs::default().with("/a/.git").with("/a/sub/.git");
-        let root = |source: &str| find_root(Path::new(source), &fs);
-        assert_eq!(root("/a/sub/src/x.c"), Some("/a/sub".into()));
-        assert_eq!(root("/a/src/x.c"), Some("/a".into()));
-        assert_eq!(root("/b/x.c"), None);
+    fn x_gives_the_language() {
+        for language in C_LANGUAGES {
+            let text = format!("-c -x {language} a.txt");
+            assert_eq!(input(&text).as_deref(), Some("a.txt"), "{language}");
+        }
+        assert_eq!(input("-c -xc a.txt").as_deref(), Some("a.txt"));
+        assert_eq!(input("-c -x c-header a.h"), None);
+        assert_eq!(input("-c -x cuda k.cu"), None);
+        assert_eq!(input("-c -x cuda a.c"), None);
+        assert_eq!(input("-c -x none a.txt"), None);
+        assert_eq!(input("-c -x cuda -x none a.c").as_deref(), Some("a.c"));
     }
 
-    fn compile(fs: FakeFs, text: &str, cwd: &str) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+    const ROOT_FS: [(&str, &str); 3] = [
+        ("/tmp/p", "/private/tmp/p"),
+        ("/tmp/p/build", "/private/tmp/p/build"),
+        ("/tmp/p/src/a.c", "/private/tmp/p/src/a.c"),
+    ];
+
+    fn root_fs() -> FakeFs {
+        let fs = FakeFs::default().with("/tmp/p/.git");
+        ROOT_FS.iter().fold(fs, |fs, (a, b)| fs.real(a, b))
+    }
+
+    fn hook(fs: FakeFs) -> CppPaths<FakeFs> {
+        CppPaths::new(fs, false, None)
+    }
+
+    /// The hook on `text` in `cwd`, with `SCCACHE_BASEDIRS` set to the cwd, as
+    /// `share_between_folders` sets it, and `env`.
+    fn compile(
+        hook: &CppPaths<FakeFs>,
+        text: &str,
+        cwd: &str,
+        env: &[(&str, &str)],
+    ) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
         let mut cmdline = line(text);
         let mut env_vars = vec![(OsString::from(BASEDIRS), OsString::from(cwd))];
-        let hook = CppPaths::new(fs);
+        env_vars.extend(env.iter().map(|(k, v)| (k.into(), v.into())));
         hook.before_compile("cc".as_ref(), &mut cmdline, &mut env_vars, Path::new(cwd));
         (cmdline, env_vars)
     }
 
+    fn var(env_vars: &[(OsString, OsString)], name: &str) -> Option<String> {
+        let found = env_vars.iter().find(|(k, _)| k == name);
+        found.map(|(_, v)| v.to_str().unwrap().to_owned())
+    }
+
+    fn maps(folders: &[&str]) -> Vec<OsString> {
+        let flags = folders.iter().map(|f| format!("-ffile-prefix-map={f}=."));
+        flags.map(OsString::from).collect()
+    }
+
     #[test]
     fn a_root_gets_two_maps_and_two_basedirs_logical_first() {
+        let (cmdline, env_vars) = compile(&hook(root_fs()), "-c src/a.c -o a.o", "/tmp/p", &[]);
+        assert_eq!(cmdline[4..], maps(&["/tmp/p", "/private/tmp/p"]));
+        let basedirs = var(&env_vars, BASEDIRS);
+        assert_eq!(basedirs.as_deref(), Some("/tmp/p:/private/tmp/p"));
+        assert_eq!(var(&env_vars, BUSTER), None);
+    }
+
+    #[test]
+    fn a_user_basedir_switches_the_rule_off() {
+        // `share_between_folders` keeps the value of the user, here `/tmp/p`.
+        let hook = CppPaths::new(root_fs(), true, None);
+        let (cmdline, env_vars) = compile(&hook, "-c src/a.c", "/tmp/p", &[]);
+        assert_eq!(cmdline, line("-c src/a.c"));
+        assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some("/tmp/p"));
+        assert_eq!(var(&env_vars, BUSTER), None);
+    }
+
+    #[test]
+    fn rustc_lines_do_not_change() {
+        for text in ["--crate-name x src/lib.rs -c x", "--crate-name=x -c a.c"] {
+            let (cmdline, env_vars) = compile(&hook(root_fs()), text, "/tmp/p", &[]);
+            assert_eq!(cmdline, line(text));
+            assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some("/tmp/p"));
+        }
+    }
+
+    #[test]
+    fn other_lines_get_no_basedir_and_no_map() {
+        let texts = [
+            "a.o -o app",
+            "-E src/a.c",
+            "@args.rsp",
+            "-c src/a.c src/b.c",
+            "-c k.cu",
+            "-c -x c-header src/a.h",
+            "-c -x cuda src/a.c",
+            "-c src/a.txt",
+        ];
+        for text in texts {
+            let (cmdline, env_vars) = compile(&hook(root_fs()), text, "/tmp/p", &[]);
+            assert_eq!(cmdline, line(text));
+            assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some(""), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_map_of_the_user_gets_no_basedir_and_no_map() {
+        let texts = [
+            "-c src/a.c -ffile-prefix-map=/tmp/p=.",
+            "-c src/a.c -fdebug-prefix-map=/a=b",
+            "-c src/a.c -fmacro-prefix-map=/a=b",
+            "-c src/a.c -fprofile-prefix-map=/a=b",
+            "-c src/a.c -fcoverage-prefix-map=/a=b",
+            "-c src/a.c -Xclang -fdebug-prefix-map=/a=b",
+        ];
+        for text in texts {
+            let (cmdline, env_vars) = compile(&hook(root_fs()), text, "/tmp/p", &[]);
+            assert_eq!(cmdline, line(text));
+            assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some(""), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_absent_basedir_variable_is_added_not_left_out() {
+        let mut cmdline = line("-c a.c");
+        let mut env_vars = vec![];
+        let fs = FakeFs::default();
+        let cwd = Path::new("/");
+        hook(fs).before_compile("cc".as_ref(), &mut cmdline, &mut env_vars, cwd);
+        assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn pwd_gives_the_logical_cwd_when_it_names_the_same_folder() {
         let fs = FakeFs::default()
-            .with("/tmp/p/.git")
-            .real("/tmp/p", "/private/tmp/p");
-        let (cmdline, env_vars) = compile(fs, "-c src/a.c -o a.o", "/tmp/p");
+            .with("/l/p/.git")
+            .real("/l/p", "/r/p")
+            .same("/l/p", "/r/p");
+        let hook = CppPaths::new(fs, false, Some("/l/p".into()));
+        let (cmdline, _) = compile(&hook, "-c src/a.c", "/r/p", &[]);
+        assert_eq!(cmdline[2..], maps(&["/l/p", "/r/p"]));
+    }
+
+    #[test]
+    fn pwd_of_another_folder_or_relative_is_not_used() {
+        let fs = || FakeFs::default().with("/r/p/.git").real("/r/p", "/r/p");
+        for pwd in ["/other", "l/p"] {
+            let hook = CppPaths::new(fs(), false, Some(pwd.into()));
+            let (cmdline, _) = compile(&hook, "-c src/a.c", "/r/p", &[]);
+            assert_eq!(cmdline[2..], maps(&["/r/p", "/r/p"]), "{pwd}");
+        }
+    }
+
+    #[test]
+    fn a_relative_source_is_joined_to_the_cwd_without_dots() {
+        let fs = root_fs();
+        let (cmdline, env_vars) = compile(&hook(fs), "-c ../src/./a.c", "/tmp/p/build", &[]);
+        assert_eq!(cmdline[2..], maps(&["/tmp/p", "/private/tmp/p"]));
+        let basedirs = var(&env_vars, BASEDIRS);
+        assert_eq!(basedirs.as_deref(), Some("/tmp/p:/private/tmp/p"));
+    }
+
+    #[test]
+    fn the_nearest_git_entry_gives_the_root_and_a_submodule_is_its_own() {
+        let fs = FakeFs::default()
+            .with("/a/.git")
+            .with("/a/sub/.git")
+            .real("/a", "/a")
+            .real("/a/sub", "/a/sub");
+        let hook = hook(fs);
+        let (cmdline, _) = compile(&hook, "-c /a/sub/src/x.c", "/a/sub", &[]);
+        assert_eq!(cmdline[2..], maps(&["/a/sub", "/a/sub"]));
+        let (cmdline, _) = compile(&hook, "-c /a/src/x.c", "/a", &[]);
+        assert_eq!(cmdline[2..], maps(&["/a", "/a"]));
+    }
+
+    #[test]
+    fn the_override_is_the_root_when_it_holds_the_source() {
+        let fs = FakeFs::default()
+            .real("/w/proj", "/w/proj")
+            .real("/w/build", "/w/build");
+        let env = [(PROJECT_ROOT, "/w/proj/./")];
+        let (cmdline, env_vars) = compile(&hook(fs), "-c /w/proj/src/a.c", "/w/build", &env);
         assert_eq!(
-            cmdline[4..],
-            line("-ffile-prefix-map=/tmp/p=. -ffile-prefix-map=/private/tmp/p=.")
+            cmdline[2..],
+            maps(&["/w/proj", "/w/proj", "/w/build", "/w/build"])
         );
+        let basedirs = var(&env_vars, BASEDIRS);
         assert_eq!(
-            env_vars,
-            [(BASEDIRS.into(), "/tmp/p:/private/tmp/p".into())]
+            basedirs.as_deref(),
+            Some("/w/proj:/w/proj:/w/build:/w/build")
         );
+    }
+
+    #[test]
+    fn the_override_also_holds_a_source_through_a_link() {
+        let fs = FakeFs::default()
+            .real("/w/proj", "/r/proj")
+            .real("/l/src/a.c", "/r/proj/src/a.c")
+            .real("/l", "/r/proj");
+        let env = [(PROJECT_ROOT, "/w/proj")];
+        let (cmdline, _) = compile(&hook(fs), "-c /l/src/a.c", "/l", &env);
+        assert_eq!(cmdline[2..4], maps(&["/w/proj", "/r/proj"]));
+    }
+
+    #[test]
+    fn an_override_that_is_relative_slash_or_elsewhere_is_ignored() {
+        for root in ["w/proj", "/", "/other"] {
+            let fs = FakeFs::default()
+                .with("/w/proj/.git")
+                .real("/w/proj", "/w/proj");
+            let env = [(PROJECT_ROOT, root)];
+            let (cmdline, _) = compile(&hook(fs), "-c src/a.c", "/w/proj", &env);
+            assert_eq!(cmdline[2..], maps(&["/w/proj", "/w/proj"]), "{root}");
+        }
+    }
+
+    #[test]
+    fn the_cwd_is_the_root_when_it_holds_the_source_and_there_is_no_git() {
+        // The line of cc-rs for a crate in the registry of Cargo.
+        let text = "-O0 -ffunction-sections -fPIC -g -m64 -I include -Wall \
+                    -o /out/x-foo.o -c /reg/foo-1.0/src/foo.c";
+        let fs = FakeFs::default().real("/reg/foo-1.0", "/reg/foo-1.0");
+        let (cmdline, env_vars) = compile(&hook(fs), text, "/reg/foo-1.0", &[]);
+        assert_eq!(
+            cmdline[line(text).len()..],
+            maps(&["/reg/foo-1.0", "/reg/foo-1.0"])
+        );
+        let basedirs = var(&env_vars, BASEDIRS);
+        assert_eq!(basedirs.as_deref(), Some("/reg/foo-1.0:/reg/foo-1.0"));
+    }
+
+    #[test]
+    fn a_root_of_slash_is_no_root() {
+        let cases: [(FakeFs, &str, &[(&str, &str)]); 3] = [
+            (FakeFs::default().with("/.git"), "/w", &[]),
+            (FakeFs::default(), "/", &[]),
+            (FakeFs::default(), "/x", &[(PROJECT_ROOT, "/")]),
+        ];
+        for (fs, cwd, env) in cases {
+            let (cmdline, env_vars) = compile(&hook(fs), "-c /w/a.c", cwd, env);
+            assert_eq!(cmdline, line("-c /w/a.c"), "{cwd}");
+            assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some(""));
+            assert!(var(&env_vars, BUSTER).is_some());
+        }
+    }
+
+    #[test]
+    fn a_cwd_outside_the_root_also_gets_maps_and_basedirs() {
+        let fs = FakeFs::default()
+            .with("/w/proj/.git")
+            .real("/w/proj", "/r/proj")
+            .real("/w/build", "/r/build");
+        let (cmdline, env_vars) = compile(&hook(fs), "-c /w/proj/src/a.c", "/w/build", &[]);
+        assert_eq!(
+            cmdline[2..],
+            maps(&["/w/proj", "/r/proj", "/w/build", "/r/build"])
+        );
+        let basedirs = var(&env_vars, BASEDIRS);
+        assert_eq!(
+            basedirs.as_deref(),
+            Some("/w/proj:/r/proj:/w/build:/r/build")
+        );
+    }
+
+    #[test]
+    fn a_nested_folder_comes_after_the_one_that_holds_it() {
+        // The cwd holds the root: the root comes last.
+        let fs = FakeFs::default()
+            .with("/w/proj/.git")
+            .real("/w/proj", "/w/proj")
+            .real("/w", "/w");
+        let (cmdline, _) = compile(&hook(fs), "-c proj/src/a.c", "/w", &[]);
+        assert_eq!(cmdline[2..], maps(&["/w", "/w", "/w/proj", "/w/proj"]));
     }
 
     #[test]
     fn equal_spellings_still_give_two_maps() {
         let fs = FakeFs::default().with("/h/p/.git").real("/h/p", "/h/p");
-        let (cmdline, _) = compile(fs, "-c /h/p/src/a.c", "/h/p/build");
-        assert_eq!(
-            cmdline[2..],
-            line("-ffile-prefix-map=/h/p=. -ffile-prefix-map=/h/p=.")
-        );
+        let (cmdline, _) = compile(&hook(fs), "-c src/a.c", "/h/p", &[]);
+        assert_eq!(cmdline[2..], maps(&["/h/p", "/h/p"]));
     }
 
     #[test]
-    fn a_root_that_cannot_be_resolved_changes_nothing() {
-        let fs = FakeFs::default().with("/p/.git");
-        let (cmdline, env_vars) = compile(fs, "-c src/a.c", "/p");
-        assert_eq!(cmdline, line("-c src/a.c"));
-        assert_eq!(env_vars, [(BASEDIRS.into(), "/p".into())]);
+    fn no_root_keeps_the_key_per_folder() {
+        let fs = FakeFs::default()
+            .real("/w/build", "/r/build")
+            .real("/w/proj/src", "/r/proj/src");
+        let (cmdline, env_vars) = compile(&hook(fs), "-c /w/proj/src/a.c", "/w/build", &[]);
+        assert_eq!(cmdline, line("-c /w/proj/src/a.c"));
+        assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some(""));
+        let buster = var(&env_vars, BUSTER);
+        assert_eq!(buster.as_deref(), Some(":/r/build:/r/proj/src"));
+    }
+
+    #[test]
+    fn the_buster_of_the_user_stays_first() {
+        let fs = FakeFs::default();
+        let env = [(BUSTER, "mine")];
+        let (_, env_vars) = compile(&hook(fs), "-c /w/proj/src/a.c", "/w/build", &env);
+        let buster = var(&env_vars, BUSTER);
+        // Folders that cannot be resolved keep their logical spelling.
+        assert_eq!(buster.as_deref(), Some("mine:/w/build:/w/proj/src"));
+    }
+
+    #[test]
+    fn a_root_that_cannot_be_a_basedir_is_no_root() {
+        let cases = [
+            FakeFs::default().with("/p/.git"), // no real path
+            FakeFs::default()
+                .with("/a:b/p/.git")
+                .real("/a:b/p", "/a:b/p"), // a `:`
+            FakeFs::default().with("/p/.git").real("/p", "/x:y/p"), // a `:` in the real path
+        ];
+        for fs in cases {
+            let cwd = fs
+                .existing
+                .iter()
+                .next()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .to_owned();
+            let cwd = cwd.to_str().unwrap();
+            let (cmdline, env_vars) = compile(&hook(fs), "-c src/a.c", cwd, &[]);
+            assert_eq!(cmdline, line("-c src/a.c"), "{cwd}");
+            assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some(""));
+            assert!(var(&env_vars, BUSTER).is_some());
+        }
     }
 }

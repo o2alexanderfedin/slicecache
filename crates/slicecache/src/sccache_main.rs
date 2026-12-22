@@ -29,6 +29,10 @@ const SWITCHED_ON: [&str; 2] = [
 ];
 
 pub fn sccache_main() {
+    // Before the environment changes: a basedir of the user switches the C/C++ rule off, and
+    // sccache removes PWD from the environment of a compile.
+    let user_basedirs = std::env::var_os("SCCACHE_BASEDIRS").is_some();
+    let hook = CppPaths::new(RealFs, user_basedirs, std::env::var_os("PWD"));
     let socket = server_socket();
     // When this fails, sccache says that it cannot use the socket, and compiles.
     let _ = socket.parent().map(private_dir);
@@ -51,7 +55,7 @@ pub fn sccache_main() {
     }
     sccache::main_with_hooks(
         Box::new(|settings, runtime| Ok(storage(settings, runtime))),
-        Box::new(CppPaths::new(RealFs)),
+        Box::new(hook),
     )
 }
 
