@@ -346,6 +346,72 @@ fn setup_adds_one_line_to_the_shell_profile_and_off_removes_it() {
     assert!(said.contains("Setup removed its line from"), "{said}");
 }
 
+/// The XDG layout of zsh: `~/.zshenv` sets ZDOTDIR. A new zsh reads `~/.zshenv`, and then the
+/// files in ZDOTDIR except `.zshenv`. A zsh that gets ZDOTDIR from its parent reads only
+/// `$ZDOTDIR/.zshenv`. Each of them must get the launcher.
+#[test]
+fn zsh_with_zdotdir_set_in_zshenv_gets_the_launcher_in_each_shell() {
+    let machine = Machine::new();
+    let home = machine.0.path("home");
+    let zdot = home.join("z");
+    std::fs::create_dir_all(&zdot).unwrap();
+    let export = "export ZDOTDIR=$HOME/z\n";
+    std::fs::write(home.join(".zshenv"), export).unwrap();
+    let user = "alias ll='ls -l'\n";
+    let older = "[ -f '/old/env.sh' ] && . '/old/env.sh' # slicecache setup\n";
+    std::fs::write(zdot.join(".zshrc"), format!("{user}{older}")).unwrap();
+    let zsh_env = [("SHELL", "/bin/zsh"), ("ZDOTDIR", zdot.to_str().unwrap())];
+    let good = |flags: &[&str]| {
+        let out = machine.setup_with(flags, "", &zsh_env);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let said = good(&[]);
+    let marked = format!("{} # slicecache setup\n", source_line(&said));
+    assert_eq!(machine.read(".zshenv"), format!("{export}{marked}"));
+    assert_eq!(machine.read("z/.zshenv"), marked);
+    assert_eq!(machine.read("z/.zshrc"), user);
+    for file in [home.join(".zshenv"), zdot.join(".zshenv")] {
+        assert!(said.contains(file.to_str().unwrap()), "{said}");
+    }
+    good(&[]);
+    assert_eq!(machine.read(".zshenv"), format!("{export}{marked}"));
+    assert_eq!(machine.read("z/.zshenv"), marked);
+
+    // A new terminal (`zsh -i`) and a script (`zsh -c`) start with no ZDOTDIR; a child shell
+    // gets it from its parent.
+    let sccache = machine.program("sccache");
+    let wanted = format!("[{}]", sccache.display());
+    let script = "printf '[%s]' \"$CMAKE_CXX_COMPILER_LAUNCHER\"";
+    for (flags, inherited) in [
+        (&["-c"][..], false),
+        (&["-i", "-c"], false),
+        (&["-c"], true),
+    ] {
+        let mut zsh = machine.command("zsh".as_ref());
+        zsh.args(flags).arg(script).stdin(Stdio::null());
+        if inherited {
+            zsh.env("ZDOTDIR", &zdot);
+        }
+        match zsh.output() {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(stdout.contains(&wanted), "{flags:?} {inherited}: {out:?}");
+            }
+            Err(e) => eprintln!("no zsh check: {e}"),
+        }
+    }
+
+    let said = good(&["--off"]);
+    assert_eq!(machine.read(".zshenv"), export);
+    assert_eq!(machine.read("z/.zshenv"), "");
+    assert_eq!(machine.read("z/.zshrc"), user);
+    for file in [home.join(".zshenv"), zdot.join(".zshenv")] {
+        assert!(said.contains(file.to_str().unwrap()), "{said}");
+    }
+}
+
 #[test]
 fn a_profile_that_is_not_utf8_gets_and_loses_the_line() {
     let machine = Machine::new();

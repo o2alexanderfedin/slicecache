@@ -262,9 +262,11 @@ mod tests {
         let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
         // .zshenv, because zsh reads .zshrc only when it is interactive.
         assert_eq!(files(&[("SHELL", "/bin/zsh")], &[]), paths(&["/h/.zshenv"]));
+        // A new zsh reads ~/.zshenv, also when that file sets ZDOTDIR. A zsh that gets ZDOTDIR
+        // from its parent reads only $ZDOTDIR/.zshenv.
         let zdot = [("SHELL", "/bin/zsh"), ("ZDOTDIR", "/z")];
-        assert_eq!(files(&zdot, &[]), paths(&["/z/.zshenv"]));
-        for zdot in ["", "rel"] {
+        assert_eq!(files(&zdot, &[]), paths(&["/h/.zshenv", "/z/.zshenv"]));
+        for zdot in ["", "rel", "/h", "/h/"] {
             let pairs = [("SHELL", "/bin/zsh"), ("ZDOTDIR", zdot)];
             assert_eq!(files(&pairs, &[]), paths(&["/h/.zshenv"]));
         }
