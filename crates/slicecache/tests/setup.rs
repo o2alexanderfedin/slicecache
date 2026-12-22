@@ -347,6 +347,26 @@ fn setup_adds_one_line_to_the_shell_profile_and_off_removes_it() {
 }
 
 #[test]
+fn a_profile_that_is_not_utf8_gets_and_loses_the_line() {
+    let machine = Machine::new();
+    let profile = machine.0.path("home/.profile");
+    // A Latin-1 comment.
+    let user = b"# caf\xe9\nexport A=1\n";
+    std::fs::write(&profile, user).unwrap();
+    let out = machine.setup_with(&[], "", &[("SHELL", "/bin/sh")]);
+    assert!(out.status.success(), "{out:?}");
+    let marked = format!(
+        "{} # slicecache setup\n",
+        source_line(&String::from_utf8_lossy(&out.stdout))
+    );
+    let on = std::fs::read(&profile).unwrap();
+    assert_eq!(on, [&user[..], marked.as_bytes()].concat());
+    machine.good_setup(&["--off"], "");
+    assert_eq!(std::fs::read(&profile).unwrap(), user);
+    assert!(!machine.read(".cargo/config.toml").contains("slicecache"));
+}
+
+#[test]
 fn a_refusal_changes_nothing() {
     let machine = Machine::new();
     let env = machine.0.path("home").join(ENV);

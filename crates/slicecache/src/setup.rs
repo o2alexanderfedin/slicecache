@@ -52,8 +52,8 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
             .with_context(|| format!("cannot remove {}", env_file.display()))?;
         let mut profiles = Vec::new();
         for path in launcher::all_profile_files(&vars, &home) {
-            let old = read(&path)?;
-            let text = without_our_lines(&old);
+            let old = read_bytes(&path)?;
+            let text = without_our_lines_in_bytes(&old);
             if text != old {
                 profiles.push((path, text));
             }
@@ -112,7 +112,7 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     let profile_files = launcher::profile_files(&vars, &home, |path| path.exists());
     let mut profiles = Vec::new();
     for path in &profile_files {
-        let old = read(path)?;
+        let old = read_bytes(path)?;
         let text = launcher::with_profile_line(&old, &source_line);
         if text != old {
             profiles.push((path.clone(), text));
@@ -120,8 +120,8 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     }
     // The line of an older setup in a file that the shell no longer gets it from.
     for path in launcher::old_profile_files(&vars, &home) {
-        let old = read(&path)?;
-        let text = without_our_lines(&old);
+        let old = read_bytes(&path)?;
+        let text = without_our_lines_in_bytes(&old);
         if text != old {
             profiles.push((path, text));
         }
@@ -285,9 +285,17 @@ fn cargo_file() -> Result<PathBuf> {
 }
 
 fn without_our_lines(text: &str) -> String {
-    let lines = text.split_inclusive('\n');
+    // Whole lines go, so the rest is UTF-8 still.
+    String::from_utf8_lossy(&without_our_lines_in_bytes(text.as_bytes())).into_owned()
+}
+
+/// [`without_our_lines`] for a shell profile, which need not be UTF-8.
+fn without_our_lines_in_bytes(text: &[u8]) -> Vec<u8> {
+    let lines = text.split_inclusive(|&b| b == b'\n');
     lines
-        .filter(|line| !line.trim_end().ends_with(MARK))
+        .filter(|line| !line.trim_ascii_end().ends_with(MARK.as_bytes()))
+        .flatten()
+        .copied()
         .collect()
 }
 
@@ -349,8 +357,17 @@ fn read(path: &Path) -> Result<String> {
     }
 }
 
+/// [`read`] for a shell profile, which need not be UTF-8.
+fn read_bytes(path: &Path) -> Result<Vec<u8>> {
+    match std::fs::read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        other => other.with_context(|| path.display().to_string()),
+    }
+}
+
 /// Replace the file in one step. An old file keeps its permissions, but never more than `mode`.
-fn write(path: &Path, text: &str, mode: u32) -> Result<()> {
+fn write(path: &Path, text: impl AsRef<[u8]>, mode: u32) -> Result<()> {
+    let text = text.as_ref();
     // The file can be a link into a folder of dotfiles, and the link must stay.
     let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
     let old = std::fs::metadata(&path).map_or(mode, |old| old.permissions().mode());
@@ -364,7 +381,7 @@ fn write(path: &Path, text: &str, mode: u32) -> Result<()> {
             .mode(0o600)
             .open(&part)?;
         let done = file
-            .write_all(text.as_bytes())
+            .write_all(text)
             .and_then(|()| file.set_permissions(Permissions::from_mode(old & mode)))
             .and_then(|()| file.sync_all())
             .and_then(|()| std::fs::rename(&part, &path));

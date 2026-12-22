@@ -4,7 +4,7 @@
 //!
 //! The functions are pure: they read no environment and touch no file.
 
-use super::{MARK, without_our_lines};
+use super::{MARK, without_our_lines_in_bytes};
 use anyhow::{Result, bail};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -151,17 +151,20 @@ fn zdotdir(vars: &BTreeMap<String, String>, home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.to_owned())
 }
 
-/// The profile text with one marked line that runs `line`.
-pub fn with_profile_line(text: &str, line: &str) -> String {
+/// The profile text with one marked line that runs `line`. The text need not be UTF-8.
+pub fn with_profile_line(text: &[u8], line: &str) -> Vec<u8> {
     let marked = format!("{line} {MARK}");
-    if text.lines().any(|old| old == marked) {
+    let mut lines = text.split(|&b| b == b'\n');
+    if lines.any(|old| old.strip_suffix(b"\r").unwrap_or(old) == marked.as_bytes()) {
         return text.to_owned();
     }
-    let mut text = without_our_lines(text);
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    let mut text = without_our_lines_in_bytes(text);
+    if !text.is_empty() && !text.ends_with(b"\n") {
+        text.push(b'\n');
     }
-    text + &marked + "\n"
+    text.extend_from_slice(marked.as_bytes());
+    text.push(b'\n');
+    text
 }
 
 fn one_line(path: &str) -> Result<()> {
@@ -319,18 +322,23 @@ mod tests {
 
     #[test]
     fn a_profile_gets_one_marked_line() {
-        let user = "alias ll='ls -l'\n";
-        let on = with_profile_line(user, "L");
-        assert_eq!(on, "alias ll='ls -l'\nL # slicecache setup\n");
-        assert_eq!(with_profile_line(&on, "L"), on);
-        assert_eq!(without_our_lines(&on), user);
+        let add = |text: &[u8]| with_profile_line(text, "L");
+        let user = b"alias ll='ls -l'\n";
+        let on = add(user);
+        assert_eq!(on, b"alias ll='ls -l'\nL # slicecache setup\n");
+        assert_eq!(add(&on), on);
+        assert_eq!(without_our_lines_in_bytes(&on), user);
         assert_eq!(
-            with_profile_line("alias ll='ls -l'", "L"),
-            "alias ll='ls -l'\nL # slicecache setup\n"
+            add(b"alias ll='ls -l'"),
+            b"alias ll='ls -l'\nL # slicecache setup\n"
         );
-        assert_eq!(with_profile_line("", "L"), "L # slicecache setup\n");
-        let old = "a\nOLD # slicecache setup\nb\n";
-        assert_eq!(with_profile_line(old, "L"), "a\nb\nL # slicecache setup\n");
+        assert_eq!(add(b""), b"L # slicecache setup\n");
+        let old = b"a\nOLD # slicecache setup\nb\n";
+        assert_eq!(add(old), b"a\nb\nL # slicecache setup\n");
+        // A profile that is not UTF-8 keeps its bytes.
+        let latin = b"# caf\xe9\n";
+        assert_eq!(add(latin), b"# caf\xe9\nL # slicecache setup\n");
+        assert_eq!(without_our_lines_in_bytes(&add(latin)), latin);
     }
 
     #[test]
