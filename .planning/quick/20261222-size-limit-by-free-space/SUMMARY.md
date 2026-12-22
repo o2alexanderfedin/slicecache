@@ -27,6 +27,13 @@ status: complete
 - Stats: nothing prints the limit (`Stats` has no limit field; sccache `max_size` is `None`), so
   no output changed.
 
+## Deviation from the plan
+
+- No `StoreLimit` enum: `Config` holds the `SizeLimit` directly, `AUTO_LIMIT` is in
+  `config.rs`, and no limit is `SizeLimit::Fixed(u64::MAX)`.
+- No engine test for the blind-mode change: the unit tests cover `size_limit`, and the existing
+  blind-mode engine tests use a fixed limit, where old and new code give the same result.
+
 ## Tests
 
 - `evict.rs`: mid, small and large disk, follows the disk, fixed ignores the disk, keep-free on
@@ -35,5 +42,5 @@ status: complete
 - Gates: build, clippy `-D warnings`, fmt, and `cargo test --workspace --locked`: 368 passed,
   0 failed, 1 ignored.
 - `cpp.rs::teardown_leaves_nothing_listening` failed in two full runs, and also fails on
-  `origin/develop` (the store lock is still held just after stop); it passes alone. Not caused by
+  `origin/develop` in a full run of the cpp tests (the store lock is still held just after stop); it passes alone. Not caused by
   this task.
