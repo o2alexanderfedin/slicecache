@@ -120,6 +120,7 @@ struct FileConfig {
     peers: Option<Vec<String>>,
     peer_port: Option<u16>,
     mdns: Option<bool>,
+    cpp_path_swap: Option<Vec<String>>,
 }
 
 /// The settings of a program that has no flags of slicecache.
@@ -238,6 +239,11 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         Some(key) => Some(key.to_string_lossy().into_owned()),
         None => file.group_key,
     };
+    let mut cpp_path_swap = args
+        .cpp_path_swap
+        .or(file.cpp_path_swap)
+        .unwrap_or_default();
+    cpp_path_swap.retain(|glob| !glob.is_empty()); // SLICECACHE_CPP_PATH_SWAP= is off
     let mut peers = args.peers.or(file.peers).unwrap_or_default();
     peers.retain(|peer| !peer.is_empty()); // SLICECACHE_PEERS= is an empty list
     let network = match group_key.filter(|key| !key.is_empty()) {
@@ -259,7 +265,7 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         max_entry_bytes: max_entry_bytes.unwrap_or(MAX_ENTRY_BYTES),
         size_limit,
         network,
-        cpp_path_swap: Vec::new(),
+        cpp_path_swap,
     })
 }
 

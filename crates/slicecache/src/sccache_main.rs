@@ -32,13 +32,13 @@ pub fn sccache_main() {
     // Before the environment changes: a basedir of the user switches the C/C++ rule off, and
     // sccache removes PWD from the environment of a compile.
     let user_basedirs = std::env::var_os("SCCACHE_BASEDIRS").is_some();
+    let socket = server_socket();
     let hook = CppPaths::new(
         RealFs,
         user_basedirs,
         std::env::var_os("PWD"),
-        SwapOption::default(),
+        path_swap(&socket),
     );
-    let socket = server_socket();
     // When this fails, sccache says that it cannot use the socket, and compiles.
     let _ = socket.parent().map(private_dir);
     let shares = config::from_environment().is_ok_and(|config| config.network.is_some());
@@ -92,6 +92,22 @@ unsafe fn share_between_folders() {
             .collect::<Vec<_>>();
         // SAFETY: the caller has only this thread.
         unsafe { std::env::set_var(VERBATIM, names.join(",")) };
+    }
+}
+
+/// Option P of C/C++ compiles, from the settings. The check links of the fork go into a folder
+/// beside the server socket: short, and only for this user. This program runs one compile, so
+/// its process id and the time name the link of this compile.
+fn path_swap(socket: &Path) -> SwapOption {
+    let macros = config::from_environment().map_or_else(|_| Vec::new(), |c| c.cpp_path_swap);
+    let link_dir = socket.parent().map(|p| p.join("swap")).unwrap_or_default();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    SwapOption {
+        macros,
+        link_dir,
+        id: u64::from(std::process::id()) << 32 | u64::from(nanos),
     }
 }
 

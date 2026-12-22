@@ -269,16 +269,129 @@ pub struct SwapOption {
 
 /// True when `name` matches `pattern`, where `*` is any text and `?` one byte.
 fn glob(pattern: &str, name: &str) -> bool {
-    let _ = (pattern, name);
-    false
+    fn matches(p: &[u8], n: &[u8]) -> bool {
+        match p.split_first() {
+            None => n.is_empty(),
+            Some((b'*', rest)) => (0..=n.len()).any(|i| matches(rest, &n[i..])),
+            Some((&c, rest)) => n
+                .split_first()
+                .is_some_and(|(&d, tail)| (c == b'?' || c == d) && matches(rest, tail)),
+        }
+    }
+    matches(pattern.as_bytes(), name.as_bytes())
 }
+
+/// The bytes of the 16 hex digits of the number of a compile in the name of its check link: one
+/// of two sets per digit, so that the byte differs from A there. No byte is in both sets, also
+/// on a file system that ignores case.
+const DIGITS: [&[u8; 16]; 2] = [b"abcdefghijklmnop", b"0123456789qrstuv"];
 
 /// A, the real root padded in front to [`SWAP_LENGTH`] bytes, and Bp, a path in `link_dir` of
 /// the same length that differs from A at every byte after the first. `None` when the root is
-/// too long for this link folder.
+/// too long for this link folder, or the link folder is not a plain absolute path.
+///
+/// The pad of A is made against Bp: a `.` where Bp has a `/`, a `/` where Bp has a `.`, else
+/// the `/.` run. The name of the link holds `id` and then `x` (or `z` where A has an `x`).
 fn swap_spellings(real_root: &str, link_dir: &str, id: u64) -> Option<(String, String)> {
-    let _ = (real_root, link_dir, id);
-    None
+    let dir = link_dir.as_bytes();
+    let plain = link_dir.starts_with('/')
+        && !link_dir.ends_with('/')
+        && !link_dir.contains("//")
+        && !link_dir.contains("/./")
+        && !link_dir.contains("/../");
+    let pad = SWAP_LENGTH.checked_sub(real_root.len())?;
+    if !plain || !real_root.starts_with('/') || pad < dir.len() + 2 {
+        return None;
+    }
+    // The slashes and dots of Bp are all in the link folder and the `/` after it.
+    let wanted = |i: usize| match dir.get(i).copied().or((i == dir.len()).then_some(b'/')) {
+        Some(b'/') => Some(b'.'),
+        Some(b'.') => Some(b'/'),
+        _ => None,
+    };
+    let mut a = vec![b'/'];
+    for i in 1..pad {
+        let byte = match wanted(i) {
+            Some(byte) => byte,
+            None if a[i - 1] == b'/' && wanted(i + 1) != Some(b'.') => b'.',
+            None => b'/',
+        };
+        a.push(byte);
+    }
+    a.extend_from_slice(real_root.as_bytes());
+    if a[1] != b'.' || a.windows(2).any(|w| w == b"..") {
+        return None;
+    }
+    let mut bp = dir.to_vec();
+    bp.push(b'/');
+    for (n, &byte) in a.iter().enumerate().skip(bp.len()) {
+        let digit = n - dir.len() - 1;
+        bp.push(if digit < 16 {
+            let value = (id >> (4 * (15 - digit)) & 0xf) as usize;
+            let first = DIGITS[0][value];
+            if first == byte {
+                DIGITS[1][value]
+            } else {
+                first
+            }
+        } else if byte == b'x' {
+            b'z'
+        } else {
+            b'x'
+        });
+    }
+    let differ = a.iter().zip(&bp).skip(1).all(|(x, y)| x != y);
+    let name = bp.len() - dir.len() - 1;
+    if !differ || !(16..=255).contains(&name) {
+        return None;
+    }
+    Some((String::from_utf8(a).ok()?, String::from_utf8(bp).ok()?))
+}
+
+/// Why a flag of `cmdline` hides the path from the check compile, or writes more files.
+fn swap_refusal(cmdline: &[OsString]) -> Option<&'static str> {
+    const LEVEL_3: [&str; 7] = [
+        "-g3",
+        "-ggdb3",
+        "-gstabs3",
+        "-gstabs+3",
+        "-gxcoff3",
+        "-gxcoff+3",
+        "-gvms3",
+    ];
+    cmdline.iter().find_map(|arg| {
+        let arg = arg.to_str().unwrap_or_default();
+        if [
+            "-flto",
+            "-ffat-lto-objects",
+            "-emit-llvm",
+            "-fembed-bitcode",
+        ]
+        .iter()
+        .any(|f| arg.starts_with(f))
+        {
+            Some("LTO or bitcode")
+        } else if LEVEL_3.contains(&arg) || arg == "-fdebug-macro" {
+            Some("macro debug info")
+        } else if (arg == "-gz" || arg.starts_with("-gz=")) && arg != "-gz=none" {
+            Some("compressed debug sections")
+        } else if arg.starts_with("-gsplit-dwarf") || arg.starts_with("-save-temps") {
+            Some("more output files")
+        } else if arg == "-Xclang" {
+            Some("-Xclang")
+        } else {
+            None
+        }
+    })
+}
+
+/// The swap of one compile.
+struct Swap {
+    rewrites: Vec<(usize, String)>,
+    /// A.
+    spelling: String,
+    /// Bp.
+    check: String,
 }
 
 /// The change to one compile.
@@ -446,16 +559,104 @@ impl<P: FsProbe> CppPaths<P> {
             Some(spellings)
         });
         match shared {
-            Some(spellings) => Change {
-                flags: spellings
-                    .iter()
-                    .map(|folder| format!("-ffile-prefix-map={folder}=."))
-                    .collect(),
-                basedirs: Some(spellings.join(":")),
-                ..Change::default()
-            },
+            Some(spellings) => {
+                let mut change = Change {
+                    flags: spellings
+                        .iter()
+                        .map(|folder| format!("-ffile-prefix-map={folder}=."))
+                        .collect(),
+                    basedirs: Some(spellings.join(":")),
+                    ..Change::default()
+                };
+                let root = self.root(&source, &cwd, env_vars);
+                if let Some(swap) = root.and_then(|root| self.swap(cmdline, &root)) {
+                    change.rewrites = swap.rewrites;
+                    change
+                        .flags
+                        .push(format!("-ffile-prefix-map={}=.", swap.spelling));
+                    change.swap = Some(format!("{}\n{}", swap.spelling, swap.check));
+                }
+                change
+            }
             None => self.per_folder(&source, &cwd, env_vars),
         }
+    }
+
+    /// Option P for a compile with the root `root`: the listed `-D` values that start with the
+    /// root get A in its place. `None` when the option is off, no listed value holds the root,
+    /// or a guard refuses.
+    fn swap(&self, cmdline: &[OsString], root: &Path) -> Option<Swap> {
+        let macros = &self.swap.macros;
+        if macros.is_empty() {
+            return None;
+        }
+        let listed = |name: &str| macros.iter().any(|m| m == "all" || glob(m, name));
+        let [logical, real] = self.spellings(root)?;
+        // The longer spelling first: one can hold the other (`/tmp/p` in `/private/tmp/p`).
+        let mut spellings = [logical, real.clone()];
+        spellings.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        // (index, the argument up to the value, the value) of each listed define.
+        let mut defines = Vec::new();
+        let mut all = cmdline.iter().enumerate();
+        while let Some((index, arg)) = all.next() {
+            let (index, full, text) = if arg == "-D" {
+                let Some((index, next)) = all.next() else {
+                    break;
+                };
+                let Some(next) = next.to_str() else { continue };
+                (index, next, next)
+            } else if let Some(full) = arg.to_str()
+                && let Some(text) = full.strip_prefix("-D")
+            {
+                (index, full, text)
+            } else {
+                continue;
+            };
+            let Some((name, value)) = text.split_once('=') else {
+                continue;
+            };
+            let name = name.split('(').next().unwrap_or(name);
+            if listed(name) {
+                let head = &full[..full.len() - value.len()];
+                defines.push((index, head.to_owned(), value.to_owned()));
+            }
+        }
+        if let Some(why) = swap_refusal(cmdline) {
+            tracing::debug!("no path swap: {why}");
+            return None;
+        }
+        let link_dir = self.swap.link_dir.to_str()?;
+        let (spelling, check) = swap_spellings(&real, link_dir, self.swap.id)?;
+        let mut rewrites = Vec::new();
+        for (index, head, value) in defines {
+            let quoted = value.len() >= 2 && value.starts_with('"') && value.ends_with('"');
+            let bare = if quoted {
+                &value[1..value.len() - 1]
+            } else {
+                &value[..]
+            };
+            let held = spellings.iter().any(|s| bare.contains(s.as_str()));
+            if !held {
+                continue;
+            }
+            let rest = spellings.iter().find_map(|s| {
+                let rest = bare.strip_prefix(s.as_str())?;
+                (rest.is_empty() || rest.starts_with('/')).then_some(rest)
+            });
+            // The root not at the start, or more than one time: no swap at all.
+            let rest = rest.filter(|rest| !spellings.iter().any(|s| rest.contains(s.as_str())))?;
+            let new = if quoted {
+                format!("{head}\"{spelling}{rest}\"")
+            } else {
+                format!("{head}{spelling}{rest}")
+            };
+            rewrites.push((index, new));
+        }
+        (!rewrites.is_empty()).then_some(Swap {
+            rewrites,
+            spelling,
+            check,
+        })
     }
 
     /// No root: the key holds the real cwd and the real folder of the source, after a value
@@ -496,6 +697,11 @@ impl<P: FsProbe> CompileHook for CppPaths<P> {
             cmdline[index] = arg.into();
         }
         cmdline.extend(change.flags.into_iter().map(OsString::from));
+        // Only this hook asks the fork for a swap.
+        env_vars.retain(|(k, _)| k != SWAP_VAR);
+        if let Some(swap) = change.swap {
+            env_vars.push((SWAP_VAR.into(), swap.into()));
+        }
         if let Some(basedirs) = change.basedirs {
             set_var(env_vars, BASEDIRS, basedirs.into());
         }
