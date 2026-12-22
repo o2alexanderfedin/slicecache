@@ -3,7 +3,7 @@
 mod common;
 
 use common::cpp::{CppSandbox, copy_tree, holds};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A C file whose function returns its own path.
 const NAMES_ITS_PATH: &str = "const char *w(void) { return __FILE__; }\n";
@@ -341,4 +341,135 @@ fn a_path_in_a_define_or_header_keeps_the_key_per_folder() {
         assert!(holds(&bytes, &text(&two)), "{object} names its own folder");
         names_none_of(&bytes, &one);
     }
+}
+
+/// A project at `root` with `.git`, `src/a.c` and `src/b.c` that include `include/h.h`. `tag`
+/// makes the sources of each flow their own.
+fn clone_with_header(root: &Path, tag: &str) {
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("include")).unwrap();
+    std::fs::write(root.join("include/h.h"), "#define H 2\n").unwrap();
+    for name in ["a", "b"] {
+        let text = format!("#include \"h.h\"\nint {name}_{tag}(void) {{ return H; }}\n");
+        std::fs::write(root.join(format!("src/{name}.c")), text).unwrap();
+    }
+}
+
+/// Run `program args` in `cwd` through the sandbox. It must pass. Returns stdout.
+fn run(cache: &CppSandbox, cwd: &Path, program: &str, args: &[&str]) -> String {
+    let out = cache.command(program, cwd).args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{program} {args:?}: {stderr}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Direct cache hits of the server, from `sccache --show-stats --stats-format=json`.
+fn direct_cache_hits(cache: &CppSandbox) -> u64 {
+    let out = cache.sccache(&["--show-stats", "--stats-format=json"]);
+    let stats: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let counts = &stats["stats"]["direct_cache_hits"]["counts"];
+    let counts = counts.as_object().expect("direct_cache_hits has counts");
+    counts.values().map(|n| n.as_u64().unwrap()).sum()
+}
+
+/// Out of tree with ninja, as CMake makes it: `<clone>/proj` and `<clone>/build`, with
+/// `deps = gcc`. Clone one, then clone two, which must get both objects from the cache.
+/// `before` is the count of puts and hits before. Returns the build folder of clone two.
+fn ninja_flow(cache: &CppSandbox, before: u64, env: &[(&str, &str)]) -> PathBuf {
+    let (one, two) = (cache.path("ninja/one"), cache.path("ninja/two"));
+    clone_with_header(&one.join("proj"), "ninja");
+    copy_tree(&one.join("proj"), &two.join("proj"));
+    for clone in [&one, &two] {
+        let (proj, build) = (text(&clone.join("proj")), clone.join("build"));
+        std::fs::create_dir_all(&build).unwrap();
+        let ninja = format!(
+            "rule cc\n  command = {} cc -MD -MF $out.d -I{proj}/include -g -c $in -o $out\n  \
+             depfile = $out.d\n  deps = gcc\n\
+             build a.o: cc {proj}/src/a.c\nbuild b.o: cc {proj}/src/b.c\n",
+            env!("CARGO_BIN_EXE_sccache"),
+        );
+        std::fs::write(build.join("build.ninja"), ninja).unwrap();
+        let mut c = cache.command("ninja", &build);
+        let out = c.envs(env.iter().copied()).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let wanted = if clone == &one { "puts" } else { "hits" };
+        cache.wait_for(wanted, before + 2);
+    }
+    two.join("build")
+}
+
+/// In tree with make and `-MD -MF`. Clone one, then clone two, which must get both objects
+/// from the cache. Returns the root of clone two.
+fn make_flow(cache: &CppSandbox, before: u64, env: &[(&str, &str)]) -> PathBuf {
+    let (one, two) = (cache.path("make/one"), cache.path("make/two"));
+    clone_with_header(&one, "make");
+    let makefile = format!(
+        "CC = {} cc\nCFLAGS = -g -Iinclude\nOBJS = src/a.o src/b.o\n\
+         all: $(OBJS)\n%.o: %.c\n\t$(CC) $(CFLAGS) -MD -MF $@.d -c $< -o $@\n\
+         -include $(OBJS:=.d)\n",
+        env!("CARGO_BIN_EXE_sccache"),
+    );
+    std::fs::write(one.join("Makefile"), makefile).unwrap();
+    copy_tree(&one, &two);
+    for clone in [&one, &two] {
+        let mut c = cache.command("make", clone);
+        let out = c.envs(env.iter().copied()).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let wanted = if clone == &one { "puts" } else { "hits" };
+        cache.wait_for(wanted, before + 2);
+    }
+    two
+}
+
+/// `make -q all` in `root` exits 0: nothing to do.
+fn make_has_no_work(cache: &CppSandbox, root: &Path) {
+    let status = cache.command("make", root).args(["-q", "all"]).status();
+    assert!(status.unwrap().success(), "make -q finds work in {root:?}");
+}
+
+#[test]
+fn ninja_finds_no_work_after_a_hit_from_another_clone() {
+    let cache = CppSandbox::new();
+    if !cache.require_tool("ninja") {
+        return;
+    }
+    let build = ninja_flow(&cache, 0, &[]);
+    assert!(run(&cache, &build, "ninja", &["-n"]).contains("no work to do"));
+    let deps = run(&cache, &build, "ninja", &["-t", "deps"]);
+    let header = cache.path("ninja/two/proj/include/h.h");
+    assert!(deps.contains(&text(&header)), "{deps}");
+    names_none_of(deps.as_bytes(), &cache.path("ninja/one"));
+}
+
+#[test]
+fn make_finds_no_work_after_a_hit_from_another_clone() {
+    let cache = CppSandbox::new();
+    let two = make_flow(&cache, 0, &[]);
+    make_has_no_work(&cache, &two);
+    for name in ["src/a.o.d", "src/b.o.d"] {
+        let bytes = std::fs::read(two.join(name)).unwrap();
+        names_none_of(&bytes, &cache.path("make/one"));
+    }
+}
+
+#[test]
+fn direct_mode_stays_off() {
+    let cache = CppSandbox::new();
+    let direct = [("SCCACHE_DIRECT", "true")];
+    let two = make_flow(&cache, 0, &direct);
+    make_has_no_work(&cache, &two);
+    if cache.require_tool("ninja") {
+        let build = ninja_flow(&cache, 2, &direct);
+        assert!(run(&cache, &build, "ninja", &["-n"]).contains("no work to do"));
+    }
+    assert_eq!(direct_cache_hits(&cache), 0);
 }
