@@ -1,7 +1,7 @@
 //! The server side: a [`Server`] serves a [`Backend`] on a Unix socket, and [`CacheBackend`]
 //! is a backend over a slicecache [`Cache`].
 
-use crate::codec::{self, Answer, Greeting, ReadError, Request, capability};
+use crate::codec::{self, Answer, Greeting, Info, Key, ReadError, Request, capability};
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures_util::future::BoxFuture;
@@ -37,7 +37,27 @@ pub trait Backend: Send + Sync {
 
     /// True when the key was removed, false when it was not there or cannot be removed.
     async fn remove(&self, key: &[u8]) -> Result<bool, Fault>;
+
+    /// True when the key is there. ccache asks it only before it shares a local entry.
+    async fn exists(&self, key: &[u8]) -> Result<bool, Fault> {
+        Ok(self.get(key).await?.is_some())
+    }
+
+    /// Who serves, and lines for the log of ccache. ccache asks it only when its log is on.
+    async fn info(&self) -> Info {
+        Info {
+            identity: format!("slicecache-crsh {}", env!("CARGO_PKG_VERSION")),
+            diagnostics: Vec::new(),
+        }
+    }
 }
+
+/// The capabilities of the greeting: get, put and remove; info; exists.
+pub const CAPABILITIES: [u8; 3] = [
+    capability::GET_PUT_REMOVE,
+    capability::INFO,
+    capability::EXISTS,
+];
 
 /// What a `stop` does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +90,7 @@ impl Server {
         Server {
             backend,
             max_value,
-            capabilities: vec![capability::GET_PUT_REMOVE],
+            capabilities: CAPABILITIES.to_vec(),
             stop,
         }
     }
@@ -128,23 +148,61 @@ impl Server {
         }
     }
 
+    /// One function per operation. An empty key is err, and the connection goes on.
     async fn answer(&self, request: Request) -> Answer {
-        let backend = &self.backend;
         match request {
-            Request::Get(key) => match backend.get(key.as_bytes()).await {
-                Ok(Some(value)) => Answer::Value(value),
-                Ok(None) => Answer::Noop,
-                Err(fault) => Answer::Err(fault.0),
-            },
+            Request::Get(key) => self.get(&key).await,
             Request::Put {
                 key,
                 overwrite,
                 value,
-            } => done(backend.put(key.as_bytes(), value, overwrite).await),
-            Request::Remove(key) => done(backend.remove(key.as_bytes()).await),
-            Request::Info | Request::Exists(_) => Answer::Err("not supported".to_owned()),
+            } => self.put(&key, value, overwrite).await,
+            Request::Remove(key) => match checked(&key) {
+                Ok(key) => done(self.backend.remove(key).await),
+                Err(answer) => answer,
+            },
+            Request::Exists(key) => self.exists(&key).await,
+            Request::Info => Answer::Info(self.backend.info().await),
             Request::Stop => Answer::Ok,
         }
+    }
+
+    async fn get(&self, key: &Key) -> Answer {
+        let key = match checked(key) {
+            Ok(key) => key,
+            Err(answer) => return answer,
+        };
+        match self.backend.get(key).await {
+            Ok(Some(value)) => Answer::Value(value),
+            Ok(None) => Answer::Noop,
+            Err(fault) => Answer::Err(fault.0),
+        }
+    }
+
+    async fn put(&self, key: &Key, value: Bytes, overwrite: bool) -> Answer {
+        match checked(key) {
+            Ok(key) => done(self.backend.put(key, value, overwrite).await),
+            Err(answer) => answer,
+        }
+    }
+
+    async fn exists(&self, key: &Key) -> Answer {
+        let key = match checked(key) {
+            Ok(key) => key,
+            Err(answer) => return answer,
+        };
+        match self.backend.exists(key).await {
+            Ok(found) => Answer::Exists(found),
+            Err(fault) => Answer::Err(fault.0),
+        }
+    }
+}
+
+/// The bytes of a key, or err for an empty key: the store needs one byte or more.
+fn checked(key: &Key) -> Result<&[u8], Answer> {
+    match key.as_bytes() {
+        [] => Err(Answer::Err("the key is empty".to_owned())),
+        bytes => Ok(bytes),
     }
 }
 
@@ -233,5 +291,17 @@ impl Backend for CacheBackend {
     /// The cache cannot remove one key, and the spec allows noop.
     async fn remove(&self, _key: &[u8]) -> Result<bool, Fault> {
         Ok(false)
+    }
+
+    /// The body of a hit is dropped unread.
+    async fn exists(&self, key: &[u8]) -> Result<bool, Fault> {
+        Ok(self.cache.get(&entry_key(key)?).await.is_some())
+    }
+
+    async fn info(&self) -> Info {
+        Info {
+            identity: format!("slicecache {}", env!("CARGO_PKG_VERSION")),
+            diagnostics: Vec::new(),
+        }
     }
 }

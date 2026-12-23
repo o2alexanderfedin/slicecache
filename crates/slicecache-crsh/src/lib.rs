@@ -8,4 +8,4 @@ mod server;
 
 pub use client::{Client, ClientError};
 pub use codec::{Info, Key};
-pub use server::{Backend, CacheBackend, Ended, Fault, NAMESPACE, Server, StopMode};
+pub use server::{Backend, CAPABILITIES, CacheBackend, Ended, Fault, NAMESPACE, Server, StopMode};
