@@ -33,7 +33,7 @@
 
 ### ccache storage helper
 
-- [ ] **CCH-01**: A spike with real ccache 4.14 decides the URL form (`crsh:` against a helper binary), what ccache does after an `err` or a timeout, `put` replace semantics, and who hosts the store when only ccache runs; the decision is written down
+- [x] **CCH-01**: A spike with real ccache 4.14 decides the URL form (`crsh:` against a helper binary), what ccache does after an `err` or a timeout, `put` replace semantics, and who hosts the store when only ccache runs; the decision is written down
 - [ ] **CCH-02**: slicecache speaks the ccache storage-helper protocol (greeting, `get`, `put`, `remove`, `stop`, `info`, `exists`), with keys of at most 255 bytes and entry size limits, tested without a ccache binary
 - [ ] **CCH-03**: The helper reaches the store through the process that owns the store lease and never opens the store itself
 - [ ] **CCH-04**: `slicecache setup --ccache` configures ccache to use slicecache with `compression = false`, and the release packages and `install.sh` install what the chosen URL form needs
@@ -90,7 +90,7 @@
 | CPATH-04 | Phase 8.1 | Complete |
 | CPATH-05 | Phase 8.1 | Complete |
 | CPATH-06 | Phase 8.1 | Pending (deferred) |
-| CCH-01 | Phase 9 | Pending |
+| CCH-01 | Phase 9 | Complete |
 | CCH-02 | Phase 9 | Pending |
 | CCH-03 | Phase 9 | Pending |
 | CCH-04 | Phase 9 | Pending |
