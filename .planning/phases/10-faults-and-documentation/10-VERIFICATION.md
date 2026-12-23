@@ -1,8 +1,8 @@
 ---
 phase: 10-faults-and-documentation
-verified: 2026-12-23T09:55:00Z
+verified: 2026-12-23T09:40:24Z
 status: passed
-score: 15/15 must-haves verified
+score: 16/16 must-haves verified (the option P must-have dropped by owner decision)
 verified_head: 99e68e5d55ed31718ef33ad5679160cdcb454820
 covered_files:
   - .planning/phases/10-faults-and-documentation/10-01-PLAN.md
@@ -19,18 +19,18 @@ covered_files:
   - docs/cpp.md
 covered_digest: "v4:sha256:fb1712432441e0751938bedf63a353bae6f55f60520098e9a57bab7411fade45"
 behavior_unverified: 0
-overrides_applied: 1
-overrides:
-  - must_have: "With SLICECACHE_CPP_PATH_SWAP=all and no server able to start, a program built from a path define runs and prints a path that names the same folder as the define"
-    reason: "Option P (CPATH-03, SLICECACHE_CPP_PATH_SWAP) was dropped by the owner on 2026-12-23 and its code was removed (commit ccc15ab, PR #72, merged into develop and into this branch). The fault test of a removed feature was removed with it. REQUIREMENTS.md lines 46 and 89 record the decision. The other three 'stopped' cases of the sccache path still have tests."
-    accepted_by: "project owner (CPATH-03 drop, REQUIREMENTS.md; PR #72 merged)"
-    accepted_at: "2026-12-23T08:53:29Z"
+overrides_applied: 0
+dropped:
+  - must_have: "10-01: with SLICECACHE_CPP_PATH_SWAP=all and no server able to start, a program built from a path define runs and prints a path that names the same folder as the define"
+    requirement: CPATH-03
+    by: owner decision 2026-12-23 (REQUIREMENTS.md lines 46 and 89; PR #72, merged 2026-12-23T08:53:29Z)
+    reason: "Option P was removed from the code (commit ccc15ab), and its fault test went with it. The verifier did not accept this; it follows the recorded owner decision, as 08.1-VERIFICATION.md did. The owner may review it."
 ---
 
 # Phase 10: Faults and Documentation Verification Report
 
 **Phase Goal:** On both C/C++ paths, a slicecache fault never breaks a build, and a user can read how to set up C/C++ caching and what its limits are.
-**Verified:** 2026-12-23T09:55:00Z, at commit 99e68e5 (head of PR #73, branch `feature/v1.1-phase-10-w2`)
+**Verified:** 2026-12-23T09:40:24Z, at commit 99e68e5 (head of PR #73, branch `feature/v1.1-phase-10-w2`)
 **Status:** passed
 **Re-verification:** No (initial verification)
 
@@ -47,7 +47,7 @@ Roadmap success criteria first (the contract), then the plan truths that add det
 | SC3 | The documentation tells how to use the C/C++ launcher and ccache, says that objects and debug info hold paths relative to the project root, says that all peers need the same toolchain, and gives the limits (GUI IDEs, existing build trees) | ✓ VERIFIED | `docs/cpp.md`: "Switch it on/off", "Make and other build tools", "ccache", "Paths in objects and debug info" (line 98), "Share with other machines" (lines 116 to 122), "Limits" (IDE line 130, build folders line 131, D-06 line 136, D-08 line 137). Each text and time was compared with the code (see "Docs against code" below). README links the page from the status line, install text, install table, What to know and Tools |
 | 1 | 10-01: server killed by `kill -9` during `make -j4` of 16 files: make exits 0, objects byte-equal to plain `cc` plus the two path maps, `compiling locally` on stderr | ✓ VERIFIED | `a_server_killed_during_a_parallel_build_does_not_stop_it` passes; it also proves that the next server gets hits |
 | 2 | 10-01: store held by `slicecache daemon`, store folder mode 0755, no server can start: exit 0, byte-equal object, `slicecache: none, because` or `compiling locally` | ✓ VERIFIED | `a_store_that_slicecache_daemon_has_does_not_stop_a_compile`, `a_store_folder_that_others_can_open_does_not_stop_a_compile`, `a_compile_runs_locally_when_no_server_can_start` pass |
-| 3 | 10-01: with `SLICECACHE_CPP_PATH_SWAP=all` and no server, a program from a path define finds its data | PASSED (override) | Override: option P (CPATH-03) dropped by the owner on 2026-12-23 and removed from the code (PR #72). The test went with the feature. See frontmatter |
+| 3 | 10-01: with `SLICECACHE_CPP_PATH_SWAP=all` and no server, a program from a path define finds its data | DROPPED (owner decision) | Option P (CPATH-03) was dropped by the owner on 2026-12-23 and removed from the code (PR #72). The test went with the feature. Not counted in the score. See `dropped:` in the frontmatter |
 | 4 | 10-01: `SLICECACHE_MAX_STORE_BYTES=1`: exit 0, `refused` >= 1, `entries` 0, the same compile again is no hit, both objects byte-equal | ✓ VERIFIED | `a_full_store_does_not_stop_a_compile_and_stores_nothing` (cpp_faults.rs) passes |
 | 5 | 10-01: store lock held by the test: compile < 15 s, byte-equal, `--show-stats` names the busy store; after release the store opens again and a new compile is stored | ✓ VERIFIED | `a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time` passes; the late_cache unit test `a_store_that_stays_busy_is_a_miss_after_a_limit_and_is_used_when_it_is_free` passes |
 | 6 | 10-01: peer server paused with SIGSTOP: compile in the other sandbox < 10 s, no new hit, no new received bytes, byte-equal; `SIGCONT` before teardown | ✓ VERIFIED | `a_paused_peer_holds_a_compile_for_a_short_time` passes. The test first proves a peer hit (`bytes_served_peers` > 0), then checks that the paused compile leaves `hits` at 1 and `bytes_received` unchanged (stronger than the plan's "0 received bytes", which the plan got wrong: peers exchange bytes before the pause). `Paused` sends `-CONT` on drop and is declared after the sandboxes |
@@ -62,7 +62,7 @@ Roadmap success criteria first (the contract), then the plan truths that add det
 
 Plan 10-02 truths (README link, on/off texts, paths, toolchain, limits, faults with time limits, links resolve) are covered by SC3, rows 13 and 14, and the link check below.
 
-**Score:** 15/15 truths verified (14 VERIFIED, 1 PASSED by override; 0 present, behavior-unverified). The 15 are the 3 roadmap criteria plus the 12 distinct plan truths above that do not restate them.
+**Score:** 16/16 truths verified (the 17 rows above less the dropped row 3; 0 present, behavior-unverified). Rows 8, 13 and 14 overlap SC2 and SC3 and are counted as separate rows.
 
 **Plan wording deviation (not a gap).** The truths of plan 10-03 say "byte-equal to a plain compile". The tests compare with the same line through ccache with no remote storage, an own empty cache folder and `CCACHE_RECACHE=1`, because ccache adds `-fdiagnostics-urls=always` for GCC and GCC writes it into `DW_AT_producer` (stock ccache does the same). The reference runs the real compiler with no cache lookup, so it is the correct object; SC1 asks for "correct objects", and that holds.
 
@@ -77,7 +77,7 @@ Plan 10-02 truths (README link, on/off texts, paths, toolchain, limits, faults w
 | D-06 hung server: client has no time limit for the server's answer | `do_compile` in `third_party/sccache/src/commands.rs:740-755`: local compile only on an I/O error of `request_compile`, no deadline | yes |
 | D-08 missing helper fails each compile; a new shell is safe because `env.sh` is guarded | `if [ -x <helper> ]` group (`setup/ccache.rs:74`); tests `a_missing_helper_path_is_a_build_error` (ccache.rs) and `a_new_shell_builds_with_plain_ccache_when_the_helper_is_gone` pass | yes |
 | A helper that does not start costs 10 s and `remote_storage_timeout` | `a_helper_that_exits_at_start_costs_one_wait` passes | yes |
-| Toolchain rule: same compiler, headers/SDK, flags, else no hits, never wrong ones | key holds compiler and preprocessed text (sccache design); text is in "Share with other machines" | yes (design statement) |
+| Toolchain rule: same compiler, headers/SDK, flags, else no hits, never wrong ones | the C key is `HashKeyParams::new(&self.executable_digest, language, &common_and_arch_args, &preprocessor_output)` (`third_party/sccache/src/compiler/c.rs:712-716`): the compiler file digest, the flags and the text after the preprocessor (which holds the system headers) | yes |
 | Relative paths: `-ffile-prefix-map=<root>=.` for both spellings; root order `SLICECACHE_PROJECT_ROOT` (absolute, holds the source), nearest `.git`, then the cwd; `SCCACHE_BASEDIRS` off switch; five user maps stop the rule | `cpp_paths.rs` module comment lines 1-26, `PROJECT_ROOT` check with `is_absolute()` (line 337), `USER_MAPS` (5 flags) | yes |
 | Path maps only for cc, c++, gcc, g++, clang, clang++, with a target prefix or a version suffix | `MAP_COMPILERS` and `takes_prefix_map` (`cpp_paths.rs:141-160`) | yes |
 | Profile files per shell (zsh `.zshenv` and `$ZDOTDIR/.zshenv`; bash `.bashrc` plus first login file; sh/dash/ksh `.profile`) | `setup/launcher.rs:100-114` | yes |
@@ -116,10 +116,11 @@ Not applicable: tests and documentation, no rendered dynamic data.
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
+| Build | `cargo build --workspace --all-targets --locked -j 4` | last line "Finished `dev` profile ... in 3m 36s" (warnings only in the fork lib, which has its own lint rules) | ✓ PASS |
 | Workspace gate | `SLICECACHE_TEST_REQUIRE_TOOLS=ninja,ccache nice -n 15 cargo test --workspace --locked -j 4 -- --test-threads=4` | exit 0; cpp_faults 7, ccache_faults 7, ccache 9, ccache_helper 8, cpp 19, sccache 34, stats 4, lib 81, core engine 48 passed | ✓ PASS |
 | Paused get (SC2) | `cargo test -p slicecache --test ccache_faults -- --exact a_paused_owner_ends_a_get_before_the_data_timeout --nocapture` | 5.16 s, passed | ✓ PASS |
 | Paused put | same, `a_paused_owner_ends_a_put_before_the_data_timeout` | put part 8.0 s, passed | ✓ PASS |
-| Clippy | `cargo clippy --workspace --all-targets --locked -j 4 -- -D warnings` | Finished, no warning | ✓ PASS |
+| Clippy | `cargo clippy --workspace --all-targets --locked -j 4 -- -D warnings` | last line "Finished `dev` profile ... in 1m 42s", no warning or error lines (the exit code was not captured in zsh; with `-D warnings` a warning would stop before "Finished") | ✓ PASS |
 | Format | `cargo fmt --all --check` | exit 0 | ✓ PASS |
 | Architecture | `scripts/check-architecture.sh` | "architecture rules hold" | ✓ PASS |
 | Linux | CI `rust` job (ubuntu-latest, ccache 4.14.4, `SLICECACHE_TEST_REQUIRE_TOOLS=ninja,ccache`) at 99e68e5 | pass; log shows all 14 fault tests `ok` | ✓ PASS |
@@ -153,9 +154,9 @@ None.
 
 ### Gaps Summary
 
-No gaps. Both C/C++ paths have a full fault matrix with tests that run real tools (sccache fork, ccache 4.14, make) and pass on macOS and Linux. Each fault gives exit 0 and the correct object, and each test checks a sign that the fault fired. The ccache get and put end before ccache's 10 s timeout, checked by ccache's own `remote_storage_timeout` counter. `docs/cpp.md` matches the code for every time limit, printed text and rule, and states D-06 and D-08 as limits by owner decision. One plan truth (the option P fault test) is accepted by override, because the owner removed option P on 2026-12-23.
+No gaps. Both C/C++ paths have a full fault matrix with tests that run real tools (sccache fork, ccache 4.14, make) and pass on macOS and Linux. Each fault gives exit 0 and the correct object, and each test checks a sign that the fault fired. The ccache get and put end before ccache's 10 s timeout, checked by ccache's own `remote_storage_timeout` counter. `docs/cpp.md` matches the code for every time limit, printed text and rule, and states D-06 and D-08 as limits by owner decision. One plan truth (the option P fault test) is dropped, not verified, because the owner removed option P on 2026-12-23; the owner may review this.
 
 ---
 
-_Verified: 2026-12-23T09:55:00Z_
+_Verified: 2026-12-23T09:40:24Z_
 _Verifier: Claude (gsd-verifier)_
