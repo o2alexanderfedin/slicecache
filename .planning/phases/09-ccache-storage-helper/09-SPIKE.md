@@ -292,8 +292,9 @@ The greeting lists `0x00 0x01 0x02` (X8).
 ### 5.4 Other settings
 
 - `compression = false` (`CCACHE_NOCOMPRESS=1`), as the roadmap requires.
-- `remote_only = true` is the recommendation (store once). With `false`, a fault still gives local hits (X9), but each entry is kept twice. PENDING OWNER.
+- `remote_only = true` is the recommendation (store once). With `false`, a fault still gives local hits (X9), but each entry is kept twice. Owner decision 2026-12-22: `true`.
 - ccache 4.13 is the floor (helpers); 4.14 adds `exists`, `info` and the named capability list. The spec at tag `v4.13` has the same greeting frame (`<protocol_ver> <cap_len> <cap>*`) but defines only `0x00`. No run with ccache 4.13 was made, so "4.13 accepts a greeting that also lists `0x01 0x02`" is **not verified**; the frame allows it, and a test on 4.13 belongs to the CI job of this phase. Setup reads `ccache --version` and refuses below 4.13.
+- Verified with ccache 4.13 on 2026-12-22: the official `ccache-4.13-darwin.tar.gz` (SHA-256 checked) ran `a_second_compile_gets_a_remote_hit_through_the_helper` (`crates/slicecache/tests/ccache.rs`) with the greeting `0x00 0x01 0x02`, and the test passed (a remote hit through the helper). So ccache 4.13 accepts the longer capability list, and the floor stays 4.13 with no fallback.
 - The settings go in environment variables in the Phase 7 env file, not in `ccache.conf` (X11 shows that this works with an empty `ccache.conf`). Setup does not edit a file that the user owns. The `CCACHE_*` names that setup writes go on the exclusion list of the Phase 7 conflict check.
 
 ## 6. Questions for the owner (hard to reverse)
