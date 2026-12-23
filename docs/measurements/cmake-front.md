@@ -2,6 +2,8 @@
 
 abseil-cpp with Apple clang on macOS: every warm build and the build in a second folder got all 439 compiles from the cache, and used 4.5 times less CPU than a build with no cache. The store keeps the plain entries in 0.23 of their size, but for one build a cache that keeps each object file once with zstd level 1 is about 15% smaller; chunk dedup only pays across versions (after 4 commits: 0.97).
 
+clang2rust (the owner's project, LLVM 22 clang) on macOS: warm builds and a worktree got all or all but 2 compiles from the cache, in slicecache and in stock ccache, with about the same CPU time in both. ccache's direct mode did not help, because the clang headers turn it off. The store kept one build in 11% less disk than ccache and than a per-file zstd cache.
+
 ## abseil-cpp on macOS (Apple clang)
 
 | Build | C/C++ hits of 439 | CPU (s) | Wall (s) |
@@ -75,11 +77,71 @@ CPU time is the main figure: other work ran on the Mac, and the load average wen
 
 ### What this says for Phase 9 (the ccache path)
 
-For C/C++ objects, chunk dedup does not make the store smaller than a plain per-file zstd cache for one build (0.84). It pays only across versions: a commit that changes a header added half the bytes, and the gap closed to 0.97 after 4 commits. The Rust figure is similar in kind (one build: 0.19 of plain entry bytes). So the case for Phase 9 rests on sharing (peers, no cache service) and on long series of versions, not on the disk use of one build. clang2rust (plan 08-02) has more compiles with debug info and a series of 4 real commits; its numbers decide this better than abseil.
+For C/C++ objects, chunk dedup does not make the store smaller than a plain per-file zstd cache for one build (0.84). It pays only across versions: a commit that changes a header added half the bytes, and the gap closed to 0.97 after 4 commits. The Rust figure is similar in kind (one build: 0.19 of plain entry bytes). So for abseil, the case for Phase 9 rests on sharing (peers, no cache service) and on long series of versions, not on the disk use of one build.
+
+clang2rust changes this: its objects are large (about 25 MiB of plain entry for each compile) and have many equal chunks, so the store is 11% smaller than a per-file zstd cache, and than ccache, for one build (baseline/disk 1.12), and the gap grows over the series (1.13). Its warm builds also show that ccache's direct mode gives no gain on a project that includes the clang headers. So on the owner's main project, the sccache path of slicecache is as fast as ccache on a hit, and uses less disk. For this project, the ccache path (Phase 9) gives no more speed on a hit than the sccache path, because ccache's direct mode is off; its value is for builds that already call ccache.
 
 ## clang2rust on macOS
 
-Measured in plan 08-02.
+clang2rust is a private project of the owner. Its C++ part is built with LLVM 22.1.4 clang and libc++, so it is not an Apple clang data point. The rows hold only counts, sizes, ratios, times and the labels c1 to c4.
+
+**Main results (the src part, 377 compiles, without the tests):**
+
+- **Warm builds:** all 377 compiles came from the cache in both arms. slicecache and ccache used about the same CPU time: 714 and 742 s for slicecache, 668 and 847 s for ccache. That is 13 times less than a cold build (9,419 s).
+- **ccache did not use its direct mode for most compiles:** only 32 of 377 hits were direct hits. The other 345 ran the preprocessor first, as each hit of slicecache does. In a sample of 10 compiles with the ccache log on, 9 had the line `Found #embed in` a clang header of LLVM 22 (`TokenKinds.def`, `Expr.h`, `Sema.h`), followed by `Disabling direct mode`. Most source files of the project include these headers. So for this project the missing direct mode of slicecache (CPP-06) costs nothing against ccache 4.14.
+- **Worktree:** 375 of 377 hits in both arms. The 2 misses are compiles that the path-text rule keeps per folder: the code uses a `-D` value with a path of the build folder. 4 other compiles have such a value but do not use it, and rule K shares them.
+- **Disk:** one build is 9,301 MiB of plain entries. The store keeps them in 1,719 MiB (0.185). This is 11% less than ccache (1,929 MiB) and 11% less than the per-file zstd baseline (1,927 MiB). Unlike abseil, chunk dedup pays already within one build.
+- **Series:** the 3 newer commits changed few compiles (1, 1 and 2 misses). They added 0.7, 5.0 and 2.6 MiB to the store, against 1.0, 7.2 and 6.5 MiB to the baseline.
+
+### Rows (the src part)
+
+All builds ran with 4 jobs (`cmake --build -j 4`, `CARGO_BUILD_JOBS=4`) at nice 15, on a Mac that other agents and a long test run used at the same time. The load average before the builds was 17 to 25 (one build: 72), on 32 threads. Thus the times compare the arms under the same conditions; they are not absolute figures. CPU time is the main figure.
+
+| Arm | Step | Commit | Rep | N | C/C++ hits | Misses | Not cacheable | Hit rate | Cache on disk (MiB) | disk/entry | baseline zstd/disk | Disk added (MiB) | Wall (s) | CPU (s) | of it server (s) | Jobs | Load before, after | Valid |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| slicecache | cold | c1 | 1 | 377 | 0 | 377 | 0 | 0.0% | 1,719.0 | 0.185 | 1.121 | - | 2844.3 | 9418.6 | 9120.9 | 4 | 17.8, 18.9 | yes |
+| slicecache | warm | c1 | 1 | 377 | 377 | 0 | 0 | 100.0% | 1,719.1 | 0.185 | 1.121 | - | 154.5 | 714.1 | 423.3 | 4 | 18.4, 22.4 | yes |
+| slicecache | warm | c1 | 2 | 377 | 377 | 0 | 0 | 100.0% | 1,719.1 | 0.185 | 1.121 | - | 160.4 | 741.8 | 423.8 | 4 | 22.9, 24.4 | yes |
+| slicecache | folder | c1 | 1 | 377 | 375 | 2 | 0 | 99.5% | 1,721.6 | 0.184 | 1.127 | - | 180.4 | 822.0 | 499.6 | 4 | 17.2, 22.4 | yes |
+| slicecache | series | c2 | 1 | 377 | 376 | 1 | 0 | 99.7% | 1,722.3 | 0.184 | 1.127 | 0.7 | 192.8 | 848.8 | 523.3 | 4 | 71.7, 25.1 | yes |
+| slicecache | series | c3 | 1 | 377 | 376 | 1 | 0 | 99.7% | 1,727.3 | 0.184 | 1.128 | 5.0 | 220.9 | 830.8 | 509.5 | 4 | 22.9, 22.1 | yes |
+| slicecache | series | c4 | 1 | 376 | 374 | 2 | 0 | 99.5% | 1,729.9 | 0.184 | 1.130 | 2.6 | 246.1 | 808.1 | 501.3 | 4 | 18.6, 19.9 | yes |
+| ccache | cold | c1 | 1 | 377 | 0 | 377 | 0 | 0.0% | 1,935.5 | - | - | - | 3518.6 | 8983.4 | 0.0 | 4 | 16.7, 19.1 | yes |
+| ccache | warm | c1 | 1 | 377 | 377 | 0 | 0 | 100.0% | 1,935.5 | - | - | - | 146.6 | 667.5 | 0.0 | 4 | 18.8, 18.8 | yes |
+| ccache | warm | c1 | 2 | 377 | 377 | 0 | 0 | 100.0% | 1,935.5 | - | - | - | 193.9 | 847.4 | 0.0 | 4 | 18.8, 35.3 | yes |
+| ccache | folder | c1 | 1 | 377 | 375 | 2 | 0 | 99.5% | 1,942.9 | - | - | - | 249.4 | 1062.1 | 0.0 | 4 | 24.9, 29.1 | yes |
+
+- **CPU of the build command:** with slicecache, about 290 to 325 s of each build are outside the server (links, the Rust part, the launcher calls, ninja). ccache runs in the build command, so its rows have one figure.
+- **Cold:** slicecache used 5% more CPU than ccache (9,419 s against 8,983 s). Wall times differ more (2,844 s against 3,519 s), but the load was not the same.
+- **Worktree:** the slicecache worktree build ran with a debug log of its server (for the split of the misses), and still used less CPU than the ccache worktree build (822 s against 1,062 s).
+- **Not cacheable:** 0 in all rows, in both arms.
+- **Checks:** each build from the cache ran the main program with `--help` (exit 0). The path gate found no object of the worktree with a path of the first folder, in both arms. A second `ninja -n` had no compile step.
+
+### Disk use (the src part)
+
+| After | Entries | Entry bytes (MiB) | Disk bytes (MiB) | disk/entry | Baseline files (distinct) | Baseline raw (MiB) | Baseline zstd-1 (MiB) | baseline zstd/disk | Evicted | Refused |
+|---|---|---|---|---|---|---|---|---|---|---|
+| cold c1 #1 | 377 | 9,301.2 | 1,719.0 | 0.185 | 397 (396) | 9,256.3 | 1,927.3 | 1.121 | 0 | 0 |
+| warm c1 #1 | 377 | 9,301.2 | 1,719.1 | 0.185 | 794 (396) | 9,256.3 | 1,927.3 | 1.121 | 0 | 0 |
+| warm c1 #2 | 377 | 9,301.2 | 1,719.1 | 0.185 | 1191 (396) | 9,256.3 | 1,927.3 | 1.121 | 0 | 0 |
+| folder c1 #1 | 379 | 9,337.0 | 1,721.6 | 0.184 | 1588 (416) | 9,319.8 | 1,940.2 | 1.127 | 0 | 0 |
+| series c2 #1 | 380 | 9,341.5 | 1,722.3 | 0.184 | 1985 (417) | 9,324.2 | 1,941.2 | 1.127 | 0 | 0 |
+| series c3 #1 | 381 | 9,376.3 | 1,727.3 | 0.184 | 2382 (418) | 9,358.7 | 1,948.4 | 1.128 | 0 | 0 |
+| series c4 #1 | 383 | 9,413.0 | 1,729.9 | 0.184 | 2779 (420) | 9,394.9 | 1,954.9 | 1.130 | 0 | 0 |
+
+ccache with its default compression (zstd) kept the same build in 1,929 MiB (its `cache_size_kibibyte`; `du` of its folder: 1,935 MiB). slicecache stores plain entries and compresses the chunks, so `disk/entry` is the result of chunk dedup and zstd together. The baseline is a cache with no chunks: each distinct object file once, zstd level 1 (`baseline zstd/disk` above 1 means that the store is smaller).
+
+### The store limit
+
+The store limit counts the disk bytes of the store, not the plain entry bytes. Its default is 25% of the space that the store can have, at least 10 GiB and at most 200 GiB. One build of the src part needs 1.7 GiB on disk (9.1 GiB of plain entries), so it fits the smallest default limit well. The measurement set the limit to 200 GiB, and no row had an eviction or a refused entry.
+
+### With the tests
+
+With the tests, N is 1,141 compiles. These rows are measured after the src part (see below when present).
+
+### What the owner can do
+
+The worktree misses come from `-D` values with a path of the build folder that the code uses. slicecache cannot share these compiles, and ccache cannot either. To share them, the project must give the path to the program at run time: see [cpp-relocatable-paths.md](../cpp-relocatable-paths.md) and the [path defines measurement](path-defines.md).
 
 ## Linux (GCC)
 
@@ -101,6 +163,17 @@ Measured in plan 08-03.
 - Steps: cold = empty store, fresh configure, build. Warm = `cmake --build <b> --target clean`, build (3 times). Second folder = `git worktree add` inside the first folder at c1, configure, build, the path gate and `ninja -n`. Series = checkout, clean, build, in the first folder. sccache stats start from zero after each configure.
 - Self-test: `PROJECT=tiny` makes a small git project (4 sources, one with `__FILE__`, one with a path of the build folder in a `-D` string) and runs all steps in about a minute. It ran before this matrix with the same programs.
 
+clang2rust (plan 08-02):
+
+- Date: 2026-12-23. The same Mac; other agents and a long test run of the owner used it at the same time. Each build ran with 4 jobs (`cmake --build -j 4`, `CARGO_BUILD_JOBS=4`), and the script, the server and the compilers at nice 15. Each row records the jobs, the nice value and the load average before and after its build.
+- Compiler: LLVM 22.1.4 clang and clang++ with libc++. CMake 4.4.4, Ninja 1.13.2. ccache 4.14.3.
+- Source: a clone of the owner's repository with `git clone --no-hardlinks` into `WORK`, at the 4 newest first-parent commits of `develop` that change `cpp/src` (c1 to c4, oldest first). Nothing was built or written in the owner's repository: the link of its `compile_commands.json` and its `git status` were the same before and after.
+- Configure: `-S <clone>/cpp -B <clone>/cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=<llvm>/bin/clang -DCMAKE_CXX_COMPILER=<llvm>/bin/clang++ -DClang_DIR=<llvm>/lib/cmake/clang -DLLVM_DIR=<llvm>/lib/cmake/llvm -DCPP2RUST_BUILD_TESTS=OFF` (the src part) or `=ON` (with the tests), and the launcher for C and C++. `RUSTC_WRAPPER=` is empty, so the Rust part of the project is not cached; it is in the wall and CPU time of each build.
+- slicecache arm: the linked `sccache` as the launcher, with the store, config and sccache folder in `WORK`. The linked `sccache` takes its server socket from the store, so the measurement server never meets the installed one of the owner.
+- ccache arm: `ccache` as the launcher, with `CCACHE_DIR` and `CCACHE_CONFIGPATH` in `WORK`. The config has `base_dir = <clone>`, `max_size = 100G` and the `sloppiness` of the owner's config (`include_file_ctime, include_file_mtime, time_macros`); compression, direct mode and `hash_dir` stay at their defaults. Each build folder adds `-ffile-prefix-map=<its root>=.` to `CMAKE_C_FLAGS` and `CMAKE_CXX_FLAGS`. This is the setup that [docs/cpp.md](../cpp.md#ccache) gives for hits in another folder. The owner's own config has `hash_dir = false` and no prefix map, which gives a worktree the objects of the first folder with its paths; it was not measured.
+- Worktree split: the slicecache worktree build ran with a debug log of its server. The split counts the misses whose log has the line of the path-text rule (a basedir is left in the preprocessed text), and of them those whose compile line has a `-D` value with a path of the folder.
+- Command: `WORK=<folder> PROJECT=clang2rust C2R_TESTS=OFF scripts/measure/cmake-front.sh count cold warm folder series ccache-ref`, then the same with `C2R_TESTS=ON` in a new `WORK`. The private files (commit SHAs, logs, raw stats) are in `WORK/private` on the Mac, outside git.
+
 ## Limits
 
 - Debug builds only, one machine, no network.
@@ -108,3 +181,6 @@ Measured in plan 08-03.
 - The baseline counts apparent file sizes; the store counts allocated disk space of its chunk files. The difference is small here (the store packs chunks into about 370 files).
 - An sccache entry holds the object file and the dependency file of the compile (`-MD`), the baseline counts only the object files. In abseil the entries are 4.9% larger than the distinct objects (719.2 against 683.8 MiB); in a sample of 16 compiles the dependency files were 6.7% of object plus dependency bytes. So the baseline is a few percent too small, and baseline/disk is a few points too low (with the dependency files, 0.84 would be about 0.86 to 0.88). The direction of the result does not change.
 - 4 commits are a short series. Longer series, and many builds of an aged cache, are not measured here.
+- clang2rust: the baseline counts all object files in the build folder, also about 21 objects (62 MiB plain) of the Rust part that are not C/C++ compiles of the project. This makes the baseline about 0.5% too large; the missing dependency files make it a few percent too small.
+- clang2rust: the ccache cause (`#embed` turns the direct mode off) comes from the ccache log of 10 compiles run by hand after the matrix, not from the timed builds. The timed builds show the effect: 32 direct hits of 377.
+- clang2rust: the times are from a shared machine with 4 jobs. They compare the arms; they do not tell how fast a build is on a free machine.
