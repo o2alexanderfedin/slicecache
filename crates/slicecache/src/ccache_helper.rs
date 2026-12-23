@@ -117,25 +117,33 @@ impl OwnerBackend {
     }
 }
 
+/// err with the text of the owner, or a short text for a fault of the link.
 fn fault(e: ClientError) -> Fault {
-    Fault::new(e.to_string())
+    match e {
+        ClientError::Refused(text) => Fault::new(text),
+        other => Fault::new(format!("the store owner: {other}")),
+    }
+}
+
+fn key(bytes: &[u8]) -> Result<Key, Fault> {
+    Key::new(bytes).map_err(|e| Fault::new(e.to_string()))
 }
 
 #[async_trait]
 impl Backend for OwnerBackend {
     async fn get(&self, key: &[u8]) -> Result<Option<Bytes>, Fault> {
-        let key = Key::new(key).map_err(|e| Fault::new(e.to_string()))?;
+        let key = self::key(key)?;
         self.client().await?.get(&key).await.map_err(fault)
     }
 
     async fn put(&self, key: &[u8], value: Bytes, overwrite: bool) -> Result<bool, Fault> {
-        let key = Key::new(key).map_err(|e| Fault::new(e.to_string()))?;
+        let key = self::key(key)?;
         let mut client = self.client().await?;
         client.put(&key, value, overwrite).await.map_err(fault)
     }
 
-    /// The owner keeps one value per key and cannot remove it.
-    async fn remove(&self, _key: &[u8]) -> Result<bool, Fault> {
-        Ok(false)
+    async fn remove(&self, key: &[u8]) -> Result<bool, Fault> {
+        let key = self::key(key)?;
+        self.client().await?.remove(&key).await.map_err(fault)
     }
 }

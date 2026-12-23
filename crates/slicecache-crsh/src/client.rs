@@ -1,6 +1,7 @@
-//! The client side: one connection to a server of the protocol.
+//! The client side: one connection to a server of the protocol. It has no time limit of its
+//! own: the caller puts one around each call.
 
-use crate::codec::{self, Answer, Key, ReadError, Request, capability};
+use crate::codec::{self, Answer, Info, Key, ReadError, Request, capability};
 use bytes::Bytes;
 use std::io;
 use std::path::Path;
@@ -13,8 +14,12 @@ pub enum ClientError {
     /// The server answered err.
     #[error("{0}")]
     Refused(String),
+    /// A frame that the codec does not take.
     #[error("the server does not speak the protocol: {0}")]
     Protocol(String),
+    /// The server did not list the capability, so nothing was sent.
+    #[error("the server does not do {0}")]
+    Unsupported(&'static str),
     #[error("{0}")]
     Io(io::Error),
 }
@@ -23,6 +28,8 @@ impl From<ReadError> for ClientError {
     fn from(e: ReadError) -> Self {
         match e {
             ReadError::Io(e) => ClientError::Io(e),
+            // The connection ended in a frame.
+            ReadError::Truncated => ClientError::Io(io::ErrorKind::UnexpectedEof.into()),
             other => ClientError::Protocol(other.to_string()),
         }
     }
@@ -37,16 +44,17 @@ impl From<io::Error> for ClientError {
 /// One connection to a server.
 pub struct Client {
     io: BufStream<UnixStream>,
+    capabilities: Vec<u8>,
     max_value: u64,
 }
 
 impl Client {
-    /// Connect and read the greeting. An answer with a value over `max_value` bytes is an
-    /// error, and is not read.
+    /// Connect and read the greeting. It must have version 1 and list get, put and remove. An
+    /// answer with a value over `max_value` bytes is an error, and is not read.
     pub async fn connect(path: &Path, max_value: u64) -> Result<Client, ClientError> {
         let mut io = BufStream::new(UnixStream::connect(path).await?);
         let greeting = codec::read_greeting(&mut io).await?;
-        let capabilities = &greeting.capabilities;
+        let capabilities = greeting.capabilities;
         if greeting.version != codec::VERSION || !capabilities.contains(&capability::GET_PUT_REMOVE)
         {
             return Err(ClientError::Protocol(format!(
@@ -54,7 +62,16 @@ impl Client {
                 greeting.version
             )));
         }
-        Ok(Client { io, max_value })
+        Ok(Client {
+            io,
+            capabilities,
+            max_value,
+        })
+    }
+
+    /// The capabilities of the greeting.
+    pub fn capabilities(&self) -> &[u8] {
+        &self.capabilities
     }
 
     /// `None` is a miss.
@@ -65,7 +82,7 @@ impl Client {
         }
     }
 
-    /// True when the server stored the value.
+    /// True when the server stored the value, false for noop.
     pub async fn put(
         &mut self,
         key: &Key,
@@ -80,8 +97,36 @@ impl Client {
         Ok(self.call(&request).await? == Answer::Ok)
     }
 
+    /// True when the server removed the key, false for noop.
+    pub async fn remove(&mut self, key: &Key) -> Result<bool, ClientError> {
+        Ok(self.call(&Request::Remove(key.clone())).await? == Answer::Ok)
+    }
+
+    pub async fn exists(&mut self, key: &Key) -> Result<bool, ClientError> {
+        self.check(capability::EXISTS, "exists")?;
+        match self.call(&Request::Exists(key.clone())).await? {
+            Answer::Exists(found) => Ok(found),
+            other => Err(ClientError::Protocol(format!("{other:?} to exists"))),
+        }
+    }
+
+    pub async fn info(&mut self) -> Result<Info, ClientError> {
+        self.check(capability::INFO, "info")?;
+        match self.call(&Request::Info).await? {
+            Answer::Info(info) => Ok(info),
+            other => Err(ClientError::Protocol(format!("{other:?} to info"))),
+        }
+    }
+
     pub async fn stop(&mut self) -> Result<(), ClientError> {
         self.call(&Request::Stop).await.map(drop)
+    }
+
+    fn check(&self, capability: u8, name: &'static str) -> Result<(), ClientError> {
+        match self.capabilities.contains(&capability) {
+            true => Ok(()),
+            false => Err(ClientError::Unsupported(name)),
+        }
     }
 
     /// Send one request and read its answer. err is [`ClientError::Refused`].
