@@ -50,8 +50,8 @@
 
 ### Faults
 
-- [ ] **CFLT-01**: On both paths, a stopped, slow or full slicecache makes the compile a miss, never a build error, and a `get` gives up before ccache's 10 s data timeout
-- [ ] **CFLT-02**: The documentation says how to use the C/C++ launcher and ccache, the debug-path rule, the need for the same toolchain on all peers, and the limits (GUI IDEs, existing build trees)
+- [x] **CFLT-01**: On both paths, a stopped, slow or full slicecache makes the compile a miss, never a build error, and a `get` gives up before ccache's 10 s data timeout
+- [x] **CFLT-02**: The documentation says how to use the C/C++ launcher and ccache, the debug-path rule, the need for the same toolchain on all peers, and the limits (GUI IDEs, existing build trees)
 
 ## Future Requirements
 
@@ -95,8 +95,8 @@
 | CCH-03 | Phase 9 | Complete |
 | CCH-04 | Phase 9 | Complete |
 | CCH-05 | Phase 9 | Pending |
-| CFLT-01 | Phase 10 | Pending |
-| CFLT-02 | Phase 10 | Pending |
+| CFLT-01 | Phase 10 | Complete |
+| CFLT-02 | Phase 10 | Complete |
 
 **Coverage:**
 - v1.1 requirements: 26 total
