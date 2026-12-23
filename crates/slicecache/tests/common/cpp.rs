@@ -222,20 +222,32 @@ pub fn prefix_maps(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The PID of the process that has `socket` open, or `None`. The socket must be in a sandbox
-/// below `/tmp/slc-`, so that a test never signals a process of the user.
+/// The PID of the process that listens on `socket`, or `None`. The socket must be in a sandbox
+/// below `/tmp/slc-`, so that a test never signals a process of the user. It asks `lsof`, and
+/// `ss` of Linux when there is no `lsof`.
 pub fn pid_on(socket: &Path) -> Option<u32> {
     assert!(
         socket.starts_with("/tmp") && text(socket).contains("/slc-"),
         "{socket:?}"
     );
-    let out = Command::new("lsof").arg("-t").arg(socket).output().unwrap();
-    let pid: u32 = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()?
-        .trim()
-        .parse()
-        .ok()?;
+    let pid = match Command::new("lsof").arg("-t").arg(socket).output() {
+        Ok(out) => String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()?
+            .trim()
+            .parse()
+            .ok()?,
+        // A line of `ss -xlp`: `... <socket> <inode> * 0 users:(("sccache",pid=<pid>,fd=<fd>))`.
+        Err(_) => {
+            let out = Command::new("ss").arg("-xlpn").output().unwrap();
+            let lines = String::from_utf8_lossy(&out.stdout).into_owned();
+            let line = lines
+                .lines()
+                .find(|l| l.contains(&format!(" {} ", text(socket))))?;
+            let after = &line[line.find("pid=")? + 4..];
+            after[..after.find(',')?].parse().ok()?
+        }
+    };
     assert_ne!(pid, std::process::id(), "the test itself has {socket:?}");
     Some(pid)
 }
