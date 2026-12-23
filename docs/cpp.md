@@ -100,7 +100,7 @@ To share the cache, give the machines the same group key: see [Share the cache b
 
 ## When slicecache fails
 
-A fault of slicecache does not stop a build. The compile is a miss, and the object is the same as without the cache. Tests in `crates/slicecache/tests/cpp_faults.rs` check each case below on a C build.
+A fault of slicecache does not stop a build. The compile is a miss, and the object is the same as without the cache. Tests in `crates/slicecache/tests/cpp_faults.rs` check this on C builds: a stopped server, a store that cannot be used, a busy store, a paused peer and a full store.
 
 - **Stopped.** With no server, or when the server stops in the middle of a build, the compile runs locally. sccache then prints a warning with the words `compiling locally`. The next compile starts a new server.
 - **No store.** A store that another process has, or that cannot open, gives no cache. While the server runs, the line `Cache location` of `sccache --show-stats` says why (`slicecache: none, because ...`). The server tries again every 10 seconds.

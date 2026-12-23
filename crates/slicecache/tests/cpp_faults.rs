@@ -315,6 +315,7 @@ fn machine(ports: [u16; 2], own: usize) -> CppSandbox {
         // With a key, a server has no idle timeout, and a failed test would leave one for ever.
         .env("SCCACHE_IDLE_TIMEOUT", "60");
     one_file(&cache.path("proj"), "a.c", A);
+    std::fs::write(cache.path("proj/src/b.c"), "int b(void) { return 2; }\n").unwrap();
     cache
 }
 
@@ -323,20 +324,25 @@ fn a_paused_peer_holds_a_compile_for_a_short_time() {
     let ports = [common::free_port(), common::free_port()];
     let (one, two) = (machine(ports, 0), machine(ports, 1));
     timed_compile(&one, &one.path("proj"), "a");
-    one.wait_for("puts", 1);
+    timed_compile(&one, &one.path("proj"), "b");
+    one.wait_for("puts", 2);
     assert!(two.sccache(&["--start-server"]).status.success());
     two.wait_for("peers", 1);
+    // Without the fault, two gets a hit from one: so a miss below comes from the pause.
+    timed_compile(&two, &two.path("proj"), "b");
+    let stats = two.wait_for("hits", 1);
+    assert!(stats["bytes_served_peers"].as_u64().unwrap() > 0, "{stats}");
     // After both sandboxes, so that it ends first: the server of one gets SIGCONT before the
     // teardown stops it. While it is paused, the test asks nothing of it (its client has no
     // deadline).
     let pid = pid_on(&one.store().join("daemon.sock")).expect("the server of one");
     let _paused = Paused::new(pid);
-    // The handshake of the two servers counts as received bytes, so the count must not change.
+    // The count must not change while one is paused.
     let received = two.stats()["bytes_received"].clone();
     let took = timed_compile(&two, &two.path("proj"), "a");
     // FIND_WAIT (1 s) in fetch.rs, plus 9 s for a loaded machine.
     assert!(took < Duration::from_secs(10), "the compile took {took:?}");
-    let stats = two.wait_for("puts", 1);
+    let stats = two.wait_for("misses", 1);
     let got = (&stats["hits"], &stats["bytes_received"]);
-    assert_eq!(got, (&0.into(), &received), "{stats}");
+    assert_eq!(got, (&1.into(), &received), "{stats}");
 }
