@@ -96,6 +96,10 @@ None. No time limit changed: `PATIENCE` 5 s, `LATER_RETRIES` 10 s, `FIND_WAIT` 1
 
 The plan names `pid_on`'s refusal of a PID outside a sandbox: the function asserts that the socket path is below `/tmp` and holds `/slc-`, and that the PID is not the test process.
 
+## Follow-up after review
+
+Commit 5c56107 (after the recorded range): the paused-peer test now first proves the peer path. Machine one also stores `b.c`, machine two gets it as a hit with `bytes_served_peers` above 0, and only then is one paused. The miss of `a.c` (hits stay 1, received bytes do not change) thus comes from the pause. The same commit limits the sentence in `docs/cpp.md` to the faults that the tests check.
+
 ## Observations for the owner
 
 - **Option P and relative sources.** With a relative source and no `PWD` in the environment, and a project root that is reached through a symbolic link (`/tmp` on macOS), the hook does not see the spelling of the root that the `-D` value holds, and the swap does not fire. The compile is then correct, but stays in its own folder. A build tool that gives relative sources and clears `PWD` therefore gets no sharing from option P. This is one item for "make the opt-in path swap safer". It is not a fault of CFLT-01: the object is right.
