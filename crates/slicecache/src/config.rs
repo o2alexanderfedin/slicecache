@@ -200,6 +200,24 @@ pub fn config_and_store(args: &ConfigArgs) -> Result<(PathBuf, PathBuf)> {
     Ok((config, store))
 }
 
+/// What the ccache helper needs: the owner socket of its store and the largest value.
+#[derive(Debug)]
+pub struct HelperSettings {
+    pub owner_socket: PathBuf,
+    pub max_entry_bytes: u64,
+}
+
+/// The settings of the ccache helper, from the config file and the store of its URL. It reads
+/// no variable: the helper gets the environment of the first ccache process, which can be of
+/// another project.
+pub fn helper_settings(config: &Path, store: &Path) -> Result<HelperSettings> {
+    let file = read_file(config)?.unwrap_or_default();
+    Ok(HelperSettings {
+        owner_socket: crsh_socket(store),
+        max_entry_bytes: file.max_entry_bytes.unwrap_or(MAX_ENTRY_BYTES),
+    })
+}
+
 /// The home folder of the user.
 pub fn home() -> Result<PathBuf> {
     folder("HOME").context("HOME is not set")
@@ -401,6 +419,24 @@ mod tests {
         let path = folder.path().join("config.toml");
         std::fs::write(&path, file).unwrap();
         resolve(args(path, flag)).unwrap().size_limit
+    }
+
+    #[test]
+    fn the_helper_settings_come_from_the_file_only() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = folder.path().join("store");
+        let absent = folder.path().join("absent.toml");
+        let settings = helper_settings(&absent, &store).unwrap();
+        assert_eq!(settings.max_entry_bytes, 1 << 30);
+        assert_eq!(settings.owner_socket, crsh_socket(&store));
+        let file = folder.path().join("config.toml");
+        std::fs::write(&file, "max_entry_bytes = 1000\n").unwrap();
+        let settings = helper_settings(&file, &store).unwrap();
+        assert_eq!(settings.max_entry_bytes, 1000);
+        assert_eq!(settings.owner_socket, crsh_socket(&store));
+        std::fs::write(&file, "max_entry_bytes = 1000\nnot toml\n").unwrap();
+        let text = format!("{:#}", helper_settings(&file, &store).unwrap_err());
+        assert!(text.contains("config.toml, line 2"), "{text}");
     }
 
     #[test]

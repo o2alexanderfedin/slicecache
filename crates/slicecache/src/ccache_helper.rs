@@ -13,6 +13,7 @@ use owner::{OwnerBackend, Starter};
 use rustix::fs::Mode;
 use slicecache_core::SystemClock;
 use slicecache_crsh::{Server, StopMode};
+use start::SccacheStarter;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-/// The largest value, as the default of the config file.
+/// The largest value when the config file cannot be read: the default of the file.
 const MAX_VALUE: u64 = 1 << 30;
 
 /// The program `ccache-storage-slicecache`.
@@ -46,20 +47,36 @@ pub fn main() -> ExitCode {
         }
     };
     let attributes = attributes(std::env::vars_os());
-    let store = attributes.get("store").map(PathBuf::from);
-    let owner = store.map(|store| config::crsh_socket(&store));
-    let owner =
-        owner.ok_or("the URL has no @store; run `slicecache setup --ccache` again".to_owned());
-    let config = attributes
-        .get("config")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let (store, config) = (attributes.get("store"), attributes.get("config"));
+    let (owner, max_value, starter): (_, _, Arc<dyn Starter>) = match (store, config) {
+        (Some(store), Some(config)) => {
+            let (store, config) = (PathBuf::from(store), PathBuf::from(config));
+            let settings = config::helper_settings(&config, &store);
+            let settings = settings.map_err(|e| format!("{e:#}"));
+            let env = start::start_env(std::env::vars_os(), &config, config.exists(), &store);
+            let starter: Arc<dyn Starter> = match SccacheStarter::beside_this_program(env) {
+                Ok(starter) => Arc::new(starter),
+                Err(e) => Arc::new(NoStart(format!("cannot find sccache: {e}"))),
+            };
+            let max_value = settings.as_ref().map_or(MAX_VALUE, |s| s.max_entry_bytes);
+            (settings.map(|s| s.owner_socket), max_value, starter)
+        }
+        _ => {
+            let text = "the URL has no @store or @config; run `slicecache setup --ccache` again";
+            (
+                Err(text.to_owned()),
+                MAX_VALUE,
+                Arc::new(NoStart(text.to_owned())),
+            )
+        }
+    };
+    let config = config.map(PathBuf::from).unwrap_or_default();
     let backend = OwnerBackend::new(
         owner,
         config,
-        MAX_VALUE,
+        max_value,
         Arc::new(SystemClock::default()),
-        Arc::new(NoStart),
+        starter,
         Arc::new(|_: &str| ()),
     );
     let served = tokio::runtime::Builder::new_multi_thread()
@@ -70,7 +87,7 @@ pub fn main() -> ExitCode {
             runtime.block_on(async {
                 listener.set_nonblocking(true)?;
                 let listener = tokio::net::UnixListener::from_std(listener)?;
-                let server = Server::new(Arc::new(backend), MAX_VALUE, StopMode::EndServing);
+                let server = Server::new(Arc::new(backend), max_value, StopMode::EndServing);
                 server
                     .serve(listener, Box::pin(std::future::pending()))
                     .await
@@ -110,11 +127,11 @@ fn remove_stale(path: &Path) {
     }
 }
 
-/// No start yet.
-struct NoStart;
+/// A start that cannot work, with the reason.
+struct NoStart(String);
 
 impl Starter for NoStart {
     fn start(&self) -> BoxFuture<'static, Result<(), String>> {
-        Box::pin(std::future::ready(Err("no store owner runs".to_owned())))
+        Box::pin(std::future::ready(Err(self.0.clone())))
     }
 }

@@ -398,7 +398,10 @@ mod tests {
             async move {
                 gate.acquire().await.unwrap().forget();
                 match owner {
-                    Some(owner) => Ok(serve(&path, owner)),
+                    Some(owner) => {
+                        serve(&path, owner);
+                        Ok(())
+                    }
                     None => Err("no sccache next to the helper".to_owned()),
                 }
             }

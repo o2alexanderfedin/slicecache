@@ -27,7 +27,7 @@ slicecache-index-redb    = { path = "../slicecache-index-redb" }
 slicecache-net-libp2p    = { path = "../slicecache-net-libp2p" }
 slicecache-sccache       = { path = "../slicecache-sccache" }
 slicecache-store-slicefs = { path = "../slicecache-store-slicefs" }
-tokio                    = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio                    = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml                     = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tracing                  = { version = "0.1", default-features = false, features = ["log", "std"] }
 tracing-appender         = "0.2"
