@@ -8,7 +8,7 @@
 use crate::config;
 use crate::cpp_paths::{CppPaths, RealFs, SwapOption};
 use crate::daemon;
-use crate::http::HttpFrontend;
+use crate::http::{HttpFrontend, PrivateSocket};
 use crate::late_cache::LateCache;
 use anyhow::Result;
 use sccache::cache::Storage;
@@ -114,15 +114,16 @@ fn path_swap(socket: &Path) -> SwapOption {
 /// Each store has its own server. The socket is not in the store folder, because that can be
 /// unusable, and its path can be too long for a socket.
 fn server_socket() -> PathBuf {
-    let mut hasher = DefaultHasher::new();
-    match config::from_environment() {
-        Ok(config) => config.store.hash(&mut hasher),
+    let hash = match config::from_environment() {
+        Ok(config) => config::store_hash(&config.store),
         // A server that has no cache and can say why.
-        Err(e) => format!("{e:#}").hash(&mut hasher),
-    }
-    // Not $TMPDIR: it can be long, and can differ between two shells.
-    let folder = format!("/tmp/slicecache-{}", rustix::process::getuid().as_raw());
-    Path::new(&folder).join(format!("{:016x}.sock", hasher.finish()))
+        Err(e) => {
+            let mut hasher = DefaultHasher::new();
+            format!("{e:#}").hash(&mut hasher);
+            hasher.finish()
+        }
+    };
+    config::sockets_folder().join(format!("{hash:016x}.sock"))
 }
 
 fn storage(settings: &Settings, runtime: &Handle) -> Arc<dyn Storage> {
@@ -150,6 +151,8 @@ fn open() -> Result<Arc<dyn Cache>> {
     let engine = daemon::engine(&folder, &config, Arc::new(SystemClock::default()))?;
     // Storage calls can run until the process ends, so only its end may give the lock back.
     std::mem::forget(folder);
+    // Before the socket of `slicecache stats`: when that answers, ccache helpers find this one.
+    serve_crsh(engine.clone(), &config);
     match HttpFrontend::bind(&config.socket) {
         Ok(frontend) => {
             let cache = engine.clone();
@@ -163,4 +166,24 @@ fn open() -> Result<Arc<dyn Cache>> {
         Err(e) => tracing::warn!("`slicecache stats` does not work with this server: {e}"),
     }
     Ok(engine)
+}
+
+/// Serve the frames of ccache storage helpers on the CRSH socket of the store. A fault leaves
+/// the server without it: ccache then gets errors, and compiles.
+fn serve_crsh(cache: Arc<dyn Cache>, config: &config::Config) {
+    let socket = match PrivateSocket::bind(&config::crsh_socket(&config.store)) {
+        Ok(socket) => socket,
+        Err(e) => return tracing::warn!("ccache cannot use this server: {e}"),
+    };
+    let served = daemon::serve_crsh(
+        socket,
+        cache,
+        config.max_entry_bytes,
+        Box::pin(std::future::pending()),
+    );
+    tokio::spawn(async move {
+        if let Err(e) = served.await {
+            tracing::warn!("the ccache socket does not work any more: {e}");
+        }
+    });
 }

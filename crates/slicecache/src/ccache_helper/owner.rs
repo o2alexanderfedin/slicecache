@@ -1,0 +1,697 @@
+//! The backend of the helper: it forwards each request to the process that owns the store,
+//! within a deadline below the 10 s that ccache waits, and starts that process when nobody
+//! answers.
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::FutureExt;
+use futures_util::future::{BoxFuture, Shared};
+use slicecache_api::Clock;
+use slicecache_crsh::{Backend, Client, ClientError, Fault, Info, Key};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// ccache waits 10 s (`data-timeout`) for an answer and then counts a timeout; an err before
+/// that is a plain miss. So a get gets its answer in 5 s.
+pub const GET_DEADLINE: Duration = Duration::from_secs(5);
+/// A put sends more bytes than a get, but it must also end below the 10 s of ccache.
+pub const PUT_DEADLINE: Duration = Duration::from_secs(8);
+/// After a timeout or a failed start, each request is err at once for this time. So a slow or
+/// absent owner costs one wait, not one wait per compile.
+pub const FAULT_MEMORY: Duration = Duration::from_secs(2);
+/// The time between two connects while the owner starts.
+const RETRY_STEP: Duration = Duration::from_millis(50);
+/// The most idle owner connections that the helper keeps.
+const POOL: usize = 4;
+
+/// Starts the store owner.
+pub trait Starter: Send + Sync {
+    /// Ends when the owner runs (ok) or cannot start (a short text). The start goes on when
+    /// the future is dropped.
+    fn start(&self) -> BoxFuture<'static, Result<(), String>>;
+}
+
+/// Writes one line to the log of the helper.
+pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
+
+type Start = Shared<BoxFuture<'static, Result<(), String>>>;
+
+/// Forwards each request to the owner of the store, on its CRSH socket. It never opens the
+/// store itself.
+pub struct OwnerBackend {
+    /// The owner socket, or the text of a settings error, which is then each answer.
+    owner: Result<PathBuf, String>,
+    config: PathBuf,
+    max_value: u64,
+    clock: Arc<dyn Clock>,
+    starter: Arc<dyn Starter>,
+    log: Log,
+    state: Mutex<State>,
+    /// The start in progress, or the last one. All requests that find no owner wait for the
+    /// same start.
+    start: Mutex<Option<Start>>,
+}
+
+struct State {
+    /// Idle connections to the owner.
+    pool: Vec<Client>,
+    /// The end of the fault memory, and its text.
+    fault: Option<(Duration, String)>,
+    /// For `info`: ok when the last connect reached the owner, else why not.
+    owner: Result<(), String>,
+}
+
+enum Op {
+    Get(Key),
+    Put(Key, Bytes, bool),
+    Remove(Key),
+    Exists(Key),
+}
+
+enum Reply {
+    Value(Option<Bytes>),
+    Done(bool),
+}
+
+impl Op {
+    fn deadline(&self) -> Duration {
+        match self {
+            Op::Put(..) => PUT_DEADLINE,
+            _ => GET_DEADLINE,
+        }
+    }
+
+    async fn send(&self, client: &mut Client) -> Result<Reply, ClientError> {
+        match self {
+            Op::Get(key) => client.get(key).await.map(Reply::Value),
+            Op::Put(key, value, overwrite) => client
+                .put(key, value.clone(), *overwrite)
+                .await
+                .map(Reply::Done),
+            Op::Remove(key) => client.remove(key).await.map(Reply::Done),
+            Op::Exists(key) => client.exists(key).await.map(Reply::Done),
+        }
+    }
+}
+
+impl OwnerBackend {
+    pub fn new(
+        owner: Result<PathBuf, String>,
+        config: PathBuf,
+        max_value: u64,
+        clock: Arc<dyn Clock>,
+        starter: Arc<dyn Starter>,
+        log: Log,
+    ) -> OwnerBackend {
+        let state = State {
+            pool: Vec::new(),
+            fault: None,
+            owner: Err(owner
+                .as_ref()
+                .err()
+                .cloned()
+                .unwrap_or("no request yet".to_owned())),
+        };
+        OwnerBackend {
+            owner,
+            config,
+            max_value,
+            clock,
+            starter,
+            log,
+            state: Mutex::new(state),
+            start: Mutex::new(None),
+        }
+    }
+
+    async fn forward(&self, op: Op) -> Result<Reply, Fault> {
+        if let Some(text) = self.remembered() {
+            return Err(Fault(text));
+        }
+        let owner = self
+            .owner
+            .as_ref()
+            .map_err(|text| Fault::new(text.clone()))?;
+        let deadline = self.clock.sleep(op.deadline());
+        tokio::select! {
+            answer = self.exchange(owner, &op) => answer,
+            () = deadline => {
+                let secs = op.deadline().as_secs();
+                Err(self.remember(format!("the store owner did not answer in {secs} s")))
+            }
+        }
+    }
+
+    async fn exchange(&self, owner: &Path, op: &Op) -> Result<Reply, Fault> {
+        let pooled = self.state.lock().unwrap().pool.pop();
+        if let Some(mut client) = pooled {
+            match op.send(&mut client).await {
+                // The owner closed it, for example after a restart: use a new connection.
+                Err(ClientError::Io(_)) => (),
+                answer => return self.done(client, answer),
+            }
+        }
+        let mut client = self.connect(owner).await?;
+        let answer = op.send(&mut client).await;
+        self.done(client, answer)
+    }
+
+    /// The connection goes back to the pool, unless its link had a fault.
+    fn done(&self, client: Client, answer: Result<Reply, ClientError>) -> Result<Reply, Fault> {
+        let answer = match answer {
+            Ok(reply) => Ok(reply),
+            Err(ClientError::Refused(text)) => Err(Fault(text)),
+            Err(e) => return Err(Fault::new(format!("the store owner: {e}"))),
+        };
+        let mut state = self.state.lock().unwrap();
+        if state.pool.len() < POOL {
+            state.pool.push(client);
+        }
+        answer
+    }
+
+    /// A connection to the owner. When nobody answers, start the owner (one start for all
+    /// requests) and connect again until it answers.
+    async fn connect(&self, owner: &Path) -> Result<Client, Fault> {
+        if let Some(found) = self.try_connect(owner).await {
+            return found;
+        }
+        if let Err(text) = self.start_once().await {
+            return Err(self.remember(format!("cannot start the store owner: {text}")));
+        }
+        loop {
+            if let Some(found) = self.try_connect(owner).await {
+                return found;
+            }
+            self.clock.sleep(RETRY_STEP).await;
+        }
+    }
+
+    /// `None` when no owner runs: no socket file, or nobody listens on it.
+    async fn try_connect(&self, owner: &Path) -> Option<Result<Client, Fault>> {
+        let found = Client::connect(owner, self.max_value).await;
+        let mut state = self.state.lock().unwrap();
+        match found {
+            Ok(client) => {
+                state.owner = Ok(());
+                Some(Ok(client))
+            }
+            Err(ClientError::Io(e))
+                if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
+            {
+                state.owner = Err("no store owner runs".to_owned());
+                None
+            }
+            Err(e) => {
+                let text = format!("the store owner: {e}");
+                state.owner = Err(text.clone());
+                Some(Err(Fault(text)))
+            }
+        }
+    }
+
+    fn start_once(&self) -> Start {
+        let mut slot = self.start.lock().unwrap();
+        match slot.as_ref() {
+            Some(start) if start.peek().is_none() => start.clone(),
+            _ => slot.insert(self.starter.start().shared()).clone(),
+        }
+    }
+
+    /// The text of the fault memory, while it is on.
+    fn remembered(&self) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let (end, text) = state.fault.as_ref()?;
+        (self.clock.now() < *end).then(|| text.clone())
+    }
+
+    /// Turn the fault memory on. Only a new fault gets a log line, not each request.
+    fn remember(&self, text: String) -> Fault {
+        let now = self.clock.now();
+        let new = {
+            let mut state = self.state.lock().unwrap();
+            let new = !state.fault.as_ref().is_some_and(|(end, _)| now < *end);
+            state.fault = Some((now + FAULT_MEMORY, text.clone()));
+            state.owner = Err(text.clone());
+            new
+        };
+        if new {
+            (self.log)(&text);
+        }
+        Fault(text)
+    }
+}
+
+fn key(bytes: &[u8]) -> Result<Key, Fault> {
+    Key::new(bytes).map_err(|e| Fault::new(e.to_string()))
+}
+
+fn wrong() -> Fault {
+    Fault::new("a wrong answer of the store owner")
+}
+
+#[async_trait]
+impl Backend for OwnerBackend {
+    async fn get(&self, key: &[u8]) -> Result<Option<Bytes>, Fault> {
+        match self.forward(Op::Get(self::key(key)?)).await? {
+            Reply::Value(value) => Ok(value),
+            Reply::Done(_) => Err(wrong()),
+        }
+    }
+
+    async fn put(&self, key: &[u8], value: Bytes, overwrite: bool) -> Result<bool, Fault> {
+        match self
+            .forward(Op::Put(self::key(key)?, value, overwrite))
+            .await?
+        {
+            Reply::Done(stored) => Ok(stored),
+            Reply::Value(_) => Err(wrong()),
+        }
+    }
+
+    async fn remove(&self, key: &[u8]) -> Result<bool, Fault> {
+        match self.forward(Op::Remove(self::key(key)?)).await? {
+            Reply::Done(removed) => Ok(removed),
+            Reply::Value(_) => Err(wrong()),
+        }
+    }
+
+    async fn exists(&self, key: &[u8]) -> Result<bool, Fault> {
+        match self.forward(Op::Exists(self::key(key)?)).await? {
+            Reply::Done(found) => Ok(found),
+            Reply::Value(_) => Err(wrong()),
+        }
+    }
+
+    /// From the state only: ccache asks it when its log is on, and it must not wait.
+    async fn info(&self) -> Info {
+        let owner = match &self.state.lock().unwrap().owner {
+            Ok(()) => "owner: reached".to_owned(),
+            Err(why) => format!("owner: not reached ({why})"),
+        };
+        Info {
+            identity: format!("slicecache {}", env!("CARGO_PKG_VERSION")),
+            diagnostics: vec![owner, format!("config: {}", self.config.display())],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slicecache_core::VirtualClock;
+    use slicecache_crsh::{Server, StopMode};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::sync::Semaphore;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    /// A fake store owner: a map, a count of the requests, and a get or put that can wait
+    /// forever or fail.
+    #[derive(Default)]
+    struct FakeOwner {
+        map: Mutex<HashMap<Vec<u8>, Bytes>>,
+        hang: AtomicBool,
+        fail: bool,
+        requests: AtomicUsize,
+    }
+
+    impl FakeOwner {
+        async fn request(&self) -> Result<(), Fault> {
+            self.requests.fetch_add(1, Ordering::SeqCst);
+            if self.hang.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            match self.fail {
+                true => Err(Fault::new("the owner fails")),
+                false => Ok(()),
+            }
+        }
+
+        fn requests(&self) -> usize {
+            self.requests.load(Ordering::SeqCst)
+        }
+
+        /// Wait until the owner got `n` requests.
+        async fn got(&self, n: usize) {
+            for _ in 0..100_000 {
+                if self.requests() >= n {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+            panic!("the owner did not get {n} requests");
+        }
+    }
+
+    #[async_trait]
+    impl Backend for FakeOwner {
+        async fn get(&self, key: &[u8]) -> Result<Option<Bytes>, Fault> {
+            self.request().await?;
+            Ok(self.map.lock().unwrap().get(key).cloned())
+        }
+
+        async fn put(&self, key: &[u8], value: Bytes, overwrite: bool) -> Result<bool, Fault> {
+            self.request().await?;
+            let mut map = self.map.lock().unwrap();
+            if !overwrite && map.contains_key(key) {
+                return Ok(false);
+            }
+            map.insert(key.to_vec(), value);
+            Ok(true)
+        }
+
+        async fn remove(&self, key: &[u8]) -> Result<bool, Fault> {
+            self.request().await?;
+            Ok(self.map.lock().unwrap().remove(key).is_some())
+        }
+    }
+
+    fn serve(path: &Path, owner: Arc<FakeOwner>) {
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        let server = Server::new(owner, 1 << 20, StopMode::CloseConnection);
+        tokio::spawn(server.serve(listener, std::future::pending().boxed()));
+    }
+
+    /// Counts its calls. Each start waits for a permit of `gate`, then binds `owner` (ok) or
+    /// gives an error (no owner).
+    struct FakeStarter {
+        calls: AtomicUsize,
+        gate: Arc<Semaphore>,
+        path: PathBuf,
+        owner: Option<Arc<FakeOwner>>,
+    }
+
+    impl FakeStarter {
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Starter for FakeStarter {
+        fn start(&self) -> BoxFuture<'static, Result<(), String>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let (gate, path, owner) = (self.gate.clone(), self.path.clone(), self.owner.clone());
+            async move {
+                gate.acquire().await.unwrap().forget();
+                match owner {
+                    Some(owner) => {
+                        serve(&path, owner);
+                        Ok(())
+                    }
+                    None => Err("no sccache next to the helper".to_owned()),
+                }
+            }
+            .boxed()
+        }
+    }
+
+    struct Test {
+        _folder: tempfile::TempDir,
+        path: PathBuf,
+        clock: Arc<VirtualClock>,
+        starter: Arc<FakeStarter>,
+        log: Arc<Mutex<Vec<String>>>,
+        backend: Arc<OwnerBackend>,
+    }
+
+    /// A backend for the owner socket of a temp folder. `owner` is what a start binds.
+    fn test(owner: Option<Arc<FakeOwner>>) -> Test {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("owner.crsh");
+        let clock = VirtualClock::new();
+        let gate = Arc::new(Semaphore::new(0));
+        let starter = Arc::new(FakeStarter {
+            calls: AtomicUsize::new(0),
+            gate,
+            path: path.clone(),
+            owner,
+        });
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let lines = log.clone();
+        let backend = Arc::new(OwnerBackend::new(
+            Ok(path.clone()),
+            PathBuf::from("/c/config.toml"),
+            1 << 20,
+            clock.clone(),
+            starter.clone(),
+            Arc::new(move |line: &str| lines.lock().unwrap().push(line.to_owned())),
+        ));
+        Test {
+            _folder: folder,
+            path,
+            clock,
+            starter,
+            log,
+            backend,
+        }
+    }
+
+    /// Let the other tasks of this thread run.
+    async fn settle() {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn pool(backend: &OwnerBackend) -> usize {
+        backend.state.lock().unwrap().pool.len()
+    }
+
+    #[tokio::test]
+    async fn requests_go_to_the_owner_and_a_noop_stays_a_noop() {
+        let t = test(None);
+        let owner = Arc::new(FakeOwner::default());
+        serve(&t.path, owner.clone());
+        let b = &t.backend;
+        let value = Bytes::from_static(b"value");
+        assert_eq!(b.put(b"k", value.clone(), false).await, Ok(true));
+        assert_eq!(b.get(b"k").await, Ok(Some(value.clone())));
+        assert_eq!(b.exists(b"k").await, Ok(true));
+        assert_eq!(b.put(b"k", value, false).await, Ok(false), "noop");
+        assert_eq!(b.remove(b"k").await, Ok(true));
+        assert_eq!(b.get(b"k").await, Ok(None));
+        assert_eq!(b.remove(b"k").await, Ok(false));
+        assert_eq!(owner.requests(), 7);
+        assert_eq!(t.starter.calls(), 0);
+        assert_eq!(pool(b), 1, "one connection, used again each time");
+
+        let t = test(None);
+        serve(
+            &t.path,
+            Arc::new(FakeOwner {
+                fail: true,
+                ..FakeOwner::default()
+            }),
+        );
+        assert_eq!(
+            t.backend.get(b"k").await,
+            Err(Fault::new("the owner fails"))
+        );
+        assert_eq!(
+            pool(&t.backend),
+            1,
+            "an err of the owner is no fault of the link"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_get_ends_at_its_deadline_and_a_put_at_its_own() {
+        for put in [false, true] {
+            let t = test(None);
+            let owner = Arc::new(FakeOwner::default());
+            owner.hang.store(true, Ordering::SeqCst);
+            serve(&t.path, owner.clone());
+            let b = t.backend.clone();
+            let request = tokio::spawn(async move {
+                match put {
+                    true => b
+                        .put(b"k", Bytes::from_static(b"v"), true)
+                        .await
+                        .map(|_| ()),
+                    false => b.get(b"k").await.map(|_| ()),
+                }
+            });
+            owner.got(1).await;
+            let deadline = if put { PUT_DEADLINE } else { GET_DEADLINE };
+            t.clock.advance(deadline - MS);
+            settle().await;
+            assert!(!request.is_finished(), "put {put}: not before the deadline");
+            t.clock.advance(MS);
+            let answer = request.await.unwrap();
+            assert!(answer.is_err(), "put {put}: {answer:?}");
+            assert_eq!(
+                pool(&t.backend),
+                0,
+                "the connection with the fault is dropped"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn after_a_timeout_requests_answer_err_at_once_for_a_while() {
+        let t = test(None);
+        let owner = Arc::new(FakeOwner::default());
+        serve(&t.path, owner.clone());
+        assert_eq!(t.backend.get(b"k").await, Ok(None));
+        assert_eq!(pool(&t.backend), 1);
+        owner.hang.store(true, Ordering::SeqCst);
+        let b = t.backend.clone();
+        let request = tokio::spawn(async move { b.get(b"k").await });
+        owner.got(2).await;
+        t.clock.advance(GET_DEADLINE);
+        assert!(request.await.unwrap().is_err());
+        assert_eq!(
+            t.log.lock().unwrap().len(),
+            1,
+            "{:?}",
+            t.log.lock().unwrap()
+        );
+
+        // At once, with no request to the owner.
+        for _ in 0..3 {
+            let answer = t.backend.get(b"k").now_or_never().expect("at once");
+            assert!(answer.is_err());
+        }
+        t.clock.advance(FAULT_MEMORY - MS);
+        assert!(
+            t.backend
+                .get(b"k")
+                .now_or_never()
+                .expect("at once")
+                .is_err()
+        );
+        assert_eq!(owner.requests(), 2);
+        assert_eq!(t.log.lock().unwrap().len(), 1, "one line per fault");
+
+        t.clock.advance(MS);
+        owner.hang.store(false, Ordering::SeqCst);
+        assert_eq!(
+            t.backend.get(b"k").await,
+            Ok(None),
+            "the owner is tried again"
+        );
+        assert_eq!(owner.requests(), 3);
+    }
+
+    /// Wait until `n` requests wait for the start in progress.
+    async fn waiting(backend: &OwnerBackend, n: usize) {
+        for _ in 0..100_000 {
+            let start = backend.start.lock().unwrap().clone();
+            if start.and_then(|start| start.strong_count()) == Some(n + 2) {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("{n} requests do not wait for the start");
+    }
+
+    #[tokio::test]
+    async fn with_no_owner_many_requests_cause_one_start() {
+        let t = test(Some(Arc::new(FakeOwner::default())));
+        let requests: Vec<_> = (0..8)
+            .map(|_| {
+                let b = t.backend.clone();
+                tokio::spawn(async move { b.get(b"k").await })
+            })
+            .collect();
+        waiting(&t.backend, 8).await;
+        t.starter.gate.add_permits(1);
+        for request in requests {
+            assert_eq!(request.await.unwrap(), Ok(None), "a miss");
+        }
+        assert_eq!(t.starter.calls(), 1);
+        let info = t.backend.info().now_or_never().unwrap();
+        assert!(
+            info.diagnostics.contains(&"owner: reached".to_owned()),
+            "{info:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_is_err_at_once_and_is_remembered() {
+        let t = test(None);
+        let requests: Vec<_> = (0..8)
+            .map(|_| {
+                let b = t.backend.clone();
+                tokio::spawn(async move { b.get(b"k").await })
+            })
+            .collect();
+        waiting(&t.backend, 8).await;
+        t.starter.gate.add_permits(1);
+        for request in requests {
+            let answer = request.await.unwrap();
+            let text = answer.unwrap_err().0;
+            assert!(text.contains("no sccache next to the helper"), "{text}");
+        }
+        assert_eq!(t.starter.calls(), 1);
+        assert_eq!(
+            t.log.lock().unwrap().len(),
+            1,
+            "{:?}",
+            t.log.lock().unwrap()
+        );
+        assert!(
+            t.backend
+                .get(b"k")
+                .now_or_never()
+                .expect("at once")
+                .is_err()
+        );
+        assert_eq!(t.starter.calls(), 1);
+        let info = t.backend.info().now_or_never().unwrap();
+        let line = info
+            .diagnostics
+            .iter()
+            .find(|line| line.starts_with("owner: not reached ("));
+        assert!(line.is_some(), "{info:?}");
+
+        t.clock.advance(FAULT_MEMORY);
+        t.starter.gate.add_permits(1);
+        assert!(t.backend.get(b"k").await.is_err());
+        assert_eq!(t.starter.calls(), 2, "tried again after the fault memory");
+    }
+
+    #[tokio::test]
+    async fn info_comes_from_the_state_with_no_owner_io() {
+        let t = test(None);
+        let info = t.backend.info().now_or_never().expect("at once");
+        assert_eq!(
+            info.identity,
+            format!("slicecache {}", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            info.diagnostics,
+            [
+                "owner: not reached (no request yet)",
+                "config: /c/config.toml"
+            ]
+        );
+        assert_eq!(t.starter.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_settings_error_is_the_answer_to_each_request() {
+        let clock = VirtualClock::new();
+        let starter = Arc::new(FakeStarter {
+            calls: AtomicUsize::new(0),
+            gate: Arc::new(Semaphore::new(0)),
+            path: PathBuf::from("/none"),
+            owner: None,
+        });
+        let backend = OwnerBackend::new(
+            Err("the config file x, line 2: bad".to_owned()),
+            PathBuf::from("/c/config.toml"),
+            1 << 20,
+            clock,
+            starter.clone(),
+            Arc::new(|_: &str| ()),
+        );
+        let answer = backend.get(b"k").now_or_never().expect("at once");
+        assert_eq!(answer, Err(Fault::new("the config file x, line 2: bad")));
+        assert_eq!(starter.calls(), 0);
+    }
+}

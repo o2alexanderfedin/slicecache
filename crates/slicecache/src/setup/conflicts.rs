@@ -166,7 +166,10 @@ pub fn conflicts(
             });
         }
     }
-    let names = vars.keys().filter(|name| name.starts_with("CCACHE_"));
+    // Setup writes these itself (`--ccache`).
+    let names = vars.keys().filter(|name| {
+        name.starts_with("CCACHE_") && !super::ccache::VARIABLES.contains(&name.as_str())
+    });
     let names: Vec<String> = names.cloned().collect(); // sorted, from the BTreeMap
     if !names.is_empty() {
         found.push(Conflict::Ccache(names));
@@ -321,6 +324,20 @@ mod tests {
         let names = vec!["CCACHE_DIR".to_owned(), "CCACHE_MAXSIZE".to_owned()];
         assert_eq!(found, [Conflict::Ccache(names)]);
         assert_eq!(conflicts(&vars(&[("HOME", "/h")]), &plain(), OURS), []);
+    }
+
+    #[test]
+    fn the_variables_that_setup_writes_are_no_conflict() {
+        let pairs = [
+            ("CCACHE_REMOTE_STORAGE", "slicecache://local"),
+            ("CCACHE_REMOTE_ONLY", "1"),
+            ("CCACHE_NOCOMPRESS", "1"),
+        ];
+        assert_eq!(conflicts(&vars(&pairs), &plain(), OURS), []);
+        let mut with_dir = pairs.to_vec();
+        with_dir.push(("CCACHE_DIR", "/c"));
+        let found = conflicts(&vars(&with_dir), &plain(), OURS);
+        assert_eq!(found, [Conflict::Ccache(vec!["CCACHE_DIR".to_owned()])]);
     }
 
     #[test]

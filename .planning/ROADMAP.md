@@ -100,7 +100,16 @@ Plans:
   3. The helper reads and writes entries through the process that owns the store lease, and never opens the store itself
   4. After an install from `install.sh` or a release package, `slicecache setup --ccache` configures ccache to use slicecache with `compression = false`
   5. With ccache, a C/C++ project gets hits from a second folder and from a peer, and the CMEAS script reports them
-**Plans**: TBD
+**Plans**: 5/6 plans executed
+
+Plans:
+- [x] 09-01-PLAN.md - Tracer: a ccache compile gets a remote hit through the helper, the owner's CRSH socket and the store (crate `slicecache-crsh`, helper program, CRSH socket in the sccache server and the daemon)
+- [x] 09-02-PLAN.md - The storage helper protocol v1 in full, tests first with no ccache: codec, server, client, all operations and limits
+- [x] 09-03-PLAN.md - Helper policy and life: deadlines below the ccache timeout, fault memory, start of the store owner, bind first, idle exit, stop, info, log
+- [x] 09-04-PLAN.md - `slicecache setup --ccache`: guarded env-file lines, refusals, install of the helper, release package, `--off`
+- [x] 09-05-PLAN.md - Real-ccache regression tests, the ccache 4.13 floor, ccache in CI, `install.sh --ccache` in the release workflow
+- [ ] 09-06-PLAN.md - CMEAS ccache arm: second folder and peer hits for abseil, and the report section (waits for 08-02 and 08-03)
+
 **Notes**: The spike (CCH-01) is the first plan. Its written decision comes before the protocol code is committed, because the URL and the fault behavior of ccache change the protocol and the setup text. Open questions for the spike: who starts the store owner when only ccache runs; `crsh:` or `helper=`; `err` or `noop` for a fault; which capabilities the greeting lists.
 
 ### Phase 10: Faults and Documentation
@@ -111,7 +120,12 @@ Plans:
   1. On the sccache path and on the ccache path, a stopped, slow or full slicecache makes the compile a miss: the build ends with success and gives correct objects
   2. With a slow slicecache, a `get` from ccache gives up before the 10 s data timeout of ccache
   3. The documentation tells how to use the C/C++ launcher and ccache, says that objects and debug info hold paths relative to the project root, says that all peers need the same toolchain, and gives the limits (graphical IDEs that do not read the shell profile, existing build trees)
-**Plans**: TBD
+**Plans**: 2/3 plans executed (10-01 and 10-02 now, in parallel; 10-03 after Phase 9)
+
+Plans:
+- [x] 10-01-PLAN.md - sccache-path fault matrix (stopped, slow, full) for C/C++, tests first
+- [x] 10-02-PLAN.md - docs/cpp.md and README: launcher setup, paths, toolchain, limits, faults
+- [ ] 10-03-PLAN.md - after Phase 9: ccache-path fault matrix (get and put before the 10 s timeout), ccache docs, fault texts checked against the tests
 
 ## Progress
 
@@ -123,6 +137,6 @@ Phases execute in numeric order: 6 → 7 → 8 → 8.1 → 9 → 10
 | 6. C/C++ Through the Linked sccache | v1.1 | 3/3 | Complete    | 2026-12-21 |
 | 7. C/C++ Launcher Setup | v1.1 | 2/2 | Complete    | 2026-12-21 |
 | 8. Real CMake Project Measurement | v1.1 | 0/TBD | Not started | - |
-| 8.1. C/C++ Path Defines Across Folders | v1.1 | 3/3 | Plans done (K; P opt-in, made safer), PRs open | - |
-| 9. ccache Storage Helper | v1.1 | 0/TBD | Not started | - |
-| 10. Faults and Documentation | v1.1 | 0/TBD | Not started | - |
+| 8.1. C/C++ Path Defines Across Folders | v1.1 | 3/3 | Plans done (K; P opt-in, made safer), merged; needs owner decision | - |
+| 9. ccache Storage Helper | v1.1 | 5/6 | In Progress | - |
+| 10. Faults and Documentation | v1.1 | 2/3 | In Progress (10-03 waits for Phase 9) | - |
