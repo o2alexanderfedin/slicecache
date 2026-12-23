@@ -58,6 +58,7 @@ What to know:
 - Do not run `slicecache daemon` on the same store. Only one process can have the store, so the other one has no cache.
 - You can keep your normal sccache. This program has its own server and ignores `SCCACHE_SERVER_PORT` and `SCCACHE_SERVER_UDS`.
 - Paths in `SLICECACHE_*` variables must be absolute.
+- C/C++: the limits (compiler versions, IDEs, build folders) and what a fault of slicecache does to a C/C++ build are in [C and C++ builds](docs/cpp.md).
 
 ## What it is for
 
