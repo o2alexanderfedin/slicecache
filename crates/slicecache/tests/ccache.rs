@@ -352,3 +352,95 @@ fn stop_storage_helpers_ends_our_helper() {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+/// The rule of docs/cpp.md for hits from another folder: `base_dir` set to the project folder
+/// and `-ffile-prefix-map=<project folder>=.`, with `hash_dir` on. The second folder gets a
+/// remote hit, and its object is the object of a compile with no cache: it holds no path of the
+/// first folder.
+#[test]
+fn base_dir_and_the_prefix_map_share_across_folders_with_the_right_object() {
+    let Some(cache) = sandbox(Path::new(HELPER)) else {
+        return;
+    };
+    warm_up(Path::new(HELPER));
+    start_owner(&cache);
+    let text = "#include \"m.h\"\nconst char *f(void) { return __FILE__; }\nint g(void) { return M; }\n";
+    // No symbolic link in the paths (/tmp is one on macOS), so cwd and the flags agree.
+    let sandbox = cache.path("").canonicalize().unwrap();
+    let roots = [sandbox.join("a"), sandbox.join("b")];
+    for root in &roots {
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/m.c"), text).unwrap();
+        std::fs::write(root.join("src/m.h"), "#define M 4\n").unwrap();
+    }
+    // As CMake writes it: absolute paths, and the build in a folder of the project.
+    let compile_in = |root: &Path, object: &str, remote: bool| {
+        let build = root.join("build");
+        std::fs::create_dir_all(&build).unwrap();
+        let mut c = cache.command("ccache", &build);
+        c.env("CCACHE_BASEDIR", root);
+        if !remote {
+            c.env_remove("CCACHE_REMOTE_STORAGE")
+                .env_remove("CCACHE_REMOTE_ONLY")
+                .env("CCACHE_DIR", root.join("cold-ccache"));
+        }
+        let map = format!("-ffile-prefix-map={}=.", root.display());
+        let include = format!("-I{}", root.join("src").display());
+        let source = root.join("src/m.c");
+        let out = c
+            .args(["cc", "-g", &map, &include, "-c"])
+            .arg(&source)
+            .arg("-o")
+            .arg(build.join(object))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        std::fs::read(build.join(object)).unwrap()
+    };
+    compile_in(&roots[0], "m.o", true);
+    let hits = counter(&cache, "remote_storage_read_hit");
+    let shared = compile_in(&roots[1], "m.o", true);
+    assert!(
+        counter(&cache, "remote_storage_read_hit") > hits,
+        "no hit in the second folder: {}",
+        ccache_log(&cache)
+    );
+    let cold = compile_in(&roots[1], "cold.o", false);
+    assert!(shared == cold, "the object from the cache is not that of b");
+    let first = roots[0].to_str().unwrap().as_bytes();
+    let has_first = shared.windows(first.len()).any(|window| window == first);
+    assert!(!has_first, "the object of b holds the folder of a");
+}
+
+/// A user who shares only through the environment: the server that the helper starts gets the
+/// group key, so it is a peer (it makes its peer key), and it does not look in the local
+/// network (`SLICECACHE_MDNS=false`).
+#[test]
+fn the_server_that_the_helper_starts_gets_the_sharing_settings() {
+    let Some(mut cache) = sandbox(Path::new(HELPER)) else {
+        return;
+    };
+    cache
+        .env("SLICECACHE_GROUP_KEY", common::GROUP_KEY)
+        .env("SLICECACHE_MDNS", "false")
+        .env("SLICECACHE_PEER_PORT", "0");
+    warm_up(Path::new(HELPER));
+    warm_up(&Path::new(HELPER).with_file_name("sccache"));
+    let src = source(&cache, "a.c", "int a(void) { return 5; }\n");
+    compile(&cache, &src, "a.c");
+    let start = Instant::now();
+    while cache.store_stats().is_null() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the helper started no server: {}",
+            helper_log(&cache)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let key = cache.store().join("peer.key");
+    assert!(
+        wait_for_file(&key, Duration::from_secs(30)),
+        "the server is no peer: {}",
+        helper_log(&cache)
+    );
+}

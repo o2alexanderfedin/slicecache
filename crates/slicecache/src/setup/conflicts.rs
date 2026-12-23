@@ -341,6 +341,23 @@ mod tests {
     }
 
     #[test]
+    fn base_dir_is_no_conflict_and_hash_dir_has_its_own_warning() {
+        let pairs = [("CCACHE_BASEDIR", "/p"), ("CCACHE_NOHASHDIR", "1")];
+        assert_eq!(conflicts(&vars(&pairs), &plain(), OURS), []);
+        assert!(hash_dir_off(&vars(&pairs)));
+        for value in ["0", "false", "No", "DISABLE"] {
+            assert!(!hash_dir_off(&vars(&[("CCACHE_NOHASHDIR", value)])), "{value}");
+        }
+        assert!(!hash_dir_off(&vars(&[("CCACHE_BASEDIR", "/p")])));
+        assert_eq!(
+            HASH_DIR_OFF,
+            "the variable CCACHE_NOHASHDIR is set; a ccache hit from another folder can then \
+             hold the paths of that folder; unset it, and add -ffile-prefix-map=<project \
+             folder>=. to the compile flags"
+        );
+    }
+
+    #[test]
     fn the_texts_are_those_of_the_context() {
         let texts = [
             (

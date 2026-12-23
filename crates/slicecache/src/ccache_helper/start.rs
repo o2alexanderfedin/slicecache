@@ -87,13 +87,19 @@ mod tests {
     }
 
     #[test]
-    fn the_start_env_keeps_the_rest_and_sets_the_store_and_config() {
+    fn the_start_env_keeps_the_shared_settings_and_sets_the_store_and_config() {
         let input = pairs(&[
             ("PATH", "/bin"),
             ("HOME", "/h"),
             ("TMPDIR", "/t"),
             ("SLICECACHE_SOCKET", "/other.sock"),
             ("SLICECACHE_GROUP_KEY", "secret"),
+            ("SLICECACHE_PEERS", "h:1"),
+            ("SLICECACHE_PEER_PORT", "7"),
+            ("SLICECACHE_MDNS", "false"),
+            ("SLICECACHE_MAX_STORE_BYTES", "9"),
+            ("SLICECACHE_MAX_ENTRY_BYTES", "5"),
+            ("SLICECACHE_PROJECT_ROOT", "/p"),
             ("SLICECACHE_STORE", "/other/store"),
             ("SCCACHE_DIR", "/s"),
             ("SCCACHE_SERVER_UDS", "/other.uds"),
@@ -109,6 +115,11 @@ mod tests {
             ("HOME", "/h"),
             ("TMPDIR", "/t"),
             ("CCACHE_DIR", "/c"),
+            ("SLICECACHE_GROUP_KEY", "secret"),
+            ("SLICECACHE_PEERS", "h:1"),
+            ("SLICECACHE_PEER_PORT", "7"),
+            ("SLICECACHE_MDNS", "false"),
+            ("SLICECACHE_MAX_STORE_BYTES", "9"),
             ("SLICECACHE_STORE", "/h/store"),
             ("SLICECACHE_CONFIG", "/h/config.toml"),
             ("SCCACHE_IDLE_TIMEOUT", "0"),

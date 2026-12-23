@@ -654,6 +654,53 @@ fn conflicts_are_warnings_that_ask_for_a_new_configure() {
     );
 }
 
+#[test]
+fn setup_ccache_asks_for_base_dir_and_the_prefix_map_and_not_hash_dir() {
+    let machine = Machine::new();
+    // A ccache that is new enough, so that the test runs on each machine.
+    let fake = machine.0.path("fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    let script = "#!/bin/sh\necho 'ccache version 4.14.0'\n";
+    std::fs::write(fake.join("ccache"), script).unwrap();
+    std::fs::set_permissions(fake.join("ccache"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", fake.display());
+    let env = [
+        ("PATH", path.as_str()),
+        ("CCACHE_BASEDIR", "/p"),
+        ("CCACHE_NOHASHDIR", "1"),
+        ("CC", "ccache clang"),
+    ];
+    let out = machine.setup_with(&["--ccache"], "", &env);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stdout).unwrap();
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    for wanted in [
+        "Hits from another folder need ccache's base_dir set to the project folder \
+         (CCACHE_BASEDIR) and -ffile-prefix-map=<project folder>=. in the compile flags. Do not \
+         set hash_dir = false (CCACHE_NOHASHDIR).",
+        "For a CMake project, use the launcher only: ccache in front of the compiler too sends \
+         each compile through two caches.",
+    ] {
+        assert!(said.contains(wanted), "no {wanted}: {said}");
+    }
+    let warned = String::from_utf8(out.stderr).unwrap();
+    let lines: Vec<&str> = warned.lines().collect();
+    assert!(!warned.contains("CCACHE_BASEDIR"), "{warned}");
+    for wanted in [
+        "warning: the variable CCACHE_NOHASHDIR is set; a ccache hit from another folder can then \
+         hold the paths of that folder; unset it, and add -ffile-prefix-map=<project folder>=. to \
+         the compile flags",
+        "warning: the variable CC names ccache, a compiler cache too; with the launcher, each \
+         compile goes through two caches; set CC to the compiler only",
+    ] {
+        assert!(lines.contains(&wanted), "no {wanted}: {warned}");
+    }
+    assert!(
+        !lines.iter().any(|line| line.contains("of ccache") && line.contains("NOHASHDIR")),
+        "not as a variable of two caches: {warned}"
+    );
+}
+
 /// True when ccache 4.13 or later is on `PATH`. Else the test skips, or fails when the CI
 /// variable requires ccache.
 fn ccache_ready() -> bool {
