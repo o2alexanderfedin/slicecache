@@ -138,6 +138,12 @@ fn server_runs(cache: &CppSandbox) -> bool {
 fn the_helper_binds_first_and_greets() {
     let cache = CppSandbox::new();
     let helper = Helper::start(&cache, "0");
+    // The helper sets the mode just after the bind, so the socket file can exist a moment
+    // before it has the mode.
+    let start = Instant::now();
+    while mode(&helper.endpoint) != 0o600 && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(mode(&helper.endpoint), 0o600);
     assert_eq!(helper.client().capabilities(), [0, 1, 2]);
 }
