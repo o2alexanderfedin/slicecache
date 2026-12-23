@@ -29,7 +29,7 @@ Setup also warns about settings that send each compile through two caches. Two c
 
 - `CC` or `CXX` names a compiler cache (`ccache`, `sccache`, `distcc`, `icecc` or `buildcache`). Set it to the compiler only.
 - A compiler on `PATH` (`cc`, `gcc`, `clang` and the others) is a compiler cache, for example a folder of ccache in front of `PATH`. Remove that folder from `PATH`.
-- `CCACHE_*` variables are set. They matter only if ccache also wraps your compiler.
+- `CCACHE_*` variables are set. They matter only if ccache also wraps your compiler. `CCACHE_BASEDIR` is not in this warning, because the ccache path needs it (see [ccache](#ccache)). `CCACHE_NOHASHDIR` gets its own warning when the ccache path is on.
 - `CMAKE_C_COMPILER_LAUNCHER` or `CMAKE_CXX_COMPILER_LAUNCHER` has another value. The value that is set last wins.
 
 After you fix one of these, configure the build folders again: a build folder keeps the launcher of its first configure.
@@ -75,7 +75,21 @@ ccache is only used where a build calls it, for example `CC = ccache cc` in a Ma
 
 When no slicecache server runs, the helper starts the `sccache` that is next to it. This server does not stop after 10 minutes with no build. Stop it with `~/.local/share/slicecache/bin/sccache --stop-server`.
 
-To get hits from another folder, ccache needs its own settings: `base_dir` set to the project folder, and `hash_dir = false`. Setup does not write them. It tells you about them.
+The server that the helper starts gets these settings from the environment of ccache: `SLICECACHE_GROUP_KEY`, `SLICECACHE_PEERS`, `SLICECACHE_PEER_PORT`, `SLICECACHE_MDNS` and `SLICECACHE_MAX_STORE_BYTES`. Thus a machine that shares through these variables also shares the entries of ccache. The server does not get the other `SLICECACHE_*` variables:
+
+- `SLICECACHE_STORE` and `SLICECACHE_CONFIG` come from the URL that setup wrote.
+- `SLICECACHE_SOCKET`: one server serves all projects, and the helper finds it by the store.
+- `SLICECACHE_MAX_ENTRY_BYTES`: the helper reads its limit from the config file only, and the limit of the server must be the same.
+- `SLICECACHE_PROJECT_ROOT` is for one compile of the launcher.
+
+The server also does not get `SCCACHE_*` variables. ccache keeps a helper running, and the helper keeps the environment of the ccache process that started it. So the first ccache process after a start decides if the server shares. To be sure, put the group key in the config file (`slicecache setup --share` or `--join`).
+
+To get hits from another folder, a ccache build needs two settings. Setup does not write them, because they are for each project:
+
+- `base_dir` (`CCACHE_BASEDIR`) set to the project folder. ccache then keys the paths in the folder as relative paths.
+- `-ffile-prefix-map=<project folder>=.` in the compile flags, for example in `CMAKE_C_FLAGS`. The object then holds relative paths only. The ccache path does not add this flag: ccache runs the compiler, and slicecache only keeps the entries.
+
+Do not set `hash_dir = false` (`CCACHE_NOHASHDIR`). With the prefix map, ccache gets hits from another folder without it. Without the prefix map, it gives the second folder the object of the first folder, with the paths of the first folder in its debug info. Setup warns when `CCACHE_NOHASHDIR` is set and the ccache path is on.
 
 **One copy.** With `remote_only`, ccache has no local copy of an entry. When slicecache has a fault, each compile is a miss, also for a file that you compiled a short time before.
 
@@ -89,7 +103,7 @@ The helper program stays on disk.
 
 **After an update.** ccache keeps a helper running between compiles. Each run of setup, and thus each run of the install command, stops the helpers of the URL with `ccache --stop-storage-helpers`. The next compile then starts the new helper.
 
-**Not two caches in one build.** Do not use the CMake launcher and ccache in one build. Each compile then goes through two caches. Two caches make each compile slower, and keep each entry two times. Setup warns when `CC`, `CXX`, `PATH` or a launcher variable puts ccache in front of the compiler (see [Switch it on](#switch-it-on)). For a CMake project, use the launcher. Use ccache for builds that already call it.
+**Not two caches in one build.** Do not use the CMake launcher and ccache in one build. Each compile then goes through two caches. Two caches make each compile slower, and keep each entry two times. Setup warns when `CC`, `CXX`, `PATH` or a launcher variable puts ccache in front of the compiler (see [Switch it on](#switch-it-on)), also with `--ccache`. Setup cannot see a CMake project that puts ccache in front of the compiler itself, for example with `RULE_LAUNCH_COMPILE`. For a CMake project, use the launcher only. Use ccache for builds that already call it.
 
 The rules for the toolchain, IDEs and systems apply to ccache too: see [Share with other machines](#share-with-other-machines) and [Limits](#limits).
 

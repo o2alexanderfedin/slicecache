@@ -2,20 +2,22 @@
 //! clean environment.
 
 use super::owner::Starter;
+use crate::config;
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-/// The variables of the ccache environment that the server does not get. A SCCACHE_SERVER_UDS
-/// or SLICECACHE_SOCKET of one project must not point the server of all projects elsewhere.
+/// The variables of the ccache environment that the server does not get, except the settings
+/// of [`config::SERVER_SETTINGS`]. A SCCACHE_SERVER_UDS or SLICECACHE_SOCKET of one project must
+/// not point the server of all projects elsewhere.
 const DROPPED: [&str; 3] = ["SLICECACHE_", "SCCACHE_", "CRSH_"];
 
 /// The environment of the server that the helper starts: `vars` without the names of
-/// [`DROPPED`], plus the store and the config of the URL, and no idle end. The config is
-/// named only when the file exists, because the server refuses a named file that is absent;
-/// with no name it reads the same default path and uses the defaults.
+/// [`DROPPED`] (the sharing settings stay), plus the store and the config of the URL, and no
+/// idle end. The config is named only when the file exists, because the server refuses a named
+/// file that is absent; with no name it reads the same default path and uses the defaults.
 pub fn start_env(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
     config: &Path,
@@ -24,7 +26,8 @@ pub fn start_env(
 ) -> Vec<(OsString, OsString)> {
     let kept = |name: &OsString| {
         let name = name.to_string_lossy();
-        !DROPPED.iter().any(|prefix| name.starts_with(prefix))
+        config::SERVER_SETTINGS.contains(&name.as_ref())
+            || !DROPPED.iter().any(|prefix| name.starts_with(prefix))
     };
     let mut env: Vec<_> = vars.into_iter().filter(|(name, _)| kept(name)).collect();
     env.push(("SLICECACHE_STORE".into(), store.into()));
@@ -87,13 +90,19 @@ mod tests {
     }
 
     #[test]
-    fn the_start_env_keeps_the_rest_and_sets_the_store_and_config() {
+    fn the_start_env_keeps_the_shared_settings_and_sets_the_store_and_config() {
         let input = pairs(&[
             ("PATH", "/bin"),
             ("HOME", "/h"),
             ("TMPDIR", "/t"),
             ("SLICECACHE_SOCKET", "/other.sock"),
             ("SLICECACHE_GROUP_KEY", "secret"),
+            ("SLICECACHE_PEERS", "h:1"),
+            ("SLICECACHE_PEER_PORT", "7"),
+            ("SLICECACHE_MDNS", "false"),
+            ("SLICECACHE_MAX_STORE_BYTES", "9"),
+            ("SLICECACHE_MAX_ENTRY_BYTES", "5"),
+            ("SLICECACHE_PROJECT_ROOT", "/p"),
             ("SLICECACHE_STORE", "/other/store"),
             ("SCCACHE_DIR", "/s"),
             ("SCCACHE_SERVER_UDS", "/other.uds"),
@@ -109,6 +118,11 @@ mod tests {
             ("HOME", "/h"),
             ("TMPDIR", "/t"),
             ("CCACHE_DIR", "/c"),
+            ("SLICECACHE_GROUP_KEY", "secret"),
+            ("SLICECACHE_PEERS", "h:1"),
+            ("SLICECACHE_PEER_PORT", "7"),
+            ("SLICECACHE_MDNS", "false"),
+            ("SLICECACHE_MAX_STORE_BYTES", "9"),
             ("SLICECACHE_STORE", "/h/store"),
             ("SLICECACHE_CONFIG", "/h/config.toml"),
             ("SCCACHE_IDLE_TIMEOUT", "0"),

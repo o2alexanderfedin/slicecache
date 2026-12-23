@@ -97,6 +97,31 @@ pub struct ConfigArgs {
     mdns: Option<bool>,
 }
 
+/// The settings of the environment that the ccache helper gives to the server that it starts.
+/// They decide how the server shares, so a user who shares only through the environment gets a
+/// server that shares.
+pub const SERVER_SETTINGS: [&str; 5] = [
+    "SLICECACHE_GROUP_KEY",
+    "SLICECACHE_PEERS",
+    "SLICECACHE_PEER_PORT",
+    "SLICECACHE_MDNS",
+    "SLICECACHE_MAX_STORE_BYTES",
+];
+
+/// The settings that the helper does not give to that server: the store and the config come
+/// from the URL of the helper; the socket of one project must not move the server of all
+/// projects; the helper reads its entry limit from the config file only, and the two limits
+/// must agree; the project root is a value of one compile. A test checks that each name of the
+/// code is in one of the two lists.
+#[cfg(test)]
+const NOT_FOR_THE_SERVER: [&str; 5] = [
+    "SLICECACHE_STORE",
+    "SLICECACHE_CONFIG",
+    "SLICECACHE_SOCKET",
+    "SLICECACHE_MAX_ENTRY_BYTES",
+    "SLICECACHE_PROJECT_ROOT",
+];
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
@@ -454,5 +479,53 @@ mod tests {
             limit(None, "max_store_bytes = 0\n"),
             SizeLimit::Fixed(u64::MAX)
         );
+    }
+
+    /// Each `SLICECACHE_*` name in the code of this crate: in a string, it starts with a quote.
+    fn names_in_the_code() -> std::collections::BTreeSet<String> {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src];
+        let mut names = std::collections::BTreeSet::new();
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                for entry in std::fs::read_dir(&path).unwrap() {
+                    files.push(entry.unwrap().path());
+                }
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (at, _) in text.match_indices("\"SLICECACHE_") {
+                let rest = &text[at + 1..];
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_uppercase() || c == '_'))
+                    .unwrap_or(rest.len());
+                if end > "SLICECACHE_".len() {
+                    names.insert(rest[..end].to_owned());
+                }
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn each_setting_is_passed_to_the_server_of_the_helper_or_not_on_purpose() {
+        use clap::CommandFactory;
+        #[derive(Parser)]
+        struct NoFlags {
+            #[command(flatten)]
+            config: ConfigArgs,
+        }
+        let command = NoFlags::command();
+        let mut names: Vec<String> = command
+            .get_arguments()
+            .filter_map(|arg| Some(arg.get_env()?.to_string_lossy().into_owned()))
+            .collect();
+        names.push("SLICECACHE_GROUP_KEY".to_owned());
+        names.extend(names_in_the_code());
+        for name in names {
+            let passed = SERVER_SETTINGS.contains(&name.as_str());
+            let not_passed = NOT_FOR_THE_SERVER.contains(&name.as_str());
+            assert!(passed != not_passed, "{name} must be in one list");
+        }
     }
 }

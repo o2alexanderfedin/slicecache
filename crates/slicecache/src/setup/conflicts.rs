@@ -54,6 +54,22 @@ pub const COMPILER_CACHES: [&str; 5] = ["ccache", "sccache", "distcc", "icecc", 
 /// The compilers that a folder of ccache links, for example `/usr/lib/ccache`.
 const COMPILERS: [&str; 6] = ["cc", "c++", "gcc", "g++", "clang", "clang++"];
 
+/// The variables of ccache that are not a sign of two caches: the settings for hits from
+/// another folder.
+const NOT_TWO_CACHES: [&str; 2] = ["CCACHE_BASEDIR", "CCACHE_NOHASHDIR"];
+
+/// The warning when `hash_dir` of ccache is off and the ccache path is on. Measured: without
+/// `-ffile-prefix-map`, a hit from another folder then gives the object of that folder.
+pub const HASH_DIR_OFF: &str = "the variable CCACHE_NOHASHDIR is set; a ccache hit from another \
+     folder can then hold the paths of that folder; unset it, and add -ffile-prefix-map=<project \
+     folder>=. to the compile flags";
+
+/// True when `CCACHE_NOHASHDIR` is set. ccache 4.14 then has `hash_dir = false` for each value,
+/// also the empty one; it refuses the values 0, false, disable and no with an error.
+pub fn hash_dir_off(vars: &BTreeMap<String, String>) -> bool {
+    vars.contains_key("CCACHE_NOHASHDIR")
+}
+
 /// The last warning line when there is a conflict.
 pub const RECONFIGURE: &str = "a build folder that exists keeps the launcher of its first configure; configure it again after you fix this";
 
@@ -166,9 +182,12 @@ pub fn conflicts(
             });
         }
     }
-    // Setup writes these itself (`--ccache`).
+    // Setup writes the first ones itself (`--ccache`); docs/cpp.md asks for `CCACHE_BASEDIR`;
+    // `CCACHE_NOHASHDIR` has a warning of its own (`HASH_DIR_OFF`).
     let names = vars.keys().filter(|name| {
-        name.starts_with("CCACHE_") && !super::ccache::VARIABLES.contains(&name.as_str())
+        name.starts_with("CCACHE_")
+            && !super::ccache::VARIABLES.contains(&name.as_str())
+            && !NOT_TWO_CACHES.contains(&name.as_str())
     });
     let names: Vec<String> = names.cloned().collect(); // sorted, from the BTreeMap
     if !names.is_empty() {
@@ -338,6 +357,26 @@ mod tests {
         with_dir.push(("CCACHE_DIR", "/c"));
         let found = conflicts(&vars(&with_dir), &plain(), OURS);
         assert_eq!(found, [Conflict::Ccache(vec!["CCACHE_DIR".to_owned()])]);
+    }
+
+    #[test]
+    fn base_dir_is_no_conflict_and_hash_dir_has_its_own_warning() {
+        let pairs = [("CCACHE_BASEDIR", "/p"), ("CCACHE_NOHASHDIR", "1")];
+        assert_eq!(conflicts(&vars(&pairs), &plain(), OURS), []);
+        assert!(hash_dir_off(&vars(&pairs)));
+        for value in ["", "true", "0"] {
+            assert!(
+                hash_dir_off(&vars(&[("CCACHE_NOHASHDIR", value)])),
+                "{value}"
+            );
+        }
+        assert!(!hash_dir_off(&vars(&[("CCACHE_BASEDIR", "/p")])));
+        assert_eq!(
+            HASH_DIR_OFF,
+            "the variable CCACHE_NOHASHDIR is set; a ccache hit from another folder can then \
+             hold the paths of that folder; unset it, and add -ffile-prefix-map=<project \
+             folder>=. to the compile flags"
+        );
     }
 
     #[test]
