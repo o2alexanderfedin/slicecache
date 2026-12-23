@@ -6,9 +6,11 @@
 
 mod common;
 
-use common::cpp::{CppSandbox, Paused, pid_on, slow_compiler, wait_for_file, warm_up};
+use common::cpp::{
+    CppSandbox, Paused, lines, make, pid_on, poll, slow_compiler, wait_for_file, warm_up,
+};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_ccache-storage-slicecache");
@@ -35,9 +37,12 @@ fn sandbox() -> Option<CppSandbox> {
     }
     let log = cache.path("ccache.log");
     cache.env("CCACHE_LOGFILE", log);
-    // The endpoint of the helper goes into the sandbox, not into /tmp/ccache-tmp-<uid>.
-    let temp = cache.path("ccache-tmp");
-    cache.env("CCACHE_TEMPDIR", temp);
+    // ccache makes the endpoint of the helper in `$XDG_RUNTIME_DIR/ccache-tmp`, else in
+    // /tmp/ccache-tmp-<uid>, which all ccache runs of the user share. In the sandbox, the test
+    // knows that the process on it is the helper of this test.
+    let run = cache.path("run");
+    std::fs::create_dir(&run).unwrap();
+    cache.env("XDG_RUNTIME_DIR", run);
     cache.use_ccache_helper(Path::new(HELPER));
     // A first start of a new program file can take longer than the 10 s of ccache on macOS.
     warm_up(Path::new(HELPER));
@@ -124,15 +129,6 @@ fn logs(cache: &CppSandbox) -> String {
     format!("{ccache}\n--- helper log ---\n{}", helper_log(cache))
 }
 
-/// Poll `done` every 50 ms for at most `limit`. Panics with `what` at the limit.
-fn poll(limit: Duration, what: &str, mut done: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !done() {
-        assert!(start.elapsed() < limit, "{what} after {limit:?}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// Wait until the owner answers again, and then until the fault memory of the helper (2 s,
 /// `FAULT_MEMORY` in `ccache_helper/owner.rs`) is over, plus 1 s.
 fn settle(cache: &CppSandbox) {
@@ -160,11 +156,6 @@ fn works_again(cache: &CppSandbox, root: &Path, name: &str) {
         "{}",
         logs(cache)
     );
-}
-
-/// The lines of the marker file of the slow compiler.
-fn lines(marker: &Path) -> usize {
-    std::fs::read_to_string(marker).map_or(0, |t| t.lines().count())
 }
 
 #[test]
@@ -263,4 +254,207 @@ fn a_paused_owner_ends_a_put_before_the_data_timeout() {
 
     drop(paused);
     works_again(&cache, &root, "d");
+}
+
+/// The number of C sources of the parallel build: 4 batches of `make -j4`.
+const SOURCES: usize = 16;
+
+/// The names `s00` to `s15` of the sources of the parallel build.
+fn names() -> Vec<String> {
+    (0..SOURCES).map(|n| format!("s{n:02}")).collect()
+}
+
+/// A project with `SOURCES` C files and a Makefile that compiles them with
+/// `CC = ccache <compiler>` into `<name>.o` in the project folder.
+fn parallel_project(cache: &CppSandbox, compiler: &Path) -> PathBuf {
+    let names = names();
+    let root = project(cache, &names.iter().map(String::as_str).collect::<Vec<_>>());
+    let objects = names.iter().map(|n| format!("{n}.o")).collect::<Vec<_>>();
+    let makefile = format!(
+        "CC = ccache {}\nCFLAGS = -g\nOBJS = {}\nall: $(OBJS)\n\
+         %.o: src/%.c\n\t$(CC) $(CFLAGS) -c $< -o $@\nclean:\n\trm -f $(OBJS)\n",
+        compiler.display(),
+        objects.join(" "),
+    );
+    std::fs::write(root.join("Makefile"), makefile).unwrap();
+    root
+}
+
+/// Each object of the parallel build is byte-equal to a plain compile.
+fn objects_are_right(cache: &CppSandbox, root: &Path) {
+    for name in names() {
+        object_is_right(cache, root, &name);
+    }
+}
+
+/// Wait in `make` until ccache has written to the remote storage and a new compile has
+/// started after that: then a fault falls inside the build.
+fn wait_for_a_compile(cache: &CppSandbox, child: &mut std::process::Child, marker: &Path) {
+    poll(Duration::from_secs(60), "no remote write", || {
+        assert!(child.try_wait().unwrap().is_none(), "make ended first");
+        stat(cache, "remote_storage_write") >= 1
+    });
+    let before = lines(marker);
+    poll(Duration::from_secs(30), "no new compile", || {
+        lines(marker) > before
+    });
+}
+
+fn kill(pid: u32) {
+    let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    assert!(killed.unwrap().success(), "kill -9 {pid}");
+}
+
+#[test]
+fn an_owner_killed_during_a_parallel_build_does_not_stop_it() {
+    let Some(cache) = sandbox() else {
+        return;
+    };
+    let marker = cache.path("compiles");
+    let slow = slow_compiler(&cache.path("slow"), &marker, SLOW);
+    let root = parallel_project(&cache, &slow);
+    std::fs::write(root.join("src/late.c"), "int late(void) { return 7; }\n").unwrap();
+    let pid = start_owner(&cache);
+    make(&cache, &root, |child| {
+        wait_for_a_compile(&cache, child, &marker);
+        kill(pid);
+    });
+    objects_are_right(&cache, &root);
+    let log = logs(&cache);
+    eprintln!(
+        "an owner killed: {} errors, {} timeouts",
+        stat(&cache, "remote_storage_error"),
+        stat(&cache, "remote_storage_timeout")
+    );
+    // No compile waited for the 10 s of ccache.
+    assert_eq!(stat(&cache, "remote_storage_timeout"), 0, "{log}");
+    // The helper started a new owner for the requests after the kill.
+    settle(&cache);
+    let new = owner_pid(&cache);
+    assert_ne!(new, pid, "{}", logs(&cache));
+    works_again(&cache, &root, "late");
+}
+
+/// The endpoint and the PID of the helper of this sandbox, from the first start line of its log:
+/// `<time> pid <pid>: start: endpoint <path>, store <path>`.
+fn helper(cache: &CppSandbox) -> (PathBuf, u32) {
+    let log = helper_log(cache);
+    let line = log.lines().find(|line| line.contains(": start: endpoint "));
+    let line = line.unwrap_or_else(|| panic!("no start line: {log}"));
+    let pid = line.split(" pid ").nth(1).and_then(|r| r.split(':').next());
+    let pid = pid.and_then(|p| p.parse().ok()).expect(line);
+    let endpoint = line.split(": start: endpoint ").nth(1).unwrap();
+    let endpoint = PathBuf::from(endpoint.rsplit_once(", store ").unwrap().0);
+    (endpoint, pid)
+}
+
+#[test]
+fn a_helper_killed_during_a_parallel_build_does_not_stop_it() {
+    let Some(cache) = sandbox() else {
+        return;
+    };
+    let marker = cache.path("compiles");
+    let slow = slow_compiler(&cache.path("slow"), &marker, SLOW);
+    let root = parallel_project(&cache, &slow);
+    std::fs::write(root.join("src/late.c"), "int late(void) { return 7; }\n").unwrap();
+    let owner = start_owner(&cache);
+    make(&cache, &root, |child| {
+        wait_for_a_compile(&cache, child, &marker);
+        // Only the helper of this test: its endpoint is in the sandbox, and the process on it
+        // is the one that wrote the start line. Never a search by the program name.
+        let (endpoint, logged) = helper(&cache);
+        assert!(endpoint.starts_with(cache.path("")), "{endpoint:?}");
+        let pid = pid_on(&endpoint).expect("the helper has its endpoint");
+        assert_eq!(pid, logged, "{endpoint:?}");
+        assert_ne!(pid, owner);
+        kill(pid);
+    });
+    objects_are_right(&cache, &root);
+    eprintln!(
+        "a helper killed: {} errors, {} timeouts",
+        stat(&cache, "remote_storage_error"),
+        stat(&cache, "remote_storage_timeout")
+    );
+    works_again(&cache, &root, "late");
+    // ccache started a new helper after the kill.
+    let log = helper_log(&cache);
+    let starts = log.lines().filter(|l| l.contains(": start: ")).count();
+    assert!(starts >= 2, "{log}");
+}
+
+#[test]
+fn an_owner_that_cannot_open_the_store_costs_a_compile_one_wait() {
+    let Some(cache) = sandbox() else {
+        return;
+    };
+    // Others can open the store folder, so the owner refuses it.
+    std::fs::create_dir(cache.store()).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(cache.store(), mode).unwrap();
+    let root = project(&cache, &["a"]);
+    // The helper starts the owner: it runs, but serves no ccache frames.
+    let took = compile(&cache, &root, "cc", "a");
+    eprintln!("an owner with no store: the compile took {took:?}");
+    let log = logs(&cache);
+    assert!(stat(&cache, "remote_storage_error") >= 1, "{log}");
+    assert_eq!(stat(&cache, "remote_storage_timeout"), 0, "{log}");
+    // GET_DEADLINE (5 s) in ccache_helper/owner.rs.
+    assert!(took < DATA_TIMEOUT + LOADED, "the compile took {took:?}");
+}
+
+#[test]
+fn a_full_store_does_not_stop_a_compile_and_stores_nothing() {
+    let Some(cache) = sandbox() else {
+        return;
+    };
+    // The config file that the URL names (`@config`). A limit of 1 byte refuses each entry.
+    std::fs::write(cache.path("config.toml"), "max_store_bytes = 1\n").unwrap();
+    let root = project(&cache, &["a"]);
+    start_owner(&cache);
+    compile(&cache, &root, "cc", "a");
+    let mut stats = cache.store_stats();
+    poll(Duration::from_secs(10), "no refused entry", || {
+        stats = cache.store_stats();
+        stats["refused"].as_u64().is_some_and(|n| n >= 1)
+    });
+    assert_eq!(stats["entries"], 0, "{stats}");
+    // A full store is no fault: ccache counts no error.
+    assert_eq!(stat(&cache, "remote_storage_error"), 0, "{}", logs(&cache));
+    let hits = stat(&cache, "remote_storage_read_hit");
+    compile(&cache, &root, "cc", "a");
+    assert_eq!(
+        stat(&cache, "remote_storage_read_hit"),
+        hits,
+        "{}",
+        logs(&cache)
+    );
+}
+
+#[test]
+fn a_new_shell_builds_with_plain_ccache_when_the_helper_is_gone() {
+    // No ccache variables in the sandbox: the env file of setup gives them.
+    let cache = CppSandbox::new().with_ccache();
+    if !cache.ccache_ready() {
+        return;
+    }
+    let mut setup = cache.command(env!("CARGO_BIN_EXE_slicecache"), &cache.path(""));
+    let out = setup.args(["setup", "--ccache"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let share = cache.path("home/.local/share/slicecache");
+    let env_file = share.join("env.sh");
+    let env = std::fs::read_to_string(&env_file).unwrap();
+    assert!(env.contains("CCACHE_REMOTE_STORAGE"), "{env}");
+    std::fs::remove_file(share.join("bin/ccache-storage-slicecache")).unwrap();
+
+    let root = project(&cache, &["a"]);
+    let script = ". \"$1\"; printf '%s' \"${CCACHE_REMOTE_STORAGE-unset}\"; \
+                  ccache cc -g -c src/a.c -o a.o";
+    let mut sh = cache.command("sh", &root);
+    let out = sh.arg("-c").arg(script).arg("sh").arg(&env_file).output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{out:?}");
+    // The guard skipped the ccache lines, so ccache has no remote storage.
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "unset");
+    object_is_right(&cache, &root, "a");
+    assert_eq!(stat(&cache, "remote_storage_error"), 0);
 }

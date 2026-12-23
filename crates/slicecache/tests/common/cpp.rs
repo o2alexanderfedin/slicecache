@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
-use std::time::Duration;
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant};
 
 /// The CI variable: a comma list of tools that must be on `PATH`. A test that needs one of them
 /// fails when it is missing, and does not skip.
@@ -324,6 +325,55 @@ pub fn slow_compiler(dir: &Path, marker: &Path, seconds: u32) -> PathBuf {
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
     path
+}
+
+/// The lines of the marker file of the slow compiler.
+pub fn lines(marker: &Path) -> usize {
+    std::fs::read_to_string(marker).map_or(0, |t| t.lines().count())
+}
+
+/// Poll `done` every 50 ms for at most `limit`. Panics with `what` at the limit.
+pub fn poll(limit: Duration, what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < limit, "{what} after {limit:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Run `make -j4` in `root` and return its stderr. `during` runs while make runs. The build must
+/// exit with 0 in at most 120 s.
+pub fn make(cache: &CppSandbox, root: &Path, during: impl FnOnce(&mut Child)) -> String {
+    let mut c = cache.command("make", root);
+    let mut child = c
+        .arg("-j4")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A reader thread, so that a full pipe cannot block make.
+    let mut pipe = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = pipe.read_to_string(&mut text);
+        text
+    });
+    during(&mut child);
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(120) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("make takes more than 120 s");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let stderr = reader.join().unwrap();
+    assert!(status.success(), "make failed: {stderr}");
+    stderr
 }
 
 /// A process that `kill -STOP` paused. Drop sends `kill -CONT`. Declare it after the sandboxes

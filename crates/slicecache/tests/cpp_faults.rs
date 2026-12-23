@@ -5,10 +5,9 @@
 
 mod common;
 
-use common::cpp::{CppSandbox, Paused, pid_on, prefix_maps, slow_compiler};
-use std::io::Read;
+use common::cpp::{CppSandbox, Paused, lines, make, pid_on, poll, prefix_maps, slow_compiler};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// The number of C sources of the parallel build: 4 batches of `make -j4`.
@@ -60,55 +59,6 @@ fn objects_are_right(cache: &CppSandbox, root: &Path) {
             "{object} differs from a compile without the cache"
         );
     }
-}
-
-/// The lines of the marker file of the slow compiler.
-fn lines(marker: &Path) -> usize {
-    std::fs::read_to_string(marker).map_or(0, |t| t.lines().count())
-}
-
-/// Poll `done` every 50 ms for at most `limit`. Panics with `what` at the limit.
-fn poll(limit: Duration, what: &str, mut done: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !done() {
-        assert!(start.elapsed() < limit, "{what} after {limit:?}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-/// Run `make -j4` in `root` and return its stderr. `during` runs while make runs. The build must
-/// exit with 0 in at most 120 s.
-fn make(cache: &CppSandbox, root: &Path, during: impl FnOnce(&mut std::process::Child)) -> String {
-    let mut c = cache.command("make", root);
-    let mut child = c
-        .arg("-j4")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // A reader thread, so that a full pipe cannot block make.
-    let mut pipe = child.stderr.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = pipe.read_to_string(&mut text);
-        text
-    });
-    during(&mut child);
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if start.elapsed() > Duration::from_secs(120) {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("make takes more than 120 s");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let stderr = reader.join().unwrap();
-    assert!(status.success(), "make failed: {stderr}");
-    stderr
 }
 
 #[test]
