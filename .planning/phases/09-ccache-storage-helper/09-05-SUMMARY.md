@@ -46,7 +46,7 @@ The official ccache 4.13 (darwin, SHA-256 checked) gets a remote hit through the
 - **Task 2 (`tests/ccache.rs`)**: `a_missing_helper_path_is_a_build_error`, `a_helper_that_exits_at_start_costs_one_wait`, `an_owner_that_cannot_start_is_a_fast_error`, `a_slow_owner_gives_up_before_ccache` (a fake `slicecache_crsh::Server` on the sandbox CRSH socket that never answers a get: `remote_storage_error`, not `remote_storage_timeout`), `a_manifest_put_replaces_the_old_one`, `twelve_parallel_compiles_share_one_helper` (one start line in the helper log), `the_first_compile_after_a_cold_start_starts_the_owner` and `stop_storage_helpers_ends_our_helper`. Each test has its own sandbox and `@config` path, and its own CCACHE_DIR, CCACHE_CONFIGPATH and CCACHE_LOGFILE.
 - **Task 3 (CI)**:
   - `rust.yml`: the Linux job gets ccache 4.14.4 (x86_64 musl-static, `sha256sum -c` before `tar`), the Test step uses `SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache`, and a new step "ccache 4.13 floor" runs the tracer test with ccache 4.13 (pinned).
-  - `release.yml`: a new "Install ccache" step uses Homebrew on macOS and the pinned 4.14.4 static build on Linux x86_64 and aarch64. "Try the installation" runs `scripts/try-installation.sh --share --ccache`, and the PR trigger paths include the script.
+  - `release.yml`: a new "Install ccache" step installs the official ccache 4.14.4, pinned by SHA-256: the universal darwin build on macOS, and the static build on Linux x86_64 and aarch64. "Try the installation" runs `scripts/try-installation.sh --share --ccache`, and the PR trigger paths include the script.
 
 ## Verification
 
@@ -64,11 +64,13 @@ The official ccache 4.13 (darwin, SHA-256 checked) gets a remote hit through the
 
 **1. The try step is a script.** `scripts/try-installation.sh` is a new file. The plan names only release.yml. With the script, the local check runs the same commands as CI. It also unsets `ZDOTDIR` and `XDG_*`, so no real shell profile or cargo config can be touched. The ccache part runs before the cargo part, because the cargo build would start the server and the ccache part would then not test the auto-start.
 
-**2. A wider time limit in `an_owner_that_cannot_start_is_a_fast_error`.** The plan gives 5 s, and the test uses 8 s. A hang costs the 10 s of ccache, so 8 s still tells the two apart. The machine of this run had a load average of 100 to 200 from other jobs.
+**2. No Homebrew in the release workflow.** The plan says `brew install ccache` on macOS. In the first CI run of PR #69, that install on the Intel runner (`macos-15-intel`) did not end before the 30-minute job limit, so the job was cancelled. The step now uses the official `ccache-4.14.4-darwin.tar.gz`, which is one program for both processors. Its SHA-256 (`de1429cb...`) is the digest that GitHub lists for the asset, and I checked it on a local download. The `macos` job of `rust.yml` keeps Homebrew, because its install worked on the arm64 runner.
 
-**3. `a_manifest_put_replaces_the_old_one` checks one more thing.** A third compile with `H 1` hits whether or not the manifest put replaced the old manifest, because the first manifest has that entry. So the test also compiles with `H 2` again and checks that `direct_cache_hit` goes up. That hit needs the manifest that the second compile wrote.
+**3. A wider time limit in `an_owner_that_cannot_start_is_a_fast_error`.** The plan gives 5 s, and the test uses 8 s. A hang costs the 10 s of ccache, so 8 s still tells the two apart. The machine of this run had a load average of 100 to 200 from other jobs.
 
-**4. No red step in Task 2.** These are regression tests of behavior that plans 01 to 04 built, so they passed on the first run.
+**4. `a_manifest_put_replaces_the_old_one` checks one more thing.** A third compile with `H 1` hits whether or not the manifest put replaced the old manifest, because the first manifest has that entry. So the test also compiles with `H 2` again and checks that `direct_cache_hit` goes up. That hit needs the manifest that the second compile wrote.
+
+**5. No red step in Task 2.** These are regression tests of behavior that plans 01 to 04 built, so they passed on the first run.
 
 ## Known Stubs
 

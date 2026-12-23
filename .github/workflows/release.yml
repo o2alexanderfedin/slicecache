@@ -58,23 +58,27 @@ jobs:
           ./slicecache get key --output out
           cmp README.md out
           kill $daemon && wait $daemon
-      # ccache 4.13 or later for `setup --ccache`: Homebrew on macOS, else the official static
-      # build, pinned by its SHA-256 and checked before it is unpacked.
+      # ccache 4.13 or later for `setup --ccache`: the official build, pinned by its SHA-256 and
+      # checked before it is unpacked. Not Homebrew: on the Intel runner, its install did not
+      # end in 30 minutes.
       - name: Install ccache
         run: |
-          if [ "$RUNNER_OS" = macOS ]; then
-            brew install ccache
-            exit 0
-          fi
-          case "$(uname -m)" in
-          x86_64) sum=fd8e69ccb112308b60e4d2af96dab4f862f92118d115a10510bd6bfd8f52285b ;;
-          aarch64) sum=d8b20d0a43eba8c22b83c6a22ab5f752493f9daf510fc5c1439231ec622b36fb ;;
+          case "$RUNNER_OS-$(uname -m)" in
+          macOS-*)
+            file=ccache-4.14.4-darwin.tar.gz # one program for both processors
+            sum=de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72 ;;
+          Linux-x86_64)
+            file=ccache-4.14.4-linux-x86_64-musl-static.tar.xz
+            sum=fd8e69ccb112308b60e4d2af96dab4f862f92118d115a10510bd6bfd8f52285b ;;
+          Linux-aarch64)
+            file=ccache-4.14.4-linux-aarch64-musl-static.tar.xz
+            sum=d8b20d0a43eba8c22b83c6a22ab5f752493f9daf510fc5c1439231ec622b36fb ;;
           esac
-          file=ccache-4.14.4-linux-$(uname -m)-musl-static.tar.xz
           mkdir "$RUNNER_TEMP/ccache" && cd "$RUNNER_TEMP/ccache"
           curl -fsSLO "https://github.com/ccache/ccache/releases/download/v4.14.4/$file"
-          echo "$sum  $file" | sha256sum -c
-          tar -xJf "$file" --strip-components 1
+          echo "$sum  $file" | shasum -a 256 -c
+          tar -xf "$file" --strip-components 1
+          ./ccache --version | head -1
           echo "$PWD" >> "$GITHUB_PATH"
       - name: Try the installation
         run: scripts/try-installation.sh --share --ccache
