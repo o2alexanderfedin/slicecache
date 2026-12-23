@@ -161,8 +161,8 @@ def smoke(rows):
         failed = sm.get("failed", [])
         extra = "-" if base is None or r["step"] == "nocache" else (
             ", ".join(sorted(set(failed) - base)) or "none")
-        out.append("| {} {} #{} | {} | {} | {} |".format(
-            r["step"], r["label"], r.get("rep", 1), sm.get("total", 0),
+        out.append("| {} {} {} #{} | {} | {} | {} |".format(
+            r.get("arm", ""), r["step"], r["label"], r.get("rep", 1), sm.get("total", 0),
             ", ".join(failed) if failed else "none", extra))
     return out if any_row else []
 

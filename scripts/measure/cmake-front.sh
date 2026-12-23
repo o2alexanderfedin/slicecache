@@ -9,7 +9,8 @@
 #   series    for each later commit c2..cN: checkout, clean target, build
 #   nocache   a build with the launcher /usr/bin/env, no cache, in its own folder
 #   ccache-ref  stock ccache as a reference: cold, warm (WARM_RUNS times) and folder, with its own
-#             build folders, CCACHE_DIR and CCACHE_CONFIGPATH in WORK (rows with "arm": "ccache")
+#             build folders, CCACHE_DIR and CCACHE_CONFIGPATH in WORK (rows with "arm": "ccache");
+#             also as the single steps ccache-cold, ccache-warm and ccache-folder
 # Each build appends one JSON row to $WORK/runs.jsonl. CPU time is the build command plus the
 # sccache server, which runs the compiles; the server is started fresh for each build. All work, store, server and logs are in
 # WORK. The variables of the owner (sccache, ccache, slicecache, CMake launchers) are removed, and
@@ -179,6 +180,7 @@ SRC=$WORK/src
 M2=$SRC/.claude/worktrees/m2
 SUB=      # the folder of the top CMakeLists.txt in the source tree ("" = the root)
 PUBLIC=1  # 0: rows hold no commit SHA; logs go to WORK/private
+VARIANT=  # a label of the build options in each row (clang2rust: with or without tests)
 WARM_RUNS=${WARM_RUNS:-}
 
 git_c() { git -c user.name=measure -c user.email=measure@invalid -c commit.gpgsign=false "$@"; }
@@ -274,6 +276,7 @@ print(json.dumps({"ok": nfail == 0, "failed": failed, "total": total}))
     PUBLIC=0
     SUB=cpp
     WARM_RUNS=${WARM_RUNS:-2}
+    VARIANT="tests ${C2R_TESTS:-ON}"
     OWNER_C2R=$HOME/projects/clang2rust
     LLVM=${LLVM:-$HOME/.local/opt/llvm-22.1.4}
     CC=$LLVM/bin/clang CXX=$LLVM/bin/clang++
@@ -382,7 +385,13 @@ row() {
   else
     rm -f "$T/ccache-stats.txt" "$T/ccache-kib.txt"
   fi
-  python3 -I - "$ROWS" "$T" "$WORK" \
+  # The raw inputs of the row stay in WORK/private, also when the row is refused.
+  local raw
+  raw=$WORK/private/raw/$(date -u +%Y%m%dT%H%M%S)-$kind-$step-$label-$RANDOM
+  mkdir -p "$raw"
+  cp "$T"/*.json "$T"/*.txt "$T"/time "$T"/load* "$raw"/ 2>/dev/null || true
+  [ ! -e "$T/server-time" ] || cp "$T/server-time" "$raw"/
+  python3 -I - "$ROWS" "$T" "$WORK" "variant=$VARIANT" \
     "project=$PROJECT" "platform=$(uname -s) $(uname -m)" "compiler=$(compiler_id)" \
     "cmake=$(cmake --version | head -1)" "step=$step" "label=$label" "commit=$sha" "n=$n" \
     "kind=$kind" "slicecache_sha=$SLICECACHE_SHA" "slicecache_version=$SLICECACHE_VERSION" \
@@ -403,6 +412,8 @@ load_avg = open(os.path.join(tmp, "load")).read().replace(",", " ").split()
 r = {k: kv[k] for k in ("project", "platform", "compiler", "cmake", "step", "label", "kind",
                         "slicecache_sha", "slicecache_version", "time_utc")}
 r["commit"] = kv["commit"] or None
+if kv.get("variant"):
+    r["variant"] = kv["variant"]
 r["arm"] = {"cache": "slicecache", "ccache": "ccache"}.get(kv["kind"], "none")
 r["rep"] = int(kv.get("rep", "1"))
 r["jobs"] = int(kv["jobs"])
@@ -469,14 +480,21 @@ elif kv["kind"] == "ccache":
     r["hits"] = cs.get("direct_cache_hit", 0) + cs.get("preprocessed_cache_hit", 0)
     r["direct_hits"] = cs.get("direct_cache_hit", 0)
     r["misses"] = cs.get("cache_miss", 0)
-    counted = {"direct_cache_hit", "preprocessed_cache_hit", "cache_miss", "files_in_cache",
-               "cache_size_kibibyte", "cleanups_performed", "local_storage_hit",
-               "local_storage_miss", "local_storage_read_hit", "local_storage_read_miss",
-               "local_storage_write", "recache", "remote_storage_hit", "remote_storage_miss",
-               "remote_storage_read_hit", "remote_storage_read_miss", "remote_storage_write",
-               "direct_cache_miss", "preprocessed_cache_miss", "max_cache_size_kibibyte"}
-    r["not_cached"] = {k: v for k, v in cs.items() if v and k not in counted
-                       and not k.endswith("_timestamp") and not k.startswith("stats_")}
+    # The counters of ccache 4.14 for a call that it did not cache (the others are hits,
+    # misses and storage counts; all non-zero counters are in ccache_stats).
+    uncacheable = {"autoconf_test", "bad_compiler_arguments", "bad_input_file", "bad_output_file",
+                   "called_for_link", "called_for_preprocessing", "compile_failed",
+                   "compiler_check_failed", "compiler_produced_empty_output",
+                   "compiler_produced_no_output", "compiler_produced_stdout",
+                   "could_not_find_compiler", "could_not_use_modules",
+                   "could_not_use_precompiled_header", "disabled", "error_hashing_extra_file",
+                   "internal_error", "modified_input_file", "multiple_source_files",
+                   "no_input_file", "output_to_stdout", "preprocessor_error",
+                   "unsupported_code_directive", "unsupported_compiler_option",
+                   "unsupported_environment_variable", "unsupported_source_encoding",
+                   "unsupported_source_language"}
+    r["not_cached"] = {k: v for k, v in cs.items() if v and k in uncacheable}
+    r["ccache_size_bytes"] = cs.get("cache_size_kibibyte", 0) * 1024
     r["cacheable"] = r["n"] - sum(r["not_cached"].values())
     r["full_hits"] = r["hits"] == r["cacheable"]
     if r["hits"] + r["misses"] != r["cacheable"]:
@@ -491,6 +509,8 @@ for k in ("path_gate_objects", "gate_excused_objects"):
         r[k] = int(kv[k])
 if "folder_split" in kv:
     r["folder_split"] = json.loads(kv["folder_split"])
+    # The split counts log lines; it is reported only when it adds up to the misses of the row.
+    r["folder_split"]["matches_row"] = r["folder_split"]["misses"] == r.get("misses")
 for k in ("gate_path_objects", "gate_ninja_compiles"):
     if k in kv:
         r[k] = int(kv[k])
@@ -628,9 +648,12 @@ folder_split() { # log db folder-root -> JSON
 import json, os, re, sys
 log, db, root = sys.argv[1:4]
 text = open(log, errors="replace").read()
-miss = set(re.findall(r"\[([^\]\n]+)\]: Cache miss", text))
-kept = set(re.findall(r"\[([^\]\n]+)\]: a basedir is left in the preprocessed text", text))
-freed = set(re.findall(r"\[([^\]\n]+)\]: no path define reaches the text", text))
+from collections import Counter
+# The log names an output by its file name only, and two targets can have the same file name,
+# so count log lines per name.
+miss = Counter(re.findall(r"\[([^\]\n]+)\]: Cache miss", text))
+kept = Counter(re.findall(r"\[([^\]\n]+)\]: a basedir is left in the preprocessed text", text))
+freed = Counter(re.findall(r"\[([^\]\n]+)\]: no path define reaches the text", text))
 define = re.compile(r"-D[A-Za-z_][A-Za-z0-9_]*=[^ ]*" + re.escape(root))
 with_define = set()
 n_define = 0
@@ -640,14 +663,14 @@ for e in json.load(open(db)):
         n_define += 1
         # The log names an output by its file name only, so match by file name.
         with_define.add(os.path.basename(e.get("output") or ""))
-km = miss & kept
+km = miss & kept  # per name: the smaller count
 print(json.dumps({
-    "misses": len(miss),
-    "kept_per_folder": len(km),
-    "kept_with_path_define": len([o for o in km if os.path.basename(o) in with_define]),
-    "other_misses": len(miss - kept),
+    "misses": sum(miss.values()),
+    "kept_per_folder": sum(km.values()),
+    "kept_with_path_define": sum(v for o, v in km.items() if os.path.basename(o) in with_define),
+    "other_misses": sum(miss.values()) - sum(km.values()),
     "compiles_with_path_define": n_define,
-    "freed_by_rule_k": len(freed),
+    "freed_by_rule_k": sum(freed.values()),
 }, sort_keys=True))
 PY
 }
@@ -748,15 +771,14 @@ print(json.dumps(out, sort_keys=True))
 }
 ccache_flags() { echo "-DCMAKE_C_FLAGS=-ffile-prefix-map=$1=." "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=$1=."; }
 
-step_ccache_ref() {
+ccache_cold() {
   need_space
   src_prepare
   ccache_setup
-  local i g compiles
-  # cold
   [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
   git -C "$SRC" worktree prune
   git -C "$SRC" checkout -qf "$(commit_of 1)"
+  rm -f "$WORK/ccache-cold.done"
   safe_rm "$CCACHE_DIR"
   safe_rm "$CB1"
   # shellcheck disable=SC2046 # the flags hold no spaces
@@ -764,8 +786,14 @@ step_ccache_ref() {
   "$CCACHE_BIN" -z >/dev/null
   build "$CB1" ccache-cold
   row cold c1 "$CB1" ccache "ccache_conf=$CCACHE_CONF_JSON"
-  # warm
-  i=1
+  touch "$WORK/ccache-cold.done"
+}
+
+ccache_warm() {
+  [ -e "$WORK/ccache-cold.done" ] && [ -d "$CB1" ] || die "ccache-warm needs the build of ccache-cold"
+  ccache_setup
+  git -C "$SRC" checkout -qf "$(commit_of 1)"
+  local i=1
   while [ $i -le "$WARM_RUNS" ]; do
     need_space
     cmake --build "$CB1" --target clean -j "$JOBS" >/dev/null
@@ -775,8 +803,15 @@ step_ccache_ref() {
     row warm c1 "$CB1" ccache "rep=$i" "ccache_conf=$CCACHE_CONF_JSON"
     i=$((i + 1))
   done
-  # folder: a worktree inside the first folder, as for slicecache
+}
+
+ccache_folder() { # a worktree inside the first folder, as for slicecache
+  [ -e "$WORK/ccache-cold.done" ] || die "ccache-folder needs the cache of ccache-cold"
   need_space
+  ccache_setup
+  local g compiles
+  [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
+  git -C "$SRC" worktree prune
   git -C "$SRC" worktree add -q --detach "$M2" "$(commit_of 1)"
   # shellcheck disable=SC2046
   configure "$M2" "$CB2" "$CCACHE_BIN" $(ccache_flags "$M2")
@@ -801,7 +836,10 @@ for s in "$@"; do
     folder) step_folder ;;
     series) step_series ;;
     nocache) step_nocache ;;
-    ccache-ref) step_ccache_ref ;;
+    ccache-ref) ccache_cold && ccache_warm && ccache_folder ;;
+    ccache-cold) ccache_cold ;;
+    ccache-warm) ccache_warm ;;
+    ccache-folder) ccache_folder ;;
     *) die "unknown step '$s'" ;;
   esac
 done
