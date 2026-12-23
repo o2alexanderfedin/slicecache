@@ -5,7 +5,7 @@ milestone_name: C/C++ Support
 current_phase: 08
 current_phase_name: Real CMake Project Measurement
 status: executing
-stopped_at: Completed 09-05-PLAN.md (09-06 waits for Phase 8 plans 02/03)
+stopped_at: Phase 9 plans 01-05 and Phase 10 wave 1 done; 09-06 and 10-03 open
 last_updated: "2026-12-23T04:50:48.643Z"
 last_activity: 2026-12-21
 last_activity_desc: Phase 7 complete, transitioned to Phase 08
@@ -13,8 +13,8 @@ state_head: 70d779f837a106799e7a5243d939da58ae8a888d
 progress:
   total_phases: 6
   completed_phases: 2
-  total_plans: 16
-  completed_plans: 13
+  total_plans: 19
+  completed_plans: 15
   percent: 33
 ---
 
@@ -78,6 +78,8 @@ Progress: [███░░░░░░░] 33%
 | Phase 09 P04 | 45min | 3 tasks | 11 files |
 | Phase 09 P03 | 70min | 3 tasks | 7 files |
 | Phase 09 P05 | 40min | 3 tasks | 5 files |
+| Phase 10 P01 | 55 min | 3 tasks | 3 files |
+| Phase 10 P02 | 25 min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -125,6 +127,7 @@ From v1.0:
 - [Phase 03.3]: Link records name a path by role (the longest basedir that holds the cwd, or the build root), whichever is longest; a record path left absolute in another basedir counts as changed
 - [Phase 03.3]: D-10: proc-macro compiles get --remap-path-prefix when basedirs are set (their keys do not change)
 - [Phase 09]: CRSH socket of a store owner: /tmp/slicecache-<uid>/<store hash>.crsh, from the store path only
+- [Phase 10]: 10-01: all 8 sccache-path fault tests green at HEAD; no product fix needed
 
 ### Pending Todos
 
