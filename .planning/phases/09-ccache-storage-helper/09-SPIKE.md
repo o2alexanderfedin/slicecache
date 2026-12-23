@@ -298,6 +298,8 @@ The greeting lists `0x00 0x01 0x02` (X8).
 
 ## 6. Questions for the owner (hard to reverse)
 
+**Answered by the owner on 2026-12-22:** both as recommended (C9-01 and C9-02: the helper form, and the helper starts the owner; C9-15: `remote_only = true`). The PENDING OWNER marks above are the state of the spike before that answer.
+
 1. **Who starts the store owner when only ccache runs** (and so: helper form or `crsh:`). Recommended: the helper form, and the helper starts the linked `sccache --start-server` when no owner answers. The trade: with the helper form, a missing or dangling helper is a build error (X1c, X1d), and setup can only make it rare (guarded env lines, `--off`, the helper stays on disk); only `crsh:` turns it into a miss, but `crsh:` starts nothing. Alternatives: (a) `crsh:<owner socket>` served by the store owner, with no auto-start: zero helper process, a fault is always a 0 ms miss, but a ccache-only user gets no cache until something else starts the owner; (b) the helper form with no auto-start: same gap, plus a helper process; (c) a login service (launchd or systemd) that keeps `slicecache daemon` up. This is hard to reverse because setup writes the URL into user env files and CI images, the release packages ship (or not) the helper, and the fault behavior that users see differs between the forms.
 2. **`remote_only`.** Recommended: `true` (one copy, in the slicecache store, which is the core value). Alternative: `false` (ccache keeps its own copy too, so a slicecache fault still gives local hits, X9, but each entry is stored twice and the local copy is compressed only if `compression` is on). It is easy to change in code, but it sets what users expect from a fault, and it changes the disk numbers of the CMEAS report.
 
