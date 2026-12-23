@@ -696,7 +696,9 @@ fn setup_ccache_asks_for_base_dir_and_the_prefix_map_and_not_hash_dir() {
         assert!(lines.contains(&wanted), "no {wanted}: {warned}");
     }
     assert!(
-        !lines.iter().any(|line| line.contains("of ccache") && line.contains("NOHASHDIR")),
+        !lines
+            .iter()
+            .any(|line| line.contains("of ccache") && line.contains("NOHASHDIR")),
         "not as a variable of two caches: {warned}"
     );
 }

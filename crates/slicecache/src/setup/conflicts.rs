@@ -54,6 +54,25 @@ pub const COMPILER_CACHES: [&str; 5] = ["ccache", "sccache", "distcc", "icecc", 
 /// The compilers that a folder of ccache links, for example `/usr/lib/ccache`.
 const COMPILERS: [&str; 6] = ["cc", "c++", "gcc", "g++", "clang", "clang++"];
 
+/// The variables of ccache that are not a sign of two caches: the settings for hits from
+/// another folder.
+const NOT_TWO_CACHES: [&str; 2] = ["CCACHE_BASEDIR", "CCACHE_NOHASHDIR"];
+
+/// The warning when `hash_dir` of ccache is off and the ccache path is on. Measured: without
+/// `-ffile-prefix-map`, a hit from another folder then gives the object of that folder.
+pub const HASH_DIR_OFF: &str = "the variable CCACHE_NOHASHDIR is set; a ccache hit from another \
+     folder can then hold the paths of that folder; unset it, and add -ffile-prefix-map=<project \
+     folder>=. to the compile flags";
+
+/// True when `CCACHE_NOHASHDIR` sets `hash_dir = false`. ccache reads the values 0, false,
+/// disable and no (in any case) as not set.
+pub fn hash_dir_off(vars: &BTreeMap<String, String>) -> bool {
+    vars.get("CCACHE_NOHASHDIR").is_some_and(|value| {
+        let value = value.to_ascii_lowercase();
+        !["0", "false", "disable", "no"].contains(&value.as_str())
+    })
+}
+
 /// The last warning line when there is a conflict.
 pub const RECONFIGURE: &str = "a build folder that exists keeps the launcher of its first configure; configure it again after you fix this";
 
@@ -166,9 +185,12 @@ pub fn conflicts(
             });
         }
     }
-    // Setup writes these itself (`--ccache`).
+    // Setup writes the first ones itself (`--ccache`); docs/cpp.md asks for `CCACHE_BASEDIR`;
+    // `CCACHE_NOHASHDIR` has a warning of its own (`HASH_DIR_OFF`).
     let names = vars.keys().filter(|name| {
-        name.starts_with("CCACHE_") && !super::ccache::VARIABLES.contains(&name.as_str())
+        name.starts_with("CCACHE_")
+            && !super::ccache::VARIABLES.contains(&name.as_str())
+            && !NOT_TWO_CACHES.contains(&name.as_str())
     });
     let names: Vec<String> = names.cloned().collect(); // sorted, from the BTreeMap
     if !names.is_empty() {
@@ -346,7 +368,10 @@ mod tests {
         assert_eq!(conflicts(&vars(&pairs), &plain(), OURS), []);
         assert!(hash_dir_off(&vars(&pairs)));
         for value in ["0", "false", "No", "DISABLE"] {
-            assert!(!hash_dir_off(&vars(&[("CCACHE_NOHASHDIR", value)])), "{value}");
+            assert!(
+                !hash_dir_off(&vars(&[("CCACHE_NOHASHDIR", value)])),
+                "{value}"
+            );
         }
         assert!(!hash_dir_off(&vars(&[("CCACHE_BASEDIR", "/p")])));
         assert_eq!(

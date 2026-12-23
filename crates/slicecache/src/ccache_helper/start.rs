@@ -2,20 +2,22 @@
 //! clean environment.
 
 use super::owner::Starter;
+use crate::config;
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-/// The variables of the ccache environment that the server does not get. A SCCACHE_SERVER_UDS
-/// or SLICECACHE_SOCKET of one project must not point the server of all projects elsewhere.
+/// The variables of the ccache environment that the server does not get, except the settings
+/// of [`config::SERVER_SETTINGS`]. A SCCACHE_SERVER_UDS or SLICECACHE_SOCKET of one project must
+/// not point the server of all projects elsewhere.
 const DROPPED: [&str; 3] = ["SLICECACHE_", "SCCACHE_", "CRSH_"];
 
 /// The environment of the server that the helper starts: `vars` without the names of
-/// [`DROPPED`], plus the store and the config of the URL, and no idle end. The config is
-/// named only when the file exists, because the server refuses a named file that is absent;
-/// with no name it reads the same default path and uses the defaults.
+/// [`DROPPED`] (the sharing settings stay), plus the store and the config of the URL, and no
+/// idle end. The config is named only when the file exists, because the server refuses a named
+/// file that is absent; with no name it reads the same default path and uses the defaults.
 pub fn start_env(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
     config: &Path,
@@ -24,7 +26,8 @@ pub fn start_env(
 ) -> Vec<(OsString, OsString)> {
     let kept = |name: &OsString| {
         let name = name.to_string_lossy();
-        !DROPPED.iter().any(|prefix| name.starts_with(prefix))
+        config::SERVER_SETTINGS.contains(&name.as_ref())
+            || !DROPPED.iter().any(|prefix| name.starts_with(prefix))
     };
     let mut env: Vec<_> = vars.into_iter().filter(|(name, _)| kept(name)).collect();
     env.push(("SLICECACHE_STORE".into(), store.into()));

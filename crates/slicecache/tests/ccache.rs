@@ -364,7 +364,8 @@ fn base_dir_and_the_prefix_map_share_across_folders_with_the_right_object() {
     };
     warm_up(Path::new(HELPER));
     start_owner(&cache);
-    let text = "#include \"m.h\"\nconst char *f(void) { return __FILE__; }\nint g(void) { return M; }\n";
+    let text =
+        "#include \"m.h\"\nconst char *f(void) { return __FILE__; }\nint g(void) { return M; }\n";
     // No symbolic link in the paths (/tmp is one on macOS), so cwd and the flags agree.
     let sandbox = cache.path("").canonicalize().unwrap();
     let roots = [sandbox.join("a"), sandbox.join("b")];

@@ -241,8 +241,13 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
             env_file.display()
         );
         println!(
-            "            Hits from another folder need ccache's base_dir (the project folder) \
-             and hash_dir = false in your ccache settings."
+            "            Hits from another folder need ccache's base_dir set to the project \
+             folder (CCACHE_BASEDIR) and -ffile-prefix-map=<project folder>=. in the compile \
+             flags. Do not set hash_dir = false (CCACHE_NOHASHDIR)."
+        );
+        println!(
+            "            For a CMake project, use the launcher only: ccache in front of the \
+             compiler too sends each compile through two caches."
         );
     }
     let quoted = launcher::quote(wrapper);
@@ -261,6 +266,10 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     }
     for name in config::cargo_overrides(wrapper) {
         eprintln!("warning: the variable {name} is set and wins over this switch; unset it");
+    }
+    // Also for a group that an earlier `setup --ccache` wrote and this run kept.
+    if ccache::url_in(&new_env).is_some() && conflicts::hash_dir_off(&vars) {
+        eprintln!("warning: {}", conflicts::HASH_DIR_OFF);
     }
     let found = conflicts::conflicts(&vars, &path_programs, wrapper);
     for conflict in &found {

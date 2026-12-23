@@ -97,6 +97,31 @@ pub struct ConfigArgs {
     mdns: Option<bool>,
 }
 
+/// The settings of the environment that the ccache helper gives to the server that it starts.
+/// They decide how the server shares, so a user who shares only through the environment gets a
+/// server that shares.
+pub const SERVER_SETTINGS: [&str; 5] = [
+    "SLICECACHE_GROUP_KEY",
+    "SLICECACHE_PEERS",
+    "SLICECACHE_PEER_PORT",
+    "SLICECACHE_MDNS",
+    "SLICECACHE_MAX_STORE_BYTES",
+];
+
+/// The settings that the helper does not give to that server: the store and the config come
+/// from the URL of the helper; the socket of one project must not move the server of all
+/// projects; the helper reads its entry limit from the config file only, and the two limits
+/// must agree; the project root is a value of one compile. A test checks that each name of the
+/// code is in one of the two lists.
+#[cfg(test)]
+const NOT_FOR_THE_SERVER: [&str; 5] = [
+    "SLICECACHE_STORE",
+    "SLICECACHE_CONFIG",
+    "SLICECACHE_SOCKET",
+    "SLICECACHE_MAX_ENTRY_BYTES",
+    "SLICECACHE_PROJECT_ROOT",
+];
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
