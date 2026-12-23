@@ -146,3 +146,111 @@ fn a_server_killed_during_a_parallel_build_does_not_stop_it() {
     cache.wait_at_least("hits", hits + 1);
     objects_are_right(&cache, &root);
 }
+
+/// A project at `root` with an empty `.git` and `src/<name>`, which holds `body`.
+fn one_file(root: &Path, name: &str, body: &str) {
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src").join(name), body).unwrap();
+}
+
+const A: &str = "int a(int x) { return x + 1; }\n";
+
+/// `sccache cc -g -c src/a.c -o a.o` in a new project, then the object must equal the reference.
+/// Returns the stderr of the compile.
+fn compile_a(cache: &CppSandbox) -> String {
+    let root = cache.path("proj");
+    one_file(&root, "a.c", A);
+    let out = cache.cc(&root, "cc", &["-g", "-c", "src/a.c", "-o", "a.o"]);
+    let wanted = reference(cache, &root, &["-g"], "src/a.c", "ref.o");
+    assert!(std::fs::read(root.join("a.o")).unwrap() == wanted);
+    String::from_utf8(out.stderr).unwrap()
+}
+
+/// `--show-stats` gives no store and the `reason`.
+fn has_no_store(cache: &CppSandbox, reason: &str) {
+    let shown = cache.show_stats();
+    assert!(shown.contains("slicecache: none, because"), "{shown}");
+    assert!(shown.contains(reason), "{shown}");
+}
+
+#[test]
+fn a_store_that_slicecache_daemon_has_does_not_stop_a_compile() {
+    let cache = CppSandbox::new();
+    // After the sandbox, so that it ends first and teardown gets the lock.
+    let _daemon = cache.sandbox.store("store").start();
+    compile_a(&cache);
+    has_no_store(&cache, "another slicecache daemon");
+}
+
+#[test]
+fn a_store_folder_that_others_can_open_does_not_stop_a_compile() {
+    let cache = CppSandbox::new();
+    std::fs::create_dir(cache.store()).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(cache.store(), mode).unwrap();
+    compile_a(&cache);
+    has_no_store(&cache, "chmod 700");
+}
+
+#[test]
+fn a_compile_runs_locally_when_no_server_can_start() {
+    let mut cache = CppSandbox::new();
+    // sccache makes a socket in the temp folder to wait for its server.
+    cache.env("TMPDIR", "/no/such/folder");
+    let stderr = compile_a(&cache);
+    assert!(stderr.contains("compiling locally"), "{stderr}");
+}
+
+#[test]
+fn with_the_path_swap_and_no_server_a_program_finds_its_data() {
+    let mut cache = CppSandbox::new();
+    cache
+        .env("SLICECACHE_CPP_PATH_SWAP", "all")
+        .env("TMPDIR", "/no/such/folder");
+    let root = cache.path("proj");
+    one_file(
+        &root,
+        "p.c",
+        "#include <stdio.h>\nint main(void) { puts(DATA_DIR); return 0; }\n",
+    );
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    let data = format!("{}/data", root.display());
+    let define = format!("-DDATA_DIR=\"{data}\"");
+    // An absolute source, as CMake gives it: with a relative one and no PWD, the hook sees only
+    // the real spelling of the root (/private/tmp on macOS), and does not swap the define.
+    let source = format!("{}/src/p.c", root.display());
+    let out = cache.cc(&root, "cc", &["-g", &define, "-c", &source, "-o", "p.o"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("compiling locally"), "{stderr}");
+    let link = cache.command("cc", &root).args(["p.o", "-o", "p"]).status();
+    assert!(link.unwrap().success());
+    let printed = cache
+        .command(root.join("p"), Path::new("/"))
+        .output()
+        .unwrap();
+    assert!(printed.status.success());
+    let printed = String::from_utf8(printed.stdout).unwrap();
+    let printed = printed.trim_end();
+    // The swap fired: the program has the padded spelling of the root, not the define.
+    assert_ne!(printed, data, "no path swap");
+    let folder = std::fs::canonicalize(printed).unwrap();
+    assert_eq!(folder, std::fs::canonicalize(root.join("data")).unwrap());
+}
+
+#[test]
+fn a_full_store_does_not_stop_a_compile_and_stores_nothing() {
+    let mut cache = CppSandbox::new();
+    cache.env("SLICECACHE_MAX_STORE_BYTES", "1");
+    compile_a(&cache);
+    let stats = cache.wait_at_least("refused", 1);
+    assert_eq!(stats["entries"], 0, "{stats}");
+    // The same compile again is no hit.
+    std::fs::remove_file(cache.path("proj/a.o")).unwrap();
+    let root = cache.path("proj");
+    cache.cc(&root, "cc", &["-g", "-c", "src/a.c", "-o", "a.o"]);
+    let stats = cache.wait_at_least("refused", 2);
+    assert_eq!((&stats["hits"], &stats["entries"]), (&0.into(), &0.into()));
+    let wanted = std::fs::read(root.join("ref.o")).unwrap();
+    assert!(std::fs::read(root.join("a.o")).unwrap() == wanted);
+}
