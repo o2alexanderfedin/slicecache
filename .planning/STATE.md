@@ -5,17 +5,17 @@ milestone_name: C/C++ Support
 current_phase: 08
 current_phase_name: Real CMake Project Measurement
 status: executing
-stopped_at: Phase 7 complete, ready to execute Phase 08
-last_updated: "2026-12-22T06:17:40.494Z"
+stopped_at: Completed 10-02-PLAN.md (wave 1); 10-03 waits for Phase 9
+last_updated: "2026-12-23T03:55:18.516Z"
 last_activity: 2026-12-21
 last_activity_desc: Phase 7 complete, transitioned to Phase 08
-state_head: 415078782b304c8c419e8a9f2768906193c06e16
+state_head: b5e8e51b6791e9653fd1315678e78c21b7b002e9
 progress:
-  total_phases: 5
+  total_phases: 6
   completed_phases: 2
-  total_plans: 8
-  completed_plans: 5
-  percent: 40
+  total_plans: 13
+  completed_plans: 10
+  percent: 33
 ---
 
 # Project State
@@ -34,7 +34,7 @@ Plan: Not started
 Status: Ready to execute
 Last activity: 2026-12-21 — Phase 7 complete, transitioned to Phase 08
 
-Progress: [████░░░░░░] 40%
+Progress: [███░░░░░░░] 33%
 
 ## Performance Metrics
 
@@ -73,6 +73,8 @@ Progress: [████░░░░░░] 40%
 | Phase 02 P04 | 12 min | 3 tasks | 22 files |
 | Phase 03.3 P01 | 35min | 2 tasks | 7 files |
 | Phase 03.3 P02 | 3h | 3 tasks | 10 files |
+| Phase 10 P01 | 55 min | 3 tasks | 3 files |
+| Phase 10 P02 | 25 min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -119,6 +121,7 @@ From v1.0:
 - [Phase 03.3]: D-09: a worktree is another machine. slicecache sets SCCACHE_BASEDIRS to the cwd and keeps every env! value in the key except OUT_DIR (upstream strips that one). The remap, oso prefix and store guard of plans 03.3-01/02 are dropped (tag attempt/remap-folders)
 - [Phase 03.3]: Link records name a path by role (the longest basedir that holds the cwd, or the build root), whichever is longest; a record path left absolute in another basedir counts as changed
 - [Phase 03.3]: D-10: proc-macro compiles get --remap-path-prefix when basedirs are set (their keys do not change)
+- [Phase 10]: 10-01: all 8 sccache-path fault tests green at HEAD; no product fix needed
 
 ### Pending Todos
 
@@ -147,8 +150,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-21
-Stopped at: Phase 7 complete, ready to execute Phase 08
+Last session: 2026-12-23T03:55:18.141Z
+Stopped at: Completed 10-02-PLAN.md (wave 1); 10-03 waits for Phase 9
 Resume file: None
 
 ### Quick Tasks Completed

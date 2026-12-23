@@ -110,11 +110,11 @@ Plans:
   1. On the sccache path and on the ccache path, a stopped, slow or full slicecache makes the compile a miss: the build ends with success and gives correct objects
   2. With a slow slicecache, a `get` from ccache gives up before the 10 s data timeout of ccache
   3. The documentation tells how to use the C/C++ launcher and ccache, says that objects and debug info hold paths relative to the project root, says that all peers need the same toolchain, and gives the limits (graphical IDEs that do not read the shell profile, existing build trees)
-**Plans**: 3 plans (10-01 and 10-02 now, in parallel; 10-03 after Phase 9)
+**Plans**: 2/3 plans executed (10-01 and 10-02 now, in parallel; 10-03 after Phase 9)
 
 Plans:
-- [ ] 10-01-PLAN.md - sccache-path fault matrix (stopped, slow, full) for C/C++, tests first
-- [ ] 10-02-PLAN.md - docs/cpp.md and README: launcher setup, paths, toolchain, limits, faults
+- [x] 10-01-PLAN.md - sccache-path fault matrix (stopped, slow, full) for C/C++, tests first
+- [x] 10-02-PLAN.md - docs/cpp.md and README: launcher setup, paths, toolchain, limits, faults
 - [ ] 10-03-PLAN.md - after Phase 9: ccache-path fault matrix (get and put before the 10 s timeout), ccache docs, fault texts checked against the tests
 
 ## Progress
@@ -129,4 +129,4 @@ Phases execute in numeric order: 6 → 7 → 8 → 8.1 → 9 → 10
 | 8. Real CMake Project Measurement | v1.1 | 0/TBD | Not started | - |
 | 8.1. C/C++ Path Defines Across Folders | v1.1 | 2/2 | Plans done (K; P opt-in), PRs open | - |
 | 9. ccache Storage Helper | v1.1 | 0/TBD | Not started | - |
-| 10. Faults and Documentation | v1.1 | 0/3 | Planned (10-03 waits for Phase 9) | - |
+| 10. Faults and Documentation | v1.1 | 2/3 | In Progress (10-03 waits for Phase 9) | - |
