@@ -361,3 +361,496 @@ fn random_frames_survive_encode_then_decode() {
         }
     });
 }
+
+// The server, over a real Unix socket, with bytes written by hand.
+
+mod server {
+    use super::block_on;
+    use async_trait::async_trait;
+    use bytes::Bytes;
+    use futures_util::StreamExt;
+    use slicecache_api::{BodyStream, Cache, EntryKey, Hit, Stats};
+    use slicecache_crsh::codec::{op, status};
+    use slicecache_crsh::{Backend, CacheBackend, Ended, Fault, Info, Server, StopMode};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{UnixListener, UnixStream};
+    use tokio::sync::Notify;
+    use tokio::task::JoinHandle;
+
+    /// Keeps values, removes them, and says if a key is there.
+    #[derive(Default)]
+    pub struct MapBackend(pub Mutex<HashMap<Vec<u8>, Bytes>>);
+
+    #[async_trait]
+    impl Backend for MapBackend {
+        async fn get(&self, key: &[u8]) -> Result<Option<Bytes>, Fault> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+
+        async fn put(&self, key: &[u8], value: Bytes, overwrite: bool) -> Result<bool, Fault> {
+            let mut map = self.0.lock().unwrap();
+            if !overwrite && map.contains_key(key) {
+                return Ok(false);
+            }
+            map.insert(key.to_vec(), value);
+            Ok(true)
+        }
+
+        async fn remove(&self, key: &[u8]) -> Result<bool, Fault> {
+            Ok(self.0.lock().unwrap().remove(key).is_some())
+        }
+    }
+
+    /// Each call is a fault.
+    struct FaultBackend;
+
+    #[async_trait]
+    impl Backend for FaultBackend {
+        async fn get(&self, _: &[u8]) -> Result<Option<Bytes>, Fault> {
+            Err(Fault::new("x".repeat(400)))
+        }
+
+        async fn put(&self, _: &[u8], _: Bytes, _: bool) -> Result<bool, Fault> {
+            Err(Fault::new("store fault"))
+        }
+
+        async fn remove(&self, _: &[u8]) -> Result<bool, Fault> {
+            Err(Fault::new("store fault"))
+        }
+    }
+
+    /// A put waits until the test releases it. A get answers at once.
+    #[derive(Default)]
+    struct HeldBackend {
+        release: Notify,
+        held: Notify,
+    }
+
+    #[async_trait]
+    impl Backend for HeldBackend {
+        async fn get(&self, _: &[u8]) -> Result<Option<Bytes>, Fault> {
+            Ok(Some(Bytes::from_static(b"free")))
+        }
+
+        async fn put(&self, _: &[u8], _: Bytes, _: bool) -> Result<bool, Fault> {
+            self.held.notify_one();
+            self.release.notified().await;
+            Ok(true)
+        }
+
+        async fn remove(&self, _: &[u8]) -> Result<bool, Fault> {
+            Ok(false)
+        }
+    }
+
+    /// A cache in memory that keeps the pieces of each put.
+    #[derive(Default)]
+    struct MemCache(Mutex<HashMap<EntryKey, Vec<Bytes>>>);
+
+    #[async_trait]
+    impl Cache for MemCache {
+        async fn get(&self, key: &EntryKey) -> Option<Hit> {
+            let pieces = self.0.lock().unwrap().get(key)?.clone();
+            let len = pieces.iter().map(|p| p.len() as u64).sum();
+            let body: BodyStream = futures_util::stream::iter(pieces.into_iter().map(Ok)).boxed();
+            Some(Hit { len, body })
+        }
+
+        async fn put(
+            &self,
+            key: &EntryKey,
+            _len: Option<u64>,
+            body: BodyStream,
+        ) -> slicecache_api::Result<()> {
+            let pieces: Vec<_> = body.map(|piece| piece.unwrap()).collect().await;
+            self.0.lock().unwrap().insert(key.clone(), pieces);
+            Ok(())
+        }
+
+        async fn stats(&self) -> slicecache_api::Result<Stats> {
+            Ok(Stats::default())
+        }
+    }
+
+    /// A server on a socket in a temp folder.
+    pub struct Running {
+        _folder: TempDir,
+        pub path: PathBuf,
+        pub served: JoinHandle<std::io::Result<Ended>>,
+    }
+
+    pub fn start(backend: Arc<dyn Backend>, max_value: u64, mode: StopMode) -> Running {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("s.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = Server::new(backend, max_value, mode);
+        let served = tokio::spawn(server.serve(listener, Box::pin(std::future::pending())));
+        Running {
+            _folder: folder,
+            path,
+            served,
+        }
+    }
+
+    /// Connect and read the greeting.
+    pub async fn connect(path: &PathBuf) -> (UnixStream, Vec<u8>) {
+        let mut stream = UnixStream::connect(path).await.unwrap();
+        let mut head = [0; 2];
+        stream.read_exact(&mut head).await.unwrap();
+        let mut caps = vec![0; usize::from(head[1])];
+        stream.read_exact(&mut caps).await.unwrap();
+        let mut greeting = head.to_vec();
+        greeting.extend(caps);
+        (stream, greeting)
+    }
+
+    fn get(key: &[u8]) -> Vec<u8> {
+        let mut frame = vec![op::GET, key.len() as u8];
+        frame.extend_from_slice(key);
+        frame
+    }
+
+    fn exists(key: &[u8]) -> Vec<u8> {
+        let mut frame = get(key);
+        frame[0] = op::EXISTS;
+        frame
+    }
+
+    fn remove(key: &[u8]) -> Vec<u8> {
+        let mut frame = get(key);
+        frame[0] = op::REMOVE;
+        frame
+    }
+
+    fn put(key: &[u8], flags: u8, value: &[u8]) -> Vec<u8> {
+        let mut frame = vec![op::PUT, key.len() as u8];
+        frame.extend_from_slice(key);
+        frame.push(flags);
+        frame.extend_from_slice(&(value.len() as u64).to_ne_bytes());
+        frame.extend_from_slice(value);
+        frame
+    }
+
+    pub async fn read_n(stream: &mut UnixStream, n: usize) -> Vec<u8> {
+        let mut bytes = vec![0; n];
+        stream.read_exact(&mut bytes).await.unwrap();
+        bytes
+    }
+
+    /// ok, the length and the value of a get.
+    async fn read_value(stream: &mut UnixStream) -> Vec<u8> {
+        assert_eq!(read_n(stream, 1).await, [status::OK]);
+        let len = u64::from_ne_bytes(read_n(stream, 8).await.try_into().unwrap());
+        read_n(stream, len as usize).await
+    }
+
+    /// err and its message.
+    async fn read_err(stream: &mut UnixStream) -> String {
+        assert_eq!(read_n(stream, 1).await, [status::ERR]);
+        let len = read_n(stream, 1).await[0];
+        String::from_utf8(read_n(stream, usize::from(len)).await).unwrap()
+    }
+
+    /// The server closed the connection.
+    async fn closed(stream: &mut UnixStream) -> bool {
+        let mut byte = [0];
+        matches!(stream.read(&mut byte).await, Ok(0) | Err(_))
+    }
+
+    async fn call(stream: &mut UnixStream, frame: &[u8]) {
+        stream.write_all(frame).await.unwrap();
+    }
+
+    fn map() -> Arc<MapBackend> {
+        Arc::new(MapBackend::default())
+    }
+
+    #[test]
+    fn the_greeting_lists_get_put_remove_info_and_exists() {
+        block_on(async {
+            let server = start(map(), 1 << 20, StopMode::CloseConnection);
+            let (_stream, greeting) = connect(&server.path).await;
+            assert_eq!(greeting, [1, 3, 0, 1, 2]);
+        });
+    }
+
+    #[test]
+    fn get_answers_the_value_a_miss_is_noop_and_a_fault_is_err() {
+        block_on(async {
+            let backend = map();
+            backend
+                .0
+                .lock()
+                .unwrap()
+                .insert(b"k".to_vec(), Bytes::from_static(b"v1"));
+            let server = start(backend, 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &get(b"k")).await;
+            assert_eq!(read_value(&mut s).await, b"v1");
+            call(&mut s, &get(b"absent")).await;
+            assert_eq!(
+                read_n(&mut s, 1).await,
+                [status::NOOP],
+                "never ok with 0 bytes"
+            );
+
+            let server = start(Arc::new(FaultBackend), 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &get(b"k")).await;
+            assert_eq!(read_err(&mut s).await, "x".repeat(255));
+        });
+    }
+
+    #[test]
+    fn put_replaces_and_overwrite_0_keeps_a_present_value() {
+        block_on(async {
+            let server = start(map(), 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &put(b"k", 1, b"first")).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::OK]);
+            call(&mut s, &put(b"k", 1, b"second")).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::OK]);
+            call(&mut s, &get(b"k")).await;
+            assert_eq!(read_value(&mut s).await, b"second");
+            call(&mut s, &put(b"k", 0, b"third")).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::NOOP]);
+            call(&mut s, &get(b"k")).await;
+            assert_eq!(read_value(&mut s).await, b"second");
+            call(&mut s, &put(b"new", 0, b"x")).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::OK]);
+        });
+    }
+
+    #[test]
+    fn a_put_over_the_limit_is_err_and_the_connection_closes() {
+        block_on(async {
+            let backend = map();
+            let server = start(backend.clone(), 10, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            // The header only: the client sends no byte of the value.
+            let frame = put(b"k", 1, &[0; 11]);
+            call(&mut s, &frame[..frame.len() - 11]).await;
+            assert!(read_err(&mut s).await.contains("limit"));
+            assert!(closed(&mut s).await);
+            assert!(backend.0.lock().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn an_empty_key_is_err_and_the_connection_goes_on() {
+        block_on(async {
+            let server = start(map(), 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            for frame in [get(b""), put(b"", 1, b"v"), remove(b""), exists(b"")] {
+                call(&mut s, &frame).await;
+                assert!(read_err(&mut s).await.contains("key"));
+            }
+            call(&mut s, &get(b"k")).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::NOOP]);
+        });
+    }
+
+    #[test]
+    fn remove_is_ok_then_noop_and_noop_on_the_cache_adapter() {
+        block_on(async {
+            let backend = map();
+            backend
+                .0
+                .lock()
+                .unwrap()
+                .insert(b"k".to_vec(), Bytes::from_static(b"v"));
+            let server = start(backend, 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &remove(b"k")).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::OK]);
+            call(&mut s, &remove(b"k")).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::NOOP]);
+
+            let cache = Arc::new(CacheBackend::new(Arc::new(MemCache::default())));
+            let server = start(cache, 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &put(b"k", 1, b"v")).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::OK]);
+            call(&mut s, &remove(b"k")).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::NOOP]);
+        });
+    }
+
+    #[test]
+    fn exists_answers_a_bool_or_err() {
+        block_on(async {
+            let backend = map();
+            backend
+                .0
+                .lock()
+                .unwrap()
+                .insert(b"k".to_vec(), Bytes::from_static(b"v"));
+            let server = start(backend, 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &exists(b"k")).await;
+            assert_eq!(read_n(&mut s, 2).await, [status::OK, 1]);
+            call(&mut s, &exists(b"absent")).await;
+            assert_eq!(read_n(&mut s, 2).await, [status::OK, 0]);
+
+            let server = start(Arc::new(FaultBackend), 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &exists(b"k")).await;
+            assert_eq!(read_err(&mut s).await.len(), 255);
+        });
+    }
+
+    #[test]
+    fn info_answers_identity_and_lines_with_no_status_byte() {
+        struct WithInfo;
+
+        #[async_trait]
+        impl Backend for WithInfo {
+            async fn get(&self, _: &[u8]) -> Result<Option<Bytes>, Fault> {
+                Ok(None)
+            }
+            async fn put(&self, _: &[u8], _: Bytes, _: bool) -> Result<bool, Fault> {
+                Ok(true)
+            }
+            async fn remove(&self, _: &[u8]) -> Result<bool, Fault> {
+                Ok(false)
+            }
+            async fn info(&self) -> Info {
+                Info {
+                    identity: "id".to_owned(),
+                    diagnostics: vec!["a".to_owned(), "bc".to_owned()],
+                }
+            }
+        }
+
+        block_on(async {
+            let server = start(Arc::new(WithInfo), 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &[op::INFO]).await;
+            let wanted = [2, b'i', b'd', 2, 1, b'a', 2, b'b', b'c'];
+            assert_eq!(read_n(&mut s, wanted.len()).await, wanted);
+            // The adapter of the cache names slicecache.
+            let cache = Arc::new(CacheBackend::new(Arc::new(MemCache::default())));
+            let server = start(cache, 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &[op::INFO]).await;
+            let len = read_n(&mut s, 1).await[0];
+            let identity = String::from_utf8(read_n(&mut s, usize::from(len)).await).unwrap();
+            assert!(identity.starts_with("slicecache "), "{identity}");
+        });
+    }
+
+    #[test]
+    fn stop_ends_a_helper_and_only_the_connection_of_an_owner() {
+        block_on(async {
+            let server = start(map(), 1 << 20, StopMode::EndServing);
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &[op::STOP]).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::OK]);
+            assert_eq!(server.served.await.unwrap().unwrap(), Ended::Stopped);
+
+            let server = start(map(), 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &[op::STOP]).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::OK]);
+            assert!(closed(&mut s).await);
+            let (_s, greeting) = connect(&server.path).await;
+            assert_eq!(greeting, [1, 3, 0, 1, 2]);
+            assert!(!server.served.is_finished());
+        });
+    }
+
+    #[test]
+    fn an_unknown_op_is_err_then_close_and_cut_frames_only_close() {
+        block_on(async {
+            let server = start(map(), 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &[0x07]).await;
+            assert!(read_err(&mut s).await.contains("0x07"));
+            assert!(closed(&mut s).await);
+            for frame in [get(b"key"), put(b"key", 1, b"value"), exists(b"key")] {
+                for cut in 1..frame.len() {
+                    let (mut s, _) = connect(&server.path).await;
+                    call(&mut s, &frame[..cut]).await;
+                    s.shutdown().await.unwrap();
+                    assert!(closed(&mut s).await, "{frame:?} cut at {cut}");
+                }
+            }
+            // The server still serves.
+            let (mut s, _) = connect(&server.path).await;
+            call(&mut s, &get(b"key")).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::NOOP]);
+        });
+    }
+
+    #[test]
+    fn a_held_put_does_not_hold_a_get_on_another_connection() {
+        block_on(async {
+            let backend = Arc::new(HeldBackend::default());
+            let server = start(backend.clone(), 1 << 20, StopMode::CloseConnection);
+            let (mut slow, _) = connect(&server.path).await;
+            call(&mut slow, &put(b"k", 1, b"v")).await;
+            backend.held.notified().await;
+            let (mut fast, _) = connect(&server.path).await;
+            call(&mut fast, &get(b"k")).await;
+            assert_eq!(read_value(&mut fast).await, b"free");
+            backend.release.notify_one();
+            assert_eq!(read_n(&mut slow, 1).await, [status::OK]);
+        });
+    }
+
+    #[test]
+    fn twelve_connections_at_once_each_get_their_own_answers() {
+        block_on(async {
+            let server = start(map(), 1 << 20, StopMode::CloseConnection);
+            let tasks: Vec<_> = (0..12u8)
+                .map(|i| {
+                    let path = server.path.clone();
+                    tokio::spawn(async move {
+                        let (mut s, _) = connect(&path).await;
+                        let value = vec![i; 1000 + usize::from(i)];
+                        call(&mut s, &put(&[i], 1, &value)).await;
+                        assert_eq!(read_n(&mut s, 1).await, [status::OK]);
+                        call(&mut s, &get(&[i])).await;
+                        assert_eq!(read_value(&mut s).await, value);
+                    })
+                })
+                .collect();
+            for task in tasks {
+                task.await.unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn the_cache_adapter_stores_hex_keys_in_pieces_in_the_ccache_namespace() {
+        block_on(async {
+            let mem = Arc::new(MemCache::default());
+            let cache = Arc::new(CacheBackend::new(mem.clone()));
+            let server = start(cache, 1 << 20, StopMode::CloseConnection);
+            let (mut s, _) = connect(&server.path).await;
+            let value: Vec<u8> = (0..600 * 1024).map(|i| i as u8).collect();
+            call(&mut s, &put(&[0xab, 0x01], 1, &value)).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::OK]);
+            {
+                let entries = mem.0.lock().unwrap();
+                let (key, pieces) = entries.iter().next().unwrap();
+                assert_eq!(key.namespace().as_str(), "ccache");
+                assert_eq!(key.key(), b"ab01");
+                let lens: Vec<_> = pieces.iter().map(|p| p.len()).collect();
+                assert_eq!(lens, [256 * 1024, 256 * 1024, 88 * 1024]);
+            }
+            call(&mut s, &get(&[0xab, 0x01])).await;
+            assert_eq!(read_value(&mut s).await, value);
+            call(&mut s, &put(&[0xab, 0x01], 0, b"other")).await;
+            assert_eq!(read_n(&mut s, 1).await, [status::NOOP]);
+            call(&mut s, &exists(&[0xab, 0x01])).await;
+            assert_eq!(read_n(&mut s, 2).await, [status::OK, 1]);
+            call(&mut s, &exists(&[0xab])).await;
+            assert_eq!(read_n(&mut s, 2).await, [status::OK, 0]);
+        });
+    }
+}
