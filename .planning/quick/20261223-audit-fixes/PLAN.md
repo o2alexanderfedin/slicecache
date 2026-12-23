@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: complete
 ---
 
 # Quick task 20261223: two findings of the v1.1 milestone audit
