@@ -218,6 +218,33 @@ mod tests {
     }
 
     #[test]
+    fn a_group_keeps_the_other_groups_and_is_written_one_time() {
+        let other = "# slicecache: other\nexport B=2\n";
+        let mine = "# slicecache: mine\nexport A=1\n";
+        let text = with_group(&format!("{MARKER}\n{other}"), "# slicecache: mine", mine).unwrap();
+        assert_eq!(text, format!("{MARKER}\n{other}{mine}"));
+        assert_eq!(with_group(&text, "# slicecache: mine", mine).unwrap(), text);
+        let changed = "# slicecache: mine\nexport A=3\n";
+        let text = with_group(&text, "# slicecache: mine", changed).unwrap();
+        assert_eq!(text, format!("{MARKER}\n{other}{changed}"));
+        assert!(has_group(&text, "# slicecache: mine"));
+        assert!(!has_group(&text, "# slicecache: none"));
+        // The launcher group keeps a ccache group, and the other way round.
+        let launcher = env_text("/p/sccache", &text).unwrap();
+        assert!(
+            launcher.contains(changed) && launcher.contains(other),
+            "{launcher}"
+        );
+        let again = with_group(&launcher, "# slicecache: mine", changed).unwrap();
+        assert_eq!(again, launcher);
+        assert!(with_group("export X=1\n", "# slicecache: mine", mine).is_err());
+        assert_eq!(
+            with_group("", "# slicecache: mine", mine).unwrap(),
+            format!("{MARKER}\n{mine}")
+        );
+    }
+
+    #[test]
     fn a_file_of_another_program_is_refused() {
         assert!(check_ours("").is_ok());
         assert!(check_ours(NEW).is_ok());

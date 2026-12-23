@@ -7,6 +7,7 @@
 //! to the shell profile of the user, and prints the line for the shells that are open. It warns
 //! about settings that get in the way of the launcher. `--off` removes the file and the line.
 
+mod ccache;
 mod conflicts;
 mod launcher;
 

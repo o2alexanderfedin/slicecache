@@ -324,6 +324,20 @@ mod tests {
     }
 
     #[test]
+    fn the_variables_that_setup_writes_are_no_conflict() {
+        let pairs = [
+            ("CCACHE_REMOTE_STORAGE", "slicecache://local"),
+            ("CCACHE_REMOTE_ONLY", "1"),
+            ("CCACHE_NOCOMPRESS", "1"),
+        ];
+        assert_eq!(conflicts(&vars(&pairs), &plain(), OURS), []);
+        let mut with_dir = pairs.to_vec();
+        with_dir.push(("CCACHE_DIR", "/c"));
+        let found = conflicts(&vars(&with_dir), &plain(), OURS);
+        assert_eq!(found, [Conflict::Ccache(vec!["CCACHE_DIR".to_owned()])]);
+    }
+
+    #[test]
     fn the_texts_are_those_of_the_context() {
         let texts = [
             (
