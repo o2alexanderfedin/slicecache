@@ -109,7 +109,7 @@ A debugger finds the source files when it runs in the project root. Else, give i
 
 To switch this rule off, set `SCCACHE_BASEDIRS` yourself. Each value switches it off, also the empty value, which means no basedir and no map. A compile line that already has `-ffile-prefix-map`, `-fdebug-prefix-map`, `-fmacro-prefix-map`, `-fprofile-prefix-map` or `-fcoverage-prefix-map` gets no map and no basedir from slicecache.
 
-A `-D` value that holds a path of the project (a path define) can keep a compile in its own folder. [What to change in a C/C++ project, and why](cpp-relocatable-paths.md) tells how to give such a path to the program at run time. The [path defines measurement](measurements/path-defines.md) gives the rule and the numbers.
+Identical objects come only from identical relative paths. slicecache does this for the file paths, but not for a `-D` value that holds an absolute path of the project (a path define): such a value can keep a compile in its own folder, and only a change in the project fixes it. [What to change in a C/C++ project, and why](cpp-relocatable-paths.md) tells how to give such a path to the program at run time. The [path defines measurement](measurements/path-defines.md) gives the rule and the numbers.
 
 ## Share with other machines
 

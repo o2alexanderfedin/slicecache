@@ -33,7 +33,7 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
 - [x] **Phase 6: C/C++ Through the Linked sccache** - Isolated tests; C/C++ compiles get hits, also from a second folder, with paths relative to the project root and correct dependency files (completed 2026-12-21)
 - [x] **Phase 7: C/C++ Launcher Setup** - `slicecache setup` sets the CMake compiler launcher, `--off` removes it, and setup warns about conflicts (completed 2026-12-21)
 - [ ] **Phase 8: Real CMake Project Measurement** - Hit rate, disk use, time and peer bytes on abseil-cpp, on macOS with Apple clang and on Linux with GCC
-- [x] **Phase 8.1: C/C++ Path Defines Across Folders** (INSERTED) - A `-D` path value that does not reach the compiler output no longer splits the key per folder (rule K); the same-length swap (P) is a separate opt-in spike
+- [x] **Phase 8.1: C/C++ Path Defines Across Folders** (INSERTED) - A `-D` path value that does not reach the compiler output no longer splits the key per folder (rule K); the opt-in swap (P) was built and then removed by owner decision
 - [ ] **Phase 9: ccache Storage Helper** - Spike with real ccache, the protocol, store access through the lease owner, setup and install, hits from a second folder and a peer
 - [ ] **Phase 10: Faults and Documentation** - A stopped, slow or full slicecache is a miss on both paths; the docs tell how to use C/C++ caching and its limits
 
@@ -76,19 +76,19 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
 ### Phase 8.1: C/C++ Path Defines Across Folders (INSERTED)
 **Goal**: A C/C++ compile whose `-D` path value does not reach its output is shared between folders and machines. A compile whose output holds the path stays per folder. No option may give a wrong object.
 **Depends on**: Phase 8 (the two-folder measurement found that path defines split the key)
-**Requirements**: CPATH-01, CPATH-02, CPATH-03 (opt-in, plan 02), CPATH-04, CPATH-05 (CPATH-06 deferred)
+**Requirements**: CPATH-01, CPATH-02, CPATH-04, CPATH-05 (CPATH-03 dropped by owner decision 2026-12-23; CPATH-06 deferred)
 **Success Criteria** (what must be TRUE):
   1. A two-folder test shows that a compile with an unused `-DX="<root>/a"` misses before the change
   2. With the change, that compile hits in the second clone, and its object is byte-identical to a build without the cache there
   3. Each wrong-hit case misses in the second clone: the macro used as a string, only in a `#pragma`, as `"-I" ROOT`, as a wide string, as `sizeof(ROOT)`; `-g3`; `-grecord-command-line`; PCH; `-Wp,-D`; `rewrite_includes_only` mode with a used macro; `-fmodule-file`
   4. A two-worktree build of a real CMake project reports the test-compile hits in the second worktree before and after the change
   5. `tests/sccache.rs` and `tests/cpp.rs` pass
-**Plans**: 3 plans
+**Plans**: 3/3 plans complete
 
 Plans:
 - [x] 08.1-01-PLAN.md - Rule K in the fork with its guards, tests first, measurement and docs
-- [x] 08.1-02-PLAN.md - Opt-in path swap P (padded, with a check compile), tests first, measurement and docs
-- [x] 08.1-03-PLAN.md - Make the opt-in path swap safer: guard on the text, `-O0` only, three check spellings, adversarial suite
+- [x] 08.1-02-PLAN.md - Opt-in path swap P (padded, with a check compile), tests first, measurement and docs (removed 2026-12-23)
+- [x] 08.1-03-PLAN.md - Make the opt-in path swap safer: guard on the text, `-O0` only, three check spellings, adversarial suite (removed 2026-12-23)
 
 ### Phase 9: ccache Storage Helper
 **Goal**: A user of ccache 4.13 or later points ccache at slicecache with one setup command; ccache entries go to the same store with ccache compression off, and other folders and peers get them from the cache.
@@ -137,6 +137,6 @@ Phases execute in numeric order: 6 → 7 → 8 → 8.1 → 9 → 10
 | 6. C/C++ Through the Linked sccache | v1.1 | 3/3 | Complete    | 2026-12-21 |
 | 7. C/C++ Launcher Setup | v1.1 | 2/2 | Complete    | 2026-12-21 |
 | 8. Real CMake Project Measurement | v1.1 | 0/TBD | Not started | - |
-| 8.1. C/C++ Path Defines Across Folders | v1.1 | 3/3 | Plans done (K; P opt-in, made safer), merged; needs owner decision | - |
+| 8.1. C/C++ Path Defines Across Folders | v1.1 | 3/3 | Complete    | 2026-12-23 |
 | 9. ccache Storage Helper | v1.1 | 5/6 | In Progress | - |
 | 10. Faults and Documentation | v1.1 | 3/3 | Plans done; awaiting verification | - |

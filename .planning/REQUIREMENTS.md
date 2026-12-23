@@ -43,7 +43,7 @@
 
 - [x] **CPATH-01**: A `-D` or `-U` value with a basedir does not split the key when the preprocessed text holds no basedir, except with `-g3` or `-fdebug-macro`, a recorded command line, PCH, `-Wp,-D` or `-Xpreprocessor`, module flags, `rewrite_includes_only` mode, or in the preprocessor-cache key
 - [x] **CPATH-02**: A basedir anywhere in the preprocessed text outside line markers (pragma lines included) keeps the `-D` values in the key as written
-- [ ] **CPATH-03**: (built in plans 08.1-02 and 08.1-03; owner decision open) Opt-in same-length path swap for listed macros, with three check compiles, a count check, a UTF-16/32 search, a guard on the preprocessed text, and refusal for optimized compiles, LTO, `-g3`, ELF `-gz` and long roots
+- [ ] **CPATH-03**: (dropped by owner decision 2026-12-23: identical binaries must come from identical relative paths, not from objects changed after the compile; the code was removed) Opt-in same-length path swap for listed macros, with three check compiles, a count check, a UTF-16/32 search, a guard on the preprocessed text, and refusal for optimized compiles, LTO, `-g3`, ELF `-gz` and long roots
 - [x] **CPATH-04**: The gain is measured on a real CMake project in two worktrees, as test-compile hits in the second worktree before and after the change
 - [x] **CPATH-05**: The documentation gives the limit and the owner-side CMake pattern (a path at run time, not in a `-D`)
 - [ ] **CPATH-06**: (deferred) Rust: `CARGO_MANIFEST_DIR` gets the `OUT_DIR` scan rule
@@ -86,7 +86,7 @@
 | CMEAS-03 | Phase 8 | Pending |
 | CPATH-01 | Phase 8.1 | Complete |
 | CPATH-02 | Phase 8.1 | Complete |
-| CPATH-03 | Phase 8.1 | Built; owner decision open |
+| CPATH-03 | Phase 8.1 | Dropped (owner decision 2026-12-23; removed) |
 | CPATH-04 | Phase 8.1 | Complete |
 | CPATH-05 | Phase 8.1 | Complete |
 | CPATH-06 | Phase 8.1 | Pending (deferred) |
@@ -105,4 +105,4 @@
 
 ---
 *Requirements defined: 2026-12-21*
-*Last updated: 2026-12-22 after plan 08.1-02 (CPATH-03 in progress: built opt-in, PRs open)*
+*Last updated: 2026-12-23: CPATH-03 dropped by owner decision and removed from the code*
