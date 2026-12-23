@@ -1,6 +1,6 @@
 # C and C++ builds
 
-slicecache caches C and C++ compiles through its linked `sccache`. CMake uses that `sccache` as the compiler launcher. Worktrees, clones and machines share the compiles. In a CMake project, a build with a full cache used about 4.5 times less CPU than a build with no cache ([measurement](measurements/cmake-front.md)).
+slicecache caches C and C++ compiles in two ways. CMake uses the linked `sccache` of slicecache as the compiler launcher. ccache 4.13 or later can use slicecache as its remote storage ([ccache](#ccache)). Worktrees, clones and machines share the compiles. In a CMake project, a build with a full cache used about 4.5 times less CPU than a build with no cache ([measurement](measurements/cmake-front.md)).
 
 ## Switch it on
 
@@ -55,6 +55,44 @@ CXX = /home/me/.local/share/slicecache/bin/sccache c++
 
 slicecache changes the paths only for a compiler with the name of GCC or Clang: `cc`, `c++`, `gcc`, `g++`, `clang` or `clang++`, also with a target in front (`x86_64-linux-gnu-gcc`) or a version after it (`gcc-14`). The compiles of another compiler stay in their own folder, and other folders do not share them.
 
+## ccache
+
+slicecache can also keep the entries of ccache. ccache 4.13 or later starts the helper program `ccache-storage-slicecache`. The helper sends each request of ccache to the slicecache server of the store.
+
+To switch it on, run `slicecache setup --ccache`, or add `-s -- --ccache` to the install command. Setup refuses, and changes nothing, when ccache is not on `PATH` or is older than 4.13.
+
+Setup adds a group of lines to `env.sh`. The group starts with `if [ -x '<helper>' ]`, so it sets the variables only when the helper program is there:
+
+| Variable | Value | Why |
+|---|---|---|
+| `CCACHE_REMOTE_STORAGE` | `slicecache://local helper=<helper> @config=<config file> @store=<store folder>` | ccache starts the helper from this URL |
+| `CCACHE_REMOTE_ONLY` | `1` | ccache keeps one copy only, in the slicecache store (`remote_only`). It keeps no copy in its own folder |
+| `CCACHE_NOCOMPRESS` | `1` | ccache does not compress its entries (compression off), so the same parts of two entries are kept one time |
+
+Shells that are open do not get the variables: run the `C/C++:` line of setup in them. A later `slicecache setup` keeps the group.
+
+ccache is only used where a build calls it, for example `CC = ccache cc` in a Makefile. Setup does not put ccache in front of a compiler.
+
+When no slicecache server runs, the helper starts the `sccache` that is next to it. This server does not stop after 10 minutes with no build. Stop it with `sccache --stop-server`.
+
+To get hits from another folder, ccache needs its own settings: `base_dir` set to the project folder, and `hash_dir = false`. Setup does not write them. It tells you about them.
+
+**One copy.** With `remote_only`, ccache has no local copy of an entry. When slicecache has a fault, each compile is a miss, also for a file that you compiled a short time before.
+
+**Switch it off.** `slicecache setup --off` removes `env.sh` with the ccache lines. For shells that are open, setup prints the command:
+
+```sh
+unset CCACHE_REMOTE_STORAGE CCACHE_REMOTE_ONLY CCACHE_NOCOMPRESS
+```
+
+The helper program stays on disk.
+
+**After an update.** ccache keeps a helper running between compiles. Each run of setup, and thus each run of the install command, stops the helpers of the URL with `ccache --stop-storage-helpers`. The next compile then starts the new helper.
+
+**Not two caches in one build.** Do not use the CMake launcher and ccache in one build. Each compile then goes through two caches. Two caches make each compile slower, and keep each entry two times. Setup warns when `CC`, `CXX`, `PATH` or a launcher variable puts ccache in front of the compiler (see [Switch it on](#switch-it-on)). For a CMake project, use the launcher. Use ccache for builds that already call it.
+
+The rules for the toolchain, IDEs and systems apply to ccache too: see [Share with other machines](#share-with-other-machines) and [Limits](#limits).
+
 ## Paths in objects and debug info
 
 slicecache adds `-ffile-prefix-map=<root>=.` to each compile, one time for each spelling of the project root: as written, and with no symbolic link. Thus objects, `__FILE__` and the debug info hold paths relative to the project root, for example `./src/main.c`. A clone in another folder then gets the same object, and can use the entry of the first clone.
@@ -96,13 +134,26 @@ To share the cache, give the machines the same group key: see [Share the cache b
 - **The preprocessor.** Each hit still runs the preprocessor, because slicecache has no direct mode. Thus a hit is not free.
 - **Systems.** No MSVC, no Windows and no CUDA.
 - **A hung server.** A server that hangs (it does not end, and does not answer) holds its compiles. Stock sccache is the same: the client has no time limit for the answer of its server, because a long compile also takes a long time. To continue, stop the server process.
-- **ccache (planned).** slicecache will also work as the remote storage of ccache, through a helper program. In that mode, ccache fails a compile when the helper program is not there. So switch slicecache off with `slicecache setup --off` before you delete its programs. Shells that are open, and IDE and CI settings that copied the ccache variables, still fail after that.
+- **ccache: a missing helper.** When `CCACHE_REMOTE_STORAGE` names a helper program that is not there, ccache fails each compile. A new shell is safe, because `env.sh` sets the variables only when the helper is there. So run `slicecache setup --off` before you delete the programs. Shells that are open, and IDE and CI settings that copied the ccache variables, still fail after that: unset the variables there.
+- **ccache: a helper that does not start.** When the helper does not start, ccache waits 10 seconds for it, then compiles without the cache and counts `remote_storage_timeout`.
 
 ## When slicecache fails
 
-A fault of slicecache does not stop a build. The compile is a miss, and the object is the same as without the cache. Tests in `crates/slicecache/tests/cpp_faults.rs` check this on C builds: a stopped server, a store that cannot be used, a busy store, a paused peer and a full store.
+A fault of slicecache does not stop a build. The compile is a miss, and the object is the same as without the cache. The one exception is a missing ccache helper (see [Limits](#limits)). Tests check this on C builds:
+
+- `crates/slicecache/tests/cpp_faults.rs`, with the launcher: a stopped server, a store that cannot be used, a busy store, a paused peer and a full store.
+- `crates/slicecache/tests/ccache_faults.rs`, with ccache: a server or a helper that stops in the middle of a build, a store that cannot be used, a paused server and a full store.
+
+With the launcher:
 
 - **Stopped.** With no server, or when the server stops in the middle of a build, the compile runs locally. sccache then prints a warning with the words `compiling locally`. The next compile starts a new server.
 - **No store.** A store that another process has, or that cannot open, gives no cache. While the server runs, the line `Cache location` of `sccache --show-stats` says why (`slicecache: none, because ...`). The server tries again every 10 seconds.
-- **Slow.** A store that is busy when the server starts holds a compile for at most 5 seconds. A peer that does not answer costs at most 1 second when slicecache asks for an entry, or 30 seconds during a copy. Then that peer is not asked for 30 seconds. sccache waits at most 60 seconds for a cache read (`SCCACHE_CACHE_READ_TIMEOUT_SECS`).
+- **Slow.** A store that is busy when the server starts holds a compile for about 5 seconds. A peer that does not answer costs at most 1 second when slicecache asks for an entry, or 30 seconds during a copy. Then that peer is not asked for 30 seconds. sccache waits at most 60 seconds for a cache read (`SCCACHE_CACHE_READ_TIMEOUT_SECS`).
 - **Full.** When the store has no space for an entry, the entry is not stored. `slicecache stats` counts it as "not stored (full)".
+
+With ccache, when the server stops, is slow or cannot use the store, the helper answers ccache before the 10 seconds that ccache waits (its `data-timeout`). So such a fault makes a compile wait less than 10 seconds. The error answer makes the compile a miss. ccache then counts `remote_storage_error` in `ccache --print-stats`, and does not use slicecache for the rest of that compile. The tests check that `remote_storage_timeout` stays 0 in these cases. For a helper that does not start, see [Limits](#limits).
+
+- **Stopped.** When the server stops, the helper starts it again for the next request. When the helper stops, ccache starts a new one.
+- **No store.** A server that cannot use the store gives no answer to the helper. The helper then answers with an error in at most 5 seconds.
+- **Slow.** The helper waits at most 5 seconds for an answer to a get, and 8 seconds for a put. Then it answers with an error. For the next 2 seconds, it answers each request with an error at once, so a slow server costs one wait, not one wait for each compile.
+- **Full.** An entry that does not fit is not stored, and ccache counts no error. `slicecache stats` counts it as "not stored (full)". The next compile of the same file is a miss.
