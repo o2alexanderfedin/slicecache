@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::cpp::{CppSandbox, pid_on, prefix_maps, slow_compiler};
+use common::cpp::{CppSandbox, Paused, pid_on, prefix_maps, slow_compiler};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -253,4 +253,90 @@ fn a_full_store_does_not_stop_a_compile_and_stores_nothing() {
     assert_eq!((&stats["hits"], &stats["entries"]), (&0.into(), &0.into()));
     let wanted = std::fs::read(root.join("ref.o")).unwrap();
     assert!(std::fs::read(root.join("a.o")).unwrap() == wanted);
+}
+
+/// Compile `src/<name>.c` of the project at `root` to `<name>.o` through the linked sccache, and
+/// check the object against its reference. Returns how long the compile took.
+fn timed_compile(cache: &CppSandbox, root: &Path, name: &str) -> Duration {
+    let (source, object) = (format!("src/{name}.c"), format!("{name}.o"));
+    let start = Instant::now();
+    cache.cc(root, "cc", &["-g", "-c", &source, "-o", &object]);
+    let took = start.elapsed();
+    let wanted = reference(cache, root, &["-g"], &source, &format!("ref-{name}.o"));
+    assert!(
+        std::fs::read(root.join(&object)).unwrap() == wanted,
+        "{object}"
+    );
+    took
+}
+
+#[test]
+fn a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time() {
+    let cache = CppSandbox::new();
+    let root = cache.path("proj");
+    one_file(&root, "a.c", A);
+    std::fs::write(root.join("src/b.c"), "int b(void) { return 2; }\n").unwrap();
+    std::fs::write(root.join("src/c.c"), "int c(void) { return 3; }\n").unwrap();
+    timed_compile(&cache, &root, "a");
+    cache.wait_for("puts", 1);
+    assert!(cache.sccache(&["--stop-server"]).status.success());
+    // The test takes the lock when the old server gives it back, and keeps it. Declared after
+    // the sandbox, so that it ends first and teardown gets the lock.
+    let held = std::fs::File::open(cache.store().join("daemon.lock")).unwrap();
+    held.lock().unwrap();
+    let took = timed_compile(&cache, &root, "b");
+    // PATIENCE (5 s) in late_cache.rs, plus 10 s for a loaded machine.
+    assert!(took < Duration::from_secs(15), "the compile took {took:?}");
+    has_no_store(&cache, "another slicecache daemon uses the store folder");
+
+    // When the lock is free, the server opens the store again: LATER_RETRIES (10 s) in
+    // late_cache.rs, plus 15 s for a loaded machine.
+    drop(held);
+    let store = format!("slicecache: {}", cache.store().display());
+    poll(
+        Duration::from_secs(25),
+        "the store is not open again",
+        || cache.show_stats().contains(&store),
+    );
+    let puts = cache.stats()["puts"].as_u64().unwrap();
+    timed_compile(&cache, &root, "c");
+    cache.wait_at_least("puts", puts + 1);
+}
+
+/// A sandbox of one of two machines in one group, with its peer port `ports[own]`.
+fn machine(ports: [u16; 2], own: usize) -> CppSandbox {
+    let mut cache = CppSandbox::new();
+    let peers = ports.map(|port| format!("127.0.0.1:{port}")).join(",");
+    cache
+        .env("SLICECACHE_GROUP_KEY", common::GROUP_KEY)
+        .env("SLICECACHE_MDNS", "false")
+        .env("SLICECACHE_PEERS", peers)
+        .env("SLICECACHE_PEER_PORT", ports[own].to_string())
+        // With a key, a server has no idle timeout, and a failed test would leave one for ever.
+        .env("SCCACHE_IDLE_TIMEOUT", "60");
+    one_file(&cache.path("proj"), "a.c", A);
+    cache
+}
+
+#[test]
+fn a_paused_peer_holds_a_compile_for_a_short_time() {
+    let ports = [common::free_port(), common::free_port()];
+    let (one, two) = (machine(ports, 0), machine(ports, 1));
+    timed_compile(&one, &one.path("proj"), "a");
+    one.wait_for("puts", 1);
+    assert!(two.sccache(&["--start-server"]).status.success());
+    two.wait_for("peers", 1);
+    // After both sandboxes, so that it ends first: the server of one gets SIGCONT before the
+    // teardown stops it. While it is paused, the test asks nothing of it (its client has no
+    // deadline).
+    let pid = pid_on(&one.store().join("daemon.sock")).expect("the server of one");
+    let _paused = Paused::new(pid);
+    // The handshake of the two servers counts as received bytes, so the count must not change.
+    let received = two.stats()["bytes_received"].clone();
+    let took = timed_compile(&two, &two.path("proj"), "a");
+    // FIND_WAIT (1 s) in fetch.rs, plus 9 s for a loaded machine.
+    assert!(took < Duration::from_secs(10), "the compile took {took:?}");
+    let stats = two.wait_for("puts", 1);
+    let got = (&stats["hits"], &stats["bytes_received"]);
+    assert_eq!(got, (&0.into(), &received), "{stats}");
 }

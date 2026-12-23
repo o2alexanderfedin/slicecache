@@ -214,7 +214,7 @@ impl Drop for CppSandbox {
 pub fn prefix_maps(root: &Path) -> Vec<String> {
     let written = root.to_str().unwrap().to_owned();
     let real = std::fs::canonicalize(root).unwrap();
-    let mut spellings = vec![written, real.to_str().unwrap().to_owned()];
+    let mut spellings = [written, real.to_str().unwrap().to_owned()];
     spellings.sort_by_key(String::len);
     spellings
         .iter()
