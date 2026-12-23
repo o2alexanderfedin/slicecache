@@ -182,6 +182,24 @@ pub fn store_hash(store: &Path) -> u64 {
     hasher.finish()
 }
 
+/// The config file (it may be absent) and the store folder, as a daemon with these settings
+/// finds them: the flag or variable, else the default file; the flag or variable, else the
+/// file, else the default store. A config file that cannot be read is an error.
+pub fn config_and_store(args: &ConfigArgs) -> Result<(PathBuf, PathBuf)> {
+    let config = match &args.config {
+        Some(path) => absolute(path)?,
+        None => default_file().context("HOME is not set")?,
+    };
+    let file = read_file(&config)?.unwrap_or_default();
+    let store = match &args.store {
+        Some(path) => absolute(path)?,
+        None => file.store.or_else(default_store).context(
+            "there is no folder for the store, because HOME is not set; give one with --store",
+        )?,
+    };
+    Ok((config, store))
+}
+
 /// The home folder of the user.
 pub fn home() -> Result<PathBuf> {
     folder("HOME").context("HOME is not set")

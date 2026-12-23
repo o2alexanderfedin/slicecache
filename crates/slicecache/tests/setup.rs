@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::cpp::{ccache_new_enough, ccache_stats, crsh_socket, required, wait_for_file};
+use common::cpp::{ccache_new_enough, ccache_stats, crsh_socket, required, wait_for_file, warm_up};
 use common::{GROUP_KEY, Sandbox};
 use std::cell::RefCell;
 use std::fs::File;
@@ -188,11 +188,11 @@ impl Machine {
     /// The default store of the sandbox.
     fn store(&self) -> PathBuf {
         let caches = if cfg!(target_os = "macos") {
-            "home/Library/Caches"
+            "Library/Caches"
         } else {
-            "home/.cache"
+            ".cache"
         };
-        self.0.path(caches).join("slicecache")
+        self.home().join(caches).join("slicecache")
     }
 
     /// The next compile must not meet a server that still holds the store.
@@ -699,6 +699,9 @@ fn setup_ccache_gives_remote_hits_and_off_removes_the_lines() {
     *machine.2.borrow_mut() = Some(url.clone());
     for name in ["sccache", "slicecache", HELPER] {
         assert!(machine.program(name).exists(), "{name}");
+    }
+    for name in ["sccache", HELPER] {
+        warm_up(&machine.program(name));
     }
     // The owner by hand (the helper starts it only from plan 09-03 on).
     let started = machine

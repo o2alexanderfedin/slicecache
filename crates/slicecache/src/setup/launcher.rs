@@ -76,12 +76,6 @@ pub fn with_group(old: &str, header: &str, group: &str) -> Result<String> {
     Ok(text)
 }
 
-/// True when the text has the group whose first line is `header`.
-pub fn has_group(text: &str, header: &str) -> bool {
-    text.lines()
-        .any(|line| line.trim_end_matches('\r') == header)
-}
-
 /// The line that sources the file. It does nothing, and exits 0, when the file is not there:
 /// as the last line of a profile, it gives the status of `. <profile>` in a `set -e` script.
 pub fn source_line(env_file: &str) -> Result<String> {
@@ -239,8 +233,6 @@ mod tests {
         let changed = "# slicecache: mine\nexport A=3\n";
         let text = with_group(&text, "# slicecache: mine", changed).unwrap();
         assert_eq!(text, format!("{MARKER}\n{other}{changed}"));
-        assert!(has_group(&text, "# slicecache: mine"));
-        assert!(!has_group(&text, "# slicecache: none"));
         // The launcher group keeps a ccache group, and the other way round.
         let launcher = env_text("/p/sccache", &text).unwrap();
         assert!(

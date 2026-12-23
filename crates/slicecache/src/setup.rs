@@ -6,6 +6,9 @@
 //! launcher of CMake to the installed `sccache`. It adds one marked line that sources this file
 //! to the shell profile of the user, and prints the line for the shells that are open. It warns
 //! about settings that get in the way of the launcher. `--off` removes the file and the line.
+//!
+//! With `--ccache`, the env file also points ccache 4.13 or later at the cache, through the
+//! storage helper `ccache-storage-slicecache` next to `sccache` (see `setup/ccache.rs`).
 
 mod ccache;
 mod conflicts;
@@ -14,15 +17,23 @@ mod launcher;
 use crate::config::{self, ConfigArgs};
 use anyhow::{Context, Result, bail};
 use clap::Args;
+use conflicts::Programs;
 use slicecache_net_libp2p::GroupKey;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::Duration;
 
 /// The end of each line that setup writes into the file of cargo. `--off` removes these lines.
 const MARK: &str = "# slicecache setup";
+
+/// The programs that setup installs, from the folder of this program.
+const PROGRAMS: [&str; 3] = ["sccache", "slicecache", ccache::HELPER];
+
+/// The time that a call of ccache may take.
+const CCACHE_LIMIT: Duration = Duration::from_secs(5);
 
 const INSTALL: &str = "curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh";
 
@@ -34,6 +45,10 @@ pub struct SetupArgs {
     /// Also share the cache with a group that exists. Asks for its group key
     #[arg(long, conflicts_with = "off")]
     join: bool,
+    /// Also point ccache (4.13 or later) at the cache: its entries go to the same store, with
+    /// ccache compression off
+    #[arg(long, conflicts_with = "off")]
+    ccache: bool,
     /// Switch the cache off for cargo and C/C++. The programs and the cache stay
     #[arg(long)]
     off: bool,
@@ -55,6 +70,9 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     let env_old = read(&env_file)?;
     let vars = config::variables();
     let home = config::home()?;
+    let path_programs = conflicts::PathPrograms::new(vars.get("PATH").map(String::as_str));
+    let ccache_program = path_programs.find("ccache");
+    let old_url = ccache::url_in(&env_old);
     if args.off {
         launcher::check_ours(&env_old)
             .with_context(|| format!("cannot remove {}", env_file.display()))?;
@@ -67,6 +85,10 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
             if text != old {
                 profiles.push((path, text, REMOVE_BY_HAND.to_owned()));
             }
+        }
+        // An old helper would serve until its idle time ends.
+        if let (Some(program), Some(url)) = (&ccache_program, &old_url) {
+            stop_helpers(program, url);
         }
         match std::fs::remove_file(&env_file) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
@@ -101,6 +123,12 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
             "Shells that are open keep the launcher variables. In them, run: \
              unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER"
         );
+        if old_url.is_some() {
+            println!(
+                "Shells that are open keep the ccache variables. In them, run: unset {}",
+                ccache::VARIABLES.join(" ")
+            );
+        }
         println!(
             "A build folder that was configured with the launcher keeps it, and still uses the \
              cache, until you configure it again."
@@ -114,8 +142,21 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     let env_str = env_file.to_str().context("the home folder is not UTF-8")?;
     let new_cargo_text = with_our_lines(&cargo_text, wrapper)
         .with_context(|| format!("cannot change {}", cargo_file.display()))?;
-    let new_env = launcher::env_text(wrapper, &env_old)
+    let helper = programs.join(ccache::HELPER);
+    let helper = helper.to_str().context("the home folder is not UTF-8")?;
+    let ccache_group = match args.ccache {
+        true => Some(ccache_group(
+            ccache_program.as_deref(),
+            helper,
+            config_args,
+        )?),
+        false => None,
+    };
+    let mut new_env = launcher::env_text(wrapper, &env_old)
         .with_context(|| format!("cannot change {}", env_file.display()))?;
+    if let Some(group) = &ccache_group {
+        new_env = launcher::with_group(&new_env, ccache::GROUP, group)?;
+    }
     let source_line = launcher::source_line(env_str)?;
     let mut profile_files = launcher::profile_files(&vars, &home, |path| path.exists());
     let add_by_hand = format!("add this line to it by hand: {source_line}");
@@ -146,7 +187,7 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
         None
     };
 
-    install(&programs)?;
+    install(&programs, args.ccache)?;
     if let Some(key) = &key {
         key.save()?;
     }
@@ -163,6 +204,17 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
         !failed
     });
     stop_server(&sccache); // the next build starts the new program with the new settings
+    // The endpoint of a helper does not depend on its path, so an old helper would serve on
+    // until its idle time ends.
+    if let Some(program) = &ccache_program {
+        let new_url = ccache::url_in(&new_env);
+        let urls = new_url
+            .iter()
+            .chain(old_url.iter().filter(|url| Some(*url) != new_url.as_ref()));
+        for url in urls {
+            stop_helpers(program, url);
+        }
+    }
 
     let slicecache = programs.join("slicecache");
     let slicecache = slicecache.display();
@@ -182,6 +234,17 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
              {files}. CMake then uses slicecache in new build folders."
         );
     }
+    if ccache_group.is_some() {
+        println!(
+            "  ccache:   ccache 4.13 or later uses this cache through {helper} (remote_only, \
+             compression off); new shells get it from {}",
+            env_file.display()
+        );
+        println!(
+            "            Hits from another folder need ccache's base_dir (the project folder) \
+             and hash_dir = false in your ccache settings."
+        );
+    }
     let quoted = launcher::quote(wrapper);
     println!(
         "            A build folder that exists keeps its old launcher: delete its \
@@ -199,8 +262,7 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     for name in config::cargo_overrides(wrapper) {
         eprintln!("warning: the variable {name} is set and wins over this switch; unset it");
     }
-    let lookup = conflicts::PathPrograms::new(vars.get("PATH").map(String::as_str));
-    let found = conflicts::conflicts(&vars, &lookup, wrapper);
+    let found = conflicts::conflicts(&vars, &path_programs, wrapper);
     for conflict in &found {
         eprintln!("warning: {conflict}");
     }
@@ -210,20 +272,33 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     Ok(())
 }
 
-/// Copy this program and the `sccache` next to it. A running program keeps its old file.
-fn install(folder: &Path) -> Result<()> {
-    // Not a link to it, which can have another `sccache` next to it.
+/// The folder of this program. Not a link to it, which can have other programs next to it.
+fn own_folder() -> Result<PathBuf> {
     let own = std::env::current_exe().and_then(|own| own.canonicalize());
     let own = own.context("the path of this program")?;
-    let from = own.parent().context("the folder of this program")?;
+    Ok(own
+        .parent()
+        .context("the folder of this program")?
+        .to_owned())
+}
+
+/// Copy the programs of the folder of this program. A running program keeps its old file.
+/// Without `with_helper`, a missing helper is skipped.
+fn install(folder: &Path, with_helper: bool) -> Result<()> {
+    let from = own_folder()?;
     std::fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
-    if from.canonicalize()? == folder.canonicalize()? {
+    if from == folder.canonicalize()? {
         return Ok(());
     }
-    for (source, name) in [
-        (from.join("sccache"), "sccache"),
-        (own.clone(), "slicecache"),
-    ] {
+    for name in PROGRAMS {
+        let source = from.join(name);
+        if name == ccache::HELPER && !with_helper && !source.exists() {
+            println!(
+                "ccache support is not installed: {} is missing",
+                source.display()
+            );
+            continue;
+        }
         let part = folder.join(format!(".{name}.{}", std::process::id()));
         let copied =
             std::fs::copy(&source, &part).and_then(|_| std::fs::rename(&part, folder.join(name)));
@@ -233,6 +308,84 @@ fn install(folder: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The ccache group for the installed `helper`. It refuses, before any change, when ccache is
+/// not on PATH or older than 4.13, or when the helper is not next to this program.
+fn ccache_group(program: Option<&Path>, helper: &str, config_args: &ConfigArgs) -> Result<String> {
+    let program = program.context("ccache is not on PATH; install ccache 4.13 or later first")?;
+    let mut c = Command::new(program);
+    c.arg("--version");
+    let text = run_for(c, CCACHE_LIMIT).map(|(_, out)| String::from_utf8_lossy(&out).into_owned());
+    let found = text.as_deref().and_then(ccache::version);
+    match found {
+        Some(version) if ccache::new_enough(version) => (),
+        Some((major, minor, patch)) => bail!(
+            "{} is ccache {major}.{minor}.{patch}; slicecache needs ccache 4.13 or later, the \
+             first one with storage helpers",
+            program.display()
+        ),
+        None => bail!(
+            "cannot read the version of {}; slicecache needs ccache 4.13 or later",
+            program.display()
+        ),
+    }
+    let source = own_folder()?.join(ccache::HELPER);
+    let runs = std::fs::metadata(&source).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0);
+    if !runs {
+        bail!(
+            "{} is not next to this program, so ccache cannot use the cache; install the \
+             programs again",
+            source.display()
+        );
+    }
+    let (config, store) = config::config_and_store(config_args)?;
+    let config = config
+        .to_str()
+        .context("the path of the config file is not UTF-8")?;
+    let store = store
+        .to_str()
+        .context("the path of the store is not UTF-8")?;
+    ccache::group(helper, &ccache::remote_storage(helper, config, store))
+}
+
+/// Stop the storage helpers of ccache for `url`. Best effort: a fault is ignored.
+fn stop_helpers(program: &Path, url: &str) {
+    let mut c = Command::new(program);
+    c.arg("--stop-storage-helpers")
+        .env("CCACHE_REMOTE_STORAGE", url);
+    let _ = run_for(c, CCACHE_LIMIT);
+}
+
+/// Run `c` with no input, and kill it after `limit`. Its status and stdout, or `None` when it
+/// did not start or did not end in time.
+fn run_for(mut c: Command, limit: Duration) -> Option<(ExitStatus, Vec<u8>)> {
+    let mut child = c
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let step = Duration::from_millis(20);
+    let mut waited = Duration::ZERO;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut out = Vec::new();
+                child.stdout.take()?.read_to_end(&mut out).ok()?;
+                return Some((status, out));
+            }
+            Ok(None) if waited < limit => {
+                std::thread::sleep(step);
+                waited += step;
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 /// It fails when no server runs, and then there is nothing to do.

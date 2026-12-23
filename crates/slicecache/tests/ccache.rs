@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::cpp::{CppSandbox, wait_for_file};
+use common::cpp::{CppSandbox, wait_for_file, warm_up};
 use std::path::Path;
 use std::time::Duration;
 
@@ -39,6 +39,7 @@ fn a_second_compile_gets_a_remote_hit_through_the_helper() {
         return;
     }
     cache.use_ccache_helper(Path::new(HELPER));
+    warm_up(Path::new(HELPER));
     start_owner(&cache);
     let src = cache.path("src");
     std::fs::create_dir_all(&src).unwrap();

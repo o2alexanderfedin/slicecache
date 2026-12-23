@@ -289,6 +289,13 @@ pub fn ccache_stats(print_stats: &str) -> BTreeMap<String, u64> {
     pairs.collect()
 }
 
+/// Run a program once with no variables, so that the next start is fast. macOS checks a new
+/// program file at its first start, and on a loaded machine that took 20 s: longer than the
+/// 10 s that ccache waits for a helper. The program may fail.
+pub fn warm_up(program: &Path) {
+    let _ = Command::new(program).env_clear().output();
+}
+
 /// Wait until `path` exists, at most `limit`. True when it does.
 pub fn wait_for_file(path: &Path, limit: Duration) -> bool {
     let step = Duration::from_millis(20);

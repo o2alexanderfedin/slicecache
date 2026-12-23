@@ -17,6 +17,9 @@ pub const VARIABLES: [&str; 3] = [
 /// The first line of the group.
 pub const GROUP: &str = "# slicecache: ccache storage helper";
 
+/// The program that ccache starts. It lies next to `sccache`.
+pub const HELPER: &str = "ccache-storage-slicecache";
+
 /// The first ccache with storage helpers.
 pub const MIN_VERSION: (u32, u32, u32) = (4, 13, 0);
 
