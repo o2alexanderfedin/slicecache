@@ -1125,6 +1125,24 @@ const ADVERSARIES: &[Adversary] = &[
         c: false,
     },
     Adversary {
+        name: "always_inline helper with a const parameter, -O0",
+        source: "__attribute__((always_inline)) inline bool endsw(const char *const p) { return p[__builtin_strlen(p) - 1] == 'w'; }\nint main() { std::printf(\"%d\\n\", endsw(DATA_DIR) ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "implicit conversion to a constexpr class",
+        source: "struct Last { constexpr Last(const char *p) : w(false) { while (p[1]) ++p; w = *p == 'w'; } bool w; };\nstatic int show(Last l) { return l.w ? 7 : 3; }\nint main() { std::printf(\"%d\\n\", show(DATA_DIR)); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "implicit conversion to a constexpr class, static",
+        source: "struct Last { constexpr Last(const char *p) : w(false) { while (p[1]) ++p; w = *p == 'w'; } bool w; };\nstatic int show(Last l) { return l.w ? 7 : 3; }\nstatic int r = show(DATA_DIR);\nint main() { std::printf(\"%d\\n\", r); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
         name: "C const array copy",
         source: "static const char d[] = DATA_DIR;\nint main(void) { printf(\"%d\\n\", d[sizeof d - 2] == 'w' ? 7 : 3); return 0; }\n",
         flags: &[],
