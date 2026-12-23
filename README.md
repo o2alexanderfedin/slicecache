@@ -2,7 +2,7 @@
 
 A build cache that keeps each piece of data one time and shares it peer to peer.
 
-**Status: early.** slicecache works as the cache of cargo builds through sccache, and machines with the same group key share their caches. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
+**Status: early.** slicecache works as the cache of cargo builds through sccache, and of C and C++ builds through the CMake compiler launcher ([C and C++ builds](docs/cpp.md)). Machines with the same group key share their caches. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
 
 The reasons for the main design choices are in [Why slicecache](docs/why.md).
 
@@ -14,10 +14,11 @@ On macOS or Linux, run one command on each machine:
 curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh
 ```
 
-That is all. All cargo projects of your user now share one cache, also in an IDE, and no project needs a change.
+That is all. All cargo projects of your user now share one cache, also in an IDE, and no project needs a change. CMake projects use the cache too, in new build folders ([C and C++ builds](docs/cpp.md)).
 
 | To do this | Run |
 |---|---|
+| Use it for C and C++ | read [C and C++ builds](docs/cpp.md) |
 | Share the cache with your other machines | the same command, with `-s -- --share` at its end. It shows a group key |
 | Add a machine to the group | the same command on that machine, with `-s -- --join` at its end. It asks for the key |
 | Update | the same command again |
