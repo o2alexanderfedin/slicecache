@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Sandbox, xorshift};
-use slicecache_crsh::Client;
+use slicecache_crsh::{Client, Key};
 use std::fs::{DirBuilder, File};
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -353,14 +353,16 @@ fn the_daemon_serves_ccache_frames_and_stays_after_stop() {
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
+        let key = Key::new(b"key".to_vec()).unwrap();
         let mut client = Client::connect(&socket, 1 << 20).await.unwrap();
-        assert!(client.put(b"key", b"value", true).await.unwrap());
-        let value = client.get(b"key").await.unwrap();
+        let value = bytes::Bytes::from_static(b"value");
+        assert!(client.put(&key, value, true).await.unwrap());
+        let value = client.get(&key).await.unwrap();
         assert_eq!(value.as_deref(), Some(&b"value"[..]));
         client.stop().await.unwrap();
         // The daemon serves other tools too, so a stop ends only that connection.
         let mut client = Client::connect(&socket, 1 << 20).await.unwrap();
-        let value = client.get(b"key").await.unwrap();
+        let value = client.get(&key).await.unwrap();
         assert_eq!(value.as_deref(), Some(&b"value"[..]));
     });
     let out = daemon

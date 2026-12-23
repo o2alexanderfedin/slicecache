@@ -8,7 +8,7 @@ use crate::config;
 use async_trait::async_trait;
 use bytes::Bytes;
 use rustix::fs::Mode;
-use slicecache_crsh::{Backend, Client, ClientError, Fault, Server, StopMode};
+use slicecache_crsh::{Backend, Client, ClientError, Fault, Key, Server, StopMode};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -124,12 +124,14 @@ fn fault(e: ClientError) -> Fault {
 #[async_trait]
 impl Backend for OwnerBackend {
     async fn get(&self, key: &[u8]) -> Result<Option<Bytes>, Fault> {
-        self.client().await?.get(key).await.map_err(fault)
+        let key = Key::new(key).map_err(|e| Fault::new(e.to_string()))?;
+        self.client().await?.get(&key).await.map_err(fault)
     }
 
     async fn put(&self, key: &[u8], value: Bytes, overwrite: bool) -> Result<bool, Fault> {
+        let key = Key::new(key).map_err(|e| Fault::new(e.to_string()))?;
         let mut client = self.client().await?;
-        client.put(key, &value, overwrite).await.map_err(fault)
+        client.put(&key, value, overwrite).await.map_err(fault)
     }
 
     /// The owner keeps one value per key and cannot remove it.

@@ -318,7 +318,8 @@ fn random_frames_survive_encode_then_decode() {
             for _ in 0..1000 {
                 let key_len = 1 + random.below(255) as usize;
                 let key = Key::new(random.bytes(key_len)).unwrap();
-                let value = Bytes::from(random.bytes(random.below(300) as usize));
+                let value_len = random.below(300) as usize;
+                let value = Bytes::from(random.bytes(value_len));
                 let (request, op, answer) = match random.below(6) {
                     0 => (Request::Get(key), op::GET, Answer::Value(value)),
                     1 => {
@@ -331,7 +332,8 @@ fn random_frames_survive_encode_then_decode() {
                         (request, op::PUT, Answer::Noop)
                     }
                     2 => {
-                        let text = random.text(random.below(200) as usize);
+                        let text_len = random.below(200) as usize;
+                        let text = random.text(text_len);
                         (Request::Remove(key), op::REMOVE, Answer::Err(text))
                     }
                     3 => (Request::Stop, op::STOP, Answer::Ok),
