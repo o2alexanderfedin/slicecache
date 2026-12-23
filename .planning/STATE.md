@@ -5,16 +5,16 @@ milestone_name: C/C++ Support
 current_phase: 08
 current_phase_name: Real CMake Project Measurement
 status: executing
-stopped_at: Phase 9 plans 01-05 and Phase 10 wave 1 done; 09-06 and 10-03 open
-last_updated: "2026-12-23T04:50:48.643Z"
+stopped_at: Completed 10-03-PLAN.md
+last_updated: "2026-12-23T08:54:07.198Z"
 last_activity: 2026-12-21
 last_activity_desc: Phase 7 complete, transitioned to Phase 08
-state_head: 70d779f837a106799e7a5243d939da58ae8a888d
+state_head: 01cf8ec07fad2fed5b911ace068857e5cccd439a
 progress:
   total_phases: 6
   completed_phases: 2
-  total_plans: 19
-  completed_plans: 15
+  total_plans: 20
+  completed_plans: 17
   percent: 33
 ---
 
@@ -80,6 +80,7 @@ Progress: [███░░░░░░░] 33%
 | Phase 09 P05 | 40min | 3 tasks | 5 files |
 | Phase 10 P01 | 55 min | 3 tasks | 3 files |
 | Phase 10 P02 | 25 min | 2 tasks | 2 files |
+| Phase 10 P03 | 45min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -128,6 +129,9 @@ From v1.0:
 - [Phase 03.3]: D-10: proc-macro compiles get --remap-path-prefix when basedirs are set (their keys do not change)
 - [Phase 09]: CRSH socket of a store owner: /tmp/slicecache-<uid>/<store hash>.crsh, from the store path only
 - [Phase 10]: 10-01: all 8 sccache-path fault tests green at HEAD; no product fix needed
+- [Phase 10]: ccache fault tests check ccache's own remote_storage_timeout counter (must stay 0) for the 10 s data-timeout; wall-clock limits get 5 s for a loaded machine
+- [Phase 10]: ccache test references compile the same line through ccache with no remote storage (GCC records ccache's -fdiagnostics-urls flag)
+- [Phase 10]: ccache test sandboxes set XDG_RUNTIME_DIR so the helper endpoint is in the sandbox
 
 ### Pending Todos
 
@@ -156,8 +160,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-23T04:50:48.251Z
-Stopped at: Completed 09-05-PLAN.md (09-06 waits for Phase 8 plans 02/03)
+Last session: 2026-12-23T08:54:06.642Z
+Stopped at: Completed 10-03-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
