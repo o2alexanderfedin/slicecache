@@ -83,11 +83,12 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
   3. Each wrong-hit case misses in the second clone: the macro used as a string, only in a `#pragma`, as `"-I" ROOT`, as a wide string, as `sizeof(ROOT)`; `-g3`; `-grecord-command-line`; PCH; `-Wp,-D`; `rewrite_includes_only` mode with a used macro; `-fmodule-file`
   4. A two-worktree build of a real CMake project reports the test-compile hits in the second worktree before and after the change
   5. `tests/sccache.rs` and `tests/cpp.rs` pass
-**Plans**: 1 plan
+**Plans**: 3 plans
 
 Plans:
 - [x] 08.1-01-PLAN.md - Rule K in the fork with its guards, tests first, measurement and docs
 - [x] 08.1-02-PLAN.md - Opt-in path swap P (padded, with a check compile), tests first, measurement and docs
+- [x] 08.1-03-PLAN.md - Make the opt-in path swap safer: guard on the text, `-O0` only, three check spellings, adversarial suite
 
 ### Phase 9: ccache Storage Helper
 **Goal**: A user of ccache 4.13 or later points ccache at slicecache with one setup command; ccache entries go to the same store with ccache compression off, and other folders and peers get them from the cache.
@@ -136,6 +137,6 @@ Phases execute in numeric order: 6 → 7 → 8 → 8.1 → 9 → 10
 | 6. C/C++ Through the Linked sccache | v1.1 | 3/3 | Complete    | 2026-12-21 |
 | 7. C/C++ Launcher Setup | v1.1 | 2/2 | Complete    | 2026-12-21 |
 | 8. Real CMake Project Measurement | v1.1 | 0/TBD | Not started | - |
-| 8.1. C/C++ Path Defines Across Folders | v1.1 | 2/2 | Plans done (K; P opt-in), PRs open | - |
+| 8.1. C/C++ Path Defines Across Folders | v1.1 | 3/3 | Plans done (K; P opt-in, made safer), merged; needs owner decision | - |
 | 9. ccache Storage Helper | v1.1 | 5/6 | In Progress | - |
 | 10. Faults and Documentation | v1.1 | 2/3 | In Progress (10-03 waits for Phase 9) | - |

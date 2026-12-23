@@ -31,7 +31,8 @@
 //! gets `-ffile-prefix-map=<A>=.` last, and the fork gets A and a check spelling Bp in
 //! `SCCACHE_C_PATH_SWAP`. The fork then makes the key without A and checks each miss with a
 //! compile that uses Bp. A flag that hides the path from that check, or a value with the root
-//! not at its start, leaves the compile as it is.
+//! not at its start, leaves the compile as it is. So does an optimized compile (any `-O` other
+//! than `-O0`): it can fold the bytes of the path through inlined code, which no check finds.
 
 use sccache::CompileHook;
 use std::ffi::{OsStr, OsString};
@@ -348,8 +349,24 @@ fn swap_spellings(real_root: &str, link_dir: &str, id: u64) -> Option<(String, S
     Some((String::from_utf8(a).ok()?, String::from_utf8(bp).ok()?))
 }
 
-/// Why a flag of `cmdline` hides the path from the check compile, or writes more files.
+/// True when the last `-O` flag of `cmdline` asks for more than `-O0` (no flag is `-O0`).
+fn optimized(cmdline: &[OsString]) -> bool {
+    let level = cmdline.iter().rev().find_map(|arg| {
+        let level = arg.to_str()?.strip_prefix("-O")?;
+        let known = level.is_empty()
+            || level.bytes().all(|b| b.is_ascii_digit())
+            || matches!(level, "s" | "z" | "g" | "fast");
+        known.then_some(level)
+    });
+    level.is_some_and(|level| level.is_empty() || level.bytes().any(|b| b != b'0'))
+}
+
+/// Why a flag of `cmdline` hides the path from the check compile, writes more files, or lets
+/// the compiler fold the path through inlined code (an optimized compile).
 fn swap_refusal(cmdline: &[OsString]) -> Option<&'static str> {
+    if optimized(cmdline) {
+        return Some("an optimized compile");
+    }
     const LEVEL_3: [&str; 7] = [
         "-g3",
         "-ggdb3",
@@ -1399,13 +1416,25 @@ mod tests {
             "-gsplit-dwarf",
             "-save-temps",
             "-Xclang -fno-pch-timestamp",
+            // An optimized compile can fold the bytes through any inlined call.
+            "-O",
+            "-O1",
+            "-O2",
+            "-O3",
+            "-Os",
+            "-Oz",
+            "-Og",
+            "-Ofast",
+            "-O0 -O2",
         ];
         for flag in flags {
             no_swap(&format!("-c src/a.c {flag} -DDATA=\"/tmp/p/data\""));
         }
-        let text = "-c src/a.c -gz=none -DDATA=\"/tmp/p/data\"";
-        let (_, env_vars) = compile(&swap_hook(&["DATA"]), text, "/tmp/p", &[]);
-        assert!(var(&env_vars, SWAP_VAR).is_some());
+        for flags in ["-gz=none", "-O0", "-O2 -O0"] {
+            let text = format!("-c src/a.c {flags} -DDATA=\"/tmp/p/data\"");
+            let (_, env_vars) = compile(&swap_hook(&["DATA"]), &text, "/tmp/p", &[]);
+            assert!(var(&env_vars, SWAP_VAR).is_some(), "{flags}");
+        }
     }
 
     #[test]
