@@ -4,6 +4,8 @@
 //! It never opens the store. It forwards each request to the process that owns the store (the
 //! sccache server or `slicecache daemon`) on the CRSH socket of that store.
 
+mod owner;
+
 use crate::config;
 use async_trait::async_trait;
 use bytes::Bytes;
