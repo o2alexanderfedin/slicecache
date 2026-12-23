@@ -64,13 +64,10 @@ pub const HASH_DIR_OFF: &str = "the variable CCACHE_NOHASHDIR is set; a ccache h
      folder can then hold the paths of that folder; unset it, and add -ffile-prefix-map=<project \
      folder>=. to the compile flags";
 
-/// True when `CCACHE_NOHASHDIR` sets `hash_dir = false`. ccache reads the values 0, false,
-/// disable and no (in any case) as not set.
+/// True when `CCACHE_NOHASHDIR` is set. ccache 4.14 then has `hash_dir = false` for each value,
+/// also the empty one; it refuses the values 0, false, disable and no with an error.
 pub fn hash_dir_off(vars: &BTreeMap<String, String>) -> bool {
-    vars.get("CCACHE_NOHASHDIR").is_some_and(|value| {
-        let value = value.to_ascii_lowercase();
-        !["0", "false", "disable", "no"].contains(&value.as_str())
-    })
+    vars.contains_key("CCACHE_NOHASHDIR")
 }
 
 /// The last warning line when there is a conflict.
@@ -367,9 +364,9 @@ mod tests {
         let pairs = [("CCACHE_BASEDIR", "/p"), ("CCACHE_NOHASHDIR", "1")];
         assert_eq!(conflicts(&vars(&pairs), &plain(), OURS), []);
         assert!(hash_dir_off(&vars(&pairs)));
-        for value in ["0", "false", "No", "DISABLE"] {
+        for value in ["", "true", "0"] {
             assert!(
-                !hash_dir_off(&vars(&[("CCACHE_NOHASHDIR", value)])),
+                hash_dir_off(&vars(&[("CCACHE_NOHASHDIR", value)])),
                 "{value}"
             );
         }

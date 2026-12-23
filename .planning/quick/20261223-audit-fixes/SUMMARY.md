@@ -25,8 +25,9 @@ absolute paths that CMake writes (table in PLAN.md):
 Changes:
 
 - `setup/conflicts.rs`: `CCACHE_BASEDIR` and `CCACHE_NOHASHDIR` are not in the "two caches"
-  warning. New `hash_dir_off` (ccache reads 0, false, disable and no as not set) and the warning
-  text `HASH_DIR_OFF`.
+  warning. New `hash_dir_off` (true when `CCACHE_NOHASHDIR` is set: checked with `ccache -p`, each
+  value gives `hash_dir = false`, and 0, false, disable and no are an error of ccache) and the
+  warning text `HASH_DIR_OFF`.
 - `setup.rs`: the ccache text names `base_dir`, the prefix map and "do not set hash_dir =
   false". A new note: for a CMake project, use the launcher only. It is a note, not a warning,
   because setup itself writes the launcher and the ccache group. The `HASH_DIR_OFF` warning
@@ -67,9 +68,23 @@ Changes:
 
 ## Deviations
 
-None from the plan.
+- [Rule 1 - Bug] The new setup test failed one time in the full run under load: setup waits
+  5 s for `ccache --version`, and the first start of a new script on macOS can take longer.
+  The test now runs the fake ccache until it starts, before setup (f4828b4).
+- [Rule 1 - Bug] `hash_dir_off` first read 0, false, disable and no as "not set". `ccache -p`
+  shows that ccache 4.14 refuses these values with an error, and that each other value (also the
+  empty one) gives `hash_dir = false`. Now it is true for each value.
+- `07-CONTEXT.md` (the list of the warning texts) has an amendment for the new warning and the
+  two names that are no conflict.
 
-## Not done
+## Not done, and things to know
 
 - Setup cannot see `hash_dir = false` in a ccache config file, only the variable. The docs say
-  not to set it.
+  not to set it. The owner's own `ccache.conf` has `hash_dir = false` (08-CONTEXT D-22), so this
+  rule is for the clang2rust build too: add `-ffile-prefix-map=<root>=.` and remove
+  `hash_dir = false`.
+- The rule was measured with Apple clang only. The two-folder test runs on each CI system that
+  has ccache 4.13 or later.
+- For launcher plus ccache, setup prints a note, not a warning, because setup itself turns both
+  on. Each case that setup can see (ccache in `CC`, `CXX`, on `PATH` or in a launcher variable)
+  already had a warning.
