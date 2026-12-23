@@ -1095,6 +1095,36 @@ const ADVERSARIES: &[Adversary] = &[
         c: false,
     },
     Adversary {
+        name: "aggregate whose member reads the path, static",
+        source: "struct W { const char *p; bool w = p[std::char_traits<char>::length(p) - 1] == 'w'; };\nstatic W v = {DATA_DIR};\nint main() { std::printf(\"%d\\n\", v.w ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "aggregate whose member reads the path, local",
+        source: "struct W { const char *p; bool w = p[std::char_traits<char>::length(p) - 1] == 'w'; };\nint main() { W v = {DATA_DIR}; std::printf(\"%d\\n\", v.w ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "aggregate temporary given to a function",
+        source: "struct W { const char *p; bool w = p[std::char_traits<char>::length(p) - 1] == 'w'; };\nstatic int show(W v) { return v.w ? 7 : 3; }\nint main() { std::printf(\"%d\\n\", show({DATA_DIR})); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "inherited constexpr constructor, static",
+        source: "struct Last { constexpr Last(const char *p) : w(false) { while (p[1]) ++p; w = *p == 'w'; } bool w; };\nstruct D : Last { using Last::Last; D(int); };\nstatic D v = DATA_DIR;\nint main() { std::printf(\"%d\\n\", v.w ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "always_inline helper, -O0",
+        source: "__attribute__((always_inline)) inline bool endsw(const char *p) { return p[std::strlen(p) - 1] == 'w'; }\nint main() { std::printf(\"%d\\n\", endsw(DATA_DIR) ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
         name: "C const array copy",
         source: "static const char d[] = DATA_DIR;\nint main(void) { printf(\"%d\\n\", d[sizeof d - 2] == 'w' ? 7 : 3); return 0; }\n",
         flags: &[],
