@@ -3,6 +3,7 @@ members = [
     "crates/slicecache",
     "crates/slicecache-api",
     "crates/slicecache-core",
+    "crates/slicecache-crsh",
     "crates/slicecache-index-redb",
     "crates/slicecache-measure",
     "crates/slicecache-net-libp2p",

@@ -5,17 +5,17 @@ milestone_name: C/C++ Support
 current_phase: 08
 current_phase_name: Real CMake Project Measurement
 status: executing
-stopped_at: Phase 7 complete, ready to execute Phase 08
-last_updated: "2026-12-22T06:17:40.494Z"
+stopped_at: Completed 09-05-PLAN.md (09-06 waits for Phase 8 plans 02/03)
+last_updated: "2026-12-23T04:50:48.643Z"
 last_activity: 2026-12-21
 last_activity_desc: Phase 7 complete, transitioned to Phase 08
-state_head: 415078782b304c8c419e8a9f2768906193c06e16
+state_head: 70d779f837a106799e7a5243d939da58ae8a888d
 progress:
-  total_phases: 5
+  total_phases: 6
   completed_phases: 2
-  total_plans: 8
-  completed_plans: 5
-  percent: 40
+  total_plans: 16
+  completed_plans: 13
+  percent: 33
 ---
 
 # Project State
@@ -34,7 +34,7 @@ Plan: Not started
 Status: Ready to execute
 Last activity: 2026-12-21 — Phase 7 complete, transitioned to Phase 08
 
-Progress: [████░░░░░░] 40%
+Progress: [███░░░░░░░] 33%
 
 ## Performance Metrics
 
@@ -73,6 +73,11 @@ Progress: [████░░░░░░] 40%
 | Phase 02 P04 | 12 min | 3 tasks | 22 files |
 | Phase 03.3 P01 | 35min | 2 tasks | 7 files |
 | Phase 03.3 P02 | 3h | 3 tasks | 10 files |
+| Phase 09 P01 | 50min | 2 tasks | 16 files |
+| Phase 09 P02 | 35min | 3 tasks | 8 files |
+| Phase 09 P04 | 45min | 3 tasks | 11 files |
+| Phase 09 P03 | 70min | 3 tasks | 7 files |
+| Phase 09 P05 | 40min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -119,6 +124,7 @@ From v1.0:
 - [Phase 03.3]: D-09: a worktree is another machine. slicecache sets SCCACHE_BASEDIRS to the cwd and keeps every env! value in the key except OUT_DIR (upstream strips that one). The remap, oso prefix and store guard of plans 03.3-01/02 are dropped (tag attempt/remap-folders)
 - [Phase 03.3]: Link records name a path by role (the longest basedir that holds the cwd, or the build root), whichever is longest; a record path left absolute in another basedir counts as changed
 - [Phase 03.3]: D-10: proc-macro compiles get --remap-path-prefix when basedirs are set (their keys do not change)
+- [Phase 09]: CRSH socket of a store owner: /tmp/slicecache-<uid>/<store hash>.crsh, from the store path only
 
 ### Pending Todos
 
@@ -147,8 +153,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-21
-Stopped at: Phase 7 complete, ready to execute Phase 08
+Last session: 2026-12-23T04:50:48.251Z
+Stopped at: Completed 09-05-PLAN.md (09-06 waits for Phase 8 plans 02/03)
 Resume file: None
 
 ### Quick Tasks Completed

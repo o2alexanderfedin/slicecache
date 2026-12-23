@@ -1,5 +1,6 @@
 //! slicecache: a build cache that stores each piece of data one time.
 
+pub mod ccache_helper;
 mod client;
 mod config;
 mod cpp_paths;

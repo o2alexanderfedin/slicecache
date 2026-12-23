@@ -36,12 +36,18 @@ pub fn quote(text: &str) -> String {
 /// The new text of the file: the old text with the launcher group for this `sccache`.
 pub fn env_text(sccache: &str, old: &str) -> Result<String> {
     one_line(sccache)?;
-    check_ours(old)?;
     let value = quote(sccache);
     let group = format!(
         "{LAUNCHER_GROUP}\nexport CMAKE_C_COMPILER_LAUNCHER={value}\n\
          export CMAKE_CXX_COMPILER_LAUNCHER={value}\n"
     );
+    with_group(old, LAUNCHER_GROUP, &group)
+}
+
+/// The text with `group`, whose first line is `header`, in the place of the group with that
+/// header, or at the end. The other groups stay as they are.
+pub fn with_group(old: &str, header: &str, group: &str) -> Result<String> {
+    check_ours(old)?;
     if old.is_empty() {
         return Ok(format!("{MARKER}\n{group}"));
     }
@@ -51,9 +57,9 @@ pub fn env_text(sccache: &str, old: &str) -> Result<String> {
     for line in old.split_inclusive('\n') {
         let bare = line.trim_end_matches(['\n', '\r']);
         if bare.starts_with(GROUP_START) {
-            in_group = bare == LAUNCHER_GROUP;
+            in_group = bare == header;
             if in_group && !found {
-                text += &group;
+                text += group;
                 found = true;
             }
         }
@@ -65,7 +71,7 @@ pub fn env_text(sccache: &str, old: &str) -> Result<String> {
         if !text.ends_with('\n') {
             text.push('\n');
         }
-        text += &group;
+        text += group;
     }
     Ok(text)
 }
@@ -171,7 +177,7 @@ pub fn with_profile_line(text: &[u8], line: &str) -> Vec<u8> {
     text
 }
 
-fn one_line(path: &str) -> Result<()> {
+pub fn one_line(path: &str) -> Result<()> {
     if path.contains(['\n', '\r']) {
         bail!("the path {path:?} has a line break");
     }
@@ -215,6 +221,31 @@ mod tests {
             assert_eq!(env_text("/q/sccache", &old).unwrap(), new, "{old}");
             assert_eq!(env_text("/q/sccache", &new).unwrap(), new);
         }
+    }
+
+    #[test]
+    fn a_group_keeps_the_other_groups_and_is_written_one_time() {
+        let other = "# slicecache: other\nexport B=2\n";
+        let mine = "# slicecache: mine\nexport A=1\n";
+        let text = with_group(&format!("{MARKER}\n{other}"), "# slicecache: mine", mine).unwrap();
+        assert_eq!(text, format!("{MARKER}\n{other}{mine}"));
+        assert_eq!(with_group(&text, "# slicecache: mine", mine).unwrap(), text);
+        let changed = "# slicecache: mine\nexport A=3\n";
+        let text = with_group(&text, "# slicecache: mine", changed).unwrap();
+        assert_eq!(text, format!("{MARKER}\n{other}{changed}"));
+        // The launcher group keeps a ccache group, and the other way round.
+        let launcher = env_text("/p/sccache", &text).unwrap();
+        assert!(
+            launcher.contains(changed) && launcher.contains(other),
+            "{launcher}"
+        );
+        let again = with_group(&launcher, "# slicecache: mine", changed).unwrap();
+        assert_eq!(again, launcher);
+        assert!(with_group("export X=1\n", "# slicecache: mine", mine).is_err());
+        assert_eq!(
+            with_group("", "# slicecache: mine", mine).unwrap(),
+            format!("{MARKER}\n{mine}")
+        );
     }
 
     #[test]

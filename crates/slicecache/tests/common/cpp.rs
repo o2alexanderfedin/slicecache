@@ -2,12 +2,14 @@
 
 use super::Sandbox;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
+use std::time::Duration;
 
 /// The CI variable: a comma list of tools that must be on `PATH`. A test that needs one of them
 /// fails when it is missing, and does not skip.
@@ -139,6 +141,61 @@ impl CppSandbox {
         Path::new(&folder).join(format!("{:016x}.sock", hasher.finish()))
     }
 
+    /// The CRSH socket of the store owner of this sandbox (see [`crsh_socket`]).
+    pub fn crsh_socket(&self) -> PathBuf {
+        crsh_socket(&self.store())
+    }
+
+    /// True when ccache 4.13 or later is on `PATH`. When it is not, a test that needs it skips
+    /// (it prints why), unless the CI variable [`REQUIRE_TOOLS`] names ccache: then it fails.
+    pub fn ccache_ready(&self) -> bool {
+        if !self.require_tool("ccache") {
+            return false;
+        }
+        let out = self
+            .command("ccache", &self.path(""))
+            .arg("--version")
+            .output();
+        let text = out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+        let text = text.unwrap_or_default();
+        if ccache_new_enough(&text) {
+            return true;
+        }
+        let first = text.lines().next().unwrap_or("no version");
+        if required("ccache") {
+            panic!("ccache is older than 4.13 ({first}), and {REQUIRE_TOOLS} requires it");
+        }
+        eprintln!("skipped: ccache is older than 4.13 ({first})");
+        false
+    }
+
+    /// Point ccache at the store of this sandbox through the helper program `helper`, with the
+    /// three variables that `slicecache setup --ccache` writes. Returns the URL.
+    pub fn use_ccache_helper(&mut self, helper: &Path) -> String {
+        let url = ccache_url(helper, &self.path("config.toml"), &self.store());
+        self.env("CCACHE_REMOTE_STORAGE", &url)
+            .env("CCACHE_REMOTE_ONLY", "1")
+            .env("CCACHE_NOCOMPRESS", "1");
+        url
+    }
+
+    /// Run `ccache <args>` in `cwd` with the variables of the sandbox.
+    pub fn ccache<S: AsRef<OsStr>>(&self, cwd: &Path, args: &[S]) -> Output {
+        self.command("ccache", cwd).args(args).output().unwrap()
+    }
+
+    /// The counters of `ccache --print-stats` of the sandbox.
+    pub fn ccache_stats(&self) -> BTreeMap<String, u64> {
+        let out = self.ccache(&self.path(""), &["--print-stats"]);
+        ccache_stats(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    /// `slicecache stats --json` of the sandbox store. `Null` when no owner answers.
+    pub fn store_stats(&self) -> Value {
+        let mut c = self.sandbox.store("store").command(&["stats", "--json"]);
+        serde_json::from_slice(&c.output().unwrap().stdout).unwrap_or_default()
+    }
+
     /// True when the program `name` is on `PATH`. When it is not, a test that needs it skips,
     /// unless the CI variable [`REQUIRE_TOOLS`] names it: then it fails.
     pub fn require_tool(&self, name: &str) -> bool {
@@ -188,6 +245,67 @@ impl Drop for CppSandbox {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The socket on which the owner of `store` serves ccache frames, made as
+/// `config::crsh_socket` makes it.
+pub fn crsh_socket(store: &Path) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    store.hash(&mut hasher);
+    let folder = format!("/tmp/slicecache-{}", rustix::process::getuid().as_raw());
+    Path::new(&folder).join(format!("{:016x}.crsh", hasher.finish()))
+}
+
+/// The helper form of the ccache URL. The sandbox paths have no space, so they need no
+/// percent-encoding.
+pub fn ccache_url(helper: &Path, config: &Path, store: &Path) -> String {
+    format!(
+        "slicecache://local helper={} @config={} @store={}",
+        helper.display(),
+        config.display(),
+        store.display()
+    )
+}
+
+/// True when the first line of `ccache --version` names 4.13 or later.
+pub fn ccache_new_enough(version_text: &str) -> bool {
+    let first = version_text.lines().next().unwrap_or_default();
+    let Some(version) = first.strip_prefix("ccache version ") else {
+        return false;
+    };
+    let mut parts = version.trim().split('.').map(|part| part.parse::<u32>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (4, 13),
+        _ => false,
+    }
+}
+
+/// The `name<TAB>value` lines of `ccache --print-stats`.
+pub fn ccache_stats(print_stats: &str) -> BTreeMap<String, u64> {
+    let pairs = print_stats.lines().filter_map(|line| {
+        let (name, value) = line.split_once('\t')?;
+        Some((name.to_owned(), value.trim().parse().ok()?))
+    });
+    pairs.collect()
+}
+
+/// Run a program once with no variables, so that the next start is fast. macOS checks a new
+/// program file at its first start, and on a loaded machine that took 20 s: longer than the
+/// 10 s that ccache waits for a helper. The program may fail.
+pub fn warm_up(program: &Path) {
+    let _ = Command::new(program).env_clear().output();
+}
+
+/// Wait until `path` exists, at most `limit`. True when it does.
+pub fn wait_for_file(path: &Path, limit: Duration) -> bool {
+    let step = Duration::from_millis(20);
+    for _ in 0..limit.as_millis() / step.as_millis() {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(step);
+    }
+    path.exists()
 }
 
 /// True when the CI variable [`REQUIRE_TOOLS`] names the program `name`.
