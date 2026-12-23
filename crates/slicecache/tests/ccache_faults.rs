@@ -1,7 +1,7 @@
 //! Faults of slicecache on the ccache path: a stopped, slow or full slicecache, with real ccache
 //! (4.13 or later), the storage helper `ccache-storage-slicecache` and the store owner. Each test
-//! checks four things: the compile or the build exits with 0, each object is byte-equal to the
-//! object of a plain compile of the same line, a counter of ccache or of the store shows that the
+//! checks four things: the compile or the build exits with 0, each object is byte-equal to a
+//! compile of the same line with no cache, a counter of ccache or of the store shows that the
 //! fault fired, and, for a slow fault, the compile ends inside a time limit.
 
 mod common;
@@ -85,23 +85,49 @@ fn project(cache: &CppSandbox, names: &[&str]) -> PathBuf {
     root
 }
 
-/// The object of a plain compile of `src/<name>.c` in `root`, with no cache.
-fn reference(cache: &CppSandbox, root: &Path, name: &str) -> Vec<u8> {
+/// A compile of `src/<name>.c` in `root` to `ref/<name>.o` with no cache: through ccache with
+/// `compiler`, as the test compiles it, but with no remote storage, an empty cache folder of its
+/// own and no lookup (`CCACHE_RECACHE`). Through ccache, because ccache adds flags to the line of
+/// a compiler that it knows; GCC writes one of them (`-fdiagnostics-urls=always`) into the debug
+/// info.
+fn reference(cache: &CppSandbox, root: &Path, compiler: &str, name: &str) -> Command {
     let (source, out) = (format!("src/{name}.c"), format!("ref/{name}.o"));
-    let mut c = cache.command("cc", root);
-    let done = c.args(["-g", "-c", &source, "-o", &out]).output().unwrap();
-    assert!(done.status.success(), "cc {source}: {done:?}");
-    std::fs::read(root.join(out)).unwrap()
+    let mut c = cache.command("ccache", root);
+    c.env_remove("CCACHE_REMOTE_STORAGE")
+        .env_remove("CCACHE_REMOTE_ONLY")
+        .env_remove("CCACHE_LOGFILE")
+        .env("CCACHE_DIR", cache.path("ref-ccache"))
+        .env("CCACHE_RECACHE", "1");
+    c.args([compiler, "-g", "-c", &source, "-o", &out]);
+    c
 }
 
-/// The object `<name>.o` in `root` is byte-equal to a plain compile of `src/<name>.c`.
-fn object_is_right(cache: &CppSandbox, root: &Path, name: &str) {
-    let got = std::fs::read(root.join(format!("{name}.o"))).unwrap();
-    let wanted = reference(cache, root, name);
-    assert!(
-        got == wanted,
-        "{name}.o differs from a compile without the cache"
-    );
+/// Each object `<name>.o` of `names` in `root` is byte-equal to its compile with no cache. The
+/// reference compiles run in parallel, because a slow compiler sleeps in each of them.
+fn objects_are_right(cache: &CppSandbox, root: &Path, compiler: &str, names: &[String]) {
+    let children: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let mut c = reference(cache, root, compiler, name);
+            let child = c.stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+            (name, child.unwrap())
+        })
+        .collect();
+    for (name, child) in children {
+        let done = child.wait_with_output().unwrap();
+        assert!(done.status.success(), "reference of {name}: {done:?}");
+        let got = std::fs::read(root.join(format!("{name}.o"))).unwrap();
+        let wanted = std::fs::read(root.join(format!("ref/{name}.o"))).unwrap();
+        assert!(
+            got == wanted,
+            "{name}.o differs from a compile without the cache"
+        );
+    }
+}
+
+/// The object `<name>.o` in `root` is byte-equal to its compile with no cache.
+fn object_is_right(cache: &CppSandbox, root: &Path, compiler: &str, name: &str) {
+    objects_are_right(cache, root, compiler, &[name.to_owned()]);
 }
 
 /// `ccache <compiler> -g -c src/<name>.c -o <name>.o` in `root`, after the object of an earlier
@@ -113,7 +139,7 @@ fn compile(cache: &CppSandbox, root: &Path, compiler: &str, name: &str) -> Durat
     let out = cache.ccache(root, &[compiler, "-g", "-c", &source, "-o", &object]);
     let took = start.elapsed();
     assert!(out.status.success(), "ccache {compiler} {source}: {out:?}");
-    object_is_right(cache, root, name);
+    object_is_right(cache, root, compiler, name);
     took
 }
 
@@ -245,7 +271,7 @@ fn a_paused_owner_ends_a_put_before_the_data_timeout() {
     assert!(put < DATA_TIMEOUT + LOADED, "the put took {put:?}");
     let limit = Duration::from_secs(SLOW.into()) + DATA_TIMEOUT + LOADED;
     assert!(took < limit, "the compile took {took:?}");
-    object_is_right(&cache, &root, "c");
+    object_is_right(&cache, &root, slow.to_str().unwrap(), "c");
     let log = logs(&cache);
     assert_eq!(stat(&cache, "remote_storage_timeout"), timeouts, "{log}");
     assert!(stat(&cache, "remote_storage_error") > errors, "{log}");
@@ -280,13 +306,6 @@ fn parallel_project(cache: &CppSandbox, compiler: &Path) -> PathBuf {
     root
 }
 
-/// Each object of the parallel build is byte-equal to a plain compile.
-fn objects_are_right(cache: &CppSandbox, root: &Path) {
-    for name in names() {
-        object_is_right(cache, root, &name);
-    }
-}
-
 /// Wait in `make` until ccache has written to the remote storage and a new compile has
 /// started after that: then a fault falls inside the build.
 fn wait_for_a_compile(cache: &CppSandbox, child: &mut std::process::Child, marker: &Path) {
@@ -319,7 +338,7 @@ fn an_owner_killed_during_a_parallel_build_does_not_stop_it() {
         wait_for_a_compile(&cache, child, &marker);
         kill(pid);
     });
-    objects_are_right(&cache, &root);
+    objects_are_right(&cache, &root, slow.to_str().unwrap(), &names());
     let log = logs(&cache);
     eprintln!(
         "an owner killed: {} errors, {} timeouts",
@@ -369,7 +388,7 @@ fn a_helper_killed_during_a_parallel_build_does_not_stop_it() {
         assert_ne!(pid, owner);
         kill(pid);
     });
-    objects_are_right(&cache, &root);
+    objects_are_right(&cache, &root, slow.to_str().unwrap(), &names());
     eprintln!(
         "a helper killed: {} errors, {} timeouts",
         stat(&cache, "remote_storage_error"),
@@ -455,6 +474,6 @@ fn a_new_shell_builds_with_plain_ccache_when_the_helper_is_gone() {
     assert!(out.status.success(), "{out:?}");
     // The guard skipped the ccache lines, so ccache has no remote storage.
     assert_eq!(String::from_utf8_lossy(&out.stdout), "unset");
-    object_is_right(&cache, &root, "a");
+    object_is_right(&cache, &root, "cc", "a");
     assert_eq!(stat(&cache, "remote_storage_error"), 0);
 }
