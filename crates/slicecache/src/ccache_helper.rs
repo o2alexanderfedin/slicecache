@@ -5,6 +5,7 @@
 //! sccache server or `slicecache daemon`) on the CRSH socket of that store.
 
 mod owner;
+mod start;
 
 use crate::config;
 use futures_util::future::BoxFuture;
