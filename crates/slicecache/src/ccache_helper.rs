@@ -7,10 +7,11 @@
 mod owner;
 
 use crate::config;
-use async_trait::async_trait;
-use bytes::Bytes;
+use futures_util::future::BoxFuture;
+use owner::{OwnerBackend, Starter};
 use rustix::fs::Mode;
-use slicecache_crsh::{Backend, Client, ClientError, Fault, Key, Server, StopMode};
+use slicecache_core::SystemClock;
+use slicecache_crsh::{Server, StopMode};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -18,6 +19,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 /// The largest value, as the default of the config file.
 const MAX_VALUE: u64 = 1 << 30;
@@ -44,10 +46,21 @@ pub fn main() -> ExitCode {
     };
     let attributes = attributes(std::env::vars_os());
     let store = attributes.get("store").map(PathBuf::from);
-    let backend = OwnerBackend {
-        owner: store.map(|store| config::crsh_socket(&store)),
-        max_value: MAX_VALUE,
-    };
+    let owner = store.map(|store| config::crsh_socket(&store));
+    let owner =
+        owner.ok_or("the URL has no @store; run `slicecache setup --ccache` again".to_owned());
+    let config = attributes
+        .get("config")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let backend = OwnerBackend::new(
+        owner,
+        config,
+        MAX_VALUE,
+        Arc::new(SystemClock::default()),
+        Arc::new(NoStart),
+        Arc::new(|_: &str| ()),
+    );
     let served = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -56,11 +69,7 @@ pub fn main() -> ExitCode {
             runtime.block_on(async {
                 listener.set_nonblocking(true)?;
                 let listener = tokio::net::UnixListener::from_std(listener)?;
-                let server = Server::new(
-                    std::sync::Arc::new(backend),
-                    MAX_VALUE,
-                    StopMode::EndServing,
-                );
+                let server = Server::new(Arc::new(backend), MAX_VALUE, StopMode::EndServing);
                 server
                     .serve(listener, Box::pin(std::future::pending()))
                     .await
@@ -100,52 +109,11 @@ fn remove_stale(path: &Path) {
     }
 }
 
-/// Forwards each request to the store owner.
-struct OwnerBackend {
-    /// `None` when the URL has no store.
-    owner: Option<PathBuf>,
-    max_value: u64,
-}
+/// No start yet.
+struct NoStart;
 
-impl OwnerBackend {
-    async fn client(&self) -> Result<Client, Fault> {
-        let Some(owner) = &self.owner else {
-            return Err(Fault::new(
-                "the URL has no @store; run `slicecache setup --ccache` again",
-            ));
-        };
-        let client = Client::connect(owner, self.max_value).await;
-        client.map_err(|e| Fault::new(format!("no store owner answers: {e}")))
-    }
-}
-
-/// err with the text of the owner, or a short text for a fault of the link.
-fn fault(e: ClientError) -> Fault {
-    match e {
-        ClientError::Refused(text) => Fault::new(text),
-        other => Fault::new(format!("the store owner: {other}")),
-    }
-}
-
-fn key(bytes: &[u8]) -> Result<Key, Fault> {
-    Key::new(bytes).map_err(|e| Fault::new(e.to_string()))
-}
-
-#[async_trait]
-impl Backend for OwnerBackend {
-    async fn get(&self, key: &[u8]) -> Result<Option<Bytes>, Fault> {
-        let key = self::key(key)?;
-        self.client().await?.get(&key).await.map_err(fault)
-    }
-
-    async fn put(&self, key: &[u8], value: Bytes, overwrite: bool) -> Result<bool, Fault> {
-        let key = self::key(key)?;
-        let mut client = self.client().await?;
-        client.put(&key, value, overwrite).await.map_err(fault)
-    }
-
-    async fn remove(&self, key: &[u8]) -> Result<bool, Fault> {
-        let key = self::key(key)?;
-        self.client().await?.remove(&key).await.map_err(fault)
+impl Starter for NoStart {
+    fn start(&self) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(std::future::ready(Err("no store owner runs".to_owned())))
     }
 }

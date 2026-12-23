@@ -2,15 +2,310 @@
 //! within a deadline below the 10 s that ccache waits, and starts that process when nobody
 //! answers.
 
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::FutureExt;
+use futures_util::future::{BoxFuture, Shared};
+use slicecache_api::Clock;
+use slicecache_crsh::{Backend, Client, ClientError, Fault, Info, Key};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// ccache waits 10 s (`data-timeout`) for an answer and then counts a timeout; an err before
+/// that is a plain miss. So a get gets its answer in 5 s.
+pub const GET_DEADLINE: Duration = Duration::from_secs(5);
+/// A put sends more bytes than a get, but it must also end below the 10 s of ccache.
+pub const PUT_DEADLINE: Duration = Duration::from_secs(8);
+/// After a timeout or a failed start, each request is err at once for this time. So a slow or
+/// absent owner costs one wait, not one wait per compile.
+pub const FAULT_MEMORY: Duration = Duration::from_secs(2);
+/// The time between two connects while the owner starts.
+const RETRY_STEP: Duration = Duration::from_millis(50);
+/// The most idle owner connections that the helper keeps.
+const POOL: usize = 4;
+
+/// Starts the store owner.
+pub trait Starter: Send + Sync {
+    /// Ends when the owner runs (ok) or cannot start (a short text). The start goes on when
+    /// the future is dropped.
+    fn start(&self) -> BoxFuture<'static, Result<(), String>>;
+}
+
+/// Writes one line to the log of the helper.
+pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
+
+type Start = Shared<BoxFuture<'static, Result<(), String>>>;
+
+/// Forwards each request to the owner of the store, on its CRSH socket. It never opens the
+/// store itself.
+pub struct OwnerBackend {
+    /// The owner socket, or the text of a settings error, which is then each answer.
+    owner: Result<PathBuf, String>,
+    config: PathBuf,
+    max_value: u64,
+    clock: Arc<dyn Clock>,
+    starter: Arc<dyn Starter>,
+    log: Log,
+    state: Mutex<State>,
+    /// The start in progress, or the last one. All requests that find no owner wait for the
+    /// same start.
+    start: Mutex<Option<Start>>,
+}
+
+struct State {
+    /// Idle connections to the owner.
+    pool: Vec<Client>,
+    /// The end of the fault memory, and its text.
+    fault: Option<(Duration, String)>,
+    /// For `info`: ok when the last connect reached the owner, else why not.
+    owner: Result<(), String>,
+}
+
+enum Op {
+    Get(Key),
+    Put(Key, Bytes, bool),
+    Remove(Key),
+    Exists(Key),
+}
+
+enum Reply {
+    Value(Option<Bytes>),
+    Done(bool),
+}
+
+impl Op {
+    fn deadline(&self) -> Duration {
+        match self {
+            Op::Put(..) => PUT_DEADLINE,
+            _ => GET_DEADLINE,
+        }
+    }
+
+    async fn send(&self, client: &mut Client) -> Result<Reply, ClientError> {
+        match self {
+            Op::Get(key) => client.get(key).await.map(Reply::Value),
+            Op::Put(key, value, overwrite) => client
+                .put(key, value.clone(), *overwrite)
+                .await
+                .map(Reply::Done),
+            Op::Remove(key) => client.remove(key).await.map(Reply::Done),
+            Op::Exists(key) => client.exists(key).await.map(Reply::Done),
+        }
+    }
+}
+
+impl OwnerBackend {
+    pub fn new(
+        owner: Result<PathBuf, String>,
+        config: PathBuf,
+        max_value: u64,
+        clock: Arc<dyn Clock>,
+        starter: Arc<dyn Starter>,
+        log: Log,
+    ) -> OwnerBackend {
+        let state = State {
+            pool: Vec::new(),
+            fault: None,
+            owner: Err(owner
+                .as_ref()
+                .err()
+                .cloned()
+                .unwrap_or("no request yet".to_owned())),
+        };
+        OwnerBackend {
+            owner,
+            config,
+            max_value,
+            clock,
+            starter,
+            log,
+            state: Mutex::new(state),
+            start: Mutex::new(None),
+        }
+    }
+
+    async fn forward(&self, op: Op) -> Result<Reply, Fault> {
+        if let Some(text) = self.remembered() {
+            return Err(Fault(text));
+        }
+        let owner = self
+            .owner
+            .as_ref()
+            .map_err(|text| Fault::new(text.clone()))?;
+        let deadline = self.clock.sleep(op.deadline());
+        tokio::select! {
+            answer = self.exchange(owner, &op) => answer,
+            () = deadline => {
+                let secs = op.deadline().as_secs();
+                Err(self.remember(format!("the store owner did not answer in {secs} s")))
+            }
+        }
+    }
+
+    async fn exchange(&self, owner: &Path, op: &Op) -> Result<Reply, Fault> {
+        let pooled = self.state.lock().unwrap().pool.pop();
+        if let Some(mut client) = pooled {
+            match op.send(&mut client).await {
+                // The owner closed it, for example after a restart: use a new connection.
+                Err(ClientError::Io(_)) => (),
+                answer => return self.done(client, answer),
+            }
+        }
+        let mut client = self.connect(owner).await?;
+        let answer = op.send(&mut client).await;
+        self.done(client, answer)
+    }
+
+    /// The connection goes back to the pool, unless its link had a fault.
+    fn done(&self, client: Client, answer: Result<Reply, ClientError>) -> Result<Reply, Fault> {
+        let answer = match answer {
+            Ok(reply) => Ok(reply),
+            Err(ClientError::Refused(text)) => Err(Fault(text)),
+            Err(e) => return Err(Fault::new(format!("the store owner: {e}"))),
+        };
+        let mut state = self.state.lock().unwrap();
+        if state.pool.len() < POOL {
+            state.pool.push(client);
+        }
+        answer
+    }
+
+    /// A connection to the owner. When nobody answers, start the owner (one start for all
+    /// requests) and connect again until it answers.
+    async fn connect(&self, owner: &Path) -> Result<Client, Fault> {
+        if let Some(found) = self.try_connect(owner).await {
+            return found;
+        }
+        if let Err(text) = self.start_once().await {
+            return Err(self.remember(format!("cannot start the store owner: {text}")));
+        }
+        loop {
+            if let Some(found) = self.try_connect(owner).await {
+                return found;
+            }
+            self.clock.sleep(RETRY_STEP).await;
+        }
+    }
+
+    /// `None` when no owner runs: no socket file, or nobody listens on it.
+    async fn try_connect(&self, owner: &Path) -> Option<Result<Client, Fault>> {
+        let found = Client::connect(owner, self.max_value).await;
+        let mut state = self.state.lock().unwrap();
+        match found {
+            Ok(client) => {
+                state.owner = Ok(());
+                Some(Ok(client))
+            }
+            Err(ClientError::Io(e))
+                if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
+            {
+                state.owner = Err("no store owner runs".to_owned());
+                None
+            }
+            Err(e) => {
+                let text = format!("the store owner: {e}");
+                state.owner = Err(text.clone());
+                Some(Err(Fault(text)))
+            }
+        }
+    }
+
+    fn start_once(&self) -> Start {
+        let mut slot = self.start.lock().unwrap();
+        match slot.as_ref() {
+            Some(start) if start.peek().is_none() => start.clone(),
+            _ => slot.insert(self.starter.start().shared()).clone(),
+        }
+    }
+
+    /// The text of the fault memory, while it is on.
+    fn remembered(&self) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let (end, text) = state.fault.as_ref()?;
+        (self.clock.now() < *end).then(|| text.clone())
+    }
+
+    /// Turn the fault memory on. Only a new fault gets a log line, not each request.
+    fn remember(&self, text: String) -> Fault {
+        let now = self.clock.now();
+        let new = {
+            let mut state = self.state.lock().unwrap();
+            let new = !state.fault.as_ref().is_some_and(|(end, _)| now < *end);
+            state.fault = Some((now + FAULT_MEMORY, text.clone()));
+            state.owner = Err(text.clone());
+            new
+        };
+        if new {
+            (self.log)(&text);
+        }
+        Fault(text)
+    }
+}
+
+fn key(bytes: &[u8]) -> Result<Key, Fault> {
+    Key::new(bytes).map_err(|e| Fault::new(e.to_string()))
+}
+
+fn wrong() -> Fault {
+    Fault::new("a wrong answer of the store owner")
+}
+
+#[async_trait]
+impl Backend for OwnerBackend {
+    async fn get(&self, key: &[u8]) -> Result<Option<Bytes>, Fault> {
+        match self.forward(Op::Get(self::key(key)?)).await? {
+            Reply::Value(value) => Ok(value),
+            Reply::Done(_) => Err(wrong()),
+        }
+    }
+
+    async fn put(&self, key: &[u8], value: Bytes, overwrite: bool) -> Result<bool, Fault> {
+        match self
+            .forward(Op::Put(self::key(key)?, value, overwrite))
+            .await?
+        {
+            Reply::Done(stored) => Ok(stored),
+            Reply::Value(_) => Err(wrong()),
+        }
+    }
+
+    async fn remove(&self, key: &[u8]) -> Result<bool, Fault> {
+        match self.forward(Op::Remove(self::key(key)?)).await? {
+            Reply::Done(removed) => Ok(removed),
+            Reply::Value(_) => Err(wrong()),
+        }
+    }
+
+    async fn exists(&self, key: &[u8]) -> Result<bool, Fault> {
+        match self.forward(Op::Exists(self::key(key)?)).await? {
+            Reply::Done(found) => Ok(found),
+            Reply::Value(_) => Err(wrong()),
+        }
+    }
+
+    /// From the state only: ccache asks it when its log is on, and it must not wait.
+    async fn info(&self) -> Info {
+        let owner = match &self.state.lock().unwrap().owner {
+            Ok(()) => "owner: reached".to_owned(),
+            Err(why) => format!("owner: not reached ({why})"),
+        };
+        Info {
+            identity: format!("slicecache {}", env!("CARGO_PKG_VERSION")),
+            diagnostics: vec![owner, format!("config: {}", self.config.display())],
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::FutureExt;
     use slicecache_core::VirtualClock;
     use slicecache_crsh::{Server, StopMode};
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use tokio::sync::{Notify, Semaphore};
+    use tokio::sync::Semaphore;
 
     const MS: Duration = Duration::from_millis(1);
 
@@ -22,13 +317,11 @@ mod tests {
         hang: AtomicBool,
         fail: bool,
         requests: AtomicUsize,
-        got: Notify,
     }
 
     impl FakeOwner {
         async fn request(&self) -> Result<(), Fault> {
             self.requests.fetch_add(1, Ordering::SeqCst);
-            self.got.notify_one();
             if self.hang.load(Ordering::SeqCst) {
                 std::future::pending::<()>().await;
             }
@@ -40,6 +333,17 @@ mod tests {
 
         fn requests(&self) -> usize {
             self.requests.load(Ordering::SeqCst)
+        }
+
+        /// Wait until the owner got `n` requests.
+        async fn got(&self, n: usize) {
+            for _ in 0..100_000 {
+                if self.requests() >= n {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+            panic!("the owner did not get {n} requests");
         }
     }
 
@@ -208,7 +512,7 @@ mod tests {
                     false => b.get(b"k").await.map(|_| ()),
                 }
             });
-            owner.got.notified().await;
+            owner.got(1).await;
             let deadline = if put { PUT_DEADLINE } else { GET_DEADLINE };
             t.clock.advance(deadline - MS);
             settle().await;
@@ -234,7 +538,7 @@ mod tests {
         owner.hang.store(true, Ordering::SeqCst);
         let b = t.backend.clone();
         let request = tokio::spawn(async move { b.get(b"k").await });
-        owner.got.notified().await;
+        owner.got(2).await;
         t.clock.advance(GET_DEADLINE);
         assert!(request.await.unwrap().is_err());
         assert_eq!(
