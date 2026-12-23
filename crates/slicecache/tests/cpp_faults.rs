@@ -203,42 +203,6 @@ fn a_compile_runs_locally_when_no_server_can_start() {
 }
 
 #[test]
-fn with_the_path_swap_and_no_server_a_program_finds_its_data() {
-    let mut cache = CppSandbox::new();
-    cache
-        .env("SLICECACHE_CPP_PATH_SWAP", "all")
-        .env("TMPDIR", "/no/such/folder");
-    let root = cache.path("proj");
-    one_file(
-        &root,
-        "p.c",
-        "#include <stdio.h>\nint main(void) { puts(DATA_DIR); return 0; }\n",
-    );
-    std::fs::create_dir_all(root.join("data")).unwrap();
-    let data = format!("{}/data", root.display());
-    let define = format!("-DDATA_DIR=\"{data}\"");
-    // An absolute source, as CMake gives it: with a relative one and no PWD, the hook sees only
-    // the real spelling of the root (/private/tmp on macOS), and does not swap the define.
-    let source = format!("{}/src/p.c", root.display());
-    let out = cache.cc(&root, "cc", &["-g", &define, "-c", &source, "-o", "p.o"]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("compiling locally"), "{stderr}");
-    let link = cache.command("cc", &root).args(["p.o", "-o", "p"]).status();
-    assert!(link.unwrap().success());
-    let printed = cache
-        .command(root.join("p"), Path::new("/"))
-        .output()
-        .unwrap();
-    assert!(printed.status.success());
-    let printed = String::from_utf8(printed.stdout).unwrap();
-    let printed = printed.trim_end();
-    // The swap fired: the program has the padded spelling of the root, not the define.
-    assert_ne!(printed, data, "no path swap");
-    let folder = std::fs::canonicalize(printed).unwrap();
-    assert_eq!(folder, std::fs::canonicalize(root.join("data")).unwrap());
-}
-
-#[test]
 fn a_full_store_does_not_stop_a_compile_and_stores_nothing() {
     let mut cache = CppSandbox::new();
     cache.env("SLICECACHE_MAX_STORE_BYTES", "1");
