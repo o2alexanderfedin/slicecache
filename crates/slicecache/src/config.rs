@@ -9,6 +9,7 @@ use slicecache_core::SizeLimit;
 use slicecache_net_libp2p::GroupKey;
 use slicecache_store_slicefs::StoreFolder;
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -156,6 +157,29 @@ pub fn group_key_in_file(args: &ConfigArgs) -> Result<(PathBuf, Option<String>)>
     };
     let key = read_file(&path)?.and_then(|file| file.group_key);
     Ok((path, key.filter(|key| !key.is_empty())))
+}
+
+/// The folder of the sockets of the store owners of this user. Not $TMPDIR: it can be long, and
+/// can differ between two shells.
+pub fn sockets_folder() -> PathBuf {
+    PathBuf::from(format!(
+        "/tmp/slicecache-{}",
+        rustix::process::getuid().as_raw()
+    ))
+}
+
+/// The socket on which the owner of `store` serves the frames of ccache storage helpers. It
+/// depends only on the store, because the helper knows only the store and the config file. The
+/// path is far below the limit of a socket path.
+pub fn crsh_socket(store: &Path) -> PathBuf {
+    sockets_folder().join(format!("{:016x}.crsh", store_hash(store)))
+}
+
+/// The hash of a store path that names the sockets of its owner.
+pub fn store_hash(store: &Path) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    store.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The home folder of the user.
