@@ -2,12 +2,15 @@
 
 mod common;
 
+use common::cpp::{ccache_new_enough, ccache_stats, crsh_socket, required, wait_for_file};
 use common::{GROUP_KEY, Sandbox};
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 /// The file for `sh` that setup writes for CMake, in the home folder.
 const ENV: &str = ".local/share/slicecache/env.sh";
@@ -22,11 +25,17 @@ fn source_line(stdout: &str) -> String {
         .to_owned()
 }
 
-struct Machine(Sandbox);
+/// A sandbox, its home folder, and the ccache URL that the test used.
+struct Machine(Sandbox, PathBuf, RefCell<Option<String>>);
 
-/// The server ends with the test.
+/// The helper of ccache and the server end with the test.
 impl Drop for Machine {
     fn drop(&mut self) {
+        if let Some(url) = self.2.borrow().as_ref() {
+            let mut c = self.ccache_command(&self.0.path(""));
+            c.arg("--stop-storage-helpers");
+            let _ = c.env("CCACHE_REMOTE_STORAGE", url).output();
+        }
         let _ = self
             .command(&self.program("sccache"))
             .arg("--stop-server")
@@ -36,13 +45,46 @@ impl Drop for Machine {
 
 impl Machine {
     fn new() -> Machine {
+        Machine::with_home("home")
+    }
+
+    /// A home folder with a space in its name: the quotes and the percent-encoding then work
+    /// for real.
+    fn with_space() -> Machine {
+        Machine::with_home("my home")
+    }
+
+    fn with_home(name: &str) -> Machine {
         let sandbox = Sandbox::new();
-        std::fs::create_dir_all(sandbox.path("home")).unwrap();
-        Machine(sandbox)
+        let home = sandbox.path(name);
+        std::fs::create_dir_all(&home).unwrap();
+        Machine(sandbox, home, RefCell::new(None))
+    }
+
+    fn home(&self) -> PathBuf {
+        self.1.clone()
+    }
+
+    /// `ccache` in `cwd`, with its cache and an empty config in the sandbox.
+    fn ccache_command(&self, cwd: &Path) -> Command {
+        self.with_ccache_dirs("ccache", cwd)
+    }
+
+    /// `program` in `cwd`, with the cache and an empty config of ccache in the sandbox.
+    fn with_ccache_dirs(&self, program: &str, cwd: &Path) -> Command {
+        let config = self.0.path("ccache.conf");
+        if !config.exists() {
+            std::fs::write(&config, "").unwrap();
+        }
+        let mut c = self.command(program.as_ref());
+        c.current_dir(cwd)
+            .env("CCACHE_DIR", self.0.path("ccache"))
+            .env("CCACHE_CONFIGPATH", config);
+        c
     }
 
     fn program(&self, name: &str) -> PathBuf {
-        self.0.path("home/.local/share/slicecache/bin").join(name)
+        self.home().join(".local/share/slicecache/bin").join(name)
     }
 
     fn command(&self, program: &std::path::Path) -> Command {
@@ -50,7 +92,7 @@ impl Machine {
         let mut c = Command::new(program);
         c.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
-            .env("HOME", self.0.path("home"))
+            .env("HOME", self.home())
             .env("SCCACHE_IDLE_TIMEOUT", "60") // a failed test leaves no server
             .env(
                 "RUSTUP_HOME",
@@ -86,7 +128,7 @@ impl Machine {
     }
 
     fn read(&self, file: &str) -> String {
-        std::fs::read_to_string(self.0.path("home").join(file)).unwrap()
+        std::fs::read_to_string(self.home().join(file)).unwrap()
     }
 
     /// A clean build of a project that has no settings for a cache.
@@ -204,7 +246,7 @@ fn one_command_gives_all_projects_one_cache_and_one_command_stops_it() {
 fn share_makes_one_private_key_and_join_takes_it() {
     let first = Machine::new();
     let config = ".config/slicecache/config.toml";
-    let path = first.0.path("home").join(config);
+    let path = first.home().join(config);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "mdns = false").unwrap();
     let said = first.good_setup(&["--share"], "");
@@ -220,7 +262,7 @@ fn share_makes_one_private_key_and_join_takes_it() {
     let second = Machine::new();
     second.good_setup(&["--join"], &format!(" {key}\n"));
     assert_eq!(second.read(config), format!("group_key = \"{key}\"\n"));
-    assert_eq!(mode(second.0.path("home").join(config)), 0o600);
+    assert_eq!(mode(second.home().join(config)), 0o600);
     assert!(!second.setup(&["--join"], GROUP_KEY).status.success());
     assert_eq!(second.read(config), format!("group_key = \"{key}\"\n"));
 }
@@ -260,7 +302,7 @@ fn c_and_cxx_get_the_launcher_and_off_removes_it() {
     assert_eq!(machine.read(ENV), env);
 
     let said = machine.good_setup(&["--off"], "");
-    assert!(!machine.0.path("home").join(ENV).exists());
+    assert!(!machine.home().join(ENV).exists());
     assert!(machine.program("sccache").exists());
     assert!(machine.program("slicecache").exists());
     assert!(
@@ -284,7 +326,7 @@ fn c_and_cxx_get_the_launcher_and_off_removes_it() {
 #[test]
 fn setup_adds_one_line_to_the_shell_profile_and_off_removes_it() {
     let machine = Machine::new();
-    let home = machine.0.path("home");
+    let home = machine.home();
     let user = "alias ll='ls -l'\n";
     // An older setup put its line into .zshrc.
     let older = "[ -f '/old/env.sh' ] && . '/old/env.sh' # slicecache setup\n";
@@ -352,7 +394,7 @@ fn setup_adds_one_line_to_the_shell_profile_and_off_removes_it() {
 #[test]
 fn zsh_with_zdotdir_set_in_zshenv_gets_the_launcher_in_each_shell() {
     let machine = Machine::new();
-    let home = machine.0.path("home");
+    let home = machine.home();
     let zdot = home.join("z");
     std::fs::create_dir_all(&zdot).unwrap();
     let export = "export ZDOTDIR=$HOME/z\n";
@@ -415,7 +457,7 @@ fn zsh_with_zdotdir_set_in_zshenv_gets_the_launcher_in_each_shell() {
 #[test]
 fn a_profile_that_is_not_utf8_gets_and_loses_the_line() {
     let machine = Machine::new();
-    let profile = machine.0.path("home/.profile");
+    let profile = machine.home().join(".profile");
     // A Latin-1 comment.
     let user = b"# caf\xe9\nexport A=1\n";
     std::fs::write(&profile, user).unwrap();
@@ -440,7 +482,7 @@ fn a_profile_that_cannot_be_written_does_not_stop_setup_or_off() {
     std::fs::create_dir_all(&store).unwrap();
     let marked = "OLD # slicecache setup\n";
     std::fs::write(store.join("profile"), marked).unwrap();
-    std::os::unix::fs::symlink(store.join("profile"), machine.0.path("home/.profile")).unwrap();
+    std::os::unix::fs::symlink(store.join("profile"), machine.home().join(".profile")).unwrap();
     let mode = |mode| std::fs::set_permissions(&store, std::fs::Permissions::from_mode(mode));
     mode(0o555).unwrap();
     let sh = [("SHELL", "/bin/sh")];
@@ -454,7 +496,7 @@ fn a_profile_that_cannot_be_written_does_not_stop_setup_or_off() {
     }
     // Cargo was switched on, and off again.
     assert!(!machine.read(".cargo/config.toml").contains("slicecache"));
-    assert!(!machine.0.path("home").join(ENV).exists());
+    assert!(!machine.home().join(ENV).exists());
     assert_eq!(machine.read(".profile"), marked);
 }
 
@@ -463,7 +505,7 @@ fn join_asks_for_the_key_before_it_reads_a_file() {
     // A file that changes while setup waits for the key must not be written back with its old
     // text, so no file is read before the prompt: the key is refused first.
     let machine = Machine::new();
-    let cargo = machine.0.path("home/.cargo");
+    let cargo = machine.home().join(".cargo");
     std::fs::create_dir_all(&cargo).unwrap();
     std::fs::write(cargo.join("config.toml"), "not toml").unwrap();
     let out = machine.setup(&["--join"], "no key\n");
@@ -475,21 +517,21 @@ fn join_asks_for_the_key_before_it_reads_a_file() {
 #[test]
 fn a_refusal_changes_nothing() {
     let machine = Machine::new();
-    let env = machine.0.path("home").join(ENV);
+    let env = machine.home().join(ENV);
     std::fs::create_dir_all(env.parent().unwrap()).unwrap();
     std::fs::write(&env, "export A=1\n").unwrap();
     assert!(!machine.setup(&[], "").status.success());
     assert_eq!(machine.read(ENV), "export A=1\n");
-    assert!(!machine.0.path("home/.cargo/config.toml").exists());
+    assert!(!machine.home().join(".cargo/config.toml").exists());
     assert!(!machine.program("sccache").exists());
     assert!(!machine.setup(&["--off"], "").status.success());
     assert_eq!(machine.read(ENV), "export A=1\n");
     let zsh = [("SHELL", "/bin/zsh")];
     assert!(!machine.setup_with(&[], "", &zsh).status.success());
-    assert!(!machine.0.path("home/.zshenv").exists());
+    assert!(!machine.home().join(".zshenv").exists());
     std::fs::remove_file(&env).unwrap();
 
-    let cargo = machine.0.path("home/.cargo");
+    let cargo = machine.home().join(".cargo");
     std::fs::create_dir_all(&cargo).unwrap();
     let other = "[build]\nrustc-wrapper = \"other\"\n";
     std::fs::write(cargo.join("config.toml"), other).unwrap();
@@ -567,7 +609,7 @@ fn cmake_uses_the_launcher_and_a_rebuild_gets_hits() {
     assert!(shown.contains(&store), "no {store}: {shown}");
 
     machine.good_setup(&["--off"], "");
-    assert!(!machine.0.path("home").join(ENV).exists());
+    assert!(!machine.home().join(ENV).exists());
     assert!(machine.program("sccache").exists());
     file("b.cpp", &format!("{cpp}int c(int x) {{ return x * 3; }}\n"));
     // No launcher variable now: the old build folder keeps its launcher.
@@ -610,4 +652,164 @@ fn conflicts_are_warnings_that_ask_for_a_new_configure() {
         ),
         "{said}"
     );
+}
+
+/// True when ccache 4.13 or later is on `PATH`. Else the test skips, or fails when the CI
+/// variable requires ccache.
+fn ccache_ready() -> bool {
+    let out = Command::new("ccache").arg("--version").output();
+    let text = out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    if ccache_new_enough(&text.unwrap_or_default()) {
+        return true;
+    }
+    assert!(!required("ccache"), "ccache 4.13 or later is not on PATH");
+    eprintln!("skipped: no ccache 4.13 or later on PATH");
+    false
+}
+
+/// The URL of the ccache group in the env file.
+fn ccache_url(env: &str) -> String {
+    let line = env
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("export CCACHE_REMOTE_STORAGE="));
+    let value = line.unwrap_or_else(|| panic!("no ccache group: {env}"));
+    value.trim_matches('\'').to_owned()
+}
+
+const HELPER: &str = "ccache-storage-slicecache";
+const CCACHE_GROUP: &str = "# slicecache: ccache storage helper";
+
+#[test]
+fn setup_ccache_gives_remote_hits_and_off_removes_the_lines() {
+    if !ccache_ready() {
+        return;
+    }
+    let machine = Machine::with_space();
+    let said = machine.good_setup(&["--ccache"], "");
+    assert!(said.contains("ccache:"), "{said}");
+    let env = machine.read(ENV);
+    assert!(env.contains(CCACHE_GROUP), "{env}");
+    let url = ccache_url(&env);
+    assert_eq!(
+        url.matches(' ').count(),
+        3,
+        "spaces only between the parts: {url}"
+    );
+    assert!(url.contains("/my%20home/"), "{url}");
+    *machine.2.borrow_mut() = Some(url.clone());
+    for name in ["sccache", "slicecache", HELPER] {
+        assert!(machine.program(name).exists(), "{name}");
+    }
+    // The owner by hand (the helper starts it only from plan 09-03 on).
+    let started = machine
+        .command(&machine.program("sccache"))
+        .arg("--start-server")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let socket = crsh_socket(&machine.store());
+    assert!(
+        wait_for_file(&socket, Duration::from_secs(30)),
+        "{}",
+        socket.display()
+    );
+
+    let src = machine.0.path("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a.c"), "int a(void) { return 2; }\n").unwrap();
+    let env_file = machine.home().join(ENV);
+    let in_shell = |script: &str| {
+        let mut c = machine.with_ccache_dirs("sh", &src);
+        let out = c.arg("-c").arg(format!(". \"$1\"; {script}"));
+        let out = out.arg("sh").arg(&env_file).output().unwrap();
+        assert!(out.status.success(), "{script}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for _ in 0..2 {
+        let _ = std::fs::remove_file(src.join("a.o"));
+        in_shell("ccache cc -c a.c -o a.o");
+        assert!(src.join("a.o").exists());
+    }
+    let stats = ccache_stats(&in_shell("ccache --print-stats"));
+    assert!(
+        stats.get("remote_storage_read_hit").copied().unwrap_or(0) >= 1,
+        "{stats:?}"
+    );
+    let settings = in_shell("ccache -p");
+    for line in [
+        "(environment) compression = false",
+        "(environment) remote_only = true",
+    ] {
+        assert!(settings.contains(line), "{line}: {settings}");
+    }
+    assert!(machine.stats()["puts"].as_u64().unwrap_or(0) >= 2);
+
+    let off = machine.good_setup(&["--off"], "");
+    assert!(!env_file.exists());
+    assert!(machine.program(HELPER).exists(), "the helper stays");
+    let unset = "unset CCACHE_REMOTE_STORAGE CCACHE_REMOTE_ONLY CCACHE_NOCOMPRESS";
+    assert!(off.contains(unset), "{off}");
+}
+
+#[test]
+fn setup_ccache_refuses_and_changes_nothing() {
+    let machine = Machine::new();
+    let fake = machine.0.path("fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::write(
+        fake.join("ccache"),
+        "#!/bin/sh\necho 'ccache version 4.12.1'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(fake.join("ccache"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let unchanged = |out: Output, says: &str| {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(stderr.contains(says), "{says}: {stderr}");
+        assert!(!machine.home().join(ENV).exists());
+        assert!(!machine.home().join(".cargo/config.toml").exists());
+        assert!(!machine.program("sccache").exists());
+    };
+    let old = format!("{}:{path}", fake.display());
+    unchanged(
+        machine.setup_with(&["--ccache"], "", &[("PATH", &old)]),
+        "4.13",
+    );
+    if !Path::new("/usr/bin/ccache").exists() && !Path::new("/bin/ccache").exists() {
+        let none = format!("{}:/usr/bin:/bin", machine.0.path("empty").display());
+        let out = machine.setup_with(&["--ccache"], "", &[("PATH", &none)]);
+        unchanged(out, "ccache is not on PATH");
+    }
+    if ccache_ready() {
+        let alone = machine.0.path("alone");
+        std::fs::create_dir_all(&alone).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_slicecache"), alone.join("slicecache")).unwrap();
+        let mut c = machine.command(&alone.join("slicecache"));
+        let out = c.args(["setup", "--ccache"]).output().unwrap();
+        unchanged(out, HELPER);
+    }
+}
+
+#[test]
+fn a_plain_setup_keeps_the_ccache_group() {
+    if !ccache_ready() {
+        return;
+    }
+    let machine = Machine::new();
+    machine.good_setup(&["--ccache"], "");
+    let env = machine.read(ENV);
+    assert!(env.contains(CCACHE_GROUP), "{env}");
+    machine.good_setup(&[], "");
+    assert_eq!(machine.read(ENV), env);
+}
+
+#[test]
+fn a_plain_setup_installs_the_helper_too() {
+    let machine = Machine::new();
+    machine.good_setup(&[], "");
+    for name in ["sccache", "slicecache", HELPER] {
+        assert!(machine.program(name).exists(), "{name}");
+    }
+    assert!(!machine.read(ENV).contains(CCACHE_GROUP));
 }
