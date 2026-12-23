@@ -6,7 +6,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [.github/workflows/release.yml, install.sh]
+    paths: [.github/workflows/release.yml, install.sh, scripts/try-installation.sh]
 
 permissions:
   contents: read
@@ -58,24 +58,26 @@ jobs:
           ./slicecache get key --output out
           cmp README.md out
           kill $daemon && wait $daemon
-      - name: Try the installation
+      # ccache 4.13 or later for `setup --ccache`: Homebrew on macOS, else the official static
+      # build, pinned by its SHA-256 and checked before it is unpacked.
+      - name: Install ccache
         run: |
-          RUSTUP_HOME="$(rustup show home)" # before HOME changes
-          export RUSTUP_HOME RUSTUP_TOOLCHAIN=1.100.1 SLICECACHE_DOWNLOAD="file://$PWD"
-          export HOME="$RUNNER_TEMP/home" CARGO_HOME="$RUNNER_TEMP/home/.cargo"
-          mkdir "$HOME"
-          shasum -a 256 *.tar.gz > SHA256SUMS
-          cat install.sh | sh -s -- --share
-          slicecache="$HOME/.local/share/slicecache/bin/slicecache"
-          cargo init --lib --name same "$RUNNER_TEMP/same"
-          cd "$RUNNER_TEMP/same"
-          cargo build
-          rm -rf target
-          cargo build
-          "$slicecache" stats | tee stats
-          grep -Eq '^ +hits +[1-9]' stats
-          "$slicecache" setup --off
-          if grep sccache "$CARGO_HOME/config.toml"; then exit 1; fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install ccache
+            exit 0
+          fi
+          case "$(uname -m)" in
+          x86_64) sum=fd8e69ccb112308b60e4d2af96dab4f862f92118d115a10510bd6bfd8f52285b ;;
+          aarch64) sum=d8b20d0a43eba8c22b83c6a22ab5f752493f9daf510fc5c1439231ec622b36fb ;;
+          esac
+          file=ccache-4.14.4-linux-$(uname -m)-musl-static.tar.xz
+          mkdir "$RUNNER_TEMP/ccache" && cd "$RUNNER_TEMP/ccache"
+          curl -fsSLO "https://github.com/ccache/ccache/releases/download/v4.14.4/$file"
+          echo "$sum  $file" | sha256sum -c
+          tar -xJf "$file" --strip-components 1
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Try the installation
+        run: scripts/try-installation.sh --share --ccache
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
