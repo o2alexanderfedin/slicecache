@@ -389,6 +389,8 @@ fn a_helper_killed_during_a_parallel_build_does_not_stop_it() {
         kill(pid);
     });
     objects_are_right(&cache, &root, slow.to_str().unwrap(), &names());
+    // Shown, not checked: a new helper that starts slowly on a loaded machine can cost a
+    // timeout, and that is no fault of the build.
     eprintln!(
         "a helper killed: {} errors, {} timeouts",
         stat(&cache, "remote_storage_error"),

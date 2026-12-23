@@ -73,7 +73,7 @@ Shells that are open do not get the variables: run the `C/C++:` line of setup in
 
 ccache is only used where a build calls it, for example `CC = ccache cc` in a Makefile. Setup does not put ccache in front of a compiler.
 
-When no slicecache server runs, the helper starts the `sccache` that is next to it. This server does not stop after 10 minutes with no build. Stop it with `sccache --stop-server`.
+When no slicecache server runs, the helper starts the `sccache` that is next to it. This server does not stop after 10 minutes with no build. Stop it with `~/.local/share/slicecache/bin/sccache --stop-server`.
 
 To get hits from another folder, ccache needs its own settings: `base_dir` set to the project folder, and `hash_dir = false`. Setup does not write them. It tells you about them.
 
@@ -139,10 +139,10 @@ To share the cache, give the machines the same group key: see [Share the cache b
 
 ## When slicecache fails
 
-A fault of slicecache does not stop a build. The compile is a miss, and the object is the same as without the cache. The one exception is a missing ccache helper (see [Limits](#limits)). Tests check this on C builds:
+A fault of slicecache does not stop a build. The compile is a miss, and the object is the same as the object of a compile with no fault. The one exception is a missing ccache helper (see [Limits](#limits)). Tests check this on C builds:
 
-- `crates/slicecache/tests/cpp_faults.rs`, with the launcher: a stopped server, a store that cannot be used, a busy store, a paused peer and a full store.
-- `crates/slicecache/tests/ccache_faults.rs`, with ccache: a server or a helper that stops in the middle of a build, a store that cannot be used, a paused server and a full store.
+- `crates/slicecache/tests/cpp_faults.rs`, with the launcher: a stopped server, a store that cannot be used, a busy store, a paused peer and a full store. Each object is compared with a plain compile that has the two path flags of slicecache.
+- `crates/slicecache/tests/ccache_faults.rs`, with ccache: a server or a helper that stops in the middle of a build, a store that cannot be used, a paused server and a full store. Each object is compared with a compile through ccache with no remote storage, because ccache adds flags of its own to the compile.
 
 With the launcher:
 
@@ -155,5 +155,5 @@ With ccache, when the server stops, is slow or cannot use the store, the helper 
 
 - **Stopped.** When the server stops, the helper starts it again for the next request. When the helper stops, ccache starts a new one.
 - **No store.** A server that cannot use the store gives no answer to the helper. The helper then answers with an error in at most 5 seconds.
-- **Slow.** The helper waits at most 5 seconds for an answer to a get, and 8 seconds for a put. Then it answers with an error. For the next 2 seconds, it answers each request with an error at once, so a slow server costs one wait, not one wait for each compile.
+- **Slow.** The helper waits at most 5 seconds for an answer to a get, and 8 seconds for a put. Then it answers with an error. For the next 2 seconds, it answers each request with an error at once.
 - **Full.** An entry that does not fit is not stored, and ccache counts no error. `slicecache stats` counts it as "not stored (full)". The next compile of the same file is a miss.
