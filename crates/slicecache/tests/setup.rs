@@ -663,6 +663,16 @@ fn setup_ccache_asks_for_base_dir_and_the_prefix_map_and_not_hash_dir() {
     let script = "#!/bin/sh\necho 'ccache version 4.14.0'\n";
     std::fs::write(fake.join("ccache"), script).unwrap();
     std::fs::set_permissions(fake.join("ccache"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Setup waits 5 s for the version. The first start of a new program can take longer on a
+    // loaded macOS, and a fork of another test can hold the new file open for a short time.
+    let start = std::time::Instant::now();
+    while Command::new(fake.join("ccache")).output().is_err() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the fake ccache does not run"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let path = format!("{}:/usr/bin:/bin", fake.display());
     let env = [
         ("PATH", path.as_str()),
