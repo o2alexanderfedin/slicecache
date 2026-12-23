@@ -854,3 +854,165 @@ mod server {
         });
     }
 }
+
+// The client, against the server and against fake servers that write bytes by hand.
+
+mod client {
+    use super::block_on;
+    use super::server::{MapBackend, start};
+    use bytes::Bytes;
+    use slicecache_crsh::{Client, ClientError, Key, StopMode};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{UnixListener, UnixStream};
+    use tokio::task::JoinHandle;
+
+    fn key(bytes: &[u8]) -> Key {
+        Key::new(bytes.to_vec()).unwrap()
+    }
+
+    /// A fake server: it sends `greeting`, then runs `then` on the connection.
+    fn fake<F, Fut>(greeting: &'static [u8], then: F) -> (TempDir, PathBuf, JoinHandle<()>)
+    where
+        F: FnOnce(UnixStream) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send,
+    {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("fake.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(greeting).await.unwrap();
+            then(stream).await;
+        });
+        (folder, path, task)
+    }
+
+    async fn connect(path: &Path) -> Result<Client, ClientError> {
+        Client::connect(path, 1 << 20).await
+    }
+
+    #[test]
+    fn connect_refuses_another_version_or_a_greeting_without_0x00() {
+        block_on(async {
+            for greeting in [&[2u8, 1, 0][..], &[1, 2, 1, 2][..], &[1, 0][..]] {
+                let greeting: &'static [u8] = Box::leak(greeting.to_vec().into_boxed_slice());
+                let (_folder, path, _task) = fake(greeting, |_| async {});
+                let refused = connect(&path).await;
+                assert!(
+                    matches!(refused, Err(ClientError::Protocol(_))),
+                    "{greeting:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn exists_and_info_are_refused_locally_when_the_server_does_not_list_them() {
+        block_on(async {
+            let (_folder, path, task) = fake(&[1, 1, 0], |mut stream| async move {
+                let mut got = Vec::new();
+                stream.read_to_end(&mut got).await.unwrap();
+                assert!(got.is_empty(), "nothing is sent: {got:?}");
+            });
+            let mut client = connect(&path).await.unwrap();
+            assert_eq!(client.capabilities(), [0]);
+            let exists = client.exists(&key(b"k")).await;
+            assert!(
+                matches!(exists, Err(ClientError::Unsupported(_))),
+                "{exists:?}"
+            );
+            let info = client.info().await;
+            assert!(matches!(info, Err(ClientError::Unsupported(_))), "{info:?}");
+            drop(client);
+            task.await.unwrap();
+        });
+    }
+
+    #[test]
+    fn an_answer_cut_by_the_server_is_an_io_error_and_never_a_value() {
+        block_on(async {
+            let (_folder, path, _task) = fake(&[1, 1, 0], |mut stream| async move {
+                let mut request = [0; 3];
+                stream.read_exact(&mut request).await.unwrap();
+                let mut answer = vec![0];
+                answer.extend_from_slice(&10u64.to_ne_bytes());
+                answer.extend_from_slice(b"abc");
+                stream.write_all(&answer).await.unwrap();
+            });
+            let mut client = connect(&path).await.unwrap();
+            let got = client.get(&key(b"k")).await;
+            assert!(matches!(got, Err(ClientError::Io(_))), "{got:?}");
+        });
+    }
+
+    #[test]
+    fn an_answer_over_the_limit_is_an_error_and_is_not_read() {
+        block_on(async {
+            let backend = Arc::new(MapBackend::default());
+            let big = Bytes::from(vec![1; 2000]);
+            backend.0.lock().unwrap().insert(b"big".to_vec(), big);
+            let server = start(backend, 1 << 20, StopMode::CloseConnection);
+            let mut client = Client::connect(&server.path, 1000).await.unwrap();
+            let got = client.get(&key(b"big")).await;
+            assert!(matches!(got, Err(ClientError::Protocol(_))), "{got:?}");
+        });
+    }
+
+    #[test]
+    fn every_operation_round_trips_against_the_server() {
+        block_on(async {
+            let server = start(
+                Arc::new(MapBackend::default()),
+                1 << 20,
+                StopMode::EndServing,
+            );
+            let mut client = connect(&server.path).await.unwrap();
+            assert_eq!(client.capabilities(), [0, 1, 2]);
+            let k = key(b"k");
+            assert_eq!(client.get(&k).await.unwrap(), None);
+            assert!(!client.exists(&k).await.unwrap());
+            let value = Bytes::from_static(b"value");
+            assert!(client.put(&k, value.clone(), true).await.unwrap());
+            assert!(
+                !client
+                    .put(&k, Bytes::from_static(b"x"), false)
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(client.get(&k).await.unwrap(), Some(value));
+            assert!(client.exists(&k).await.unwrap());
+            let info = client.info().await.unwrap();
+            assert!(info.identity.starts_with("slicecache-crsh "), "{info:?}");
+            assert!(client.remove(&k).await.unwrap());
+            assert!(!client.remove(&k).await.unwrap());
+            client.stop().await.unwrap();
+            let ended = server.served.await.unwrap().unwrap();
+            assert_eq!(ended, slicecache_crsh::Ended::Stopped);
+        });
+    }
+
+    #[test]
+    fn an_err_answer_is_refused_with_its_text() {
+        block_on(async {
+            let (_folder, path, _task) = fake(&[1, 1, 0], |mut stream| async move {
+                let mut request = [0; 3];
+                stream.read_exact(&mut request).await.unwrap();
+                stream
+                    .write_all(&[2, 4, b'n', b'o', b'p', b'e'])
+                    .await
+                    .unwrap();
+                let mut rest = Vec::new();
+                let _ = stream.read_to_end(&mut rest).await;
+            });
+            let mut client = connect(&path).await.unwrap();
+            let got = client.get(&key(b"k")).await;
+            assert!(
+                matches!(&got, Err(ClientError::Refused(text)) if text == "nope"),
+                "{got:?}"
+            );
+        });
+    }
+}
