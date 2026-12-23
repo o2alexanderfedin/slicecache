@@ -8,19 +8,16 @@
 use crate::config;
 use crate::cpp_paths::{CppPaths, RealFs, SwapOption};
 use crate::daemon;
-use crate::http::HttpFrontend;
+use crate::http::{HttpFrontend, PrivateSocket};
 use crate::late_cache::LateCache;
 use anyhow::Result;
 use sccache::cache::Storage;
 use sccache::config::Config as Settings;
 use slicecache_api::{Cache, Frontend};
 use slicecache_core::SystemClock;
-use slicecache_crsh::{CacheBackend, Server, StopMode};
 use slicecache_sccache::SccacheStorage;
 use slicecache_store_slicefs::{StoreFolder, private_dir};
-use std::fs::Permissions;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::runtime::Handle;
@@ -174,25 +171,18 @@ fn open() -> Result<Arc<dyn Cache>> {
 /// Serve the frames of ccache storage helpers on the CRSH socket of the store. A fault leaves
 /// the server without it: ccache then gets errors, and compiles.
 fn serve_crsh(cache: Arc<dyn Cache>, config: &config::Config) {
-    let path = config::crsh_socket(&config.store);
-    // This process owns the store, so a socket file there is from a dead owner.
-    let _ = std::fs::remove_file(&path);
-    let listener = std::os::unix::net::UnixListener::bind(&path).and_then(|listener| {
-        std::fs::set_permissions(&path, Permissions::from_mode(0o600))?;
-        listener.set_nonblocking(true)?;
-        tokio::net::UnixListener::from_std(listener)
-    });
-    let listener = match listener {
-        Ok(listener) => listener,
+    let socket = match PrivateSocket::bind(&config::crsh_socket(&config.store)) {
+        Ok(socket) => socket,
         Err(e) => return tracing::warn!("ccache cannot use this server: {e}"),
     };
-    let backend = Arc::new(CacheBackend::new(cache));
-    let server = Server::new(backend, config.max_entry_bytes, StopMode::CloseConnection);
+    let served = daemon::serve_crsh(
+        socket,
+        cache,
+        config.max_entry_bytes,
+        Box::pin(std::future::pending()),
+    );
     tokio::spawn(async move {
-        if let Err(e) = server
-            .serve(listener, Box::pin(std::future::pending()))
-            .await
-        {
+        if let Err(e) = served.await {
             tracing::warn!("the ccache socket does not work any more: {e}");
         }
     });

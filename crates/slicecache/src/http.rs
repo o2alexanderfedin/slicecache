@@ -23,14 +23,16 @@ use std::sync::Arc;
 /// The limit of macOS. Linux allows a few bytes more, but one limit is simpler.
 const MAX_SOCKET_PATH: usize = 103;
 
+/// A Unix socket that only this user can open, in a folder of mode 0700, with mode 0600, and
+/// with a lock (`<socket>.lock`) so that only one process at a time replaces or removes it.
 /// Drop removes the socket file and then gives the lock back.
-pub struct HttpFrontend {
+pub struct PrivateSocket {
     listener: UnixListener,
     path: PathBuf,
     _lock: File,
 }
 
-impl HttpFrontend {
+impl PrivateSocket {
     /// Check the path of a socket and the mode of its folder, if it exists. This makes
     /// nothing, so a daemon can call it before it makes its store folder.
     pub fn check_path(path: &Path) -> Result<()> {
@@ -49,30 +51,54 @@ impl HttpFrontend {
         Ok(())
     }
 
-    /// Listen on `path`. A socket file that a dead daemon left there is replaced.
-    pub fn bind(path: &Path) -> Result<HttpFrontend> {
+    /// Listen on `path`. A socket file that a dead process left there is replaced.
+    pub fn bind(path: &Path) -> Result<PrivateSocket> {
         Self::check_path(path)?;
         // No other user can open the folder, so nobody can connect before the mode is set.
         private_dir(folder_of(path)?)?;
         let lock = lock(path)?;
         remove_stale(path)?;
         let listener = UnixListener::bind(path).map_err(|e| io_error(path, e))?;
-        let frontend = HttpFrontend {
+        let socket = PrivateSocket {
             listener,
             path: path.to_path_buf(),
             _lock: lock,
         };
         std::fs::set_permissions(path, Permissions::from_mode(0o600))
-            .and_then(|()| frontend.listener.set_nonblocking(true)) // tokio needs it
+            .and_then(|()| socket.listener.set_nonblocking(true)) // tokio needs it
             .map_err(|e| io_error(path, e))?;
-        Ok(frontend)
+        Ok(socket)
+    }
+
+    /// A tokio listener on the socket. Call it inside a tokio runtime.
+    pub fn tokio_listener(&self) -> std::io::Result<tokio::net::UnixListener> {
+        tokio::net::UnixListener::from_std(self.listener.try_clone()?)
     }
 }
 
-impl Drop for HttpFrontend {
+impl Drop for PrivateSocket {
     fn drop(&mut self) {
-        // When it fails, the next daemon finds a stale socket and replaces it.
+        // When it fails, the next process finds a stale socket and replaces it.
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The HTTP front end on a [`PrivateSocket`].
+pub struct HttpFrontend {
+    socket: PrivateSocket,
+}
+
+impl HttpFrontend {
+    /// See [`PrivateSocket::check_path`].
+    pub fn check_path(path: &Path) -> Result<()> {
+        PrivateSocket::check_path(path)
+    }
+
+    /// Listen on `path`. A socket file that a dead daemon left there is replaced.
+    pub fn bind(path: &Path) -> Result<HttpFrontend> {
+        Ok(HttpFrontend {
+            socket: PrivateSocket::bind(path)?,
+        })
     }
 }
 
@@ -131,7 +157,7 @@ impl Frontend for HttpFrontend {
             .route("/stats", get(get_stats))
             .with_state(cache);
         let run = async {
-            let listener = tokio::net::UnixListener::from_std(self.listener.try_clone()?)?;
+            let listener = self.socket.tokio_listener()?;
             axum::serve(listener, app)
                 .with_graceful_shutdown(shutdown)
                 .await
