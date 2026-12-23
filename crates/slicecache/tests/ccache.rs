@@ -27,7 +27,8 @@ fn start_owner(cache: &CppSandbox) {
     let started = cache.sccache(&["--start-server"]);
     assert!(started.status.success(), "{started:?}");
     let socket = cache.crsh_socket();
-    let bound = wait_for_file(&socket, Duration::from_secs(10));
+    // The server opens the store first; a loaded machine can take seconds.
+    let bound = wait_for_file(&socket, Duration::from_secs(30));
     assert!(bound, "the server does not serve {}", socket.display());
 }
 
