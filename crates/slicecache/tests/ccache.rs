@@ -4,9 +4,15 @@
 
 mod common;
 
+use async_trait::async_trait;
+use bytes::Bytes;
 use common::cpp::{CppSandbox, wait_for_file, warm_up};
-use std::path::Path;
-use std::time::Duration;
+use slicecache_crsh::{Backend, Fault, Server, StopMode};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_ccache-storage-slicecache");
 
@@ -55,4 +61,294 @@ fn a_second_compile_gets_a_remote_hit_through_the_helper() {
     let store = cache.store_stats();
     assert_eq!(store["puts"], 2, "a result and a manifest: {store}");
     assert!(store["hits"].as_u64().unwrap_or(0) >= 1, "{store}");
+}
+
+/// A sandbox for ccache through `helper`, with a ccache log. `None` when the test skips (no
+/// ccache 4.13 or later).
+fn sandbox(helper: &Path) -> Option<CppSandbox> {
+    let mut cache = CppSandbox::new().with_ccache();
+    if !cache.ccache_ready() {
+        return None;
+    }
+    let log = cache.path("ccache.log");
+    cache.env("CCACHE_LOGFILE", log);
+    cache.use_ccache_helper(helper);
+    Some(cache)
+}
+
+/// Write `text` into `src/<name>` of the sandbox. Returns the folder.
+fn source(cache: &CppSandbox, name: &str, text: &str) -> PathBuf {
+    let src = cache.path("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join(name), text).unwrap();
+    src
+}
+
+/// `ccache cc -c <file>` in `src`, after the object of an earlier compile is removed.
+fn try_compile(cache: &CppSandbox, src: &Path, file: &str) -> Output {
+    let object = src.join(file).with_extension("o");
+    let _ = std::fs::remove_file(&object);
+    cache.ccache(src, &["cc", "-c", file, "-o", object.to_str().unwrap()])
+}
+
+fn counter(cache: &CppSandbox, name: &str) -> u64 {
+    cache.ccache_stats().get(name).copied().unwrap_or(0)
+}
+
+/// The log of the helper in the sandbox (empty when there is none).
+fn helper_log(cache: &CppSandbox) -> String {
+    let log = cache.path("home/.local/state/slicecache/ccache-storage-slicecache.log");
+    std::fs::read_to_string(log).unwrap_or_default()
+}
+
+/// The text of the ccache log, for a failed assertion.
+fn ccache_log(cache: &CppSandbox) -> String {
+    std::fs::read_to_string(cache.path("ccache.log")).unwrap_or_default()
+}
+
+#[test]
+fn a_missing_helper_path_is_a_build_error() {
+    let Some(cache) = sandbox(&PathBuf::from("/no/such/folder/ccache-storage-slicecache")) else {
+        return;
+    };
+    let src = source(&cache, "a.c", "int a(void) { return 1; }\n");
+    let out = try_compile(&cache, &src, "a.c");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(!src.join("a.o").exists());
+    assert!(stderr.contains("slicecache"), "{stderr}");
+}
+
+#[test]
+fn a_helper_that_exits_at_start_costs_one_wait() {
+    let script = |cache: &CppSandbox| {
+        let path = cache.path("exit3");
+        std::fs::write(&path, "#!/bin/sh\nexit 3\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    // The path of the script is known only after the sandbox exists.
+    let Some(mut cache) = sandbox(Path::new(HELPER)) else {
+        return;
+    };
+    let exit3 = script(&cache);
+    cache.use_ccache_helper(&exit3);
+    let src = source(&cache, "a.c", "int a(void) { return 1; }\n");
+    let out = try_compile(&cache, &src, "a.c");
+    assert!(out.status.success(), "{out:?}");
+    assert!(src.join("a.o").exists());
+    assert_eq!(
+        counter(&cache, "remote_storage_timeout"),
+        1,
+        "{}",
+        ccache_log(&cache)
+    );
+}
+
+#[test]
+fn an_owner_that_cannot_start_is_a_fast_error() {
+    let folder = tempfile::Builder::new()
+        .prefix("slc-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let alone = folder.path().join("ccache-storage-slicecache");
+    std::fs::copy(HELPER, &alone).unwrap();
+    warm_up(&alone);
+    let Some(cache) = sandbox(&alone) else {
+        return;
+    };
+    let src = source(&cache, "a.c", "int a(void) { return 1; }\n");
+    let start = Instant::now();
+    let out = try_compile(&cache, &src, "a.c");
+    let took = start.elapsed();
+    assert!(out.status.success(), "{out:?}");
+    assert!(src.join("a.o").exists());
+    assert!(
+        counter(&cache, "remote_storage_error") >= 1,
+        "{}",
+        ccache_log(&cache)
+    );
+    assert_eq!(counter(&cache, "remote_storage_timeout"), 0);
+    // A hang would cost the 10 s of ccache; the margin is for a loaded machine.
+    assert!(took < Duration::from_secs(8), "{took:?}");
+}
+
+/// A store owner that never answers a get.
+struct SlowOwner;
+
+#[async_trait]
+impl Backend for SlowOwner {
+    async fn get(&self, _: &[u8]) -> Result<Option<Bytes>, Fault> {
+        std::future::pending().await
+    }
+
+    async fn put(&self, _: &[u8], _: Bytes, _: bool) -> Result<bool, Fault> {
+        Ok(true)
+    }
+
+    async fn remove(&self, _: &[u8]) -> Result<bool, Fault> {
+        Ok(false)
+    }
+}
+
+#[test]
+fn a_slow_owner_gives_up_before_ccache() {
+    let Some(cache) = sandbox(Path::new(HELPER)) else {
+        return;
+    };
+    warm_up(Path::new(HELPER));
+    let socket = cache.crsh_socket();
+    let folder = socket.parent().unwrap();
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+        .unwrap();
+    let _ = std::fs::remove_file(&socket);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = runtime.block_on(async { tokio::net::UnixListener::bind(&socket) });
+    let server = Server::new(Arc::new(SlowOwner), 1 << 20, StopMode::CloseConnection);
+    runtime.spawn(server.serve(listener.unwrap(), Box::pin(std::future::pending())));
+
+    let src = source(&cache, "a.c", "int a(void) { return 1; }\n");
+    let out = try_compile(&cache, &src, "a.c");
+    assert!(out.status.success(), "{out:?}");
+    assert!(src.join("a.o").exists());
+    let log = ccache_log(&cache);
+    assert!(counter(&cache, "remote_storage_error") >= 1, "{log}");
+    assert_eq!(counter(&cache, "remote_storage_timeout"), 0, "{log}");
+    drop(runtime);
+    let _ = std::fs::remove_file(&socket);
+}
+
+#[test]
+fn a_manifest_put_replaces_the_old_one() {
+    let Some(cache) = sandbox(Path::new(HELPER)) else {
+        return;
+    };
+    warm_up(Path::new(HELPER));
+    start_owner(&cache);
+    let src = source(
+        &cache,
+        "m.c",
+        "#include \"h.h\"\nint m(void) { return H; }\n",
+    );
+    let compile_with = |h: u32| {
+        std::fs::write(src.join("h.h"), format!("#define H {h}\n")).unwrap();
+        compile(&cache, &src, "m.c");
+    };
+    compile_with(1);
+    compile_with(2);
+    let (hits, misses) = (
+        counter(&cache, "remote_storage_read_hit"),
+        counter(&cache, "cache_miss"),
+    );
+    compile_with(1);
+    assert!(
+        counter(&cache, "remote_storage_read_hit") > hits,
+        "{}",
+        ccache_log(&cache)
+    );
+    assert_eq!(counter(&cache, "cache_miss"), misses);
+    // A hit in direct mode for H 2 needs the manifest that the second compile wrote.
+    let direct = counter(&cache, "direct_cache_hit");
+    compile_with(2);
+    assert!(
+        counter(&cache, "direct_cache_hit") > direct,
+        "{}",
+        ccache_log(&cache)
+    );
+}
+
+#[test]
+fn twelve_parallel_compiles_share_one_helper() {
+    let Some(cache) = sandbox(Path::new(HELPER)) else {
+        return;
+    };
+    warm_up(Path::new(HELPER));
+    start_owner(&cache);
+    let src = cache.path("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let children: Vec<_> = (0..12)
+        .map(|i| {
+            let file = format!("f{i}.c");
+            std::fs::write(
+                src.join(&file),
+                format!("int f{i}(void) {{ return {i}; }}\n"),
+            )
+            .unwrap();
+            let object = format!("f{i}.o");
+            let mut c = cache.command("ccache", &src);
+            c.args(["cc", "-c", &file, "-o", &object]).spawn().unwrap()
+        })
+        .collect();
+    for child in children {
+        assert!(child.wait_with_output().unwrap().status.success());
+    }
+    for i in 0..12 {
+        assert!(src.join(format!("f{i}.o")).exists(), "f{i}.o");
+    }
+    let log = helper_log(&cache);
+    let starts = log
+        .lines()
+        .filter(|line| line.contains(": start: "))
+        .count();
+    assert_eq!(starts, 1, "{log}");
+}
+
+#[test]
+fn the_first_compile_after_a_cold_start_starts_the_owner() {
+    let Some(cache) = sandbox(Path::new(HELPER)) else {
+        return;
+    };
+    warm_up(Path::new(HELPER));
+    warm_up(&Path::new(HELPER).with_file_name("sccache"));
+    let src = source(&cache, "a.c", "int a(void) { return 3; }\n");
+    // A cold start can take longer than the get deadline: then this one is a miss with an
+    // error, and the compile still passes.
+    compile(&cache, &src, "a.c");
+    let start = Instant::now();
+    while cache.store_stats().is_null() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the helper started no server"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // The fault memory of a slow start ends after 2 s.
+    std::thread::sleep(Duration::from_secs(3));
+    compile(&cache, &src, "a.c");
+    let hits = counter(&cache, "remote_storage_read_hit");
+    compile(&cache, &src, "a.c");
+    assert!(
+        counter(&cache, "remote_storage_read_hit") > hits,
+        "{}",
+        ccache_log(&cache)
+    );
+}
+
+#[test]
+fn stop_storage_helpers_ends_our_helper() {
+    let Some(cache) = sandbox(Path::new(HELPER)) else {
+        return;
+    };
+    warm_up(Path::new(HELPER));
+    start_owner(&cache);
+    let src = source(&cache, "a.c", "int a(void) { return 4; }\n");
+    compile(&cache, &src, "a.c");
+    let stopped = cache.ccache(&cache.path(""), &["--stop-storage-helpers"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    let start = Instant::now();
+    while !helper_log(&cache).contains(": exit: stop") {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "{}",
+            helper_log(&cache)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
