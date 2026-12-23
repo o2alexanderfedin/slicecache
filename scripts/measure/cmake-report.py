@@ -39,19 +39,26 @@ def load_rows(paths):
 
 def build_table(rows):
     out = [
-        "| Step | Commit | Rep | N | C/C++ hits | Misses | Not cacheable | Hit rate | "
-        "disk/entry | baseline zstd/disk | Disk added (MiB) | Wall (s) | CPU (s) | of it server (s) | "
-        "Load | Valid |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Arm | Step | Commit | Rep | N | C/C++ hits | Misses | Not cacheable | Hit rate | "
+        "Cache on disk (MiB) | disk/entry | baseline zstd/disk | Disk added (MiB) | Wall (s) | "
+        "CPU (s) | of it server (s) | Jobs | Load before, after | Valid |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         s = r.get("slicecache") or {}
         b = r.get("baseline") or {}
-        nc = sum((r.get("not_cached") or {}).values()) if r.get("kind") == "cache" else None
+        nc = (sum((r.get("not_cached") or {}).values())
+              if r.get("kind") in ("cache", "ccache") else None)
+        disk = s.get("disk_bytes") if r.get("kind") == "cache" else r.get("ccache_dir_bytes")
+        lb = r.get("load_before")
+        load = "-" if r.get("load") is None else (
+            "{:.1f}".format(r["load"]) if lb is None else "{:.1f}, {:.1f}".format(lb, r["load"]))
         hits = r.get("hits")
         rate = "-" if hits is None or not r["n"] else "{:.1%}".format(float(hits) / r["n"])
         out.append(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} "
+            "| {} |".format(
+                r.get("arm") or {"cache": "slicecache", "nocache": "none"}.get(r.get("kind"), "?"),
                 r["step"],
                 r["label"],
                 r.get("rep", 1),
@@ -60,13 +67,15 @@ def build_table(rows):
                 "-" if r.get("misses") is None else r["misses"],
                 "-" if nc is None else nc,
                 rate,
+                mib(disk),
                 ratio(s.get("disk_bytes"), s.get("entry_bytes")),
                 ratio(b.get("zstd_bytes"), s.get("disk_bytes")),
                 mib(r.get("disk_added")),
                 secs(r.get("wall")),
                 secs(r.get("cpu")),
                 secs(r.get("cpu_server")),
-                "-" if r.get("load") is None else "{:.1f}".format(r["load"]),
+                r.get("jobs", "-"),
+                load,
                 "yes" if r.get("valid") else "**no**: " + "; ".join(r.get("invalid_reasons", [])),
             )
         )
@@ -120,6 +129,23 @@ def reasons(rows):
     return out
 
 
+def folder_split(rows):
+    out = []
+    for r in rows:
+        sp = r.get("folder_split")
+        if not sp:
+            continue
+        if not out:
+            out = ["| Build | Misses | Kept per folder (path text) | of them with a path -D value | "
+                   "Other misses | Compiles with a path -D value | Freed by rule K |",
+                   "|---|---|---|---|---|---|---|"]
+        out.append("| {} {} #{} | {} | {} | {} | {} | {} | {} |".format(
+            r["step"], r["label"], r.get("rep", 1), sp.get("misses"), sp.get("kept_per_folder"),
+            sp.get("kept_with_path_define"), sp.get("other_misses"),
+            sp.get("compiles_with_path_define"), sp.get("freed_by_rule_k")))
+    return out
+
+
 def smoke(rows):
     base = None
     for r in rows:
@@ -165,6 +191,12 @@ def main(paths):
         print()
         print("\n".join(reasons(rs)))
         print()
+        fs = folder_split(rs)
+        if fs:
+            print("Misses of the second folder (from the debug log of its server):")
+            print()
+            print("\n".join(fs))
+            print()
         sm = smoke(rs)
         if sm:
             print("Smoke test (the build's own tests):")
