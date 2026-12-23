@@ -22,6 +22,18 @@ Not in this phase: new product features, a change of the size limit defaults, a 
 <decisions>
 ## Implementation Decisions
 
+### Owner decisions (2026-12-22)
+
+These come from the owner. They are decisions, not defaults, and they replace the "accepted by default" status where they touch an item below.
+
+- **C9-01:** the ccache URL uses the helper form.
+- **C9-02:** the helper starts the store owner by itself.
+- **C9-15:** `remote_only = true`.
+- **D-06:** a hung sccache server is a documented limit for v1.1 (no client deadline).
+- **D-08:** a missing helper program that fails the build is a documented limit (it follows from C9-01).
+- **CPATH-06** moves to the backlog, issue #67 (v1.2).
+- The opt-in path swap (option P, `SLICECACHE_CPP_PATH_SWAP`) must be made safer before it stays in the product.
+
 ### Order and split
 - **D-01 (accepted by default 2026-12-22, owner may override):** Three plans. Plan 10-01 (sccache-path faults) and plan 10-02 (launcher docs) run now, in parallel, with no shared file. Plan 10-03 (ccache-path faults, ccache docs and the last check of the fault texts) runs only after Phase 9 is complete; each of its tasks has a precondition on a Phase 9 artifact, because a `depends_on` cannot name a Phase 9 plan that does not exist yet. CFLT-01 and CFLT-02 stay open until plan 10-03 ends.
 
@@ -54,11 +66,11 @@ Not in this phase: new product features, a change of the size limit defaults, a 
 - **D-05 (accepted by default 2026-12-22, owner may override):** The limits stay as they are: the start patience 5 s (`PATIENCE`), the retry after a failed start 10 s (`LATER_RETRIES`), the peer find 1 s (`FIND_WAIT`), the peer copy 30 s (`COPY_WAIT`), the put 60 s (`PUT_LIMIT`), and the cache read timeout of the fork, 60 s (`SCCACHE_CACHE_READ_TIMEOUT_SECS`), as the outer limit of a get. No new get deadline: sccache has no 10 s limit as ccache has, and a large entry from a peer can need up to 30 s. A test that shows a longer wait is a bug, to fix in the code, not by a change of a constant. If plan 10-01 changes a limit, its SUMMARY lists it under "Docs to update", and plan 10-03 corrects the docs.
 
 ### A hung sccache server
-- **D-06 (accepted by default 2026-12-22, owner may override):** A paused or hung sccache server process is not one of the faults of CFLT-01. The sccache client has no deadline for the answer of its server (stock sccache is the same), and a deadline there would also cut long compiles that the server runs. The docs give it as a limit; a deadline for the first answer of the server is a deferred idea.
+- **D-06 (OWNER DECISION 2026-12-22):** A paused or hung sccache server process is not one of the faults of CFLT-01. The sccache client has no deadline for the answer of its server (stock sccache is the same), and a deadline there would also cut long compiles that the server runs. The docs give it as a limit; a deadline for the first answer of the server is a deferred idea.
 
 ### The ccache path matrix
 - **D-07 (accepted by default 2026-12-22, owner may override):** Phase 9 already plans tests for a missing helper, a helper that exits at start, the owner down, a slow `get`, `put` replace and 12 parallel compiles (09-CONTEXT "Tests"). Plan 10-03 adds the rest: a paused owner during a `put`, a full store, the owner killed during a build, the helper killed during a build, and an owner that cannot start. For success criterion 2, a test pauses the owner and checks that `remote_storage_timeout` of ccache stays 0 and `remote_storage_error` goes up (so the helper answered before the 10 s `data-timeout` of ccache), and that each compile ends in less than 10 s. When a Phase 9 test already covers a row, plan 10-03 names it and adds only the checks of D-03 that it lacks.
-- **D-08 (accepted by default 2026-12-22, owner may override):** A missing helper program is a build error with the helper form of the URL (Phase 9 decision C9-01, PENDING OWNER). This is against the phase goal as worded. Phase 10 does not fix it: the docs give it as a limit (run `slicecache setup --off` before you delete the programs; shells that are open, IDE and CI settings that copied the variables still fail). If Phase 9 has no test for it, plan 10-03 adds one: a new shell that sources the env file after the helper is gone builds with plain ccache, because of the guard of C9-14. This goes to the owner as a question.
+- **D-08 (OWNER DECISION 2026-12-22):** A missing helper program is a build error with the helper form of the URL (Phase 9 decision C9-01, decided by the owner on 2026-12-22). This is against the phase goal as worded. Phase 10 does not fix it: the docs give it as a limit (run `slicecache setup --off` before you delete the programs; shells that are open, IDE and CI settings that copied the variables still fail). If Phase 9 has no test for it, plan 10-03 adds one: a new shell that sources the env file after the helper is gone builds with plain ccache, because of the guard of C9-14. The owner accepted this limit on 2026-12-22 (it follows from C9-01).
 
 ### Tests
 - **D-09 (accepted by default 2026-12-22, owner may override):** New test files: `crates/slicecache/tests/cpp_faults.rs` (sccache path, plan 10-01) and `crates/slicecache/tests/ccache_faults.rs` (ccache path, plan 10-03). Helpers that both need (the pause guard, the PID of the process on a socket, the reference compile, the slow compiler wrapper) go into `crates/slicecache/tests/common/cpp.rs`. The isolation of Phase 6 stays (`CppSandbox`: an empty environment, own store, config, socket and `SCCACHE_DIR`; teardown stops what the test started; no test reaches port 4226, the user's config or `~/Library/Caches`). A ccache test skips when ccache is absent or older than 4.13, unless `SLICECACHE_TEST_REQUIRE_TOOLS` names `ccache` (the macOS CI job does).
@@ -84,7 +96,7 @@ Not in this phase: new product features, a change of the size limit defaults, a 
 - Phase 6 known limit for these docs: GCC 8 and Clang 10 are the floor of `-ffile-prefix-map`; an older compiler fails, and the off switch is the way out.
 - Phase 7 items for these docs: CMake 3.17 as the minimum; setup sees only the environment of its own shell; GUI IDEs (`launchctl setenv` and CMake presets are deferred); a CMake cache copied to another machine; an existing build folder keeps its launcher, also after `--off`.
 - Phase 8 and 8.1: the privacy rule for the owner's private project (aggregates only), and the published pages `docs/measurements/cmake-front.md`, `docs/measurements/path-defines.md` and `docs/cpp-relocatable-paths.md`.
-- Phase 9 (PENDING OWNER items the docs of plan 10-03 will publish): C9-01 helper form of the URL, C9-02 the helper starts the store owner, C9-15 `remote_only = true`. Also C9-07 (`err` at once when the owner is down), C9-08 (helper deadlines below 10 s for `get` and `put`), C9-16 (setup checks ccache 4.13 and the helper; `--off` removes the ccache lines and keeps the helper).
+- Phase 9 (owner decisions of 2026-12-22 that the docs of plan 10-03 will publish): C9-01 helper form of the URL, C9-02 the helper starts the store owner, C9-15 `remote_only = true`. Also C9-07 (`err` at once when the owner is down), C9-08 (helper deadlines below 10 s for `get` and `put`), C9-16 (setup checks ccache 4.13 and the helper; `--off` removes the ccache lines and keeps the helper).
 - Test isolation of Phase 6 (HARN-01, HARN-02) for every new test.
 
 ### Claude's Discretion
