@@ -19,20 +19,25 @@
       "status": "pending"
     },
     {
+      "number": "8.1",
+      "name": "C/C++ Path Defines Across Folders",
+      "status": "complete"
+    },
+    {
       "number": "9",
       "name": "ccache Storage Helper",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "10",
       "name": "Faults and Documentation",
-      "status": "pending"
+      "status": "in_progress"
     }
   ],
   "next": {
     "command": "/gsd-progress --next",
     "label": "Advance to the next step",
-    "reason": "Phase 3 of 6 · 40% · executing"
+    "reason": "Phase 3 of 6 · 50% · executing"
   },
-  "updated_at": "2026-12-22T12:30:48.779Z"
+  "updated_at": "2026-12-23T08:37:38.772Z"
 }

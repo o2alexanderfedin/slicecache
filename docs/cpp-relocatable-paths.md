@@ -20,6 +20,9 @@ What it costs, measured on a large CMake project (LLVM and clang, about 1,100 co
 In that project one `-D` line in the tests' CMake file put an absolute path on 724 of 725 test
 compiles. So each new worktree compiled all 724 again.
 
+In a measurement of the owner with the change on this page, 762 of 763 test compiles in a second
+worktree were identical.
+
 Who pays for it:
 
 - **Each new worktree or clone.** Agents and developers who work in several worktrees at the same
@@ -28,6 +31,10 @@ Who pays for it:
   workspace path). The peer-to-peer sharing of slicecache gives them nothing for these compiles.
 - **The cache itself.** Each folder stores its own copy of the same objects, so the disk fills
   faster and other entries are removed sooner.
+
+Two folders give identical objects only through identical relative paths. slicecache does this
+for the file paths by itself (see the next section). It does not rewrite a path in a compiled
+object after the compile.
 
 Why slicecache does not fix it alone: the path is real data for the program, not only a name. A
 test reads fixtures from it, writes scratch files into it, or runs a program from it. If the cache
@@ -64,7 +71,8 @@ programs. That is a wrong result with no error. So slicecache keeps such a compi
 compiles again in each new worktree, and on each machine that has the project in another folder.
 
 The fix is in the project: the compile command line must not hold an absolute path of the
-checkout. The program must find the path when it runs.
+checkout. The program must find the path when it runs. This is the one supported way to share
+such a compile.
 
 ## Step 1: count the compiles that have the problem
 
