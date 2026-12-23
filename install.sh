@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs slicecache for the present user and switches it on for all cargo projects and CMake builds (C/C++):
 #   curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh
-# Options go to `slicecache setup`, for example: ... | sh -s -- --share
+# Options go to `slicecache setup`, for example: ... | sh -s -- --share, or ... | sh -s -- --ccache
 set -eu
 
 fail() {

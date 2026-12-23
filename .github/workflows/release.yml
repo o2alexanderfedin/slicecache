@@ -42,7 +42,7 @@ jobs:
         run: |
           name=slicecache-${{ matrix.target }}
           mkdir "$name"
-          cp target/${{ matrix.target }}/release/{slicecache,sccache} README.md LICENSE "$name"
+          cp target/${{ matrix.target }}/release/{slicecache,sccache,ccache-storage-slicecache} README.md LICENSE "$name"
           cp third_party/sccache/LICENSE "$name/LICENSE-sccache"
           tar -czf "$name.tar.gz" "$name"
       - name: Try the packed programs
@@ -51,6 +51,7 @@ jobs:
           cd "$RUNNER_TEMP/try"
           export SLICECACHE_STORE="$PWD/store"
           ./sccache --version
+          test -f ./ccache-storage-slicecache && test -x ./ccache-storage-slicecache
           ./slicecache daemon & daemon=$!
           for _ in {1..50}; do ./slicecache stats >/dev/null 2>&1 && break; sleep 0.2; done
           ./slicecache put key README.md
