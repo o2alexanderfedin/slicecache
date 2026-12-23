@@ -1399,13 +1399,25 @@ mod tests {
             "-gsplit-dwarf",
             "-save-temps",
             "-Xclang -fno-pch-timestamp",
+            // An optimized compile can fold the bytes through any inlined call.
+            "-O",
+            "-O1",
+            "-O2",
+            "-O3",
+            "-Os",
+            "-Oz",
+            "-Og",
+            "-Ofast",
+            "-O0 -O2",
         ];
         for flag in flags {
             no_swap(&format!("-c src/a.c {flag} -DDATA=\"/tmp/p/data\""));
         }
-        let text = "-c src/a.c -gz=none -DDATA=\"/tmp/p/data\"";
-        let (_, env_vars) = compile(&swap_hook(&["DATA"]), text, "/tmp/p", &[]);
-        assert!(var(&env_vars, SWAP_VAR).is_some());
+        for flags in ["-gz=none", "-O0", "-O2 -O0"] {
+            let text = format!("-c src/a.c {flags} -DDATA=\"/tmp/p/data\"");
+            let (_, env_vars) = compile(&swap_hook(&["DATA"]), &text, "/tmp/p", &[]);
+            assert!(var(&env_vars, SWAP_VAR).is_some(), "{flags}");
+        }
     }
 
     #[test]

@@ -921,12 +921,11 @@ fn each_fallback_misses_in_clone_two_hits_in_its_own_clone_and_runs_right() {
     }
 }
 
-/// The known risk of option P (D-P8 of plan 08.1-02): a byte of the path that the compiler
-/// folds into a constant, and that has the same value in A and in the check spelling, is not
-/// found. The check sees equal objects, and clone two gets the answer of clone one. This test
-/// pins that wrong result, so that a change that catches it shows here.
+/// The risk that plan 08.1-03 closes (D-P8 of plan 08.1-02): a byte of the path that the
+/// compiler folds into a constant, and that has the same value in A and in the check spelling
+/// Bp. Clone two must not get the answer of clone one.
 #[test]
-fn a_folded_byte_that_both_spellings_agree_on_is_the_known_risk() {
+fn a_folded_byte_that_both_spellings_agree_on_misses_in_clone_two() {
     const FOLDED_BYTE: &str = r#"#include <cstdio>
 constexpr int answer = DATA_DIR[sizeof(DATA_DIR) - 2] == 'w' ? 7 : 3;
 int main() {
@@ -962,21 +961,267 @@ int main() {
     compile(&one);
     cache.wait_for("puts", 1);
     compile(&two);
-    assert_eq!(
-        compile_stats(&cache),
-        (1, 1),
-        "the check sees equal objects"
+    cache.wait_for("puts", 2);
+    assert_eq!(compile_stats(&cache), (0, 2), "a miss in clone two");
+    assert_eq!(link_and_run(&cache, &two, "fold.cpp", &[]), "7\n");
+}
+
+/// One case of the adversarial suite: a program that prints 7 when the last byte of the root
+/// in `DATA_DIR` is `w` (in the C++ cases through a fold that A and Bp agree on), else 3.
+struct Adversary {
+    name: &'static str,
+    /// The source, after `#include` lines that each case adds itself.
+    source: &'static str,
+    flags: &'static [&'static str],
+    /// `c` for C, else C++.
+    c: bool,
+}
+
+const LAST: &str = "DATA_DIR[sizeof(DATA_DIR) - 2]";
+
+/// The cases. `@` is [`LAST`].
+const ADVERSARIES: &[Adversary] = &[
+    Adversary {
+        name: "constexpr variable",
+        source: "constexpr int answer = @ == 'w' ? 7 : 3;\nint main() { std::printf(\"%d\\n\", answer); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "template argument",
+        source: "template <char C> int pick() { return C == 'w' ? 7 : 3; }\nint main() { std::printf(\"%d\\n\", pick<@>()); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "switch on a byte",
+        source: "int pick() { switch (@) { case 'w': return 7; default: return 3; } }\nint main() { std::printf(\"%d\\n\", pick()); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "array size",
+        source: "int main() { char buf[@ == 'w' ? 7 : 3]; std::printf(\"%d\\n\", (int)sizeof buf); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "string_view find",
+        source: "int main() { bool w = std::string_view(DATA_DIR).find('w', sizeof(DATA_DIR) - 2) != std::string_view::npos; if (w) std::printf(\"7\\n\"); else std::printf(\"3\\n\"); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "string_view find in a condition",
+        source: "int main() { if (std::string_view(DATA_DIR).find('w', sizeof(DATA_DIR) - 2) != std::string_view::npos) std::printf(\"7\\n\"); else std::printf(\"3\\n\"); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "strlen branch",
+        source: "int main() { std::printf(\"%d\\n\", std::strlen(DATA_DIR) > 1 && DATA_DIR[std::strlen(DATA_DIR) - 1] == 'w' ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "constexpr function in a condition",
+        source: "constexpr char last(const char *p) { while (p[1]) ++p; return *p; }\nint main() { std::printf(\"%d\\n\", last(DATA_DIR) == 'w' ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "byte in an initializer, -O0",
+        source: "int main() { int x = @ == 'w' ? 7 : 3; std::printf(\"%d\\n\", x); }\n",
+        flags: &["-O0"],
+        c: false,
+    },
+    Adversary {
+        name: "byte in an initializer, -O2",
+        source: "int main() { int x = @ == 'w' ? 7 : 3; std::printf(\"%d\\n\", x); }\n",
+        flags: &["-O2"],
+        c: false,
+    },
+    Adversary {
+        name: "const array copy",
+        source: "static const char d[] = DATA_DIR;\nint main() { std::printf(\"%d\\n\", d[sizeof d - 2] == 'w' ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "const array copy, -O2",
+        source: "static const char d[] = DATA_DIR;\nint main() { std::printf(\"%d\\n\", d[sizeof d - 2] == 'w' ? 7 : 3); }\n",
+        flags: &["-O2"],
+        c: false,
+    },
+    Adversary {
+        name: "const pointer",
+        source: "int main() { const char *const p = DATA_DIR; std::printf(\"%d\\n\", p[sizeof(DATA_DIR) - 2] == 'w' ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "lambda in a condition",
+        source: "int main() { auto f = [](const char *p) { while (p[1]) ++p; return *p == 'w'; }; std::printf(\"%d\\n\", f(DATA_DIR) ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "builtin memcmp",
+        source: "int main() { std::printf(\"%d\\n\", std::memcmp(DATA_DIR + sizeof(DATA_DIR) - 2, \"w\", 1) == 0 ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "multi-byte compare",
+        source: "int main() { std::printf(\"%d\\n\", std::strncmp(DATA_DIR + sizeof(DATA_DIR) - 3, \"-w\", 2) == 0 ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "one bit of a byte",
+        source: "int main() { std::printf(\"%d\\n\", (@ & 1) ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "inline helper, -O2",
+        source: "static inline bool endsw(const char *p) { return p[std::strlen(p) - 1] == 'w'; }\nint main() { std::printf(\"%d\\n\", endsw(DATA_DIR) ? 7 : 3); }\n",
+        flags: &["-O2"],
+        c: false,
+    },
+    Adversary {
+        name: "alias of a constexpr class, static",
+        source: "struct Last { constexpr Last(const char *p) : w(false) { while (p[1]) ++p; w = *p == 'w'; } bool w; };\nusing L2 = Last;\nstatic L2 v = DATA_DIR;\nint main() { std::printf(\"%d\\n\", v.w ? 7 : 3); }\n",
+        flags: &[],
+        c: false,
+    },
+    Adversary {
+        name: "C const array copy",
+        source: "static const char d[] = DATA_DIR;\nint main(void) { printf(\"%d\\n\", d[sizeof d - 2] == 'w' ? 7 : 3); return 0; }\n",
+        flags: &[],
+        c: true,
+    },
+    Adversary {
+        name: "C subscript",
+        source: "int main(void) { int x = @ == 'w' ? 7 : 3; printf(\"%d\\n\", x); return 0; }\n",
+        flags: &[],
+        c: true,
+    },
+];
+
+/// A use of the path that cannot fold: the suite expects it to hit in clone two.
+const CONTROL: Adversary = Adversary {
+    name: "control: the path as a whole string",
+    source: "int main() { const char *p = DATA_DIR; std::printf(\"%d\\n\", p != nullptr ? 7 : 3); }\n",
+    flags: &[],
+    c: false,
+};
+
+/// The variable that makes the suite write its results to a file and not assert, for a run on
+/// an older binary.
+const SUITE_REPORT: &str = "SLICECACHE_TEST_SWAP_SUITE_REPORT";
+
+/// The adversarial suite of plan 08.1-03, through the real binary. Each case compiles in clone
+/// one (the root ends in `f`) and then in clone two (the root ends in `-w`). A case is
+/// false-safe when clone two hits and its program prints another result than a build without
+/// the cache in clone two. Each compiler on `PATH` (`c++`, and `clang++` and `g++` when they
+/// are another compiler) runs each case.
+#[test]
+fn the_adversarial_suite_has_no_false_safe_hit() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("adv-one-f"), cache.path("adv-clone-two-w"));
+    let report = std::env::var_os(SUITE_REPORT);
+    let mut compilers = vec![("c++".to_owned(), "cc".to_owned())];
+    let version = |compiler: &str| run(&cache, &cache.path(""), compiler, &["--version"]);
+    let first = version("c++");
+    for (cxx, cc) in [("clang++", "clang"), ("g++", "gcc")] {
+        if cache.require_tool(cxx) && cache.require_tool(cc) && version(cxx) != first {
+            compilers.push((cxx.to_owned(), cc.to_owned()));
+        }
+    }
+    let (mut puts, mut lines, mut false_safe) = (0, Vec::new(), Vec::new());
+    let cases = ADVERSARIES.iter().chain(std::iter::once(&CONTROL));
+    for (n, case) in cases.enumerate() {
+        for (cxx, cc) in &compilers {
+            let (compiler, ext, std, includes) = if case.c {
+                (cc.as_str(), "c", "-std=c11", "#include <stdio.h>\n")
+            } else {
+                (
+                    cxx.as_str(),
+                    "cpp",
+                    "-std=c++20",
+                    "#include <cstdio>\n#include <cstring>\n#include <string_view>\n",
+                )
+            };
+            let name = format!("adv{n}-{}.{ext}", compiler.replace('+', "x"));
+            let source = format!("{includes}{}", case.source.replace('@', LAST));
+            for root in [&one, &two] {
+                std::fs::create_dir_all(root.join(".git")).unwrap();
+                std::fs::create_dir_all(root.join("src")).unwrap();
+                std::fs::write(root.join("src").join(&name), &source).unwrap();
+            }
+            let compile = |root: &Path| {
+                let define = format!("-DDATA_DIR=\"{}\"", text(root));
+                let src = text(&root.join("src").join(&name));
+                let object = format!("{name}.o");
+                let mut args = vec![std, define.as_str()];
+                args.extend_from_slice(case.flags);
+                args.extend(["-c", src.as_str(), "-o", object.as_str()]);
+                let mut c = cache.command(env!("CARGO_BIN_EXE_sccache"), root);
+                let out = c.arg(compiler).args(&args).env(SWAP, "DATA_DIR").output();
+                let out = out.unwrap();
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(out.status.success(), "{}: {stderr}", case.name);
+            };
+            compile(&one);
+            puts += 1;
+            cache.wait_for("puts", puts);
+            let (hits, _) = compile_stats(&cache);
+            compile(&two);
+            let hit = compile_stats(&cache).0 > hits;
+            if !hit {
+                puts += 1;
+                cache.wait_for("puts", puts);
+            }
+            let program = text(&two.join(format!("{name}.bin")));
+            let object = format!("{name}.o");
+            let mut link: Vec<&str> = case.flags.to_vec();
+            link.extend([object.as_str(), "-o", program.as_str()]);
+            run(&cache, &two, compiler, &link);
+            let cached = run(&cache, Path::new("/"), &program, &[]);
+            let define = format!("-DDATA_DIR=\"{}\"", text(&two));
+            let native = text(&two.join(format!("{name}.native")));
+            let src = text(&two.join("src").join(&name));
+            let mut args = vec![std, define.as_str()];
+            args.extend_from_slice(case.flags);
+            args.extend([src.as_str(), "-o", native.as_str()]);
+            run(&cache, &two, compiler, &args);
+            let native = run(&cache, Path::new("/"), &native, &[]);
+            let wrong = hit && cached != native;
+            lines.push(format!(
+                "{}\t{compiler}\t{}\tcached {}\tnative {}{}",
+                case.name,
+                if hit { "hit" } else { "miss" },
+                cached.trim(),
+                native.trim(),
+                if wrong { "\tFALSE-SAFE" } else { "" }
+            ));
+            if wrong {
+                false_safe.push(format!("{} ({compiler})", case.name));
+            }
+            if std::ptr::eq(case, &CONTROL) && report.is_none() {
+                assert!(hit, "the control must still hit ({compiler})");
+            }
+        }
+    }
+    let summary = format!(
+        "{}\nfalse-safe: {} of {} runs\n",
+        lines.join("\n"),
+        false_safe.len(),
+        lines.len()
     );
-    // A build without the cache in clone two prints 7; the hit prints the 3 of clone one.
-    let define = format!("-DDATA_DIR=\"{}\"", text(&two));
-    let native = text(&two.join("native"));
-    let source = text(&two.join("src/fold.cpp"));
-    run(
-        &cache,
-        &two,
-        "c++",
-        &["-std=c++17", &define, &source, "-o", &native],
-    );
-    assert_eq!(run(&cache, Path::new("/"), &native, &[]), "7\n");
-    assert_eq!(link_and_run(&cache, &two, "fold.cpp", &[]), "3\n");
+    match report {
+        Some(file) => std::fs::write(file, summary).unwrap(),
+        None => assert!(false_safe.is_empty(), "{summary}"),
+    }
 }
