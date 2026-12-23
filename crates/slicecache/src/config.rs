@@ -9,6 +9,7 @@ use slicecache_core::SizeLimit;
 use slicecache_net_libp2p::GroupKey;
 use slicecache_store_slicefs::StoreFolder;
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -156,6 +157,72 @@ pub fn group_key_in_file(args: &ConfigArgs) -> Result<(PathBuf, Option<String>)>
     };
     let key = read_file(&path)?.and_then(|file| file.group_key);
     Ok((path, key.filter(|key| !key.is_empty())))
+}
+
+/// The folder of the sockets of the store owners of this user. Not $TMPDIR: it can be long, and
+/// can differ between two shells.
+pub fn sockets_folder() -> PathBuf {
+    PathBuf::from(format!(
+        "/tmp/slicecache-{}",
+        rustix::process::getuid().as_raw()
+    ))
+}
+
+/// The socket on which the owner of `store` serves the frames of ccache storage helpers. It
+/// depends only on the store, because the helper knows only the store and the config file. The
+/// path is far below the limit of a socket path.
+pub fn crsh_socket(store: &Path) -> PathBuf {
+    sockets_folder().join(format!("{:016x}.crsh", store_hash(store)))
+}
+
+/// The hash of a store path that names the sockets of its owner.
+pub fn store_hash(store: &Path) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    store.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The config file (it may be absent) and the store folder, as a daemon with these settings
+/// finds them: the flag or variable, else the default file; the flag or variable, else the
+/// file, else the default store. A config file that cannot be read is an error.
+pub fn config_and_store(args: &ConfigArgs) -> Result<(PathBuf, PathBuf)> {
+    let config = match &args.config {
+        Some(path) => absolute(path)?,
+        None => default_file().context("HOME is not set")?,
+    };
+    let file = read_file(&config)?.unwrap_or_default();
+    let store = match &args.store {
+        Some(path) => absolute(path)?,
+        None => file.store.or_else(default_store).context(
+            "there is no folder for the store, because HOME is not set; give one with --store",
+        )?,
+    };
+    Ok((config, store))
+}
+
+/// What the ccache helper needs: the owner socket of its store and the largest value.
+#[derive(Debug)]
+pub struct HelperSettings {
+    pub owner_socket: PathBuf,
+    pub max_entry_bytes: u64,
+}
+
+/// The settings of the ccache helper, from the config file and the store of its URL. It reads
+/// no variable: the helper gets the environment of the first ccache process, which can be of
+/// another project.
+pub fn helper_settings(config: &Path, store: &Path) -> Result<HelperSettings> {
+    let file = read_file(config)?.unwrap_or_default();
+    Ok(HelperSettings {
+        owner_socket: crsh_socket(store),
+        max_entry_bytes: file.max_entry_bytes.unwrap_or(MAX_ENTRY_BYTES),
+    })
+}
+
+/// The folder for the log of the ccache helper: `$XDG_STATE_HOME/slicecache`, else
+/// `~/.local/state/slicecache`.
+pub fn state_folder() -> Result<PathBuf> {
+    let folder = folder("XDG_STATE_HOME").or_else(|| Some(folder("HOME")?.join(".local/state")));
+    Ok(folder.context("HOME is not set")?.join("slicecache"))
 }
 
 /// The home folder of the user.
@@ -359,6 +426,24 @@ mod tests {
         let path = folder.path().join("config.toml");
         std::fs::write(&path, file).unwrap();
         resolve(args(path, flag)).unwrap().size_limit
+    }
+
+    #[test]
+    fn the_helper_settings_come_from_the_file_only() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = folder.path().join("store");
+        let absent = folder.path().join("absent.toml");
+        let settings = helper_settings(&absent, &store).unwrap();
+        assert_eq!(settings.max_entry_bytes, 1 << 30);
+        assert_eq!(settings.owner_socket, crsh_socket(&store));
+        let file = folder.path().join("config.toml");
+        std::fs::write(&file, "max_entry_bytes = 1000\n").unwrap();
+        let settings = helper_settings(&file, &store).unwrap();
+        assert_eq!(settings.max_entry_bytes, 1000);
+        assert_eq!(settings.owner_socket, crsh_socket(&store));
+        std::fs::write(&file, "max_entry_bytes = 1000\nnot toml\n").unwrap();
+        let text = format!("{:#}", helper_settings(&file, &store).unwrap_err());
+        assert!(text.contains("config.toml, line 2"), "{text}");
     }
 
     #[test]

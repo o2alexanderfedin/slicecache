@@ -16,7 +16,7 @@ Owner decisions already made and not asked again: debug paths relative and share
 
 | Option | Description | Selected |
 |--------|-------------|----------|
-| `slicecache://local helper=<abs> @config=<abs>` | ccache spawns and reaps the helper; no `PATH` dependency (X1b); store identity in the endpoint (X7). A missing helper is exit 1 (X1d) | ✓ (PENDING OWNER) |
+| `slicecache://local helper=<abs> @config=<abs>` | ccache spawns and reaps the helper; no `PATH` dependency (X1b); store identity in the endpoint (X7). A missing helper is exit 1 (X1d) | ✓ (owner decision 2026-12-22) |
 | `crsh:<owner socket>` | No helper process; a missing listener is a 0 ms miss (X1f, X6). Nothing starts the owner; `--stop-storage-helpers` sends `stop` to the owner (X1e) | |
 | `slicecache://local`, helper found on `PATH` | Shortest line; exit 1 when `PATH` differs (X1c) | |
 | Both forms in setup (flag) | More text and tests for little gain in v1.1 | |
@@ -29,7 +29,7 @@ Owner decisions already made and not asked again: debug paths relative and share
 
 | Option | Description | Selected |
 |--------|-------------|----------|
-| Lease owner; helper starts `sccache --start-server` when nobody answers | Works for ccache-only users after a reboot; uses the existing single owner | ✓ (PENDING OWNER) |
+| Lease owner; helper starts `sccache --start-server` when nobody answers | Works for ccache-only users after a reboot; uses the existing single owner | ✓ (owner decision 2026-12-22) |
 | Lease owner; helper never starts it | No second start path; ccache-only users get no cache until something else starts the owner | |
 | Login service keeps `slicecache daemon` up | Always up; a service to install and remove per OS | |
 | The helper opens the store itself | Breaks CCH-03 and the one-lease rule | |
@@ -94,7 +94,7 @@ Owner decisions already made and not asked again: debug paths relative and share
 
 | Option | Description | Selected |
 |--------|-------------|----------|
-| `remote_only = true` | Store once; a fault means no cache for that time | ✓ (PENDING OWNER) |
+| `remote_only = true` | Store once; a fault means no cache for that time | ✓ (owner decision 2026-12-22) |
 | `remote_only = false` | Local hits during a fault (X9); each entry kept twice | |
 
 ---
