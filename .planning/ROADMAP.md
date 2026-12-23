@@ -83,7 +83,7 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
   3. Each wrong-hit case misses in the second clone: the macro used as a string, only in a `#pragma`, as `"-I" ROOT`, as a wide string, as `sizeof(ROOT)`; `-g3`; `-grecord-command-line`; PCH; `-Wp,-D`; `rewrite_includes_only` mode with a used macro; `-fmodule-file`
   4. A two-worktree build of a real CMake project reports the test-compile hits in the second worktree before and after the change
   5. `tests/sccache.rs` and `tests/cpp.rs` pass
-**Plans**: 3 plans
+**Plans**: 3/3 plans complete
 
 Plans:
 - [x] 08.1-01-PLAN.md - Rule K in the fork with its guards, tests first, measurement and docs
@@ -137,6 +137,6 @@ Phases execute in numeric order: 6 → 7 → 8 → 8.1 → 9 → 10
 | 6. C/C++ Through the Linked sccache | v1.1 | 3/3 | Complete    | 2026-12-21 |
 | 7. C/C++ Launcher Setup | v1.1 | 2/2 | Complete    | 2026-12-21 |
 | 8. Real CMake Project Measurement | v1.1 | 0/TBD | Not started | - |
-| 8.1. C/C++ Path Defines Across Folders | v1.1 | 3/3 | Rule K done; P removed by owner decision 2026-12-23 | - |
+| 8.1. C/C++ Path Defines Across Folders | v1.1 | 3/3 | Complete    | 2026-12-23 |
 | 9. ccache Storage Helper | v1.1 | 5/6 | In Progress | - |
 | 10. Faults and Documentation | v1.1 | 2/3 | In Progress (10-03 waits for Phase 9) | - |
