@@ -79,8 +79,8 @@ Identical objects come only from identical relative paths. slicecache does this 
 paths by itself (the prefix maps and the basedirs). It cannot do it for a `-D` value with an
 absolute path that the code uses: rule K shares only the compiles that do not use the path, and a
 compile that uses the path stays per folder. To share it too, the project must give the path to
-the program at run time, not in a `-D` value. With that change in the project above, 762 of 763
-test compiles in a second worktree were identical. The steps, with CMake and C++ code, are in
+the program at run time, not in a `-D` value. In a measurement of the owner with that change, 762
+of 763 test compiles in a second worktree were identical. The steps, with CMake and C++ code, are in
 [cpp-relocatable-paths.md](../cpp-relocatable-paths.md). In short:
 
 - A scratch folder: keep a `-D` with only the leaf, and get the base from an environment variable

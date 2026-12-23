@@ -15,10 +15,13 @@ What it costs, measured on a large CMake project (LLVM and clang, about 1,100 co
 |---|---|
 | No change in the project | 0 of 724 (slicecache before rule K) |
 | No change in the project, with rule K | 71 of 724 |
-| With the change on this page | 762 of 763 identical |
+| With the change on this page | the target is all of them |
 
 In that project one `-D` line in the tests' CMake file put an absolute path on 724 of 725 test
 compiles. So each new worktree compiled all 724 again.
+
+In a measurement of the owner with the change on this page, 762 of 763 test compiles in a second
+worktree were identical.
 
 Who pays for it:
 
