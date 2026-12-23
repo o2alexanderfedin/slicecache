@@ -110,10 +110,7 @@ impl CppSandbox {
     /// the compile. Then the stats of sccache must name the sandbox store.
     pub fn wait_for(&self, name: &str, wanted: u64) -> Value {
         for _ in 0..200 {
-            let mut c = self.sandbox.store("store").command(&["stats", "--json"]);
-            // There is no answer while the server starts.
-            let stats: Value =
-                serde_json::from_slice(&c.output().unwrap().stdout).unwrap_or_default();
+            let stats = self.stats();
             if stats[name] == wanted {
                 let shown = self.show_stats();
                 let store = format!("slicecache: {}", self.store().display());
@@ -123,6 +120,28 @@ impl CppSandbox {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         panic!("{name} is not {wanted}: {}", self.show_stats());
+    }
+
+    /// Wait until the stat `name` of the store is `min` or more. Then the stats of sccache must
+    /// name the sandbox store.
+    pub fn wait_at_least(&self, name: &str, min: u64) -> Value {
+        for _ in 0..200 {
+            let stats = self.stats();
+            if stats[name].as_u64().is_some_and(|n| n >= min) {
+                let shown = self.show_stats();
+                let store = format!("slicecache: {}", self.store().display());
+                assert!(shown.contains(&store), "{shown}");
+                return stats;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{name} is not {min} or more: {}", self.show_stats());
+    }
+
+    /// What `slicecache stats --json` gives for the store, or `Null` while the server starts.
+    pub fn stats(&self) -> Value {
+        let mut c = self.sandbox.store("store").command(&["stats", "--json"]);
+        serde_json::from_slice(&c.output().unwrap().stdout).unwrap_or_default()
     }
 
     /// What `sccache --show-stats` writes.
@@ -188,6 +207,80 @@ impl Drop for CppSandbox {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The `-ffile-prefix-map` flags that slicecache adds for a project at `root`, in its order: one
+/// for each spelling of the root (as written, and with no symbolic link), the shorter first.
+pub fn prefix_maps(root: &Path) -> Vec<String> {
+    let written = root.to_str().unwrap().to_owned();
+    let real = std::fs::canonicalize(root).unwrap();
+    let mut spellings = vec![written, real.to_str().unwrap().to_owned()];
+    spellings.sort_by_key(String::len);
+    spellings
+        .iter()
+        .map(|s| format!("-ffile-prefix-map={s}=."))
+        .collect()
+}
+
+/// The PID of the process that has `socket` open, or `None`. The socket must be in a sandbox
+/// below `/tmp/slc-`, so that a test never signals a process of the user.
+pub fn pid_on(socket: &Path) -> Option<u32> {
+    assert!(
+        socket.starts_with("/tmp") && text(socket).contains("/slc-"),
+        "{socket:?}"
+    );
+    let out = Command::new("lsof").arg("-t").arg(socket).output().unwrap();
+    let pid: u32 = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()?;
+    assert_ne!(pid, std::process::id(), "the test itself has {socket:?}");
+    Some(pid)
+}
+
+/// Write a slow compiler, the sh script `cc`, into `dir` and return its path. For a compile
+/// (`-c`), it adds a line to `marker`, sleeps `seconds` and then runs the `cc` of `PATH`. Else it
+/// runs that `cc` at once. Its name is `cc`, because slicecache adds its path maps only for a
+/// compiler with the name of GCC or Clang. `dir` must not be on `PATH`.
+pub fn slow_compiler(dir: &Path, marker: &Path, seconds: u32) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("cc");
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = -c ]; then\n    \
+         echo \"$$\" >> '{}'\n    sleep {seconds}\n    break\n  fi\ndone\nexec cc \"$@\"\n",
+        marker.display()
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    path
+}
+
+/// A process that `kill -STOP` paused. Drop sends `kill -CONT`. Declare it after the sandboxes
+/// of the test, so that it drops first and the teardown can stop the server.
+pub struct Paused(u32);
+
+impl Paused {
+    pub fn new(pid: u32) -> Paused {
+        let status = Command::new("kill")
+            .args(["-STOP", &pid.to_string()])
+            .status();
+        assert!(status.unwrap().success(), "kill -STOP {pid}");
+        Paused(pid)
+    }
+}
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-CONT", &self.0.to_string()])
+            .status();
+    }
+}
+
+fn text(path: &Path) -> String {
+    path.to_str().unwrap().to_owned()
 }
 
 /// True when the CI variable [`REQUIRE_TOOLS`] names the program `name`.
