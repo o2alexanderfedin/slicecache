@@ -218,6 +218,13 @@ pub fn helper_settings(config: &Path, store: &Path) -> Result<HelperSettings> {
     })
 }
 
+/// The folder for the log of the ccache helper: `$XDG_STATE_HOME/slicecache`, else
+/// `~/.local/state/slicecache`.
+pub fn state_folder() -> Result<PathBuf> {
+    let folder = folder("XDG_STATE_HOME").or_else(|| Some(folder("HOME")?.join(".local/state")));
+    Ok(folder.context("HOME is not set")?.join("slicecache"))
+}
+
 /// The home folder of the user.
 pub fn home() -> Result<PathBuf> {
     folder("HOME").context("HOME is not set")

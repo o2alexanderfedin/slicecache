@@ -167,12 +167,8 @@ fn a_get_with_no_owner_starts_the_server_and_then_round_trips() {
     std::thread::sleep(Duration::from_secs(3));
     let mut client = helper.client();
     let value = Bytes::from_static(b"the value of the entry");
-    assert_eq!(
-        helper
-            .block(client.put(&key("k"), value.clone(), true))
-            .unwrap(),
-        true
-    );
+    let stored = helper.block(client.put(&key("k"), value.clone(), true));
+    assert!(stored.unwrap());
     assert_eq!(helper.block(client.get(&key("k"))).unwrap(), Some(value));
 }
 
@@ -181,6 +177,13 @@ fn stop_ends_the_helper() {
     let cache = CppSandbox::new();
     let started = cache.sccache(&["--start-server"]);
     assert!(started.status.success(), "{started:?}");
+    // The server opens the store after its start, and then binds the socket for ccache.
+    let socket = cache.crsh_socket();
+    assert!(
+        wait_for_file(&socket, Duration::from_secs(30)),
+        "{}",
+        socket.display()
+    );
     let mut helper = Helper::start(&cache, "0");
     let mut client = helper.client();
     assert_eq!(helper.block(client.get(&key("k"))).unwrap(), None);
