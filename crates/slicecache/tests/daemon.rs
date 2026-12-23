@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Sandbox, xorshift};
+use slicecache_crsh::Client;
 use std::fs::{DirBuilder, File};
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -337,4 +338,42 @@ fn make_dir(path: &Path, mode: u32) {
     DirBuilder::new().mode(mode).create(path).unwrap();
     // The umask can take bits away from the mode of `create`.
     std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn the_daemon_serves_ccache_frames_and_stays_after_stop() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.store("store");
+    let daemon = store.start();
+    let socket = common::cpp::crsh_socket(&sandbox.path("store"));
+    assert_eq!(mode(&socket), 0o600, "{}", socket.display());
+    assert_eq!(mode(socket.parent().unwrap()), 0o700);
+    // A second daemon stops at the store lock, before it touches a socket.
+    store.refusal();
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let mut client = Client::connect(&socket, 1 << 20).await.unwrap();
+        assert!(client.put(b"key", b"value", true).await.unwrap());
+        let value = client.get(b"key").await.unwrap();
+        assert_eq!(value.as_deref(), Some(&b"value"[..]));
+        client.stop().await.unwrap();
+        // The daemon serves other tools too, so a stop ends only that connection.
+        let mut client = Client::connect(&socket, 1 << 20).await.unwrap();
+        let value = client.get(b"key").await.unwrap();
+        assert_eq!(value.as_deref(), Some(&b"value"[..]));
+    });
+    let out = daemon
+        .client
+        .command(&["stats", "--json"])
+        .output()
+        .unwrap();
+    let stats: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (stats["puts"].as_u64(), stats["hits"].as_u64()),
+        (Some(1), Some(2))
+    );
+
+    assert!(daemon.terminate().success());
+    assert!(!socket.exists(), "the daemon removes its ccache socket");
 }
