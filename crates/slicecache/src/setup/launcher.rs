@@ -36,12 +36,18 @@ pub fn quote(text: &str) -> String {
 /// The new text of the file: the old text with the launcher group for this `sccache`.
 pub fn env_text(sccache: &str, old: &str) -> Result<String> {
     one_line(sccache)?;
-    check_ours(old)?;
     let value = quote(sccache);
     let group = format!(
         "{LAUNCHER_GROUP}\nexport CMAKE_C_COMPILER_LAUNCHER={value}\n\
          export CMAKE_CXX_COMPILER_LAUNCHER={value}\n"
     );
+    with_group(old, LAUNCHER_GROUP, &group)
+}
+
+/// The text with `group`, whose first line is `header`, in the place of the group with that
+/// header, or at the end. The other groups stay as they are.
+pub fn with_group(old: &str, header: &str, group: &str) -> Result<String> {
+    check_ours(old)?;
     if old.is_empty() {
         return Ok(format!("{MARKER}\n{group}"));
     }
@@ -51,9 +57,9 @@ pub fn env_text(sccache: &str, old: &str) -> Result<String> {
     for line in old.split_inclusive('\n') {
         let bare = line.trim_end_matches(['\n', '\r']);
         if bare.starts_with(GROUP_START) {
-            in_group = bare == LAUNCHER_GROUP;
+            in_group = bare == header;
             if in_group && !found {
-                text += &group;
+                text += group;
                 found = true;
             }
         }
@@ -65,9 +71,15 @@ pub fn env_text(sccache: &str, old: &str) -> Result<String> {
         if !text.ends_with('\n') {
             text.push('\n');
         }
-        text += &group;
+        text += group;
     }
     Ok(text)
+}
+
+/// True when the text has the group whose first line is `header`.
+pub fn has_group(text: &str, header: &str) -> bool {
+    text.lines()
+        .any(|line| line.trim_end_matches('\r') == header)
 }
 
 /// The line that sources the file. It does nothing, and exits 0, when the file is not there:
@@ -171,7 +183,7 @@ pub fn with_profile_line(text: &[u8], line: &str) -> Vec<u8> {
     text
 }
 
-fn one_line(path: &str) -> Result<()> {
+pub fn one_line(path: &str) -> Result<()> {
     if path.contains(['\n', '\r']) {
         bail!("the path {path:?} has a line break");
     }

@@ -166,7 +166,10 @@ pub fn conflicts(
             });
         }
     }
-    let names = vars.keys().filter(|name| name.starts_with("CCACHE_"));
+    // Setup writes these itself (`--ccache`).
+    let names = vars.keys().filter(|name| {
+        name.starts_with("CCACHE_") && !super::ccache::VARIABLES.contains(&name.as_str())
+    });
     let names: Vec<String> = names.cloned().collect(); // sorted, from the BTreeMap
     if !names.is_empty() {
         found.push(Conflict::Ccache(names));

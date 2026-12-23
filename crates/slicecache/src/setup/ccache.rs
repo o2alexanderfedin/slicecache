@@ -4,10 +4,99 @@
 //!
 //! The functions are pure: they read no environment and touch no file.
 
+use super::launcher::{one_line, quote};
+use anyhow::Result;
+
+/// The variables of the group. The conflict check of setup does not warn about them.
+pub const VARIABLES: [&str; 3] = [
+    "CCACHE_REMOTE_STORAGE",
+    "CCACHE_REMOTE_ONLY",
+    "CCACHE_NOCOMPRESS",
+];
+
+/// The first line of the group.
+pub const GROUP: &str = "# slicecache: ccache storage helper";
+
+/// The first ccache with storage helpers.
+pub const MIN_VERSION: (u32, u32, u32) = (4, 13, 0);
+
+/// The version in the first line of `ccache --version`: `ccache version X.Y[.Z]`.
+pub fn version(text: &str) -> Option<(u32, u32, u32)> {
+    let first = text.lines().next()?;
+    let mut parts = first.strip_prefix("ccache version ")?.trim().split('.');
+    let mut part = || parts.next().map(str::parse::<u32>);
+    match (part(), part(), part()) {
+        (Some(Ok(major)), Some(Ok(minor)), None) => Some((major, minor, 0)),
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch))) => Some((major, minor, patch)),
+        _ => None,
+    }
+}
+
+pub fn new_enough(version: (u32, u32, u32)) -> bool {
+    version >= MIN_VERSION
+}
+
+/// Each byte that is not a letter, a digit, `-`, `.`, `_`, `~` or `/` as `%XX`. ccache splits
+/// its URL at spaces, and decodes the values.
+pub fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(char::from(byte));
+            }
+            _ => out += &format!("%{byte:02X}"),
+        }
+    }
+    out
+}
+
+/// The URL for ccache: the helper by its absolute path, so that `PATH` does not matter, and
+/// the config file and the store, so that each store has its own helper.
+pub fn remote_storage(helper: &str, config: &str, store: &str) -> String {
+    format!(
+        "slicecache://local helper={} @config={} @store={}",
+        percent_encode(helper),
+        percent_encode(config),
+        percent_encode(store)
+    )
+}
+
+/// The group: all three variables, only when the helper is there. ccache fails a build when
+/// the helper of its URL is missing, and `CCACHE_REMOTE_ONLY` with no URL caches nothing.
+pub fn group(helper: &str, url: &str) -> Result<String> {
+    one_line(helper)?;
+    one_line(url)?;
+    Ok(format!(
+        "{GROUP}\nif [ -x {} ]; then\n  export {}={}\n  export {}=1\n  export {}=1\nfi\n",
+        quote(helper),
+        VARIABLES[0],
+        quote(url),
+        VARIABLES[1],
+        VARIABLES[2]
+    ))
+}
+
+/// The URL of the group in an env text.
+pub fn url_in(text: &str) -> Option<String> {
+    let prefix = format!("export {}=", VARIABLES[0]);
+    let mut in_group = false;
+    for line in text.lines() {
+        if line.starts_with("# slicecache: ") {
+            in_group = line == GROUP;
+        } else if in_group && let Some(value) = line.trim_start().strip_prefix(&prefix) {
+            let value = value.strip_prefix('\'')?.strip_suffix('\'')?;
+            return Some(value.replace("'\\''", "'"));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
     use std::process::Command;
 
     #[test]
