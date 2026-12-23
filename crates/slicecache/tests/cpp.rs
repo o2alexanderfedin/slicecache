@@ -729,11 +729,10 @@ const SWAP: &str = "SLICECACHE_CPP_PATH_SWAP";
 
 /// A C++ program that uses `DATA_DIR` at run time: it opens a data file through a concatenated
 /// literal and through `std::filesystem::path`, and prints the file, whether it is there and
-/// `sizeof(DATA_DIR)`. A `static_assert` reads the literal as a `string_view`.
+/// `sizeof(DATA_DIR)`. (A `static_assert` on the literal is a constant use, which guard (a) of
+/// plan 08.1-03 refuses, so it is not here.)
 const USES_THE_PATH: &str = r#"#include <cstdio>
 #include <filesystem>
-#include <string_view>
-static_assert(std::string_view(DATA_DIR).size() == sizeof(DATA_DIR) - 1, "one literal");
 int main() {
     std::FILE *f = std::fopen(DATA_DIR "/data.txt", "r");
     char line[64] = {0};
