@@ -99,13 +99,13 @@ Plans:
   3. The helper reads and writes entries through the process that owns the store lease, and never opens the store itself
   4. After an install from `install.sh` or a release package, `slicecache setup --ccache` configures ccache to use slicecache with `compression = false`
   5. With ccache, a C/C++ project gets hits from a second folder and from a peer, and the CMEAS script reports them
-**Plans**: 2/6 plans executed
+**Plans**: 3/6 plans executed
 
 Plans:
 - [x] 09-01-PLAN.md - Tracer: a ccache compile gets a remote hit through the helper, the owner's CRSH socket and the store (crate `slicecache-crsh`, helper program, CRSH socket in the sccache server and the daemon)
 - [x] 09-02-PLAN.md - The storage helper protocol v1 in full, tests first with no ccache: codec, server, client, all operations and limits
 - [ ] 09-03-PLAN.md - Helper policy and life: deadlines below the ccache timeout, fault memory, start of the store owner, bind first, idle exit, stop, info, log
-- [ ] 09-04-PLAN.md - `slicecache setup --ccache`: guarded env-file lines, refusals, install of the helper, release package, `--off`
+- [x] 09-04-PLAN.md - `slicecache setup --ccache`: guarded env-file lines, refusals, install of the helper, release package, `--off`
 - [ ] 09-05-PLAN.md - Real-ccache regression tests, the ccache 4.13 floor, ccache in CI, `install.sh --ccache` in the release workflow
 - [ ] 09-06-PLAN.md - CMEAS ccache arm: second folder and peer hits for abseil, and the report section (waits for 08-02 and 08-03)
 
@@ -132,5 +132,5 @@ Phases execute in numeric order: 6 → 7 → 8 → 8.1 → 9 → 10
 | 7. C/C++ Launcher Setup | v1.1 | 2/2 | Complete    | 2026-12-21 |
 | 8. Real CMake Project Measurement | v1.1 | 0/TBD | Not started | - |
 | 8.1. C/C++ Path Defines Across Folders | v1.1 | 2/2 | Plans done (K; P opt-in), PRs open | - |
-| 9. ccache Storage Helper | v1.1 | 2/6 | In Progress | - |
+| 9. ccache Storage Helper | v1.1 | 3/6 | In Progress | - |
 | 10. Faults and Documentation | v1.1 | 0/TBD | Not started | - |
