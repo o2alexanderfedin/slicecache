@@ -236,6 +236,31 @@ fn a_failed_bind_exits_1() {
     assert_eq!(status.map(|s| s.code()), Some(Some(1)));
 }
 
+/// A program that is open for writing cannot start on Linux ("Text file busy"). Here this
+/// test holds the file open for a short time, as a process that another test starts can do.
+/// After `warm_up`, the program starts.
+#[cfg(target_os = "linux")]
+#[test]
+fn warm_up_waits_while_a_new_program_is_busy() {
+    let cache = CppSandbox::new();
+    let program = cache.path("busy-true");
+    std::fs::copy("/bin/true", &program).unwrap();
+    let writer = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&program)
+        .unwrap();
+    let busy = std::process::Command::new(&program).status().unwrap_err();
+    assert_eq!(busy.kind(), std::io::ErrorKind::ExecutableFileBusy);
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(writer);
+    });
+    warm_up(&program);
+    let status = std::process::Command::new(&program).status().unwrap();
+    assert!(status.success());
+    holder.join().unwrap();
+}
+
 #[test]
 fn a_helper_with_no_sccache_beside_it_answers_err_at_once() {
     let cache = CppSandbox::new();

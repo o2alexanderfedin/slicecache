@@ -447,8 +447,27 @@ pub fn ccache_stats(print_stats: &str) -> BTreeMap<String, u64> {
 /// Run a program once with no variables, so that the next start is fast. macOS checks a new
 /// program file at its first start, and on a loaded machine that took 20 s: longer than the
 /// 10 s that ccache waits for a helper. The program may fail.
+///
+/// On Linux, a start can also fail with "Text file busy" just after a test copies or writes
+/// the program. Tests run in threads of one process: when another test starts a process while
+/// this file is open for writing, the new process keeps a copy of that file handle until its
+/// exec. So try again while the file is busy, and panic if it stays busy. After a return, the
+/// program starts.
 pub fn warm_up(program: &Path) {
-    let _ = Command::new(program).env_clear().output();
+    let limit = Instant::now() + Duration::from_secs(10);
+    loop {
+        match Command::new(program).env_clear().output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                assert!(
+                    Instant::now() < limit,
+                    "{} stays busy: {e}",
+                    program.display()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => return,
+        }
+    }
 }
 
 /// Wait until `path` exists, at most `limit`. True when it does.
