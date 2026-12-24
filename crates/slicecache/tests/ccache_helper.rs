@@ -8,7 +8,7 @@ use bytes::Bytes;
 use common::cpp::{CppSandbox, wait_for_file, warm_up};
 use futures_util::FutureExt;
 use slicecache_crsh::{Backend, Client, ClientError, Fault, Key, Server, StopMode};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
 use std::sync::Arc;
@@ -323,7 +323,12 @@ fn a_failed_start_waits_for_a_server_that_binds_late() {
     let ran = folder.join("sccache.ran");
     std::fs::remove_file(&ran).unwrap();
     let server = cache.server_socket();
-    std::fs::create_dir_all(server.parent().unwrap()).unwrap();
+    // Private, as the server makes it: a server refuses a folder that others can open.
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(server.parent().unwrap())
+        .unwrap();
     let _ = std::fs::remove_file(&server);
     let _running = std::os::unix::net::UnixListener::bind(&server).unwrap();
     let owner = cache.crsh_socket();
