@@ -28,7 +28,7 @@ The steps:
 - **folder**: a `git worktree` of the same commit at another path (another length), with a new target folder.
 - **peer** (Linux only, slicecache only): machine A builds cold and fills its store. Machine B has an empty store and the same group key, and builds in a folder at another path. Plain sccache has no peer step: it needs a cache server for that.
 
-"Not cacheable" is the sccache counter of calls that it does not cache. Most of them for plain sccache are links. Cache on disk is `du -sk` of the store or of `SCCACHE_DIR` after the server stopped.
+"Not cacheable" is the sccache counter of calls that it does not cache. For plain sccache it is 245 more than for slicecache (270 against 25), the same as the 245 more hits of slicecache (565 against 320): these are the links. This is a difference of counters, not a count of the links. Cache on disk is `du -sk` of the store or of `SCCACHE_DIR` after the server stopped. Only the cold and warm values hold build entries only. The plain sccache value of the folder step (386 MiB) also holds the entries of the 33 crates that the test run after its warm build compiled. The slicecache store at its folder step holds build entries only. So do not compare the two folder values.
 
 ## Mac (macOS, x86_64)
 
@@ -54,9 +54,9 @@ On Linux sccache does not cache links, so 318 entries are cacheable (565 on macO
 
 ## What the numbers show
 
-- Same folder again: slicecache got all 565 entries from the cache, the compiles and the 245 linked programs. Plain sccache got all 320 compiles, but linked the programs itself. So the warm build used 233 s of CPU with slicecache and 1,214 s with plain sccache (1,599 s with no cache).
+- Same folder again: slicecache got all 565 entries from the cache, the compiles and (from the counters) 245 linked programs. Plain sccache got all 320 compiles, but linked the programs itself. So the warm build used 233 s of CPU with slicecache and 1,214 s with plain sccache (1,599 s with no cache).
 - Second folder: slicecache got 530 of 565 entries (35 misses), and plain sccache 309 of 320 (11 misses) with `SCCACHE_BASEDIRS`. The CPU time was 334 s against 1,433 s.
-- Disk: the slicecache store is about 4 times larger than the plain sccache folder (1,028 MiB against 264 MiB after cold). It also keeps the linked programs (3,845 MB of entries in total), and plain sccache keeps no programs. So this table does not compare the same content.
+- Disk: the slicecache store is about 4 times larger than the plain sccache folder (1,028 MiB against 264 MiB after cold). It also keeps the linked programs (3,845 MB of entries in total, with the compiles), and plain sccache keeps no programs. So this table does not compare the same content.
 - Cold: both caches used a little more CPU than no cache (1,726 s and 1,773 s against 1,599 s). The wall times changed with the load of the Mac (20 to 67), so they do not show which cache is faster.
 - Peer: machine B with an empty store got all 318 entries from machine A, in a folder at another path. It received 227 MB for 1,474 MB of entries, with 0 bad chunks. The build took 169 s and 926 s of CPU, against 345 s and 1,244 s with no cache on B.
 
