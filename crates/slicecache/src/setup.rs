@@ -24,7 +24,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The end of each line that setup writes into the file of cargo. `--off` removes these lines.
 const MARK: &str = "# slicecache setup";
@@ -34,6 +34,9 @@ const PROGRAMS: [&str; 3] = ["sccache", "slicecache", ccache::HELPER];
 
 /// The time that a call of ccache may take.
 const CCACHE_LIMIT: Duration = Duration::from_secs(5);
+
+/// The time that the first run of a new helper may take (see [`warm`]).
+const WARM_LIMIT: Duration = Duration::from_secs(30);
 
 const INSTALL: &str = "curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh";
 
@@ -315,8 +318,52 @@ fn install(folder: &Path, with_helper: bool) -> Result<()> {
             let _ = std::fs::remove_file(&part);
             return Err(e).with_context(|| format!("cannot install {}", source.display()));
         }
+        if name == ccache::HELPER && !warm(&folder.join(name), WARM_LIMIT) {
+            eprintln!(
+                "warning: the first start of {} took more than {} s; the first ccache compile \
+                 can miss the cache",
+                folder.join(name).display(),
+                WARM_LIMIT.as_secs()
+            );
+        }
     }
     Ok(())
+}
+
+/// Run the new helper `program` one time, so that the first start of a new file (on macOS, a
+/// check of the file that can take longer than the 10 s that ccache waits) is over before
+/// ccache starts it. With no `CRSH_IPC_ENDPOINT` the helper ends at once. It runs with no
+/// variables, so it cannot touch the state of the user. False when it did not start or did not
+/// end within `limit`; this is no fault.
+fn warm(program: &Path, limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    let mut child = loop {
+        let started = Command::new(program)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match started {
+            Ok(child) => break child,
+            // Linux: another thread forked while the file was open for the copy.
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return false,
+        }
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 /// The ccache group for the installed `helper`. It refuses, before any change, when ccache is
@@ -625,6 +672,47 @@ mod tests {
     use super::*;
 
     const OURS: &str = "rustc-wrapper = \"/p/sccache\" # slicecache setup\nincremental = false # slicecache setup\n";
+
+    /// A program `name` in `folder` that runs the shell `script`.
+    fn script(folder: &Path, name: &str, script: &str) -> PathBuf {
+        let path = folder.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn warm_runs_the_helper_one_time_with_no_variables() {
+        let folder = tempfile::tempdir().unwrap();
+        let marker = folder.path().join("ran");
+        let m = marker.display();
+        let helper = script(
+            folder.path(),
+            "helper",
+            &format!("echo \"[$HOME][$CARGO][$CRSH_IPC_ENDPOINT]\" >> '{m}'; exit 2"),
+        );
+        assert!(warm(&helper, Duration::from_secs(30)));
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "[][][]\n");
+    }
+
+    #[test]
+    fn warm_stops_waiting_for_a_slow_helper() {
+        let folder = tempfile::tempdir().unwrap();
+        let helper = script(folder.path(), "helper", "exec /bin/sleep 30");
+        let start = std::time::Instant::now();
+        assert!(!warm(&helper, Duration::from_millis(300)));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn warm_of_a_helper_that_does_not_start_is_no_fault() {
+        let folder = tempfile::tempdir().unwrap();
+        assert!(!warm(&folder.path().join("none"), Duration::from_secs(1)));
+    }
 
     #[test]
     fn each_kind_of_file_gets_the_lines_one_time_and_loses_them_again() {
