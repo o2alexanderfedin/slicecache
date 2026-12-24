@@ -16,7 +16,7 @@
     {
       "number": "8",
       "name": "Real CMake Project Measurement",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "8.1",
@@ -26,7 +26,7 @@
     {
       "number": "9",
       "name": "ccache Storage Helper",
-      "status": "in_progress"
+      "status": "complete"
     },
     {
       "number": "10",
@@ -36,8 +36,8 @@
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 3 of 6 · 67% · executing"
+    "label": "Advance to the next step (verify)",
+    "reason": "Phase 3 of 6 · 83% · ready to verify"
   },
-  "updated_at": "2026-12-23T09:37:18.484Z"
+  "updated_at": "2026-12-24T05:20:19.219Z"
 }
