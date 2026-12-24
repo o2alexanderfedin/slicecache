@@ -8,58 +8,49 @@ The reasons for the main design choices are in [Why slicecache](docs/why.md).
 
 ## Results at a glance
 
-All builds ran on one shared Mac (macOS, 32 threads) and on two Linux VMs on that Mac, with other work at the same time. So the times compare the setups under the same conditions; they are not benchmarks. Details and raw rows: [Measured facts](#measured-facts) and [docs/measurements](docs/measurements/).
+Each number in these three tables comes from one build, on 2026-12-24. All builds ran back to back on one Mac (Intel Xeon W-3245, 32 threads, macOS 26.2), each with 4 jobs at nice 15. The Rust run and the C/C++ run were at the same time, and other work ran too, so the load average was 17 to 67. The peer builds ran on two Linux VMs (OrbStack, Ubuntu 24.04) on that Mac: machine A builds cold and fills its cache, and machine B, with an empty cache, builds at another path. Each tool has its documented setup for a second folder: **slicecache** is the `sccache` of this repository (for Rust in `RUSTC_WRAPPER`, for C/C++ as the compiler launcher) with its own store; **plain sccache** is stock sccache 0.21.0 with a local cache folder and `SCCACHE_BASEDIRS`; **plain ccache** is stock ccache 4.14 with its default compression, `base_dir` and `-ffile-prefix-map`; **ccache + slicecache** is ccache with the lines of `slicecache setup --ccache` (the slicecache store keeps the entries). All C/C++ setups have the same `-ffile-prefix-map`. Details, tests and raw rows: [Rust report](docs/measurements/matrix/rust.md), [C and C++ report](docs/measurements/matrix/c-cpp.md).
 
-The setups:
+Each cell: hits · wall time / CPU time in seconds. CPU is the build command plus the cache server. "Other folder" is a git worktree of the same commit at another path. "Disk" is the cache folder or store after the cold build. Bold: the lowest CPU time or disk of a column. Compare the times in one table only.
 
-- **slicecache**: the cache of slicecache (cargo through `sccache`, C/C++ through the CMake launcher).
-- **plain sccache**: stock sccache with its local cache folder.
-- **plain ccache**: stock ccache 4.14 with its local cache folder and its default zstd compression.
-- **ccache + slicecache**: ccache with the helper `ccache-storage-slicecache`; the slicecache store keeps the entries.
+**Rust: SliceFS v2.8.2, `cargo build --workspace --all-targets`**
 
-### Cache hits
+| Setup | Cold | Warm | Other folder | Peer (machine B, Linux) | Disk |
+|---|---|---|---|---|---|
+| no cache | 482 / 1,599 | - | - | 345 / 1,244 | - |
+| slicecache | 0 of 565 · 689 / **1,726** | 565 of 565 · 116 / **233** | 530 of 565 · 74 / **334** | 318 of 318 · 169 / **926**; 227 MB received for 1,474 MB of entries | 1,028 MiB |
+| plain sccache | 0 of 320 · 278 / 1,773 | 320 of 320 · 182 / 1,214 | 309 of 320 · 243 / 1,433 | needs a cache server | **264 MiB** |
 
-| Build | slicecache | plain sccache | plain ccache | ccache + slicecache |
-|---|---|---|---|---|
-| Rust (SliceFS): a clone in another folder | **529 of 564** | 290 of 564 (342 with `SCCACHE_BASEDIRS`) | no Rust | no Rust |
-| Rust: an empty machine, the cache is on a peer | **804 of 809**, build 47.5 s → 23.6 s | needs a cache server | no Rust | no Rust |
-| C++ (abseil, 439 compiles): second build | **439 of 439** | not measured yet | not measured yet | plan 09-06 |
-| C++ (abseil): git worktree | **439 of 439** | not measured yet | not measured yet | plan 09-06 |
-| C++ (private project, LLVM 22, 377 compiles): second build | **377 of 377** | not measured yet | 377 of 377 | plan 09-06 |
-| C++ (private project): git worktree | **375 of 377** | not measured yet | 375 of 377 | plan 09-06 |
-| C/C++: an empty machine, the cache is on a peer | plan 08-03 | needs a cache server | needs a cache server | plan 09-06 |
+On macOS, slicecache also caches the 245 linked programs (tests and binaries), so it has 565 entries and plain sccache has 320. On Linux, it does not cache links (318 entries).
 
-The 2 misses of the private project come from code that uses a path of its build folder (a `-D` value). No cache can share these; [cpp-relocatable-paths.md](docs/cpp-relocatable-paths.md) shows the project change that makes them shareable.
+**C: SQLite 3.51.1, 102 compiles and 1 link**
 
-### Disk use
+| Setup | Cold | Warm | Other folder | Peer (machine B, Linux) | Disk |
+|---|---|---|---|---|---|
+| no cache | 27.7 / 54.5 | - | - | 27.8 / 55.6 | - |
+| slicecache | 0 of 102 · 31.8 / 59.2 | 102 of 102 · 14.6 / 23.1 | 102 of 102 · 19.2 / 27.7 | 102 of 102 · 13.8 / 16.1; 3.4 MiB received for 8.9 MiB | **3.2 MiB** |
+| plain sccache | 0 of 102 · 27.1 / **55.1** | 102 of 102 · 11.3 / 12.8 | 102 of 102 · 16.6 / 18.6 | needs a cache server | 5.7 MiB |
+| plain ccache | 0 of 102 · 29.6 / 65.0 | 102 of 102 · 11.5 / **11.8** | 102 of 102 · 16.1 / **16.4** | needs a cache server | 11.2 MiB \* |
+| ccache + slicecache | 0 of 102 · 59.1 / 56.7 | 102 of 102 · 13.3 / 14.9 | 102 of 102 · 19.9 / 16.0 | 102 of 102 · 15.3 / **16.0**; 3.7 MiB received for 9.6 MiB | 10.7 MiB \* |
 
-| Content | slicecache store | sccache format (zstd per entry) | plain ccache |
-|---|---|---|---|
-| Rust: a real, old local sccache folder | **3.2 GiB** | 8.4 GiB (the folder) | - |
-| C++ (private project): one build | **1,719 MiB** | 1,927 MiB \* | 1,929 MiB |
-| C++ (abseil): one build | 162 MiB | **136 MiB** \* | not measured yet |
-| C++ (abseil): added by a commit that changes a header | **21.6 MiB** | 42.7 MiB \* | not measured yet |
-| Rust: bytes sent by a peer to fill an empty machine | **243 MB for 1,417 MB of entries (17%)** | - | - |
+\* About 6.7 MiB of this is fixed files of ccache (stats and an inode cache), not entries.
 
-\* Computed, not from a real sccache run: each distinct object file one time, compressed with zstd level 1, as sccache stores its entries.
+**C++: abseil-cpp 0421b82 with its tests, 439 compiles**
 
-For one small build, a per-file zstd cache can be smaller than the store (abseil). The store gains when builds have equal chunks: large objects, new versions of the same code, and many machines.
+| Setup | Cold | Warm | Other folder | Peer (machine B, Linux) | Disk |
+|---|---|---|---|---|---|
+| no cache | 418.8 / 1,584.3 | - | - | 348.5 / 1,381.6 | - |
+| slicecache | 2 of 439 · 563.0 / 1,790.5 | 439 of 439 · 56.9 / 273.3 | 439 of 439 · 72.8 / 321.4 | 439 of 439 · 45.3 / 158.7; 162.8 MiB received for 1,006.8 MiB | 162.9 MiB |
+| plain sccache | 2 of 439 · 369.6 / 1,492.3 | 439 of 439 · 21.2 / 134.5 | 439 of 439 · 19.1 / **128.8** | needs a cache server | 206.8 MiB |
+| plain ccache | 2 of 439 · 373.8 / **1,418.9** | 439 of 439 · 22.3 / **133.1** | 439 of 439 · 26.1 / 150.3 | needs a cache server | **162.6 MiB** |
+| ccache + slicecache | 2 of 439 · 449.8 / 1,608.1 | 439 of 439 · 29.9 / 159.4 | 439 of 439 · 21.4 / 135.1 | 439 of 439 · 40.8 / **104.3**; 169.3 MiB received for 1,022.6 MiB | 186.0 MiB |
 
-### Speed
+What the tables show:
 
-| Build | No cache or cold | Full cache |
-|---|---|---|
-| C++ (abseil), CPU | 1,567 s | 335–356 s (4.5 times less) |
-| C++ (private project), CPU, slicecache | 9,419 s | 714–742 s (13 times less) |
-| C++ (private project), CPU, plain ccache | 8,983 s | 668–847 s |
-
-On a cache hit, slicecache and plain ccache use about the same CPU time.
-
-### Still to measure
-
-- Linux with GCC, and C/C++ from a peer machine (plan 08-03, running).
-- ccache + slicecache: second folder and peer (plan 09-06).
-- plain sccache on abseil: cold, warm and git worktree.
+- All caches got all hits in the same folder and in the other folder for C and C++. For Rust, slicecache got 530 of 565 in the other folder, and plain sccache 309 of 320.
+- Only the slicecache setups share a cache between machines with no cache server. Machine B got all entries from machine A and received 15 to 17% of the entry bytes (Rust and abseil), because equal chunks are sent one time and are compressed.
+- On a C/C++ hit, plain sccache and plain ccache use about half the CPU of slicecache (abseil warm: 134.5 s and 133.1 s against 273.3 s). slicecache has no direct mode on this path, so it runs the preprocessor for each hit. ccache + slicecache (159.4 s) is near plain ccache. The cold abseil build also used less CPU with the plain tools (1,492.3 s and 1,418.9 s against 1,790.5 s).
+- For Rust on macOS, slicecache used 233 s of CPU on a warm build against 1,214 s for plain sccache, mostly because it also caches the linked programs. Its store is about 4 times larger for the same reason, so the two disk figures do not hold the same content.
+- On disk, the slicecache store is smaller than the plain sccache folder for SQLite and abseil, and about equal to plain ccache for abseil. The store gains more across versions and machines than within one build (see [Measured facts](#measured-facts)).
 
 ## Install
 
@@ -301,6 +292,8 @@ All numbers are from real builds on macOS (Intel Xeon W-3245, 32 threads) unless
 | Full cache, same folder | 552 of 552 lookups | 32, 31, 36 s | about 56 s for cargo and rustc |
 | Second clone in another folder (a worktree is the same case) | 529 of 564 | 53 s (first clone: 165 s) | |
 
+Without `SCCACHE_BASEDIRS`, the second clone got 290 of 564 from the cache (342 for plain sccache with `SCCACHE_BASEDIRS`). slicecache sets it for each compile itself.
+
 ### Rust: two machines
 
 Machine B builds slicecache with an empty cache and gets the results from peer A. Two Linux machines (OrbStack) on one Mac; `tc netem` limits the network. Details: the Phase 5 summary in `.planning/milestones/v1.0-phases/05-two-machine-lan-spike/`.
@@ -329,6 +322,19 @@ Debug build with tests, 439 compiles, Apple clang 21, through the CMake launcher
 
 A build with a full cache uses about 4.5 times less CPU than a build with no cache. No object of the second folder holds a path of the first folder, and the abseil tests pass (359 of 359) on the cached builds.
 
+### C++: a private project
+
+A private project of the owner: 377 compiles with LLVM 22 clang and libc++, slicecache against plain ccache (default zstd compression). Details: [cmake-front.md](docs/measurements/cmake-front.md#clang2rust-on-macos).
+
+| Build | slicecache | plain ccache |
+|---|---|---|
+| Cold, CPU | 9,419 s | 8,983 s |
+| Full cache, 2 builds | 377 of 377, 714 and 742 s of CPU | 377 of 377, 668 and 847 s of CPU |
+| Second folder (git worktree) | 375 of 377 | 375 of 377 |
+| Disk, one build (9,301 MiB of plain entries) | 1,719 MiB | 1,929 MiB |
+
+A build with a full cache uses about 13 times less CPU than a cold build, with both tools. The 2 misses in the second folder come from code that uses a path of its build folder (a `-D` value). No cache can share these; [cpp-relocatable-paths.md](docs/cpp-relocatable-paths.md) shows the project change that makes them shareable. Computed for one sccache entry per distinct object file (zstd level 1), the same build is 1,927 MiB.
+
 ### Disk space
 
 | Measurement | Result |
@@ -336,6 +342,7 @@ A build with a full cache uses about 4.5 times less CPU than a build with no cac
 | Old local sccache folder (Rust): plain, then in a SliceFS store | 8.4 GiB, then 3.2 GiB |
 | One `target/debug` folder: plain, then in a SliceFS store | 11.6 GiB, then 3.7 GiB |
 | abseil-cpp, 4 commits: plain entries, then in the store | the store holds them in 22.5% of their size |
+| abseil-cpp, one build: in the store, against one zstd file for each object (computed) | 162 MiB, against 136 MiB |
 | abseil-cpp, one changed commit (c3): added to the store, against one zstd file for each object | 21.6 MiB, against 42.7 MiB |
 | One new cache of one build: plain, then in a SliceFS store | 239 MiB, then 238 MiB |
 | sccache cache folder on a SliceFS FUSE mount, against direct disk | about 11% slower |
