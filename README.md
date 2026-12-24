@@ -8,19 +8,20 @@ The reasons for the main design choices are in [Why slicecache](docs/why.md).
 
 ## Results at a glance
 
-Each number in these three tables comes from one build, on 2026-12-24. All builds ran back to back on one Mac (Intel Xeon W-3245, 32 threads, macOS 26.2), each with 4 jobs at nice 15. The Rust run and the C/C++ run were at the same time, and other work ran too, so the load average was 17 to 67. The peer builds ran on two Linux VMs (OrbStack, Ubuntu 24.04) on that Mac: machine A builds cold and fills its cache, and machine B, with an empty cache, builds at another path. Each tool has its documented setup for a second folder: **slicecache** is the `sccache` of this repository (for Rust in `RUSTC_WRAPPER`, for C/C++ as the compiler launcher) with its own store; **plain sccache** is stock sccache 0.21.0 with a local cache folder and `SCCACHE_BASEDIRS`; **plain ccache** is stock ccache 4.14 with its default compression, `base_dir` and `-ffile-prefix-map`; **ccache + slicecache** is ccache with the lines of `slicecache setup --ccache` (the slicecache store keeps the entries). All C/C++ setups have the same `-ffile-prefix-map`. Details, tests and raw rows: [Rust report](docs/measurements/matrix/rust.md), [C and C++ report](docs/measurements/matrix/c-cpp.md).
+Each number in these three tables comes from one build, on 2026-12-24. All builds ran back to back on one Mac (Intel Xeon W-3245, 32 threads, macOS 26.2), each with 4 jobs at nice 15. The Rust run and the C/C++ run were at the same time, and other work ran too, so the load average was 17 to 67. The out-of-the-box rows ran later that day, with a load average of 30 to 50. The peer builds ran on two Linux VMs (OrbStack, Ubuntu 24.04) on that Mac: machine A builds cold and fills its cache, and machine B, with an empty cache, builds at another path. **slicecache** is the `sccache` of this repository (for Rust in `RUSTC_WRAPPER`, for C/C++ as the compiler launcher) with its own store. **ccache + slicecache** is ccache with the lines of `slicecache setup --ccache` (the slicecache store keeps the entries). Stock sccache 0.21.0 and stock ccache 4.14 put absolute paths into their keys and outputs, so each is shown two times. **Out of the box** is the tool with no setup: an empty config, the default cache size and modes. **Tuned** is the tool with its documented setup for a second folder, set by hand: `SCCACHE_BASEDIRS` for sccache, `base_dir` for ccache, and `-ffile-prefix-map` in the C/C++ flags. slicecache needs none of this: it sets the base folder and the path map itself. All C/C++ setups except the out-of-the-box ones have the same `-ffile-prefix-map`. Details, tests and raw rows: [Rust report](docs/measurements/matrix/rust.md), [C and C++ report](docs/measurements/matrix/c-cpp.md).
 
-Each cell: hits · wall time / CPU time in seconds. CPU is the build command plus the cache server. "Other folder" is a git worktree of the same commit at another path. "Disk" is the cache folder or store after the cold build. Bold: the lowest CPU time or disk of a column. Compare the times in one table only.
+Each cell: hits · wall time / CPU time in seconds. CPU is the build command plus the cache server. "Other folder" is a git worktree of the same commit at another path. "Disk" is the cache folder or store after the cold build. Bold: the lowest CPU time or disk of a column. Compare the times in one table only, and the out-of-the-box times only roughly. "-" in Warm: not measured.
 
 **Rust: SliceFS v2.8.2, `cargo build --workspace --all-targets`**
 
 | Setup | Cold | Warm | Other folder | Peer (machine B, Linux) | Disk |
 |---|---|---|---|---|---|
 | no cache | 482 / 1,599 | - | - | 345 / 1,244 | - |
-| slicecache | 0 of 565 · 689 / **1,726** | 565 of 565 · 116 / **233** | 530 of 565 · 74 / **334** | 318 of 318 · 169 / **926**; 227 MB received for 1,474 MB of entries | 1,028 MiB |
-| plain sccache | 0 of 320 · 278 / 1,773 | 320 of 320 · 182 / 1,214 | 309 of 320 · 243 / 1,433 | needs a cache server | **264 MiB** |
+| slicecache | 0 of 565 · 689 / 1,726 | 565 of 565 · 116 / **233** | 530 of 565 · 74 / **334** | 318 of 318 · 169 / **926**; 227 MB received for 1,474 MB of entries | 1,028 MiB |
+| plain sccache, out of the box | 0 of 320 · 278 / **1,716** | - | 290 of 320 · 200 / 1,387 | needs a cache server | **264 MiB** |
+| plain sccache, tuned | 0 of 320 · 278 / 1,773 | 320 of 320 · 182 / 1,214 | 309 of 320 · 243 / 1,433 | needs a cache server | **264 MiB** |
 
-On macOS, slicecache also caches the 245 linked programs (tests and binaries), so it has 565 entries and plain sccache has 320. On Linux, it does not cache links (318 entries).
+On macOS, slicecache also caches the 245 linked programs (tests and binaries), so it has 565 entries and plain sccache has 320. On Linux, it does not cache links (318 entries). The tuned plain sccache had no `--remap-path-prefix`, and `SCCACHE_BASEDIRS` changes only the cache key. So in the other folder, its hits are outputs of the first folder, and they keep paths of the first folder (at most 19 rlibs; the hits among them were not recorded).
 
 **C: SQLite 3.51.1, 102 compiles and 1 link**
 
@@ -28,8 +29,10 @@ On macOS, slicecache also caches the 245 linked programs (tests and binaries), s
 |---|---|---|---|---|---|
 | no cache | 27.7 / 54.5 | - | - | 27.8 / 55.6 | - |
 | slicecache | 0 of 102 · 31.8 / 59.2 | 102 of 102 · 14.6 / 23.1 | 102 of 102 · 19.2 / 27.7 | 102 of 102 · 13.8 / 16.1; 3.4 MiB received for 8.9 MiB | **3.2 MiB** |
-| plain sccache | 0 of 102 · 27.1 / **55.1** | 102 of 102 · 11.3 / 12.8 | 102 of 102 · 16.6 / 18.6 | needs a cache server | 5.7 MiB |
-| plain ccache | 0 of 102 · 29.6 / 65.0 | 102 of 102 · 11.5 / **11.8** | 102 of 102 · 16.1 / **16.4** | needs a cache server | 11.2 MiB \* |
+| plain sccache, out of the box | 0 of 102 · 33.8 / 65.4 | - | 2 of 102 · 28.4 / 58.7 | needs a cache server | 5.7 MiB |
+| plain sccache, tuned | 0 of 102 · 27.1 / **55.1** | 102 of 102 · 11.3 / 12.8 | 102 of 102 · 16.6 / 18.6 | needs a cache server | 5.7 MiB |
+| plain ccache, out of the box | 0 of 102 · 29.3 / 63.6 | - | 0 of 102 · 31.0 / 65.0 | needs a cache server | 11.2 MiB \* |
+| plain ccache, tuned | 0 of 102 · 29.6 / 65.0 | 102 of 102 · 11.5 / **11.8** | 102 of 102 · 16.1 / **16.4** | needs a cache server | 11.2 MiB \* |
 | ccache + slicecache | 0 of 102 · 59.1 / 56.7 | 102 of 102 · 13.3 / 14.9 | 102 of 102 · 19.9 / 16.0 | 102 of 102 · 15.3 / **16.0**; 3.7 MiB received for 9.6 MiB | 10.7 MiB \* |
 
 \* About 6.7 MiB of this is fixed files of ccache (stats and an inode cache), not entries.
@@ -40,16 +43,19 @@ On macOS, slicecache also caches the 245 linked programs (tests and binaries), s
 |---|---|---|---|---|---|
 | no cache | 418.8 / 1,584.3 | - | - | 348.5 / 1,381.6 | - |
 | slicecache | 2 of 439 · 563.0 / 1,790.5 | 439 of 439 · 56.9 / 273.3 | 439 of 439 · 72.8 / 321.4 | 439 of 439 · 45.3 / 158.7; 162.8 MiB received for 1,006.8 MiB | 162.9 MiB |
-| plain sccache | 2 of 439 · 369.6 / 1,492.3 | 439 of 439 · 21.2 / 134.5 | 439 of 439 · 19.1 / **128.8** | needs a cache server | 206.8 MiB |
-| plain ccache | 2 of 439 · 373.8 / **1,418.9** | 439 of 439 · 22.3 / **133.1** | 439 of 439 · 26.1 / 150.3 | needs a cache server | **162.6 MiB** |
+| plain sccache, out of the box | 2 of 439 · 405.3 / 1,637.5 | - | 6 of 439 · 409.4 / 1,637.0 | needs a cache server | 208.0 MiB |
+| plain sccache, tuned | 2 of 439 · 369.6 / 1,492.3 | 439 of 439 · 21.2 / 134.5 | 439 of 439 · 19.1 / **128.8** | needs a cache server | 206.8 MiB |
+| plain ccache, out of the box | 2 of 439 · 447.3 / 1,543.2 | - | 2 of 439 · 434.3 / 1,719.2 | needs a cache server | 162.7 MiB |
+| plain ccache, tuned | 2 of 439 · 373.8 / **1,418.9** | 439 of 439 · 22.3 / **133.1** | 439 of 439 · 26.1 / 150.3 | needs a cache server | **162.6 MiB** |
 | ccache + slicecache | 2 of 439 · 449.8 / 1,608.1 | 439 of 439 · 29.9 / 159.4 | 439 of 439 · 21.4 / 135.1 | 439 of 439 · 40.8 / **104.3**; 169.3 MiB received for 1,022.6 MiB | 186.0 MiB |
 
 What the tables show:
 
-- All caches got all hits in the same folder and in the other folder for C and C++. For Rust, slicecache got 530 of 565 in the other folder, and plain sccache 309 of 320.
+- slicecache and the tuned tools got all hits in the same folder and in the other folder for C and C++. For Rust, slicecache got 530 of 565 in the other folder, and tuned plain sccache 309 of 320.
+- Out of the box, the plain tools share little or nothing between folders. In the other folder, plain ccache got 0 of 102 hits (SQLite) and 2 of 439 (abseil), and plain sccache 2 of 102 and 6 of 439. So that build used about the CPU time of a cold build (abseil: 1,719.2 s and 1,637.0 s, against 150.3 s and 128.8 s when tuned). For Rust, plain sccache got 290 of 320: all 12 path crates (the code of the project itself) compiled again (and 18 crates from crates.io). The other crates from crates.io hit only because `~/.cargo/registry` has the same path for both folders. Also, some out-of-the-box sccache hits keep paths of the first folder: 1 object in SQLite and 4 in abseil.
 - Only the slicecache setups share a cache between machines with no cache server. Machine B got all entries from machine A and received 15 to 17% of the entry bytes (Rust and abseil), because equal chunks are sent one time and are compressed.
-- On a C/C++ hit, plain sccache and plain ccache use about half the CPU of slicecache (abseil warm: 134.5 s and 133.1 s against 273.3 s). slicecache has no direct mode on this path, so it runs the preprocessor for each hit. ccache + slicecache (159.4 s) is near plain ccache. The cold abseil build also used less CPU with the plain tools (1,492.3 s and 1,418.9 s against 1,790.5 s).
-- For Rust on macOS, slicecache used 233 s of CPU on a warm build against 1,214 s for plain sccache, mostly because it also caches the linked programs. Its store is about 4 times larger for the same reason, so the two disk figures do not hold the same content.
+- On a C/C++ hit, tuned plain sccache and plain ccache use about half the CPU of slicecache (abseil warm: 134.5 s and 133.1 s against 273.3 s). slicecache has no direct mode on this path, so it runs the preprocessor for each hit. ccache + slicecache (159.4 s) is near plain ccache. The cold abseil build also used less CPU with the tuned plain tools (1,492.3 s and 1,418.9 s against 1,790.5 s).
+- For Rust on macOS, slicecache used 233 s of CPU on a warm build against 1,214 s for tuned plain sccache, mostly because it also caches the linked programs. Its store is about 4 times larger for the same reason, so the two disk figures do not hold the same content.
 - On disk, the slicecache store is smaller than the plain sccache folder for SQLite and abseil, and about equal to plain ccache for abseil. The store gains more across versions and machines than within one build (see [Measured facts](#measured-facts)).
 
 ## Install
