@@ -34,7 +34,7 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
 - [x] **Phase 7: C/C++ Launcher Setup** - `slicecache setup` sets the CMake compiler launcher, `--off` removes it, and setup warns about conflicts (completed 2026-12-21)
 - [x] **Phase 8: Real CMake Project Measurement** - Hit rate, disk use, time and peer bytes on abseil-cpp, on macOS with Apple clang and on Linux with GCC (completed 2026-12-23)
 - [x] **Phase 8.1: C/C++ Path Defines Across Folders** (INSERTED) - A `-D` path value that does not reach the compiler output no longer splits the key per folder (rule K); the opt-in swap (P) was built and then removed by owner decision
-- [ ] **Phase 9: ccache Storage Helper** - Spike with real ccache, the protocol, store access through the lease owner, setup and install, hits from a second folder and a peer
+- [x] **Phase 9: ccache Storage Helper** - Spike with real ccache, the protocol, store access through the lease owner, setup and install, hits from a second folder and a peer (completed 2026-12-23)
 - [x] **Phase 10: Faults and Documentation** - A stopped, slow or full slicecache is a miss on both paths; the docs tell how to use C/C++ caching and its limits (completed 2026-12-23)
 
 ## Phase Details
@@ -103,7 +103,7 @@ Plans:
   3. The helper reads and writes entries through the process that owns the store lease, and never opens the store itself
   4. After an install from `install.sh` or a release package, `slicecache setup --ccache` configures ccache to use slicecache with `compression = false`
   5. With ccache, a C/C++ project gets hits from a second folder and from a peer, and the CMEAS script reports them
-**Plans**: 6/6 plans executed
+**Plans**: 6/6 plans complete
 
 Plans:
 - [x] 09-01-PLAN.md - Tracer: a ccache compile gets a remote hit through the helper, the owner's CRSH socket and the store (crate `slicecache-crsh`, helper program, CRSH socket in the sccache server and the daemon)
@@ -141,5 +141,5 @@ Phases execute in numeric order: 6 → 7 → 8 → 8.1 → 9 → 10
 | 7. C/C++ Launcher Setup | v1.1 | 2/2 | Complete    | 2026-12-21 |
 | 8. Real CMake Project Measurement | v1.1 | 3/3 | Complete    | 2026-12-23 |
 | 8.1. C/C++ Path Defines Across Folders | v1.1 | 3/3 | Complete    | 2026-12-23 |
-| 9. ccache Storage Helper | v1.1 | 6/6 | In Progress | - |
+| 9. ccache Storage Helper | v1.1 | 6/6 | Complete    | 2026-12-23 |
 | 10. Faults and Documentation | v1.1 | 3/3 | Complete    | 2026-12-23 |
