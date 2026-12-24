@@ -15,4 +15,4 @@ status: complete
 
 - Rust matrix: https://github.com/o2alexanderfedin/slicecache/pull/86
 - C and C++ matrix: https://github.com/o2alexanderfedin/slicecache/pull/87
-- This README change: PR_LINK
+- This README change: https://github.com/o2alexanderfedin/slicecache/pull/88
