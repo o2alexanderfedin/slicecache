@@ -189,7 +189,7 @@ server_start() {
 KEEP_SERVER=0 # serve: the server stays for the peer after this script ends
 trap '[ "$KEEP_SERVER" = 1 ] || server_stop' EXIT
 # A server of an earlier run of this WORK: stop it with the same variables, or refuse.
-if store_alive; then
+if [ "$1" != unserve ] && store_alive; then
   echo "a measurement server of an earlier run still serves $SLICECACHE_SOCKET: stopping it"
   server_stop
 fi
