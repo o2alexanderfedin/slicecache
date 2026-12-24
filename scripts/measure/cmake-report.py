@@ -7,6 +7,7 @@ compiles, disk_bytes/entry_bytes of slicecache, the per-file zstd baseline again
 disk bytes each series commit added, wall and CPU time, load), then the non-cacheable reasons and
 the smoke results. Invalid rows are marked. Rows of two machines (cmake-peer.sh) also get a peer
 table: the bytes that came over the network against the entry bytes that came from the peer.
+Rows of the ccache arm (kind ccache-helper, phase 9) also get a table of ccache's remote counters.
 """
 
 import json
@@ -49,8 +50,9 @@ def build_table(rows):
         s = r.get("slicecache") or {}
         b = r.get("baseline") or {}
         nc = (sum((r.get("not_cached") or {}).values())
-              if r.get("kind") in ("cache", "ccache") else None)
-        disk = s.get("disk_bytes") if r.get("kind") == "cache" else r.get("ccache_dir_bytes")
+              if r.get("kind") in ("cache", "ccache", "ccache-helper") else None)
+        disk = (s.get("disk_bytes") if r.get("kind") in ("cache", "ccache-helper")
+                else r.get("ccache_dir_bytes"))
         lb = r.get("load_before")
         load = "-" if r.get("load") is None else (
             "{:.1f}".format(r["load"]) if lb is None else "{:.1f}, {:.1f}".format(lb, r["load"]))
@@ -171,12 +173,45 @@ def peer_table(rows):
             r["machine"], r["step"], r.get("rep", 1), r["n"],
             "-" if r.get("hits") is None else r["hits"],
             "-" if r.get("misses") is None else r["misses"],
-            mib(recv) if kind == "cache" else "-", mib(served) if kind == "cache" else "-",
+            mib(recv) if kind in ("cache", "ccache-helper") else "-",
+            mib(served) if kind in ("cache", "ccache-helper") else "-",
             ratio(recv, served), "-" if r.get("bad_chunks") is None else r["bad_chunks"],
             "-" if r.get("peers") is None else r["peers"], secs(r.get("wall")), secs(r.get("cpu")),
             "-" if r.get("load") is None else "{:.1f}".format(r["load"]), host_load(r),
             {True: "yes", False: "**no**"}.get(r.get("toolchain_equal"), "-"),
             "yes" if r.get("valid") else "**no**: " + "; ".join(r.get("invalid_reasons", []))))
+    return out
+
+
+def helper_table(rows):
+    """The ccache arm: ccache's remote counters per build (the CPU of the helper is not counted)."""
+    rows = [r for r in rows if r.get("kind") == "ccache-helper"]
+    if not rows:
+        return []
+    out = ["| Machine | Step | Rep | N | Remote read hits | Remote read misses | Remote writes | "
+           "Remote errors | Remote timeouts | Local writes | Hits (direct, preprocessed) | Misses | "
+           "Wall (s) | CPU (s) | of it server (s) | Store on disk (MiB) | Jobs | Load before, after "
+           "| Valid |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        s = r.get("slicecache") or {}
+        lb, ld = r.get("load_before"), r.get("load")
+        load = "-" if ld is None else (
+            "{:.1f}".format(ld) if lb is None else "{:.1f}, {:.1f}".format(lb, ld))
+        if r.get("host_load") is not None:
+            load += " (Mac: {})".format(host_load(r))
+        out.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} ({}, {}) | {} | {} | {} "
+                   "| {} | {} | {} | {} | {} |".format(
+                       r.get("machine") or "-", r["step"], r.get("rep", 1), r["n"],
+                       r.get("remote_storage_read_hit"), r.get("remote_storage_read_miss"),
+                       r.get("remote_storage_write"), r.get("remote_storage_error"),
+                       r.get("remote_storage_timeout"), r.get("local_storage_write"),
+                       r.get("hits"), r.get("direct_cache_hit"), r.get("preprocessed_cache_hit"),
+                       r.get("misses"), secs(r.get("wall")), secs(r.get("cpu")),
+                       secs(r.get("cpu_server")), mib(s.get("disk_bytes")), r.get("jobs", "-"),
+                       load,
+                       "yes" if r.get("valid") else "**no**: " + "; ".join(
+                           r.get("invalid_reasons", []))))
     return out
 
 
@@ -216,11 +251,12 @@ def main(paths):
         print()
         print("\n".join(build_table(rs)))
         print()
-        print("Store after each build (slicecache stores plain entries; the baseline keeps each "
-              "distinct object file once, zstd level 1):")
-        print()
-        print("\n".join(store_table(rs)))
-        print()
+        if any(r.get("kind") == "cache" for r in rs):
+            print("Store after each build (slicecache stores plain entries; the baseline keeps "
+                  "each distinct object file once, zstd level 1):")
+            print()
+            print("\n".join(store_table(rs)))
+            print()
         print("Non-cacheable reasons:")
         print()
         print("\n".join(reasons(rs)))
@@ -230,6 +266,14 @@ def main(paths):
             print("Misses of the second folder (from the debug log of its server):")
             print()
             print("\n".join(fs))
+            print()
+        ht = helper_table(rs)
+        if ht:
+            print("ccache with slicecache as its remote storage (ccache's counters; in direct "
+                  "mode ccache reads or writes two remote entries for each compile, the manifest "
+                  "and the result):")
+            print()
+            print("\n".join(ht))
             print()
         pt = peer_table(rs)
         if pt:
