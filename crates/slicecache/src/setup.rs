@@ -320,8 +320,8 @@ fn install(folder: &Path, with_helper: bool) -> Result<()> {
         }
         if name == ccache::HELPER && !warm(&folder.join(name), WARM_LIMIT) {
             eprintln!(
-                "warning: the first start of {} took more than {} s; the first ccache compile \
-                 can miss the cache",
+                "warning: a first run of {} did not end within {} s; the first ccache \
+                 compile can miss the cache",
                 folder.join(name).display(),
                 WARM_LIMIT.as_secs()
             );
