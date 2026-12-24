@@ -5,6 +5,8 @@
 #   cmake-peer.sh gate               cargo test -p slicecache --test cpp on A (GCC); red stops all
 #   cmake-peer.sh single PROJECT STEP...   cmake-front.sh on A; rows to DRIVER_WORK/linux-PROJECT
 #   cmake-peer.sh peer PROJECT       A fills and serves; B 3x from the peer, no cache, local store
+#                                    (PEER_RESUME=rest: only the steps after the peer runs, when
+#                                    a run stopped there; the rows so far are kept)
 #   cmake-peer.sh cleanup            stop the servers, delete ~/cmeas on both machines
 # Only the machines slicecache-a and slicecache-b are accepted (D-02). Every build runs with
 # JOBS jobs (default 4) at nice 15 in the machine. The machines share the processor and disk of
@@ -109,6 +111,7 @@ peer() { # project (D-26)
   local wa="\$HOME/cmeas/$p-peer-a" wb="\$HOME/cmeas/$p-peer-machine-b" # another length
   local gt=""
   [ "$p" != abseil ] || gt="GTEST_DIR=\$HOME/cmeas/googletest"
+  local resume=${PEER_RESUME:-}
   mkdir -p "$out"
   : >"$out/runs.jsonl"
   key=$(openssl rand -hex 32)
@@ -118,8 +121,10 @@ peer() { # project (D-26)
   ipa=$(on "$A" "hostname -I | awk '{print \$1}'")
   ipb=$(on "$B" "hostname -I | awk '{print \$1}'")
   # A fresh rows file and store on both, so an earlier attempt leaves no row.
-  on "$A" "rm -rf $wa/runs.jsonl $wa/store"
-  on "$B" "rm -rf $wb/runs.jsonl $wb/store"
+  if [ "$resume" != rest ]; then
+    on "$A" "rm -rf $wa/runs.jsonl $wa/store"
+    on "$B" "rm -rf $wb/runs.jsonl $wb/store"
+  fi
   ta=$(front "$A" "$p" "$wa" -- toolchain | sed -n '/^==/!p' | tail -1)
   tb=$(front "$B" "$p" "$wb" -- toolchain | sed -n '/^==/!p' | tail -1)
   echo "toolchain A: $ta"
@@ -127,11 +132,13 @@ peer() { # project (D-26)
   [ "$ta" = "$tb" ] || echo "cmake-peer: the toolchains differ; the rows will be invalid" >&2
   local pa="PEER_KEY_FILE=\$HOME/cmeas/peer.key PEER_PORT=$PEER_PORT PEER_ADDRS=$ipb:$PEER_PORT $gt MACHINE=A"
   local pb="PEER_KEY_FILE=\$HOME/cmeas/peer.key PEER_PORT=$PEER_PORT PEER_ADDRS=$ipa:$PEER_PORT $gt MACHINE=B"
-  echo "== $A: fill, then serve"
-  front "$A" "$p" "$wa" $pa "TOOLCHAIN_PEER='$tb'" -- cold serve
-  echo "== $B: from the peer, ${PEER_RUNS:-3} runs"
-  front "$B" "$p" "$wb" $pb "TOOLCHAIN_PEER='$ta'" "PEER_RUNS=${PEER_RUNS:-3}" -- peer \
-    || { front "$A" "$p" "$wa" $pa -- unserve || true; die "the peer runs failed"; }
+  if [ "$resume" != rest ]; then
+    echo "== $A: fill, then serve"
+    front "$A" "$p" "$wa" $pa "TOOLCHAIN_PEER='$tb'" -- cold serve
+    echo "== $B: from the peer, ${PEER_RUNS:-3} runs"
+    front "$B" "$p" "$wb" $pb "TOOLCHAIN_PEER='$ta'" "PEER_RUNS=${PEER_RUNS:-3}" -- peer \
+      || { front "$A" "$p" "$wa" $pa -- unserve || true; die "the peer runs failed"; }
+  fi
   echo "== $A: stop serving"
   front "$A" "$p" "$wa" $pa -- unserve
   echo "== $B: no cache, then the full local store"

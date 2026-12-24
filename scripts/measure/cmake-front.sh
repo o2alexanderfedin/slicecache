@@ -409,7 +409,11 @@ toolchain_text() { # one line: the compiler, cmake and (Linux) the versions of t
   } | tr '\n' ';'
 }
 
-compiler_id() { "$CXX" --version 2>/dev/null | head -1; }
+compiler_id() { # GCC names itself only as "c++ (Ubuntu ...)" in its first line
+  local v
+  v=$("$CXX" --version 2>/dev/null | head -1)
+  if "$CXX" --version 2>/dev/null | grep -q 'Free Software Foundation'; then echo "GCC: $v"; else echo "$v"; fi
+}
 
 # row STEP LABEL BUILDDIR KIND [key=value ...]: append one JSON row. KIND is cache (slicecache),
 # ccache (the reference arm) or nocache.
@@ -836,7 +840,12 @@ step_unserve() {
   if [ -s "$WORK/serve.pid" ]; then
     local pid
     pid=$(cat "$WORK/serve.pid")
-    ! kill -0 "$pid" 2>/dev/null || die "the serving server $pid still runs"
+    local i=0
+    while kill -0 "$pid" 2>/dev/null; do # it exits a moment after its socket closes
+      i=$((i + 1))
+      [ $i -le 30 ] || die "the serving server $pid still runs"
+      sleep 1
+    done
     rm -f "$WORK/serve.pid"
   fi
   echo "unserve: stopped"
