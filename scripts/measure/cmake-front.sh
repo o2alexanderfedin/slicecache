@@ -8,6 +8,11 @@
 #   folder    a git worktree at c1 inside the first folder, configure, build, path gate
 #   series    for each later commit c2..cN: checkout, clean target, build
 #   nocache   a build with the launcher /usr/bin/env, no cache, in its own folder
+#   serve     (two machines) start a detached server on the store of cold, for a peer; unserve stops it
+#   peer      (two machines) PEER_RUNS times: delete the store, start the server, wait for a peer,
+#             build in the first folder at c1 (each entry comes from the peer); then a row
+#   local     (two machines) after peer: clean target, build again from the store that peer filled
+#   toolchain print the compiler, cmake and package versions of this machine as one JSON line
 #   ccache-ref  stock ccache as a reference: cold, warm (WARM_RUNS times) and folder, with its own
 #             build folders, CCACHE_DIR and CCACHE_CONFIGPATH in WORK (rows with "arm": "ccache");
 #             also as the single steps ccache-cold, ccache-warm and ccache-folder
@@ -19,6 +24,12 @@
 # Load: each build runs with JOBS jobs (default 4; ninja, cargo and ctest) and the whole script,
 # with the server and the compilers, runs at nice NICE (default 15). Each row records both and
 # the load average before and after the build.
+# Two machines (cmake-peer.sh): PEER_KEY_FILE names a file of mode 0600 with the group key;
+# the script writes it into the config file in WORK (mode 0600), never on a command line or in a
+# row. PEER_PORT is the peer port, PEER_ADDRS a comma list of host:port, MACHINE a label of the
+# machine in each row, TOOLCHAIN_PEER the toolchain line of the other machine (a row with
+# another toolchain is invalid). HOST_LOAD=orb also records the load of the Mac (OrbStack `mac`).
+# GTEST_DIR (abseil) puts googletest at a fixed path, outside the source tree.
 set -euo pipefail
 JOBS=${JOBS:-4}
 NICE=${NICE:-15}
@@ -113,6 +124,25 @@ export SLICECACHE_CONFIG=$WORK/config.toml SLICECACHE_MDNS=false
 export SLICECACHE_MAX_STORE_BYTES=$max_store
 export SCCACHE_CONF=$WORK/none.toml SCCACHE_DIR=$WORK/plain SCCACHE_IDLE_TIMEOUT=0
 export RUSTC_WRAPPER= CARGO_INCREMENTAL=0
+if [ -n "${PEER_KEY_FILE:-}" ]; then
+  # The group key goes from the key file into the config file; both have mode 0600.
+  [ -f "$PEER_KEY_FILE" ] || die "PEER_KEY_FILE $PEER_KEY_FILE is missing"
+  case "$(stat -c %a "$PEER_KEY_FILE" 2>/dev/null || stat -f %Lp "$PEER_KEY_FILE")" in
+    600 | 400) ;;
+    *) die "PEER_KEY_FILE must have mode 0600" ;;
+  esac
+  (
+    umask 077
+    {
+      printf 'group_key = "%s"\n' "$(tr -dc '0-9a-f' <"$PEER_KEY_FILE")"
+      printf 'peer_port = %s\n' "${PEER_PORT:-47613}"
+      printf 'mdns = true\n'
+      printf 'peers = [%s]\n' "$(printf '%s' "${PEER_ADDRS:-}" | awk -F, '{for (i = 1; i <= NF; i++) if ($i != "") printf "%s\"%s\"", (n++ ? ", " : ""), $i}')"
+    } >"$WORK/config.toml"
+  )
+  chmod 600 "$WORK/config.toml"
+  export SLICECACHE_MDNS=true
+fi
 [ ! -e "$SCCACHE_CONF" ] || die "$SCCACHE_CONF must not exist"
 [ ${#SLICECACHE_SOCKET} -lt 100 ] || die "WORK is too long for a socket path: $SLICECACHE_SOCKET"
 ROWS=$WORK/runs.jsonl
@@ -156,7 +186,8 @@ server_start() {
     sleep 0.5
   done
 }
-trap 'server_stop' EXIT
+KEEP_SERVER=0 # serve: the server stays for the peer after this script ends
+trap '[ "$KEEP_SERVER" = 1 ] || server_stop' EXIT
 # A server of an earlier run of this WORK: stop it with the same variables, or refuse.
 if store_alive; then
   echo "a measurement server of an earlier run still serves $SLICECACHE_SOCKET: stopping it"
@@ -238,10 +269,13 @@ EOF
     CC=cc CXX=c++
     WARM_RUNS=${WARM_RUNS:-3}
     GTEST_TAG=${GTEST_TAG:-v1.18.0} # abseil CI uses 1.18.0; 1.15.2 fails on absl::optional_ref tests
+    # The headers of googletest are outside the root of abseil, so their path is in the key of each
+    # test compile. Two machines need the same GTEST_DIR (the abseil folders can differ).
+    GTEST=${GTEST_DIR:-$WORK/googletest}
     src_prepare() {
-      [ -d "$SRC/.git" ] && [ -s "$WORK/commits.txt" ] && [ -d "$WORK/googletest/.git" ] && return 0
+      [ -d "$SRC/.git" ] && [ -s "$WORK/commits.txt" ] && [ -d "$GTEST/.git" ] && return 0
       [ -d "$SRC/.git" ] || git clone -q https://github.com/abseil/abseil-cpp.git "$SRC"
-      [ -d "$WORK/googletest/.git" ] || git -c advice.detachedHead=false clone -q --depth 1 --branch "$GTEST_TAG" https://github.com/google/googletest.git "$WORK/googletest"
+      [ -d "$GTEST/.git" ] || git -c advice.detachedHead=false clone -q --depth 1 --branch "$GTEST_TAG" https://github.com/google/googletest.git "$GTEST"
       local pin
       pin=${ABSEIL_COMMIT:-$(git -C "$SRC" log --first-parent -n 1 --format=%H origin/master -- absl/)}
       pin=$(git -C "$SRC" rev-parse --verify "$pin^{commit}")
@@ -252,7 +286,7 @@ EOF
     }
     configure_extra() {
       echo -DCMAKE_CXX_STANDARD=17 -DBUILD_TESTING=ON -DABSL_BUILD_TESTING=ON \
-        -DABSL_USE_GOOGLETEST_HEAD=OFF "-DABSL_LOCAL_GOOGLETEST_DIR=$WORK/googletest"
+        -DABSL_USE_GOOGLETEST_HEAD=OFF "-DABSL_LOCAL_GOOGLETEST_DIR=$GTEST"
     }
     smoke() { # builddir name -> JSON: ctest with JOBS jobs; the log stays in LOGS
       local log=$LOGS/ctest-$2.log
@@ -352,8 +386,27 @@ print(sum(1 for e in c if os.path.splitext(e["file"])[1] in ext))
 build() {
   local log=$LOGS/$2.log
   uptime | sed 's/.*load average[s]*: //' >"$T/load-before"
+  host_load >"$T/host-load-before"
   /usr/bin/time -p -o "$T/time" cmake --build "$1" -j "$JOBS" >"$log" 2>&1 || { tail -40 "$log"; die "build $2 failed"; }
   uptime | sed 's/.*load average[s]*: //' >"$T/load"
+  host_load >"$T/host-load"
+}
+
+# The load of the host of an OrbStack machine (its processor is shared), or nothing.
+host_load() {
+  if [ "${HOST_LOAD:-}" = orb ] && command -v mac >/dev/null 2>&1; then
+    mac uptime 2>/dev/null | sed 's/.*load average[s]*: //' || true
+  fi
+}
+
+toolchain_text() { # one line: the compiler, cmake and (Linux) the versions of their packages
+  {
+    "$CXX" --version 2>/dev/null | head -1
+    cmake --version | head -1
+    if command -v dpkg-query >/dev/null 2>&1; then
+      dpkg-query -W -f '${Package}=${Version}\n' gcc-13 g++-13 cpp-13 libstdc++-13-dev cmake ninja-build 2>/dev/null || true
+    fi
+  } | tr '\n' ';'
 }
 
 compiler_id() { "$CXX" --version 2>/dev/null | head -1; }
@@ -396,7 +449,8 @@ row() {
     "cmake=$(cmake --version | head -1)" "step=$step" "label=$label" "commit=$sha" "n=$n" \
     "kind=$kind" "slicecache_sha=$SLICECACHE_SHA" "slicecache_version=$SLICECACHE_VERSION" \
     "time_utc=$(now_iso)" "jobs=$JOBS" "nice=$(ps -o nice= -p $$ | tr -d ' ')" "public=$PUBLIC" \
-    "home=$HOME" "$@" <<'PY'
+    "home=$HOME" "machine=${MACHINE:-}" "toolchain=$(toolchain_text)" \
+    "toolchain_peer=${TOOLCHAIN_PEER:-}" "$@" <<'PY'
 import json, os, sys
 rows, tmp, work = sys.argv[1:4]
 kv = dict(a.split("=", 1) for a in sys.argv[4:])
@@ -431,10 +485,23 @@ if os.path.exists(sp):
 r["cpu_server"] = round(st_.get("user", 0) + st_.get("sys", 0), 2)
 r["cpu"] = round(r["cpu_build"] + r["cpu_server"], 2)
 r["load"] = float(load_avg[0]) if load_avg else None
+reasons = []
 lb = os.path.join(tmp, "load-before")
 lb = open(lb).read().replace(",", " ").split() if os.path.exists(lb) else []
 r["load_before"] = float(lb[0]) if lb else None
-reasons = []
+for key, name in (("host_load", "host-load"), ("host_load_before", "host-load-before")):
+    p = os.path.join(tmp, name)
+    v = open(p).read().replace(",", " ").split() if os.path.exists(p) else []
+    if v:
+        r[key] = float(v[0])
+if kv.get("machine"):
+    r["machine"] = kv["machine"]
+r["toolchain"] = kv["toolchain"]
+if kv.get("toolchain_peer"):
+    r["toolchain_peer"] = kv["toolchain_peer"]
+    r["toolchain_equal"] = kv["toolchain_peer"] == kv["toolchain"]
+    if not r["toolchain_equal"]:
+        reasons.append("the toolchains of the two machines differ")
 if kv["kind"] == "cache":
     sc = load("sccache.json")
     st = sc.get("stats", {})
@@ -467,6 +534,14 @@ if kv["kind"] == "cache":
         reasons.append("hits + misses != N - not_cached")
     if "disk_before" in kv and s:
         r["disk_added"] = s.get("disk_bytes", 0) - int(kv["disk_before"])
+    if kv.get("machine"):  # two machines: the peer fields of this server, since its start
+        for k in ("bytes_received", "bytes_served_peers", "bytes_served_local", "bytes_sent",
+                  "bad_chunks", "peers"):
+            r[k] = s.get(k, 0)
+        if r["bad_chunks"]:
+            reasons.append("bad_chunks above 0")
+        if r["step"] == "peer" and not r["peers"]:
+            reasons.append("no peer")
 elif kv["kind"] == "ccache":
     # ccache --print-stats: one "key<TAB>value" line per counter.
     cs = {}
@@ -734,6 +809,83 @@ step_nocache() {
   safe_rm "$b"
 }
 
+# ---------------------------------------------------------------- two machines (D-26)
+peer_fields() { "$SLICECACHE" stats --json 2>/dev/null | grep -oE "\"$1\": *[0-9]+" | grep -oE '[0-9]+$' || echo 0; }
+
+step_serve() { # after cold: the store of this machine serves the peer, detached from this script
+  [ -n "${PEER_KEY_FILE:-}" ] || die "serve needs PEER_KEY_FILE"
+  [ -d "$WORK/store" ] || die "serve needs the store of cold"
+  server_stop
+  local detach=
+  ! command -v setsid >/dev/null 2>&1 || detach=setsid
+  SCCACHE_START_SERVER=1 SCCACHE_NO_DAEMON=1 $detach nohup "$SCCACHE" >>"$LOGS/serve.out" 2>&1 </dev/null &
+  echo $! >"$WORK/serve.pid"
+  local i=0
+  until "$SLICECACHE" stats --json >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ $i -le 60 ] || die "the serving server does not start (see $LOGS/serve.out)"
+    sleep 0.5
+  done
+  KEEP_SERVER=1
+  echo "serve: pid $(cat "$WORK/serve.pid"), entries $(peer_fields entries)"
+}
+
+step_unserve() {
+  echo "unserve: bytes_sent $(peer_fields bytes_sent), peers $(peer_fields peers)"
+  server_stop
+  if [ -s "$WORK/serve.pid" ]; then
+    local pid
+    pid=$(cat "$WORK/serve.pid")
+    ! kill -0 "$pid" 2>/dev/null || die "the serving server $pid still runs"
+    rm -f "$WORK/serve.pid"
+  fi
+  echo "unserve: stopped"
+}
+
+wait_peer() {
+  local i=0
+  until [ "$(peer_fields peers)" -ge 1 ]; do
+    i=$((i + 1))
+    [ $i -le 120 ] || die "no peer after 120 s"
+    sleep 1
+  done
+}
+
+step_peer() {
+  [ -n "${PEER_KEY_FILE:-}" ] || die "peer needs PEER_KEY_FILE"
+  need_space
+  src_prepare
+  local rep=1 runs=${PEER_RUNS:-3}
+  while [ $rep -le "$runs" ]; do
+    need_space
+    server_stop
+    safe_rm "$B1"
+    git -C "$SRC" checkout -qf "$(commit_of 1)"
+    # The compiler checks of the configure go through the launcher and can start a server:
+    # stop it and delete the store after the configure, so each entry of the build comes from the peer.
+    configure "$SRC" "$B1" "$SCCACHE"
+    server_stop
+    safe_rm "$WORK/store"
+    server_start
+    wait_peer
+    "$SCCACHE" --zero-stats >/dev/null 2>&1
+    build "$B1" "peer$rep"
+    if [ $rep -eq "$runs" ]; then smoke "$B1" "peer$rep" >"$T/smoke.json"; fi
+    row peer c1 "$B1" cache "rep=$rep"
+    rep=$((rep + 1))
+  done
+}
+
+step_local() { # the store that the last peer run filled, with no peer needed
+  [ -d "$B1" ] && [ -d "$WORK/store" ] || die "local needs the build folder and the store of peer"
+  need_space
+  cmake --build "$B1" --target clean >/dev/null
+  server_start
+  "$SCCACHE" --zero-stats >/dev/null 2>&1
+  build "$B1" local
+  row local c1 "$B1" cache
+}
+
 # ---------------------------------------------------------------- ccache reference (D-22)
 # Stock ccache with its own CCACHE_DIR and config file in WORK; the owner's ccache folder and
 # config are never used. The config follows docs/cpp.md: base_dir = the root of the clone, the
@@ -836,6 +988,11 @@ for s in "$@"; do
     folder) step_folder ;;
     series) step_series ;;
     nocache) step_nocache ;;
+    serve) step_serve ;;
+    unserve) step_unserve ;;
+    peer) step_peer ;;
+    local) step_local ;;
+    toolchain) toolchain_text && echo ;;
     ccache-ref) ccache_cold && ccache_warm && ccache_folder ;;
     ccache-cold) ccache_cold ;;
     ccache-warm) ccache_warm ;;
