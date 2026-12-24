@@ -847,6 +847,7 @@ fn setup_ccache_refuses_and_changes_nothing() {
         let alone = machine.0.path("alone");
         std::fs::create_dir_all(&alone).unwrap();
         std::fs::copy(env!("CARGO_BIN_EXE_slicecache"), alone.join("slicecache")).unwrap();
+        warm_up(&alone.join("slicecache"));
         let mut c = machine.command(&alone.join("slicecache"));
         let out = c.args(["setup", "--ccache"]).output().unwrap();
         unchanged(out, HELPER);
