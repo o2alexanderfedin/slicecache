@@ -29,11 +29,16 @@
 #             SCCACHE_SERVER_UDS in WORK, SCCACHE_BASEDIRS = the root of the folder that is built
 #             (rows with "arm": "sccache"); also as the single steps sccache-ref-cold, -warm and
 #             -folder. These steps must be the only steps of a run (their variables stay set)
+#   REF_DEFAULT=1  the ccache-ref and sccache-ref steps use the tool out of the box: an empty
+#             config file, no base_dir, no SCCACHE_BASEDIRS, no map flag, no cache size, and the
+#             arm names "plain ccache (default)" and "plain sccache (default)" in the rows. The
+#             cache folder, the config file and the server socket stay in WORK
 #   ident     a build with no cache in two folders (c1 and a git worktree), with the map flag of
 #             the arms; the objects of the two folders must be equal (WORK/ident.json)
 # Each folder step also compares the objects of its second folder with those of its first folder.
 # The map flag: -ffile-prefix-map=<root>=. is in the flags of the no-cache, ccache, sccache-ref
-# and ccache+slicecache builds; the slicecache arm adds the same map itself (docs/cpp.md).
+# and ccache+slicecache builds (not with REF_DEFAULT=1); the slicecache arm adds the same map
+# itself (docs/cpp.md).
 # Each build appends one JSON row to $WORK/runs.jsonl. CPU time is the build command plus the
 # sccache server, which runs the compiles; the server is started fresh for each build. All work, store, server and logs are in
 # WORK. The variables of the owner (sccache, ccache, slicecache, CMake launchers) are removed, and
@@ -121,6 +126,7 @@ SCCACHE=${SCCACHE_BIN:-$repo/target/release/sccache}
 SLICECACHE=${SLICECACHE_BIN:-$repo/target/release/slicecache}
 MEASURE=${MEASURE_BIN:-$repo/target/release/slicecache-measure}
 SCCACHE_REF=${SCCACHE_REF_BIN:-} # stock sccache of the sccache-ref arm; read before SCCACHE_* go
+REF_DEFAULT=${REF_DEFAULT:-0}    # 1: the reference arms out of the box (see the header)
 for b in "$SCCACHE" "$SLICECACHE" "$MEASURE"; do
   [ -x "$b" ] || die "missing program $b (build with: RUSTC_WRAPPER= cargo build --release -p slicecache -p slicecache-measure)"
 done
@@ -583,7 +589,7 @@ r = {k: kv[k] for k in ("project", "platform", "compiler", "cmake", "step", "lab
 r["commit"] = kv["commit"] or None
 if kv.get("variant"):
     r["variant"] = kv["variant"]
-r["arm"] = {"cache": "slicecache", "ccache": "ccache", "sccache": "sccache",
+r["arm"] = kv.get("arm") or {"cache": "slicecache", "ccache": "ccache", "sccache": "sccache",
             "ccache-helper": "ccache+slicecache"}.get(kv["kind"], "none")
 r["cache_du_bytes"] = int(kv["cache_du_kib"]) * 1024 if kv.get("cache_du_kib") else None
 r["cache_tool"] = kv.get("cache_tool") or None
@@ -764,7 +770,7 @@ elif kv["kind"] == "ccache-helper":
             reasons.append("no peer")
 else:
     r["hits"] = r["misses"] = None
-for k in ("path_gate_objects", "gate_excused_objects"):
+for k in ("path_gate_objects", "gate_excused_objects", "own_path_objects"):
     if k in kv:
         r[k] = int(kv[k])
 if "folder_objects" in kv:  # the objects of the second folder against those of the first
@@ -936,6 +942,14 @@ print(json.dumps({
     "freed_by_rule_k": sum(freed.values()),
 }, sort_keys=True))
 PY
+}
+
+# Objects of DIR that hold the absolute path of the second folder (their own folder): a path
+# that is not the same on another machine or in another worktree.
+own_paths() { # dir
+  local g
+  g=$(path_gate "$1" /__none__ /nonexistent "$M2" "$WORK_GIVEN/src/.claude/worktrees/m2" 2>/dev/null)
+  echo "${g% *}"
 }
 
 ninja_compiles() { # compiles that a second build would run (0 after a good build)
@@ -1151,6 +1165,8 @@ step_local() { # the store that the last peer run filled, with no peer needed
 CB1=$SRC${SUB:+/$SUB}/build-ccache
 CB2=$M2${SUB:+/$SUB}/build-ccache
 CCACHE_BIN=
+CCACHE_ARM=ccache
+[ "$REF_DEFAULT" = 1 ] && CCACHE_ARM="plain ccache (default)"
 ccache_setup() {
   CCACHE_BIN=$(command -v ccache) || die "ccache is not on PATH"
   # The variables of the ccache arm (phase 9) must not reach the reference arm.
@@ -1158,11 +1174,15 @@ ccache_setup() {
   local sloppy
   sloppy=$("$CCACHE_BIN" -k sloppiness 2>/dev/null || true) # the owner's value, read only
   export CCACHE_DIR=$WORK/ccache CCACHE_CONFIGPATH=$WORK/ccache.conf
-  {
-    echo "base_dir = $SRC"
-    echo "max_size = 100G"
-    [ -z "$sloppy" ] || echo "sloppiness = $sloppy"
-  } >"$CCACHE_CONFIGPATH"
+  if [ "$REF_DEFAULT" = 1 ]; then
+    : >"$CCACHE_CONFIGPATH" # out of the box: each setting at its default
+  else
+    {
+      echo "base_dir = $SRC"
+      echo "max_size = 100G"
+      [ -z "$sloppy" ] || echo "sloppiness = $sloppy"
+    } >"$CCACHE_CONFIGPATH"
+  fi
   CCACHE_CONF_JSON=$("$CCACHE_BIN" -p | python3 -I -c '
 import json, re, sys
 src = sys.argv[1]
@@ -1175,11 +1195,21 @@ for line in sys.stdin:
         out[m.group(2)] = m.group(3).replace(src, "<clone>")
 print(json.dumps(out, sort_keys=True))
 ' "$SRC")
-  "$CCACHE_BIN" -p | grep -q "^($CCACHE_CONFIGPATH) base_dir = $SRC\$" \
-    || die "ccache does not read the config file in WORK"
+  if [ "$REF_DEFAULT" = 1 ]; then
+    # Only cache_dir (WORK) may come from somewhere other than the defaults.
+    "$CCACHE_BIN" -p | grep -qxF "(environment) cache_dir = $CCACHE_DIR" \
+      || die "ccache does not use the cache folder in WORK"
+    ! "$CCACHE_BIN" -p | grep -v '^(default) ' | grep -vxF "(environment) cache_dir = $CCACHE_DIR" \
+      || die "ccache has a setting that is not its default (see above)"
+  else
+    "$CCACHE_BIN" -p | grep -q "^($CCACHE_CONFIGPATH) base_dir = $SRC\$" \
+      || die "ccache does not read the config file in WORK"
+  fi
 }
 ccache_flags() { # root: the map flag as CMake arguments (make: the flag, for CFLAGS)
-  if [ "$BUILD_SYS" = make ]; then
+  if [ "$REF_DEFAULT" = 1 ]; then
+    return 0 # out of the box: no map flag
+  elif [ "$BUILD_SYS" = make ]; then
     echo "-ffile-prefix-map=$1=."
   else
     echo "-DCMAKE_C_FLAGS=-ffile-prefix-map=$1=." "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=$1=."
@@ -1200,7 +1230,7 @@ ccache_cold() {
   configure "$SRC" "$CB1" "$CCACHE_BIN" $(ccache_flags "$SRC")
   "$CCACHE_BIN" -z >/dev/null
   build "$CB1" ccache-cold
-  row cold c1 "$CB1" ccache "ccache_conf=$CCACHE_CONF_JSON"
+  row cold c1 "$CB1" ccache "ccache_conf=$CCACHE_CONF_JSON" "arm=$CCACHE_ARM"
   touch "$WORK/ccache-cold.done"
 }
 
@@ -1215,7 +1245,7 @@ ccache_warm() {
     "$CCACHE_BIN" -z >/dev/null
     build "$CB1" "ccache-warm$i"
     if [ $i -eq "$WARM_RUNS" ]; then smoke "$CB1" "ccache-warm$i" >"$T/smoke.json"; fi
-    row warm c1 "$CB1" ccache "rep=$i" "ccache_conf=$CCACHE_CONF_JSON"
+    row warm c1 "$CB1" ccache "rep=$i" "ccache_conf=$CCACHE_CONF_JSON" "arm=$CCACHE_ARM"
     i=$((i + 1))
   done
 }
@@ -1237,7 +1267,8 @@ ccache_folder() { # a worktree inside the first folder, as for slicecache
   smoke "$CB2" ccache-folder >"$T/smoke.json"
   # The path gate of ccache is recorded, not a validity check: it measures ccache.
   row folder c1 "$CB2" ccache "path_gate_objects=${g% *}" "gate_excused_objects=${g#* }" \
-    "gate_ninja_compiles=$compiles" "ccache_conf=$CCACHE_CONF_JSON" \
+    "gate_ninja_compiles=$compiles" "ccache_conf=$CCACHE_CONF_JSON" "arm=$CCACHE_ARM" \
+    "own_path_objects=$(own_paths "$CB2")" \
     "folder_objects=$(objs_cmp "$CB1" "$CB2" 2>"$LOGS/ccache-folder-objects.log")"
   git -C "$SRC" worktree remove --force "$M2"
   git -C "$SRC" worktree prune
@@ -1420,12 +1451,21 @@ helper_peer() { # two machines: each entry of the build comes from the peer
 SB1=$SRC${SUB:+/$SUB}/build-sccache
 SB2=$M2${SUB:+/$SUB}/build-sccache
 SREF_READY=0
+SREF_ARM=sccache
+sref_basedirs() { # root: SCCACHE_BASEDIRS = the root of the folder that is built (not out of the box)
+  [ "$REF_DEFAULT" = 1 ] || export SCCACHE_BASEDIRS=$1
+}
 sref_setup() {
   [ "$SREF_READY" = 0 ] || return 0
   [ -n "$SCCACHE_REF" ] && [ -x "$SCCACHE_REF" ] || die "sccache-ref needs SCCACHE_REF_BIN (a stock sccache)"
   SCCACHE=$SCCACHE_REF # server_start, server_stop and row use it
   export SCCACHE_DIR=$WORK/sccache-ref SCCACHE_CONF=$WORK/sccache-ref.toml
-  export SCCACHE_SERVER_UDS=$WORK/sccache-ref.sock SCCACHE_CACHE_SIZE=100G
+  export SCCACHE_SERVER_UDS=$WORK/sccache-ref.sock
+  if [ "$REF_DEFAULT" = 1 ]; then
+    SREF_ARM="plain sccache (default)" # out of the box: no cache size, no SCCACHE_BASEDIRS
+  else
+    export SCCACHE_CACHE_SIZE=100G
+  fi
   : >"$SCCACHE_CONF"
   SREF_READY=1
 }
@@ -1440,7 +1480,7 @@ sref_cold() {
   git -C "$SRC" checkout -qf "$(commit_of 1)"
   rm -f "$WORK/sccache-ref-cold.done"
   safe_rm "$SB1"
-  export SCCACHE_BASEDIRS=$SRC
+  sref_basedirs "$SRC"
   # shellcheck disable=SC2046
   configure "$SRC" "$SB1" "$SCCACHE" $(ccache_flags "$SRC")
   server_stop # the compiler checks of the configure can start a server
@@ -1448,7 +1488,7 @@ sref_cold() {
   server_start
   "$SCCACHE" --zero-stats >/dev/null 2>&1
   build "$SB1" sccache-ref-cold
-  row cold c1 "$SB1" sccache
+  row cold c1 "$SB1" sccache "arm=$SREF_ARM"
   touch "$WORK/sccache-ref-cold.done"
 }
 
@@ -1456,7 +1496,7 @@ sref_warm() {
   [ -e "$WORK/sccache-ref-cold.done" ] && [ -d "$SB1" ] || die "sccache-ref-warm needs the build of sccache-ref-cold"
   sref_setup
   git -C "$SRC" checkout -qf "$(commit_of 1)"
-  export SCCACHE_BASEDIRS=$SRC
+  sref_basedirs "$SRC"
   local i=1
   while [ $i -le "$WARM_RUNS" ]; do
     need_space
@@ -1465,7 +1505,7 @@ sref_warm() {
     "$SCCACHE" --zero-stats >/dev/null 2>&1
     build "$SB1" "sccache-ref-warm$i"
     if [ $i -eq "$WARM_RUNS" ]; then smoke "$SB1" "sccache-ref-warm$i" >"$T/smoke.json"; fi
-    row warm c1 "$SB1" sccache "rep=$i"
+    row warm c1 "$SB1" sccache "rep=$i" "arm=$SREF_ARM"
     i=$((i + 1))
   done
 }
@@ -1478,7 +1518,7 @@ sref_folder() { # a git worktree inside the first folder, as for the other arms
   [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
   git -C "$SRC" worktree prune
   git -C "$SRC" worktree add -q --detach "$M2" "$(commit_of 1)"
-  export SCCACHE_BASEDIRS=$M2
+  sref_basedirs "$M2"
   # shellcheck disable=SC2046
   configure "$M2" "$SB2" "$SCCACHE" $(ccache_flags "$M2")
   server_start
@@ -1489,7 +1529,7 @@ sref_folder() { # a git worktree inside the first folder, as for the other arms
   smoke "$SB2" sccache-ref-folder >"$T/smoke.json"
   # As for ccache, the path gate of stock sccache is recorded, not a validity check.
   row folder c1 "$SB2" sccache "path_gate_objects=${g% *}" "gate_excused_objects=${g#* }" \
-    "gate_ninja_compiles=$compiles" \
+    "gate_ninja_compiles=$compiles" "arm=$SREF_ARM" "own_path_objects=$(own_paths "$SB2")" \
     "folder_objects=$(objs_cmp "$SB1" "$SB2" 2>"$LOGS/sccache-ref-folder-objects.log")"
   git -C "$SRC" worktree remove --force "$M2"
   git -C "$SRC" worktree prune
