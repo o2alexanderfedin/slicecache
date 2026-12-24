@@ -4,7 +4,7 @@ abseil-cpp with Apple clang on macOS: every warm build and the build in a second
 
 abseil-cpp with GCC 13.3 on Linux (an OrbStack machine): the same hits as on macOS in every step (439 of 439 warm and in a second folder, 0 not cacheable), and warm builds used 11 to 14 times less CPU than a build with no cache. The store is 0.205 of the plain entries, but 32% larger than a per-file zstd cache for one build (0.76), and the gap closes to 0.89 after 4 commits.
 
-Two machines (Linux): machine B, with an empty store, got all 439 compiles of abseil from machine A, in a folder of another length, in each of 3 runs. It received 162 MiB over the network for 1,008 MiB of entries (0.16; the Rust figure of v1.0 is 0.17), with 0 bad chunks. A build from the peer took 61 s and 212 s of CPU, against 497 s and 1,973 s with no cache.
+Two machines (Linux): machine B, with an empty store, got all 439 compiles of abseil from machine A, in a folder of another length (googletest at the same path on both), in each of 3 runs. It received 162 MiB over the network for 1,008 MiB of entries (0.16; the Rust figure of v1.0 is 0.17), with 0 bad chunks. A build from the peer took 61 s and 212 s of CPU, against 497 s and 1,973 s with no cache.
 
 clang2rust (the owner's project, LLVM 22 clang) on macOS: warm builds and a worktree got all or all but 2 compiles from the cache, in slicecache and in stock ccache, with about the same CPU time in both. ccache's direct mode did not help, because the clang headers turn it off. The store kept one build in 11% less disk than ccache and than a per-file zstd cache.
 
@@ -216,7 +216,7 @@ Full table (raw rows: `cmake-front/abseil-linux.jsonl`; the load is of the machi
 - No eviction and no refusal (`SLICECACHE_MAX_STORE_BYTES` 200 GiB; the machine reported 471 GiB free on the disk that it shares with the Mac; the disk guard was 20 GiB).
 - The second folder has no miss, so its split is empty. ctest passed 359 of 359 tests on the third warm build, the second folder and the build with no cache.
 
-clang2rust on Linux was not measured (D-28): the time rule of this run allowed only the builds that the success criteria need, and the probe adds the install of LLVM 22 and a Rust nightly on both machines and at least four builds of about 50 minutes or more. Linux stays abseil only (`cmake-front/clang2rust-linux.txt`).
+clang2rust on Linux was not measured (D-28): the time rule of this run allowed only the builds that the success criteria need, and the probe adds the install of LLVM 22 and a Rust nightly on both machines, a cold build on A (47 minutes at 4 jobs on the Mac) and the peer builds on B. Linux stays abseil only (`cmake-front/clang2rust-linux.txt`).
 
 ## Two machines
 
@@ -245,6 +245,8 @@ clang2rust on Linux was not measured (D-28): the time rule of this run allowed o
 ## Phase 9 verdict
 
 For C/C++ objects the store keeps one build in 0.18 to 0.23 of the plain entry bytes (abseil: 0.225 with Apple clang, 0.205 with GCC; clang2rust: 0.185), about as Rust does (0.19 of plain entry bytes, Phase 5 fill; the v1.0 figure 0.30 has another denominator). But most of this is zstd, not chunk dedup: against a cache that keeps each object file once with zstd level 1, the chunk store is larger for one abseil build (baseline/disk 0.84 on macOS, 0.76 on Linux) and only slightly smaller for clang2rust (1.12). Chunk dedup pays across versions: a commit that changes a header added about half the bytes of the baseline, and after 4 commits the ratio is 0.97 (macOS), 0.89 (Linux) and 1.13 (clang2rust). The second folder (100% for abseil, 375 of 377 for clang2rust) and the peer (all hits, 0.16 of the entry bytes over the network) work for C/C++ as they do for Rust.
+
+Phase 9 did not wait for this result: 5 of its 6 plans are done. So the verdict applies to the last plan (09-06) and to the scope of later work.
 
 **Recommendation:** finish Phase 9 as planned; do not make it larger. The ccache path does not add disk gain or speed (ccache's direct mode is off on clang2rust, and the chunk gain within one build is small). Its value is that users who already call ccache get the second folder and the peer, which these results show work for C/C++. The last plan (09-06, the ccache arm of this measurement) can use abseil only. The decision stays with the owner.
 
@@ -276,13 +278,14 @@ Linux and two machines (plan 08-03):
 - Date: 2026-12-24 (UTC). Two OrbStack machines on the same Mac: `slicecache-a` and `slicecache-b`, Ubuntu 24.04, x86_64, 8 cores and 15 GB each, one virtual network, no shaping. Each build ran with 4 jobs at nice 15 in the machine; each row records the load of the machine and of the Mac (OrbStack `mac uptime`) before and after its build.
 - Compiler: GCC 13.3.0 (`gcc-13`, `g++-13` 13.3.0-6ubuntu2~24.04.2), CMake 3.28.3, Ninja 1.11.1, from the Ubuntu archive; the same on both machines.
 - slicecache: built in `slicecache-a` with `cargo build --release --locked -p slicecache -p slicecache-measure` at `58c2260` and copied to B (the same programs on both). The script commit is in each row (`fad4000`; the B rows with no cache and with the local store: `2a5b15c`, a change of the scripts only). The product code differs from the macOS rows (`a986c19`): Phase 8.1 rule K, the removal of the path swap, and the Phase 9 and 10 work came in between.
+- The committed Linux rows were taken before the script named GCC in the `compiler` field (its first `--version` line is `c++ (Ubuntu ...)`). In the committed copies, `GCC: ` was added in front of that field for the rows whose `toolchain` field shows `gcc-13`; no other value was changed.
 - Commands: `MACHINES=slicecache-a,slicecache-b ABSEIL_COMMIT=c74b5eef scripts/measure/cmake-peer.sh provision`, `gate`, `single tiny cold warm folder` (the preflight, D-30), `peer tiny`, `single abseil count cold warm folder series nocache`, `peer abseil`, then `cleanup`. The scripts run from a checkout of the same commit in each machine; the work folders are on the disk of each machine.
 - The first `peer abseil` run stopped after the 3 peer runs: A's server needed a moment to exit after its socket closed, and the script did not wait. The rest (B with no cache, B with the local store) ran with `PEER_RESUME=rest`; no build was repeated.
 - The group key was made for the run, written only into files of mode 0600 in the machines, and deleted at the end. The committed rows do not hold it.
 
 ## Limits
 
-- Debug builds only, one machine, no network.
+- Debug builds only. The macOS runs: one machine, no network.
 - Wall times are rough: other work used the Mac at the same time. CPU time is less sensitive to that, but not free of it (cache effects, turbo clock).
 - The baseline counts apparent file sizes; the store counts allocated disk space of its chunk files. The difference is small here (the store packs chunks into about 370 files).
 - An sccache entry holds the object file and the dependency file of the compile (`-MD`), the baseline counts only the object files. In abseil the entries are 4.9% larger than the distinct objects (719.2 against 683.8 MiB); in a sample of 16 compiles the dependency files were 6.7% of object plus dependency bytes. So the baseline is a few percent too small, and baseline/disk is a few points too low (with the dependency files, 0.84 would be about 0.86 to 0.88). The direction of the result does not change.
@@ -292,5 +295,5 @@ Linux and two machines (plan 08-03):
 - clang2rust: the times are from a shared machine with 4 jobs. They compare the arms; they do not tell how fast a build is on a free machine.
 - Linux and two machines: the two OrbStack machines run on one Mac. They share its processor and disk, and the network between them is virtual and fast, with no shaping. The bytes are exact; the times are relative only.
 - Linux: one compiler (GCC 13.3 of Ubuntu 24.04), one distribution. clang2rust was not built on Linux.
-- Headers outside the project root: the root rule maps only the project root, so a header outside it (here googletest, which abseil takes from `ABSL_LOCAL_GOOGLETEST_DIR`) is part of the key with its full path. The peer run put googletest at the same path on both machines; with googletest at another path, the test compiles of abseil would miss on B. This is the same rule as for system headers, and was not measured.
+- Headers outside the project root: the root rule maps only the project root, so a header outside it (here googletest, which abseil takes from `ABSL_LOCAL_GOOGLETEST_DIR`) is part of the key with its full path. The peer run put googletest at the same path on both machines; with googletest at another path, the test compiles of abseil are expected to miss on B (not measured). This is the same rule as for system headers, and was not measured.
 - The store limit: no row evicted or refused an entry (200 GiB limit). One abseil build needs 205 MiB on disk with GCC, well below the smallest default limit (10 GiB).
