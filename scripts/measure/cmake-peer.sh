@@ -11,6 +11,8 @@
 #                                    ccache-cold and serves; B 3x ccache-peer from the peer. The
 #                                    pinned ccache 4.14.4 is downloaded into ~/cmeas/ccache of
 #                                    each machine and checked by its SHA-256 before it is unpacked
+#   cmake-peer.sh rust-peer          rust-matrix.sh: A builds SliceFS cold and serves; B builds one
+#                                    time from the peer in another folder, then with no cache
 #   cmake-peer.sh cleanup            stop the servers and helpers, delete ~/cmeas on both machines
 # Only the machines slicecache-a and slicecache-b are accepted (D-02). Every build runs with
 # JOBS jobs (default 4) at nice 15 in the machine. The machines share the processor and disk of
@@ -67,14 +69,14 @@ front() { # machine project work [VAR=value...] -- step...
   done
   shift
   on "$m" "cd $CHECKOUT && [ \"\$(git rev-parse HEAD)\" = $SHA ] && env $(front_env) $vars" \
-    "PROJECT=$p WORK=$w bash scripts/measure/cmake-front.sh $*"
+    "PROJECT=$p WORK=$w bash scripts/measure/${FRONT:-cmake-front.sh} $*"
 }
 
 provision() {
   local m
   for m in "$A" "$B"; do
     echo "== provision $m"
-    on "$m" "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q cmake ninja-build g++ python3 git time >/dev/null"
+    on "$m" "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q cmake ninja-build g++ python3 git time libfuse-dev pkg-config >/dev/null"
     on "$m" "cd $CHECKOUT && git fetch -q origin $BRANCH && git checkout -q --detach $SHA && git rev-parse --short HEAD"
   done
   echo "== build on $A"
@@ -218,6 +220,45 @@ peer_ccache() { # project: A fills with the ccache arm and serves; B 3x from the
   echo "rows: $out/runs.jsonl ($(wc -l <"$out/runs.jsonl" | tr -d ' '))"
 }
 
+rust_peer() { # rust-matrix.sh on both machines: A fills and serves, B gets the entries from A
+  local out=$DRIVER_WORK/peer-rust key ipa ipb ta tb
+  local wa="\$HOME/cmeas/rust-a" wb="\$HOME/cmeas/rust-machine-b" # another length
+  export FRONT=rust-matrix.sh
+  mkdir -p "$out"
+  : >"$out/runs.jsonl"
+  key=$(openssl rand -hex 32)
+  for m in "$A" "$B"; do
+    printf '%s\n' "$key" | on "$m" "umask 077; mkdir -p ~/cmeas; cat >~/cmeas/peer.key; chmod 600 ~/cmeas/peer.key"
+  done
+  ipa=$(on "$A" "hostname -I | awk '{print \$1}'")
+  ipb=$(on "$B" "hostname -I | awk '{print \$1}'")
+  on "$A" "rm -rf $wa/runs.jsonl $wa/store"
+  on "$B" "rm -rf $wb/runs.jsonl $wb/store"
+  ta=$(front "$A" rust "$wa" -- toolchain | sed -n '/^==/!p' | tail -1)
+  tb=$(front "$B" rust "$wb" -- toolchain | sed -n '/^==/!p' | tail -1)
+  echo "toolchain A: $ta"
+  echo "toolchain B: $tb"
+  local pa="PEER_KEY_FILE=\$HOME/cmeas/peer.key PEER_PORT=$PEER_PORT PEER_ADDRS=$ipb:$PEER_PORT MACHINE=A"
+  local pb="PEER_KEY_FILE=\$HOME/cmeas/peer.key PEER_PORT=$PEER_PORT PEER_ADDRS=$ipa:$PEER_PORT MACHINE=B"
+  echo "== $A: fill, then serve"
+  front "$A" rust "$wa" $pa "TOOLCHAIN_PEER='$tb'" -- cold serve
+  echo "== $B: from the peer, one run"
+  front "$B" rust "$wb" $pb "TOOLCHAIN_PEER='$ta'" -- peer \
+    || { front "$A" rust "$wa" $pa -- unserve || true; die "the peer run failed"; }
+  echo "== $A: stop serving"
+  front "$A" rust "$wa" $pa -- unserve
+  echo "== $B: no cache"
+  front "$B" rust "$wb" $pb "TOOLCHAIN_PEER='$ta'" -- nocache
+  on "$A" "cat $wa/runs.jsonl" >>"$out/runs.jsonl"
+  on "$B" "cat $wb/runs.jsonl" >>"$out/runs.jsonl"
+  for m in "$A" "$B"; do
+    on "$m" "rm -f ~/cmeas/peer.key $wa/config.toml $wb/config.toml"
+  done
+  ! grep -q "$key" "$out/runs.jsonl" || die "the group key is in the rows"
+  key=
+  echo "rows: $out/runs.jsonl ($(wc -l <"$out/runs.jsonl" | tr -d ' '))"
+}
+
 cleanup() { # stop the servers of the measurement, delete the work folders, check no process is left
   local m
   for m in "$A" "$B"; do
@@ -245,6 +286,7 @@ case "$1" in
     [ $# -eq 2 ] || die "usage: $0 peer-ccache PROJECT"
     peer_ccache "$2"
     ;;
+  rust-peer) rust_peer ;;
   cleanup) cleanup ;;
   *) die "unknown command '$1'" ;;
 esac
