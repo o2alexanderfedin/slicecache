@@ -6,7 +6,8 @@
 #   cmake-peer.sh single PROJECT STEP...   cmake-front.sh on A; rows to DRIVER_WORK/linux-PROJECT
 #   cmake-peer.sh peer PROJECT       A fills and serves; B 3x from the peer, no cache, local store
 #                                    (PEER_RESUME=rest: only the steps after the peer runs, when
-#                                    a run stopped there; the rows so far are kept)
+#                                    a run stopped there; the rows so far are kept; PEER_LOCAL=0:
+#                                    no build of B from its local store after the peer runs)
 #   cmake-peer.sh peer-ccache PROJECT  (phase 9) the same with the ccache arm: A fills with
 #                                    ccache-cold and serves; B 3x ccache-peer from the peer. The
 #                                    pinned ccache 4.14.4 is downloaded into ~/cmeas/ccache of
@@ -76,7 +77,7 @@ provision() {
   local m
   for m in "$A" "$B"; do
     echo "== provision $m"
-    on "$m" "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q cmake ninja-build g++ python3 git time libfuse-dev pkg-config >/dev/null"
+    on "$m" "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q cmake ninja-build make g++ python3 git time libfuse-dev pkg-config >/dev/null"
     on "$m" "cd $CHECKOUT && git fetch -q origin $BRANCH && git checkout -q --detach $SHA && git rev-parse --short HEAD"
   done
   echo "== build on $A"
@@ -150,8 +151,10 @@ peer() { # project (D-26)
   fi
   echo "== $A: stop serving"
   front "$A" "$p" "$wa" $pa -- unserve
-  echo "== $B: no cache, then the full local store"
-  front "$B" "$p" "$wb" $pb "TOOLCHAIN_PEER='$ta'" -- nocache local
+  local rest="nocache local"
+  [ "${PEER_LOCAL:-1}" = 1 ] || rest=nocache
+  echo "== $B: $rest"
+  front "$B" "$p" "$wb" $pb "TOOLCHAIN_PEER='$ta'" -- $rest
   on "$A" "cat $wa/runs.jsonl" >>"$out/runs.jsonl"
   on "$B" "cat $wb/runs.jsonl" >>"$out/runs.jsonl"
   for m in "$A" "$B"; do

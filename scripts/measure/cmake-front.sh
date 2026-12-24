@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Measure a real CMake project through the linked sccache of slicecache (phase 8, CMEAS-01).
-#   WORK=/path/to/work PROJECT=tiny|abseil|clang2rust cmake-front.sh STEP...
+#   WORK=/path/to/work PROJECT=tiny|abseil|clang2rust|sqlite cmake-front.sh STEP...
+# PROJECT=sqlite is not CMake: SQLite's configure (--disable-amalgamation) and make, target
+# sqlite3d (the library as separate files plus the shell). make gets CC="<launcher> cc"; N is the
+# number of compiler calls through the launcher in the build log.
 # Steps, in this order when given together:
 #   count     configure once (no cache) and count N, the C/C++ entries of compile_commands.json
 #   cold      empty store, configure, build at commit c1
@@ -21,6 +24,16 @@
 #             runs with HOME in WORK). Rows have "kind": "ccache-helper" and ccache's remote counters
 #   ccache-peer (two machines) PEER_RUNS times as peer, with the ccache arm: delete the store and
 #             the ccache folder, start the server, wait for a peer, build in the first folder at c1
+#   sccache-ref stock sccache (SCCACHE_REF_BIN) with a local disk cache: cold, warm (WARM_RUNS
+#             times) and folder, with its own build folders, SCCACHE_DIR, empty SCCACHE_CONF and
+#             SCCACHE_SERVER_UDS in WORK, SCCACHE_BASEDIRS = the root of the folder that is built
+#             (rows with "arm": "sccache"); also as the single steps sccache-ref-cold, -warm and
+#             -folder. These steps must be the only steps of a run (their variables stay set)
+#   ident     a build with no cache in two folders (c1 and a git worktree), with the map flag of
+#             the arms; the objects of the two folders must be equal (WORK/ident.json)
+# Each folder step also compares the objects of its second folder with those of its first folder.
+# The map flag: -ffile-prefix-map=<root>=. is in the flags of the no-cache, ccache, sccache-ref
+# and ccache+slicecache builds; the slicecache arm adds the same map itself (docs/cpp.md).
 # Each build appends one JSON row to $WORK/runs.jsonl. CPU time is the build command plus the
 # sccache server, which runs the compiles; the server is started fresh for each build. All work, store, server and logs are in
 # WORK. The variables of the owner (sccache, ccache, slicecache, CMake launchers) are removed, and
@@ -49,8 +62,8 @@ repo=$(cd "$here/../.." && pwd -P)
 
 PROJECT=${PROJECT:-tiny}
 case "$PROJECT" in
-  tiny | abseil | clang2rust) ;;
-  *) die "unknown PROJECT '$PROJECT' (tiny, abseil, clang2rust)" ;;
+  tiny | abseil | clang2rust | sqlite) ;;
+  *) die "unknown PROJECT '$PROJECT' (tiny, abseil, clang2rust, sqlite)" ;;
 esac
 [ $# -gt 0 ] || die "usage: WORK=... PROJECT=$PROJECT $0 count cold warm folder series nocache"
 
@@ -93,6 +106,7 @@ safe_rm() {
 free_gib() { df -Pk "$WORK" | awk 'NR==2 {printf "%d\n", $4 / 1048576}'; }
 case "$PROJECT" in
   tiny) MIN_FREE_GIB=${MIN_FREE_GIB:-2} ;;
+  sqlite) MIN_FREE_GIB=${MIN_FREE_GIB:-5} ;;
   abseil) MIN_FREE_GIB=${MIN_FREE_GIB:-20} ;;
   clang2rust) MIN_FREE_GIB=${MIN_FREE_GIB:-80} ;;
 esac
@@ -106,6 +120,7 @@ need_space() {
 SCCACHE=${SCCACHE_BIN:-$repo/target/release/sccache}
 SLICECACHE=${SLICECACHE_BIN:-$repo/target/release/slicecache}
 MEASURE=${MEASURE_BIN:-$repo/target/release/slicecache-measure}
+SCCACHE_REF=${SCCACHE_REF_BIN:-} # stock sccache of the sccache-ref arm; read before SCCACHE_* go
 for b in "$SCCACHE" "$SLICECACHE" "$MEASURE"; do
   [ -x "$b" ] || die "missing program $b (build with: RUSTC_WRAPPER= cargo build --release -p slicecache -p slicecache-measure)"
 done
@@ -186,11 +201,17 @@ server_start() {
       >>"$LOGS/server.out" 2>&1 &
   fi
   SERVER_PID=$!
-  until "$SCCACHE" --show-stats >/dev/null 2>&1; do
+  # --show-stats answers with empty stats ("effective_cache_mode": null) when no server runs, and
+  # starts none; a command such as --zero-stats starts a daemon server of its own when the timed
+  # server does not listen yet, and the timed server then exits ("unix socket is already in use").
+  # So wait until a server answers, and check that it is the timed server.
+  until "$SCCACHE" --show-stats --stats-format=json 2>/dev/null | grep -qE '"effective_cache_mode": *"'; do
     i=$((i + 1))
-    [ $i -le 60 ] || die "the measurement server does not start (see $LOGS/server.out)"
+    [ $i -le 120 ] || die "the measurement server does not start (see $LOGS/server.out)"
+    kill -0 "$SERVER_PID" 2>/dev/null || die "the measurement server exited at its start (see $LOGS/server.out)"
     sleep 0.5
   done
+  kill -0 "$SERVER_PID" 2>/dev/null || die "another server answers, not the timed server"
 }
 KEEP_SERVER=0 # serve: the server stays for the peer after this script ends
 HELPERS_ON=0 # 1: the ccache arm ran, so ccache can have helpers to stop
@@ -223,6 +244,7 @@ M2=$SRC/.claude/worktrees/m2
 SUB=      # the folder of the top CMakeLists.txt in the source tree ("" = the root)
 PUBLIC=1  # 0: rows hold no commit SHA; logs go to WORK/private
 VARIANT=  # a label of the build options in each row (clang2rust: with or without tests)
+BUILD_SYS=cmake # cmake (CMake and Ninja) or make (sqlite: configure and make)
 WARM_RUNS=${WARM_RUNS:-}
 
 git_c() { git -c user.name=measure -c user.email=measure@invalid -c commit.gpgsign=false "$@"; }
@@ -314,6 +336,36 @@ print(json.dumps({"ok": nfail == 0, "failed": failed, "total": total}))
 ' "$log"
     }
     ;;
+  sqlite)
+    # SQLite with configure and make: --disable-amalgamation compiles the library as separate
+    # files (102 compiles), and the target sqlite3d links the shell with them (one more call of
+    # CC, a link, which no cache keeps). The host tools (lemon, jimsh, ...) use the build compiler
+    # of configure, not CC, so no arm caches them.
+    CC=cc CXX=c++
+    BUILD_SYS=make
+    WARM_RUNS=${WARM_RUNS:-1}
+    SQLITE_TAG=${SQLITE_TAG:-version-3.51.1}
+    src_prepare() {
+      [ -d "$SRC/.git" ] && [ -s "$WORK/commits.txt" ] && return 0
+      safe_rm "$SRC"
+      git -c advice.detachedHead=false clone -q --depth 1 --branch "$SQLITE_TAG" https://github.com/sqlite/sqlite.git "$SRC"
+      git -C "$SRC" rev-parse HEAD >"$WORK/commits.txt"
+    }
+    configure_extra() { :; }
+    smoke() { # builddir name -> JSON: the shell runs a fixed SQL script; each check prints 1
+      local log=$LOGS/smoke-$2.log db=$T/smoke.db
+      rm -f "$db"
+      "$1/sqlite3d" "$db" <"$here/sqlite-smoke.sql" >"$log" 2>&1 || true
+      rm -f "$db"
+      python3 -I -c '
+import json, re, sys
+want = re.findall(r"SELECT .(check\d+).,", open(sys.argv[2]).read())
+got = dict(re.findall(r"^(check\d+)\|(.*)$", open(sys.argv[1], errors="replace").read(), re.M))
+failed = [c for c in want if got.get(c) != "1"]
+print(json.dumps({"ok": not failed, "failed": failed, "total": len(want)}))
+' "$log" "$here/sqlite-smoke.sql"
+    }
+    ;;
   clang2rust)
     # The private project of the owner (D-03, D-21, D-27). Nothing is built, configured or
     # written in the owner's tree: the profile clones it (no hard links) into WORK. Rows hold
@@ -373,9 +425,17 @@ commit_of() { sed -n "${1}p" "$WORK/commits.txt"; } # index 1..4
 n_commits() { wc -l <"$WORK/commits.txt" | tr -d ' '; }
 
 # configure ROOT BUILDDIR LAUNCHER [ARG...]: ROOT is the root of the source tree (SUB is added)
+# make: the ARGs go into CFLAGS, and the launcher into BUILDDIR/.launcher for the build.
 configure() {
   local extra root=$1 b=$2 launcher=$3
   shift 3
+  if [ "$BUILD_SYS" = make ]; then
+    mkdir -p "$b"
+    printf '%s\n' "$launcher" >"$b/.launcher"
+    (cd "$b" && CFLAGS="-O2 -g${*:+ $*}" "$root/configure" --disable-amalgamation --disable-tcl \
+      --disable-readline) >"$LOGS/configure.log" 2>&1 || { tail -30 "$LOGS/configure.log"; die "configure of $b failed"; }
+    return 0
+  fi
   extra=$(configure_extra)
   # shellcheck disable=SC2086 # configure_extra prints words without spaces in them
   cmake -S "$root${SUB:+/$SUB}" -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
@@ -385,6 +445,10 @@ configure() {
 }
 
 count_n() { # builddir -> N
+  if [ "$BUILD_SYS" = make ]; then
+    cat "$1/.compiles"
+    return 0
+  fi
   python3 -I -c '
 import json, os, sys
 c = json.load(open(sys.argv[1]))
@@ -398,7 +462,15 @@ build() {
   local log=$LOGS/$2.log
   uptime | sed 's/.*load average[s]*: //' >"$T/load-before"
   host_load >"$T/host-load-before"
-  /usr/bin/time -p -o "$T/time" cmake --build "$1" -j "$JOBS" >"$log" 2>&1 || { tail -40 "$log"; die "build $2 failed"; }
+  if [ "$BUILD_SYS" = make ]; then
+    local cc
+    cc="$(cat "$1/.launcher") $CC"
+    /usr/bin/time -p -o "$T/time" make -C "$1" -j "$JOBS" CC="$cc" sqlite3d >"$log" 2>&1 || { tail -40 "$log"; die "build $2 failed"; }
+    # N: the calls of CC (the launcher) in the log of this build
+    awk -v p="$cc " 'index($0, p) == 1 { n++ } END { print n + 0 }' "$log" >"$1/.compiles"
+  else
+    /usr/bin/time -p -o "$T/time" cmake --build "$1" -j "$JOBS" >"$log" 2>&1 || { tail -40 "$log"; die "build $2 failed"; }
+  fi
   uptime | sed 's/.*load average[s]*: //' >"$T/load"
   host_load >"$T/host-load"
 }
@@ -447,6 +519,10 @@ row() {
     "$SLICECACHE" stats --json >"$T/slicecache.json"
     grep -oE '"disk_bytes": *[0-9]+' "$T/slicecache.json" | grep -oE '[0-9]+$' >"$WORK/last-disk.txt" || true
     server_stop # writes $T/server-time
+  elif [ "$kind" = sccache ]; then
+    "$SCCACHE" --show-stats --stats-format=json >"$T/sccache.json"
+    echo '{}' >"$T/slicecache.json"
+    server_stop
   else
     rm -f "$T/server-time"
     echo '{}' >"$T/sccache.json"
@@ -458,6 +534,25 @@ row() {
   elif [ "$kind" != ccache-helper ]; then
     rm -f "$T/ccache-stats.txt" "$T/ccache-kib.txt"
   fi
+  # The cache on disk, measured the same way for each arm: du of its folders, after its server
+  # stopped. The tool and the build tool, with their versions (sed, not head: with pipefail, head
+  # can stop a program that writes its version in more than one write, such as GNU make 4.3).
+  local du_dirs="" tool="" btool
+  case "$kind" in
+    cache) du_dirs=$WORK/store tool="$("$SCCACHE" --version 2>/dev/null | sed -n 1p) (slicecache fork)" ;;
+    sccache) du_dirs=$SCCACHE_DIR tool="$("$SCCACHE" --version 2>/dev/null | sed -n 1p) (stock)" ;;
+    ccache) du_dirs=$CCACHE_DIR tool=$(ccache --version | sed -n 1p) ;;
+    ccache-helper)
+      du_dirs=$WORK/store # the cache; the ccache folder (remote only) is in ccache_dir_bytes
+      tool="$("$CCACHE_BIN" --version | sed -n 1p) + $("$SCCACHE" --version 2>/dev/null | sed -n 1p) (slicecache fork)"
+      ;;
+  esac
+  # shellcheck disable=SC2086 # the paths of WORK hold no spaces
+  local du_kib=""
+  [ -z "$du_dirs" ] || du_kib=$(du -sk $du_dirs 2>/dev/null | awk '{s += $1} END {print s + 0}')
+  if [ "$BUILD_SYS" = make ]; then btool=$(make --version | sed -n 1p); else btool="ninja $(ninja --version)"; fi
+  set -- "$@" "cache_du_kib=$du_kib" "cache_tool=$tool" "build_tool=$btool"
+  if [ -s "$WORK/ident.json" ]; then set -- "$@" "ident=$(cat "$WORK/ident.json")"; fi
   # The raw inputs of the row stay in WORK/private, also when the row is refused.
   local raw
   raw=$WORK/private/raw/$(date -u +%Y%m%dT%H%M%S)-$kind-$step-$label-$RANDOM
@@ -488,8 +583,13 @@ r = {k: kv[k] for k in ("project", "platform", "compiler", "cmake", "step", "lab
 r["commit"] = kv["commit"] or None
 if kv.get("variant"):
     r["variant"] = kv["variant"]
-r["arm"] = {"cache": "slicecache", "ccache": "ccache",
+r["arm"] = {"cache": "slicecache", "ccache": "ccache", "sccache": "sccache",
             "ccache-helper": "ccache+slicecache"}.get(kv["kind"], "none")
+r["cache_du_bytes"] = int(kv["cache_du_kib"]) * 1024 if kv.get("cache_du_kib") else None
+r["cache_tool"] = kv.get("cache_tool") or None
+r["build_tool"] = kv.get("build_tool")
+if "ident" in kv:
+    r["ident_nocache"] = json.loads(kv["ident"])
 r["rep"] = int(kv.get("rep", "1"))
 r["jobs"] = int(kv["jobs"])
 r["nice"] = int(kv["nice"]) if kv["nice"].lstrip("-").isdigit() else None
@@ -566,7 +666,9 @@ if kv["kind"] == "cache":
     st = sc.get("stats", {})
     r["hits"] = st.get("cache_hits", {}).get("counts", {}).get("C/C++", 0)
     r["misses"] = st.get("cache_misses", {}).get("counts", {}).get("C/C++", 0)
-    r["not_cached"] = st.get("not_cached", {})
+    r["not_cached"] = dict(st.get("not_cached", {}))
+    if st.get("requests_not_compile"):  # a link through the launcher (sqlite: the shell)
+        r["not_cached"]["not a compile"] = st["requests_not_compile"]
     r["errors"] = {k: st.get(k) for k in ("cache_timeouts", "cache_read_errors",
                                            "cache_write_errors", "compile_fails")}
     r["errors"]["cache_errors"] = sum(st.get("cache_errors", {}).get("counts", {}).values())
@@ -601,6 +703,28 @@ if kv["kind"] == "cache":
             reasons.append("bad_chunks above 0")
         if r["step"] == "peer" and not r["peers"]:
             reasons.append("no peer")
+elif kv["kind"] == "sccache":
+    # stock sccache with a local disk cache: its counters, as for the cache arm
+    sc = load("sccache.json")
+    st = sc.get("stats", {})
+    r["hits"] = st.get("cache_hits", {}).get("counts", {}).get("C/C++", 0)
+    r["misses"] = st.get("cache_misses", {}).get("counts", {}).get("C/C++", 0)
+    r["not_cached"] = dict(st.get("not_cached", {}))
+    if st.get("requests_not_compile"):  # a link through the launcher (sqlite: the shell)
+        r["not_cached"]["not a compile"] = st["requests_not_compile"]
+    r["errors"] = {k: st.get(k) for k in ("cache_timeouts", "cache_read_errors",
+                                           "cache_write_errors", "compile_fails")}
+    loc = sc.get("cache_location", "")
+    r["location_ok"] = os.path.join(work, "sccache-ref") in loc
+    if not r["location_ok"]:
+        reasons.append("server does not use the WORK cache folder")
+    r["cache_location"] = loc.replace(work, "$WORK")
+    if not os.path.exists(sp):
+        reasons.append("no CPU time of the server")
+    r["cacheable"] = r["n"] - sum(r["not_cached"].values())
+    r["full_hits"] = r["hits"] == r["cacheable"]
+    if r["hits"] + r["misses"] != r["cacheable"]:
+        reasons.append("hits + misses != N - not_cached")
 elif kv["kind"] == "ccache":
     ccache_counters()
 elif kv["kind"] == "ccache-helper":
@@ -643,6 +767,9 @@ else:
 for k in ("path_gate_objects", "gate_excused_objects"):
     if k in kv:
         r[k] = int(kv[k])
+if "folder_objects" in kv:  # the objects of the second folder against those of the first
+    a, b = kv["folder_objects"].split()
+    r["folder_objects"] = {"objects": int(a), "differ": int(b)}
 if "folder_split" in kv:
     r["folder_split"] = json.loads(kv["folder_split"])
     # The split counts log lines; it is reported only when it adds up to the misses of the row.
@@ -716,7 +843,7 @@ step_warm() {
   local i=1
   while [ $i -le "$WARM_RUNS" ]; do
     need_space
-    cmake --build "$B1" --target clean >/dev/null
+    clean_build "$B1"
     server_start
     "$SCCACHE" --zero-stats >/dev/null 2>&1
     build "$B1" "warm$i"
@@ -737,7 +864,7 @@ import json, os, re, sys
 top, suffix, db = sys.argv[1], sys.argv[2].encode(), sys.argv[3]
 roots = sorted({r.encode() for r in sys.argv[4:]}, key=len, reverse=True)
 flags = set()
-for e in json.load(open(db)):
+for e in (json.load(open(db)) if os.path.exists(db) else []):  # make: no compile database
     cmd = (e.get("command") or " ".join(e.get("arguments", []))).encode()
     for root in roots:
         for m in re.finditer(re.escape(root) + rb"[^\s\"'\\]*", cmd):
@@ -793,7 +920,7 @@ freed = Counter(re.findall(r"\[([^\]\n]+)\]: no path define reaches the text", t
 define = re.compile(r"-D[A-Za-z_][A-Za-z0-9_]*=[^ ]*" + re.escape(root))
 with_define = set()
 n_define = 0
-for e in json.load(open(db)):
+for e in (json.load(open(db)) if os.path.exists(db) else []):  # make: no compile database
     cmd = e.get("command") or " ".join(e.get("arguments", []))
     if define.search(cmd):
         n_define += 1
@@ -811,7 +938,39 @@ print(json.dumps({
 PY
 }
 
-ninja_compiles() { (cd "$1" && ninja -n) | grep -cE 'Building (C|CXX) object' || true; }
+ninja_compiles() { # compiles that a second build would run (0 after a good build)
+  if [ "$BUILD_SYS" = make ]; then
+    (cd "$1" && make -n CC="$(cat .launcher) $CC" sqlite3d) | grep -cE ' -c ' || true
+  else
+    (cd "$1" && ninja -n) | grep -cE 'Building (C|CXX) object' || true
+  fi
+}
+clean_build() { # builddir: delete the outputs, keep the configure
+  if [ "$BUILD_SYS" = make ]; then
+    make -C "$1" clean >/dev/null
+  else
+    cmake --build "$1" --target clean -j "$JOBS" >/dev/null
+  fi
+}
+# Objects of DIR1 against the same paths in DIR2: prints "OBJECTS DIFFER" (a missing one differs).
+objs_cmp() {
+  python3 -I - "$1" "$2" <<'PY'
+import os, sys
+a, b = sys.argv[1:3]
+n = d = 0
+for top, _, files in os.walk(a):
+    for name in files:
+        if not name.endswith(".o"):
+            continue
+        p = os.path.join(top, name)
+        q = os.path.join(b, os.path.relpath(p, a))
+        n += 1
+        if not os.path.exists(q) or open(p, "rb").read() != open(q, "rb").read():
+            d += 1
+            print("differs:", os.path.relpath(p, a), file=sys.stderr)
+print(n, d)
+PY
+}
 
 step_folder() {
   need_space
@@ -830,7 +989,8 @@ step_folder() {
   split=$(folder_split "$LOGS/folder-server.log" "$B2/compile_commands.json" "$M2")
   smoke "$B2" folder >"$T/smoke.json"
   row folder c1 "$B2" cache "gate_path_objects=${g% *}" "gate_excused_objects=${g#* }" \
-    "gate_ninja_compiles=$compiles" "folder_split=$split"
+    "gate_ninja_compiles=$compiles" "folder_split=$split" \
+    "folder_objects=$(objs_cmp "$B1" "$B2" 2>"$LOGS/folder-objects.log")"
   git -C "$SRC" worktree remove --force "$M2"
   git -C "$SRC" worktree prune
 }
@@ -846,7 +1006,7 @@ step_series() {
     # Configure again before the server starts and the stats are zeroed: else CMake runs its
     # configure inside the timed build, and its compiler checks count as compiles.
     configure "$SRC" "$B1" "$SCCACHE"
-    cmake --build "$B1" --target clean -j "$JOBS" >/dev/null
+    clean_build "$B1"
     before=$(cat "$WORK/last-disk.txt" 2>/dev/null || echo 0)
     server_start
     "$SCCACHE" --zero-stats >/dev/null 2>&1
@@ -863,11 +1023,40 @@ step_nocache() {
   local b=$WORK/nocache-build
   safe_rm "$b"
   git -C "$SRC" checkout -qf "$(commit_of 1)"
-  configure "$SRC" "$b" /usr/bin/env
+  # shellcheck disable=SC2046 # the map flag of the arms; it holds no spaces
+  configure "$SRC" "$b" /usr/bin/env $(ccache_flags "$SRC")
   build "$b" nocache
   smoke "$b" nocache >"$T/smoke.json"
   row nocache c1 "$b" nocache
   safe_rm "$b"
+}
+
+# A build with no cache in the first folder and in a git worktree, with the map flag of the arms:
+# a hit in a second folder is right only when the compiler gives the same object there.
+step_ident() {
+  need_space
+  src_prepare
+  local r1=$SRC r2=$M2 i1 i2 res
+  i1=$SRC${SUB:+/$SUB}/build-ident
+  i2=$M2${SUB:+/$SUB}/build-ident
+  [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
+  git -C "$SRC" worktree prune
+  git -C "$SRC" checkout -qf "$(commit_of 1)"
+  git -C "$SRC" worktree add -q --detach "$M2" "$(commit_of 1)"
+  safe_rm "$i1"
+  # shellcheck disable=SC2046
+  configure "$r1" "$i1" /usr/bin/env $(ccache_flags "$r1")
+  build "$i1" ident-1
+  # shellcheck disable=SC2046
+  configure "$r2" "$i2" /usr/bin/env $(ccache_flags "$r2")
+  build "$i2" ident-2
+  res=$(objs_cmp "$i1" "$i2" 2>"$LOGS/ident-objects.log")
+  printf '{"objects": %s, "differ": %s}\n' "${res% *}" "${res#* }" >"$WORK/ident.json"
+  echo "ident: $(cat "$WORK/ident.json")"
+  git -C "$SRC" worktree remove --force "$M2"
+  git -C "$SRC" worktree prune
+  safe_rm "$i1"
+  [ "${res#* }" = 0 ] || echo "ident: WARNING: objects of the two folders differ with no cache (see $LOGS/ident-objects.log)"
 }
 
 # ---------------------------------------------------------------- two machines (D-26)
@@ -945,7 +1134,7 @@ step_peer() {
 step_local() { # the store that the last peer run filled, with no peer needed
   [ -d "$B1" ] && [ -d "$WORK/store" ] || die "local needs the build folder and the store of peer"
   need_space
-  cmake --build "$B1" --target clean >/dev/null
+  clean_build "$B1"
   server_start
   "$SCCACHE" --zero-stats >/dev/null 2>&1
   build "$B1" local
@@ -989,7 +1178,13 @@ print(json.dumps(out, sort_keys=True))
   "$CCACHE_BIN" -p | grep -q "^($CCACHE_CONFIGPATH) base_dir = $SRC\$" \
     || die "ccache does not read the config file in WORK"
 }
-ccache_flags() { echo "-DCMAKE_C_FLAGS=-ffile-prefix-map=$1=." "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=$1=."; }
+ccache_flags() { # root: the map flag as CMake arguments (make: the flag, for CFLAGS)
+  if [ "$BUILD_SYS" = make ]; then
+    echo "-ffile-prefix-map=$1=."
+  else
+    echo "-DCMAKE_C_FLAGS=-ffile-prefix-map=$1=." "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=$1=."
+  fi
+}
 
 ccache_cold() {
   need_space
@@ -1016,7 +1211,7 @@ ccache_warm() {
   local i=1
   while [ $i -le "$WARM_RUNS" ]; do
     need_space
-    cmake --build "$CB1" --target clean -j "$JOBS" >/dev/null
+    clean_build "$CB1"
     "$CCACHE_BIN" -z >/dev/null
     build "$CB1" "ccache-warm$i"
     if [ $i -eq "$WARM_RUNS" ]; then smoke "$CB1" "ccache-warm$i" >"$T/smoke.json"; fi
@@ -1042,7 +1237,8 @@ ccache_folder() { # a worktree inside the first folder, as for slicecache
   smoke "$CB2" ccache-folder >"$T/smoke.json"
   # The path gate of ccache is recorded, not a validity check: it measures ccache.
   row folder c1 "$CB2" ccache "path_gate_objects=${g% *}" "gate_excused_objects=${g#* }" \
-    "gate_ninja_compiles=$compiles" "ccache_conf=$CCACHE_CONF_JSON"
+    "gate_ninja_compiles=$compiles" "ccache_conf=$CCACHE_CONF_JSON" \
+    "folder_objects=$(objs_cmp "$CB1" "$CB2" 2>"$LOGS/ccache-folder-objects.log")"
   git -C "$SRC" worktree remove --force "$M2"
   git -C "$SRC" worktree prune
 }
@@ -1162,7 +1358,7 @@ helper_warm() {
   local i=1
   while [ $i -le "$WARM_RUNS" ]; do
     need_space
-    cmake --build "$HB1" --target clean -j "$JOBS" >/dev/null
+    clean_build "$HB1"
     helper_server_start
     helper_build "$SRC" "$HB1" "ccache-helper-warm$i"
     if [ $i -eq "$WARM_RUNS" ]; then smoke "$HB1" "ccache-helper-warm$i" >"$T/smoke.json"; fi
@@ -1186,7 +1382,8 @@ helper_folder() { # a git worktree inside the first folder, as for the other arm
   compiles=$(ninja_compiles "$HB2")
   smoke "$HB2" ccache-helper-folder >"$T/smoke.json"
   row ccache-folder c1 "$HB2" ccache-helper "path_gate_objects=${g% *}" "gate_excused_objects=${g#* }" \
-    "gate_ninja_compiles=$compiles" "ccache_conf=$(helper_conf)" "helper_store=$HELPER_STORE"
+    "gate_ninja_compiles=$compiles" "ccache_conf=$(helper_conf)" "helper_store=$HELPER_STORE" \
+    "folder_objects=$(objs_cmp "$HB1" "$HB2" 2>"$LOGS/ccache-helper-folder-objects.log")"
   git -C "$SRC" worktree remove --force "$M2"
   git -C "$SRC" worktree prune
 }
@@ -1215,6 +1412,97 @@ helper_peer() { # two machines: each entry of the build comes from the peer
   done
 }
 
+# ---------------------------------------------------------------- stock sccache reference
+# Stock sccache (SCCACHE_REF_BIN, the same version as the fork) with a local disk cache in WORK,
+# an empty config file, its own server socket, and SCCACHE_BASEDIRS = the root of the folder that
+# is built; the map flag -ffile-prefix-map=<root>=. is in the C and C++ flags, as for ccache.
+# Stock sccache 0.21 strips the basedirs from the arguments and the preprocessed text.
+SB1=$SRC${SUB:+/$SUB}/build-sccache
+SB2=$M2${SUB:+/$SUB}/build-sccache
+SREF_READY=0
+sref_setup() {
+  [ "$SREF_READY" = 0 ] || return 0
+  [ -n "$SCCACHE_REF" ] && [ -x "$SCCACHE_REF" ] || die "sccache-ref needs SCCACHE_REF_BIN (a stock sccache)"
+  SCCACHE=$SCCACHE_REF # server_start, server_stop and row use it
+  export SCCACHE_DIR=$WORK/sccache-ref SCCACHE_CONF=$WORK/sccache-ref.toml
+  export SCCACHE_SERVER_UDS=$WORK/sccache-ref.sock SCCACHE_CACHE_SIZE=100G
+  : >"$SCCACHE_CONF"
+  SREF_READY=1
+}
+
+sref_cold() {
+  need_space
+  src_prepare
+  sref_setup
+  server_stop
+  [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
+  git -C "$SRC" worktree prune
+  git -C "$SRC" checkout -qf "$(commit_of 1)"
+  rm -f "$WORK/sccache-ref-cold.done"
+  safe_rm "$SB1"
+  export SCCACHE_BASEDIRS=$SRC
+  # shellcheck disable=SC2046
+  configure "$SRC" "$SB1" "$SCCACHE" $(ccache_flags "$SRC")
+  server_stop # the compiler checks of the configure can start a server
+  safe_rm "$SCCACHE_DIR"
+  server_start
+  "$SCCACHE" --zero-stats >/dev/null 2>&1
+  build "$SB1" sccache-ref-cold
+  row cold c1 "$SB1" sccache
+  touch "$WORK/sccache-ref-cold.done"
+}
+
+sref_warm() {
+  [ -e "$WORK/sccache-ref-cold.done" ] && [ -d "$SB1" ] || die "sccache-ref-warm needs the build of sccache-ref-cold"
+  sref_setup
+  git -C "$SRC" checkout -qf "$(commit_of 1)"
+  export SCCACHE_BASEDIRS=$SRC
+  local i=1
+  while [ $i -le "$WARM_RUNS" ]; do
+    need_space
+    clean_build "$SB1"
+    server_start
+    "$SCCACHE" --zero-stats >/dev/null 2>&1
+    build "$SB1" "sccache-ref-warm$i"
+    if [ $i -eq "$WARM_RUNS" ]; then smoke "$SB1" "sccache-ref-warm$i" >"$T/smoke.json"; fi
+    row warm c1 "$SB1" sccache "rep=$i"
+    i=$((i + 1))
+  done
+}
+
+sref_folder() { # a git worktree inside the first folder, as for the other arms
+  [ -e "$WORK/sccache-ref-cold.done" ] || die "sccache-ref-folder needs the cache of sccache-ref-cold"
+  need_space
+  sref_setup
+  local g compiles
+  [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
+  git -C "$SRC" worktree prune
+  git -C "$SRC" worktree add -q --detach "$M2" "$(commit_of 1)"
+  export SCCACHE_BASEDIRS=$M2
+  # shellcheck disable=SC2046
+  configure "$M2" "$SB2" "$SCCACHE" $(ccache_flags "$M2")
+  server_start
+  "$SCCACHE" --zero-stats >/dev/null 2>&1
+  build "$SB2" sccache-ref-folder
+  g=$(path_gate "$SB2" /.claude/worktrees/m2 "$SB2/compile_commands.json" "$SRC" "$WORK_GIVEN/src" 2>"$LOGS/sccache-ref-folder-gate.log")
+  compiles=$(ninja_compiles "$SB2")
+  smoke "$SB2" sccache-ref-folder >"$T/smoke.json"
+  # As for ccache, the path gate of stock sccache is recorded, not a validity check.
+  row folder c1 "$SB2" sccache "path_gate_objects=${g% *}" "gate_excused_objects=${g#* }" \
+    "gate_ninja_compiles=$compiles" \
+    "folder_objects=$(objs_cmp "$SB1" "$SB2" 2>"$LOGS/sccache-ref-folder-objects.log")"
+  git -C "$SRC" worktree remove --force "$M2"
+  git -C "$SRC" worktree prune
+}
+
+# The sccache-ref steps keep the variables of stock sccache in the environment: no other step
+# may run after them in the same run.
+n_ref=0
+for s in "$@"; do
+  case "$s" in sccache-ref*) n_ref=$((n_ref + 1)) ;; esac
+done
+[ "$n_ref" = 0 ] || [ "$n_ref" = $# ] || die "the sccache-ref steps must be the only steps of a run"
+
 for s in "$@"; do
   echo "== $PROJECT: $s ($(now_iso))"
   case "$s" in
@@ -1237,6 +1525,11 @@ for s in "$@"; do
     ccache-warm) helper_warm ;;
     ccache-folder) helper_folder ;;
     ccache-peer) helper_peer ;;
+    ident) step_ident ;;
+    sccache-ref) sref_cold && sref_warm && sref_folder ;;
+    sccache-ref-cold) sref_cold ;;
+    sccache-ref-warm) sref_warm ;;
+    sccache-ref-folder) sref_folder ;;
     *) die "unknown step '$s'" ;;
   esac
 done
