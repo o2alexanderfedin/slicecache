@@ -73,7 +73,7 @@ pub fn main() -> ExitCode {
         endpoint.display(),
         store.map_or("none".into(), |store| store.to_string_lossy())
     ));
-    let (owner, max_value, starter): (_, _, Arc<dyn Starter>) = match (store, config) {
+    let (owner, server, max_value, starter): (_, _, _, Arc<dyn Starter>) = match (store, config) {
         (Some(store), Some(config)) => {
             let (store, config) = (PathBuf::from(store), PathBuf::from(config));
             let settings = config::helper_settings(&config, &store);
@@ -84,12 +84,13 @@ pub fn main() -> ExitCode {
                 Err(e) => Arc::new(NoStart(format!("cannot find sccache: {e}"))),
             };
             let max_value = settings.as_ref().map_or(MAX_VALUE, |s| s.max_entry_bytes);
-            (settings.map(|s| s.owner_socket), max_value, starter)
+            let server = settings.as_ref().ok().map(|s| s.server_socket.clone());
+            (settings.map(|s| s.owner_socket), server, max_value, starter)
         }
         _ => {
             let text = "the URL has no @store or @config; run `slicecache setup --ccache` again";
             let starter = Arc::new(NoStart(text.to_owned()));
-            (Err(text.to_owned()), MAX_VALUE, starter)
+            (Err(text.to_owned()), None, MAX_VALUE, starter)
         }
     };
     if let Err(text) = &owner {
@@ -101,7 +102,15 @@ pub fn main() -> ExitCode {
         Arc::new(move |text: &str| log.line(text))
     };
     let config = config.map(PathBuf::from).unwrap_or_default();
-    let backend = OwnerBackend::new(owner, config, max_value, clock.clone(), starter, line);
+    let backend = OwnerBackend::new(
+        owner,
+        server,
+        config,
+        max_value,
+        clock.clone(),
+        starter,
+        line,
+    );
     let activity = Arc::new(Activity::new(clock));
     let watched = Watched {
         inner: backend,

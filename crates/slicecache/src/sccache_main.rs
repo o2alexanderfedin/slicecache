@@ -93,16 +93,15 @@ unsafe fn share_between_folders() {
 /// Each store has its own server. The socket is not in the store folder, because that can be
 /// unusable, and its path can be too long for a socket.
 fn server_socket() -> PathBuf {
-    let hash = match config::from_environment() {
-        Ok(config) => config::store_hash(&config.store),
+    match config::from_environment() {
+        Ok(config) => config::sccache_socket(&config.store),
         // A server that has no cache and can say why.
         Err(e) => {
             let mut hasher = DefaultHasher::new();
             format!("{e:#}").hash(&mut hasher);
-            hasher.finish()
+            config::sockets_folder().join(format!("{:016x}.sock", hasher.finish()))
         }
-    };
-    config::sockets_folder().join(format!("{hash:016x}.sock"))
+    }
 }
 
 fn storage(settings: &Settings, runtime: &Handle) -> Arc<dyn Storage> {

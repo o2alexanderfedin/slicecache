@@ -43,6 +43,9 @@ type Start = Shared<BoxFuture<'static, Result<(), String>>>;
 pub struct OwnerBackend {
     /// The owner socket, or the text of a settings error, which is then each answer.
     owner: Result<PathBuf, String>,
+    /// The socket of the sccache server of the store. When a start fails because a server
+    /// already runs and this socket answers, that server is still opening the store.
+    server: Option<PathBuf>,
     config: PathBuf,
     max_value: u64,
     clock: Arc<dyn Clock>,
@@ -99,6 +102,7 @@ impl Op {
 impl OwnerBackend {
     pub fn new(
         owner: Result<PathBuf, String>,
+        server: Option<PathBuf>,
         config: PathBuf,
         max_value: u64,
         clock: Arc<dyn Clock>,
@@ -116,6 +120,7 @@ impl OwnerBackend {
         };
         OwnerBackend {
             owner,
+            server,
             config,
             max_value,
             clock,
@@ -179,7 +184,11 @@ impl OwnerBackend {
             return found;
         }
         if let Err(text) = self.start_once().await {
-            return Err(self.remember(format!("cannot start the store owner: {text}")));
+            // A server that runs already but still opens the store makes the start fail. Its
+            // owner socket comes soon: wait for it until the deadline of the request.
+            if !self.server_answers().await {
+                return Err(self.remember(format!("cannot start the store owner: {text}")));
+            }
         }
         loop {
             if let Some(found) = self.try_connect(owner).await {
@@ -209,6 +218,14 @@ impl OwnerBackend {
                 state.owner = Err(text.clone());
                 Some(Err(Fault(text)))
             }
+        }
+    }
+
+    /// True when the sccache server of the store accepts a connection.
+    async fn server_answers(&self) -> bool {
+        match &self.server {
+            Some(path) => tokio::net::UnixStream::connect(path).await.is_ok(),
+            None => false,
         }
     }
 
@@ -412,6 +429,8 @@ mod tests {
     struct Test {
         _folder: tempfile::TempDir,
         path: PathBuf,
+        /// The sccache socket of the store; nobody listens on it unless a test binds it.
+        server: PathBuf,
         clock: Arc<VirtualClock>,
         starter: Arc<FakeStarter>,
         log: Arc<Mutex<Vec<String>>>,
@@ -422,6 +441,7 @@ mod tests {
     fn test(owner: Option<Arc<FakeOwner>>) -> Test {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("owner.crsh");
+        let server = folder.path().join("server.sock");
         let clock = VirtualClock::new();
         let gate = Arc::new(Semaphore::new(0));
         let starter = Arc::new(FakeStarter {
@@ -434,6 +454,7 @@ mod tests {
         let lines = log.clone();
         let backend = Arc::new(OwnerBackend::new(
             Ok(path.clone()),
+            Some(server.clone()),
             PathBuf::from("/c/config.toml"),
             1 << 20,
             clock.clone(),
@@ -443,6 +464,7 @@ mod tests {
         Test {
             _folder: folder,
             path,
+            server,
             clock,
             starter,
             log,
@@ -655,6 +677,83 @@ mod tests {
         assert_eq!(t.starter.calls(), 2, "tried again after the fault memory");
     }
 
+    /// A sccache server that runs but has not yet bound the owner socket: it accepts each
+    /// connection and closes it.
+    fn serve_sccache(path: &Path) {
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+    }
+
+    /// Advance the clock in retry steps until the request ends, at most `limit` in all.
+    async fn run_until_done<T>(
+        clock: &VirtualClock,
+        request: &tokio::task::JoinHandle<T>,
+        limit: Duration,
+    ) {
+        let mut passed = Duration::ZERO;
+        while !request.is_finished() && passed < limit {
+            settle().await;
+            clock.advance(RETRY_STEP);
+            passed += RETRY_STEP;
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_waits_for_a_server_that_runs_and_binds_late() {
+        let t = test(None);
+        serve_sccache(&t.server);
+        let b = t.backend.clone();
+        let request = tokio::spawn(async move { b.get(b"k").await });
+        waiting(&t.backend, 1).await;
+        t.starter.gate.add_permits(1);
+        run_until_done(&t.clock, &request, Duration::from_secs(1)).await;
+        assert!(!request.is_finished(), "it waits for the owner socket");
+        assert!(
+            t.log.lock().unwrap().is_empty(),
+            "{:?}",
+            t.log.lock().unwrap()
+        );
+
+        serve(&t.path, Arc::new(FakeOwner::default()));
+        run_until_done(&t.clock, &request, Duration::from_secs(1)).await;
+        assert_eq!(request.await.unwrap(), Ok(None), "a miss, not an err");
+        assert!(
+            t.log.lock().unwrap().is_empty(),
+            "{:?}",
+            t.log.lock().unwrap()
+        );
+        assert_eq!(t.starter.calls(), 1);
+        assert_eq!(t.backend.get(b"k").await, Ok(None), "no fault memory");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_never_binds_is_a_fault_at_the_deadline() {
+        let t = test(None);
+        serve_sccache(&t.server);
+        let b = t.backend.clone();
+        let request = tokio::spawn(async move { b.get(b"k").await });
+        waiting(&t.backend, 1).await;
+        t.starter.gate.add_permits(1);
+        run_until_done(
+            &t.clock,
+            &request,
+            GET_DEADLINE - Duration::from_millis(100),
+        )
+        .await;
+        assert!(!request.is_finished(), "not before the deadline");
+        run_until_done(&t.clock, &request, Duration::from_millis(200)).await;
+        let text = request.await.unwrap().unwrap_err().0;
+        assert!(text.contains("did not answer"), "{text}");
+        assert_eq!(t.log.lock().unwrap().len(), 1);
+        let answer = t.backend.get(b"k").now_or_never().expect("at once");
+        assert!(answer.is_err(), "the fault memory is on");
+    }
+
     #[tokio::test]
     async fn info_comes_from_the_state_with_no_owner_io() {
         let t = test(None);
@@ -684,6 +783,7 @@ mod tests {
         });
         let backend = OwnerBackend::new(
             Err("the config file x, line 2: bad".to_owned()),
+            None,
             PathBuf::from("/c/config.toml"),
             1 << 20,
             clock,
