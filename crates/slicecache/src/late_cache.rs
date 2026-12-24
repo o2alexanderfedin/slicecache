@@ -4,6 +4,7 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use slicecache_api::{BodyStream, Cache, EntryKey, Error, Hit, Stats};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
@@ -28,26 +29,74 @@ enum State {
     Open(Arc<dyn Cache>),
 }
 
+/// The gets that were a miss because the cache was not open. The cache that opens counts only
+/// the gets that reach it, so it must add these to its misses: see [`EarlyMisses::add_to`].
+#[derive(Clone, Default)]
+pub struct EarlyMisses(Arc<AtomicU64>);
+
+impl EarlyMisses {
+    /// `cache`, with these misses in its stats.
+    pub fn add_to(&self, cache: Arc<dyn Cache>) -> Arc<dyn Cache> {
+        Arc::new(WithEarlyMisses {
+            cache,
+            early: self.clone(),
+        })
+    }
+}
+
+struct WithEarlyMisses {
+    cache: Arc<dyn Cache>,
+    early: EarlyMisses,
+}
+
+#[async_trait]
+impl Cache for WithEarlyMisses {
+    async fn get(&self, key: &EntryKey) -> Option<Hit> {
+        self.cache.get(key).await
+    }
+
+    async fn put(
+        &self,
+        key: &EntryKey,
+        len: Option<u64>,
+        body: BodyStream,
+    ) -> slicecache_api::Result<()> {
+        self.cache.put(key, len, body).await
+    }
+
+    async fn stats(&self) -> slicecache_api::Result<Stats> {
+        let mut stats = self.cache.stats().await?;
+        stats.misses += self.early.0.load(Relaxed);
+        Ok(stats)
+    }
+}
+
 /// Until the cache is open, each get is a miss. A put waits while an open runs, and stores
 /// nothing when the cache cannot open.
 pub struct LateCache {
     state: watch::Receiver<State>,
     patience_ends: Instant,
     open_limit_ends: Instant,
+    early_misses: EarlyMisses,
 }
 
 impl LateCache {
     /// Call `open` in the background until it gives a cache. Call this inside a tokio runtime.
-    pub fn start(open: impl Fn() -> Result<Arc<dyn Cache>> + Send + Sync + 'static) -> LateCache {
+    /// The cache that `open` gives, and each other way to its stats, must count the misses
+    /// that it gets: a get before the open is a miss to the build too.
+    pub fn start(
+        open: impl Fn(&EarlyMisses) -> Result<Arc<dyn Cache>> + Send + Sync + 'static,
+    ) -> LateCache {
         let (patience_ends, open_limit_ends) =
             (Instant::now() + PATIENCE, Instant::now() + OPEN_LIMIT);
         let (sender, state) = watch::channel(State::Opening("it starts".into()));
-        let open = Arc::new(open);
+        let (open, early_misses) = (Arc::new(open), EarlyMisses::default());
+        let early = early_misses.clone();
         tokio::spawn(async move {
             loop {
-                let open = open.clone();
+                let (open, early) = (open.clone(), early.clone());
                 // A panic is an error here too: a damaged index can cause one.
-                let opened = tokio::task::spawn_blocking(move || open()).await;
+                let opened = tokio::task::spawn_blocking(move || open(&early)).await;
                 let error = match opened.unwrap_or_else(|e| Err(anyhow!("{e}"))) {
                     Ok(cache) => {
                         sender.send_replace(State::Open(cache));
@@ -71,6 +120,7 @@ impl LateCache {
             state,
             patience_ends,
             open_limit_ends,
+            early_misses,
         }
     }
 
@@ -98,7 +148,13 @@ impl LateCache {
 #[async_trait]
 impl Cache for LateCache {
     async fn get(&self, key: &EntryKey) -> Option<Hit> {
-        self.cache(self.patience_ends).await.ok()?.get(key).await
+        match self.cache(self.patience_ends).await {
+            Ok(cache) => cache.get(key).await,
+            Err(_) => {
+                self.early_misses.0.fetch_add(1, Relaxed);
+                None
+            }
+        }
     }
 
     async fn put(
@@ -179,11 +235,11 @@ mod tests {
     /// Opens at call number `at`, and gives `error` before that.
     fn opens_at(at: u32, error: fn() -> anyhow::Error) -> LateCache {
         let calls = AtomicU32::new(1);
-        LateCache::start(move || {
+        LateCache::start(move |early| {
             if calls.fetch_add(1, Ordering::SeqCst) < at {
                 return Err(error());
             }
-            Ok(Arc::new(Stuck) as _)
+            Ok(early.add_to(Arc::new(Stuck)))
         })
     }
 
@@ -216,9 +272,9 @@ mod tests {
     async fn a_put_waits_for_an_open_that_is_slow_but_works() {
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = std::sync::Mutex::new(released);
-        let cache = LateCache::start(move || {
+        let cache = LateCache::start(move |early| {
             let _ = released.lock().unwrap().recv(); // the open runs until the test ends it
-            Ok(Arc::new(Takes) as _)
+            Ok(early.add_to(Arc::new(Takes)))
         });
         // By hand: time does not go on by itself while the open runs.
         tokio::time::advance(PATIENCE + FIRST_RETRIES).await;
@@ -237,13 +293,35 @@ mod tests {
         assert_eq!(put.await, Ok(()));
     }
 
+    /// A get that ends before the open is a miss to the build, and the put of that compile
+    /// waits for the open and is counted. So the stats must count the miss too.
+    #[tokio::test(start_paused = true)]
+    async fn a_get_before_a_slow_open_ends_is_counted_as_a_miss() {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        let cache = LateCache::start(move |early| {
+            let _ = released.lock().unwrap().recv(); // the open runs until the test ends it
+            Ok(early.add_to(Arc::new(Takes)))
+        });
+        tokio::time::advance(PATIENCE + FIRST_RETRIES).await;
+        assert!(cache.get(&key()).await.is_none());
+        let key = key();
+        let put = cache.put(&key, None, stream::empty().boxed());
+        release.send(()).unwrap();
+        assert_eq!(put.await, Ok(()));
+        // A get to the open cache is counted there, and not here again.
+        assert!(cache.get(&key).await.is_none());
+        let stats = cache.stats().await.unwrap();
+        assert_eq!(stats.misses, 1, "{stats:?}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_open_that_hangs_holds_puts_only_until_a_limit_after_the_start() {
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = std::sync::Mutex::new(released);
-        let cache = LateCache::start(move || {
+        let cache = LateCache::start(move |early| {
             let _ = released.lock().unwrap().recv(); // the open runs until the test ends it
-            Ok(Arc::new(Takes) as _)
+            Ok(early.add_to(Arc::new(Takes)))
         });
         tokio::time::advance(PATIENCE + FIRST_RETRIES).await;
         let (key, body) = (key(), stream::empty().boxed());
