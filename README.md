@@ -1,4 +1,4 @@
-# slicecache
+# <img src="docs/assets/slicecache-logo.svg" alt="SliceCache" width="480">
 
 A build cache that keeps each piece of data one time and shares it peer to peer.
 
