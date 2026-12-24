@@ -15,7 +15,12 @@
 #   toolchain print the compiler, cmake and package versions of this machine as one JSON line
 #   ccache-ref  stock ccache as a reference: cold, warm (WARM_RUNS times) and folder, with its own
 #             build folders, CCACHE_DIR and CCACHE_CONFIGPATH in WORK (rows with "arm": "ccache");
-#             also as the single steps ccache-cold, ccache-warm and ccache-folder
+#             also as the single steps ccache-ref-cold, ccache-ref-warm and ccache-ref-folder
+#   ccache-cold, ccache-warm, ccache-folder  (phase 9) ccache as the launcher, with slicecache as
+#             its remote storage through the lines that `slicecache setup --ccache` writes (setup
+#             runs with HOME in WORK). Rows have "kind": "ccache-helper" and ccache's remote counters
+#   ccache-peer (two machines) PEER_RUNS times as peer, with the ccache arm: delete the store and
+#             the ccache folder, start the server, wait for a peer, build in the first folder at c1
 # Each build appends one JSON row to $WORK/runs.jsonl. CPU time is the build command plus the
 # sccache server, which runs the compiles; the server is started fresh for each build. All work, store, server and logs are in
 # WORK. The variables of the owner (sccache, ccache, slicecache, CMake launchers) are removed, and
@@ -109,6 +114,7 @@ SLICECACHE_SHA=$(git -C "$repo" rev-parse HEAD)
 SLICECACHE_VERSION=$("$SLICECACHE" --version 2>/dev/null || echo unknown)
 
 # ---------------------------------------------------------------- isolation (D-08 to D-11)
+CCACHE_GIVEN=${CCACHE_BIN:-} # the ccache of the ccache arm; read before the CCACHE_* names go
 max_store=${SLICECACHE_MAX_STORE_BYTES:-214748364800} # 200 GiB; the default 10 GiB evicts
 for v in $(env | sed -n 's/^\(SCCACHE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CCACHE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(SLICECACHE_[A-Za-z0-9_]*\)=.*/\1/p'); do
   unset "$v"
@@ -187,7 +193,12 @@ server_start() {
   done
 }
 KEEP_SERVER=0 # serve: the server stays for the peer after this script ends
-trap '[ "$KEEP_SERVER" = 1 ] || server_stop' EXIT
+HELPERS_ON=0 # 1: the ccache arm ran, so ccache can have helpers to stop
+helpers_stop() { # the helpers of the ccache arm; before the server, else a helper starts one
+  [ "$HELPERS_ON" = 1 ] || return 0
+  "$CCACHE_BIN" --stop-storage-helpers >/dev/null 2>&1 || true
+}
+trap 'helpers_stop; [ "$KEEP_SERVER" = 1 ] || server_stop' EXIT
 # A server of an earlier run of this WORK: stop it with the same variables, or refuse.
 if [ "$1" != unserve ] && store_alive; then
   echo "a measurement server of an earlier run still serves $SLICECACHE_SOCKET: stopping it"
@@ -425,7 +436,12 @@ row() {
   if [ "$PUBLIC" = 1 ]; then
     if [ "$bdir" = "$B2" ]; then sha=$(git -C "$M2" rev-parse HEAD); else sha=$(git -C "$SRC" rev-parse HEAD); fi
   fi
-  if [ "$kind" = cache ]; then
+  if [ "$kind" = ccache-helper ]; then
+    "$CCACHE_BIN" --print-stats >"$T/ccache-stats.txt"
+    du -sk "$CCACHE_DIR" | awk '{print $1}' >"$T/ccache-kib.txt"
+    helpers_stop
+  fi
+  if [ "$kind" = cache ] || [ "$kind" = ccache-helper ]; then
     settle
     "$SCCACHE" --show-stats --stats-format=json >"$T/sccache.json"
     "$SLICECACHE" stats --json >"$T/slicecache.json"
@@ -439,7 +455,7 @@ row() {
   if [ "$kind" = ccache ]; then
     ccache --print-stats >"$T/ccache-stats.txt"
     du -sk "$CCACHE_DIR" | awk '{print $1}' >"$T/ccache-kib.txt"
-  else
+  elif [ "$kind" != ccache-helper ]; then
     rm -f "$T/ccache-stats.txt" "$T/ccache-kib.txt"
   fi
   # The raw inputs of the row stay in WORK/private, also when the row is refused.
@@ -472,7 +488,8 @@ r = {k: kv[k] for k in ("project", "platform", "compiler", "cmake", "step", "lab
 r["commit"] = kv["commit"] or None
 if kv.get("variant"):
     r["variant"] = kv["variant"]
-r["arm"] = {"cache": "slicecache", "ccache": "ccache"}.get(kv["kind"], "none")
+r["arm"] = {"cache": "slicecache", "ccache": "ccache",
+            "ccache-helper": "ccache+slicecache"}.get(kv["kind"], "none")
 r["rep"] = int(kv.get("rep", "1"))
 r["jobs"] = int(kv["jobs"])
 r["nice"] = int(kv["nice"]) if kv["nice"].lstrip("-").isdigit() else None
@@ -506,6 +523,44 @@ if kv.get("toolchain_peer"):
     r["toolchain_equal"] = kv["toolchain_peer"] == kv["toolchain"]
     if not r["toolchain_equal"]:
         reasons.append("the toolchains of the two machines differ")
+def ccache_counters():
+    # ccache --print-stats: one "key<TAB>value" line per counter.
+    cs = {}
+    p = os.path.join(tmp, "ccache-stats.txt")
+    for line in open(p):
+        parts = line.split("\t")
+        if len(parts) == 2 and parts[1].strip().lstrip("-").isdigit():
+            cs[parts[0].strip()] = int(parts[1])
+    r["ccache_stats"] = {k: v for k, v in cs.items()
+                         if v and not k.endswith("_timestamp") and not k.startswith("stats_")}
+    r["hits"] = cs.get("direct_cache_hit", 0) + cs.get("preprocessed_cache_hit", 0)
+    r["direct_hits"] = cs.get("direct_cache_hit", 0)
+    r["misses"] = cs.get("cache_miss", 0)
+    # The counters of ccache 4.14 for a call that it did not cache (the others are hits,
+    # misses and storage counts; all non-zero counters are in ccache_stats).
+    uncacheable = {"autoconf_test", "bad_compiler_arguments", "bad_input_file", "bad_output_file",
+                   "called_for_link", "called_for_preprocessing", "compile_failed",
+                   "compiler_check_failed", "compiler_produced_empty_output",
+                   "compiler_produced_no_output", "compiler_produced_stdout",
+                   "could_not_find_compiler", "could_not_use_modules",
+                   "could_not_use_precompiled_header", "disabled", "error_hashing_extra_file",
+                   "internal_error", "modified_input_file", "multiple_source_files",
+                   "no_input_file", "output_to_stdout", "preprocessor_error",
+                   "unsupported_code_directive", "unsupported_compiler_option",
+                   "unsupported_environment_variable", "unsupported_source_encoding",
+                   "unsupported_source_language"}
+    r["not_cached"] = {k: v for k, v in cs.items() if v and k in uncacheable}
+    r["ccache_size_bytes"] = cs.get("cache_size_kibibyte", 0) * 1024
+    r["cacheable"] = r["n"] - sum(r["not_cached"].values())
+    r["full_hits"] = r["hits"] == r["cacheable"]
+    if r["hits"] + r["misses"] != r["cacheable"]:
+        reasons.append("hits + misses != N - not_cached")
+    kib = open(os.path.join(tmp, "ccache-kib.txt")).read().split()
+    r["ccache_dir_bytes"] = int(kib[0]) * 1024 if kib else None
+    r["ccache_conf"] = json.loads(kv["ccache_conf"]) if "ccache_conf" in kv else None
+    return cs
+
+
 if kv["kind"] == "cache":
     sc = load("sccache.json")
     st = sc.get("stats", {})
@@ -547,40 +602,42 @@ if kv["kind"] == "cache":
         if r["step"] == "peer" and not r["peers"]:
             reasons.append("no peer")
 elif kv["kind"] == "ccache":
-    # ccache --print-stats: one "key<TAB>value" line per counter.
-    cs = {}
-    p = os.path.join(tmp, "ccache-stats.txt")
-    for line in open(p):
-        parts = line.split("\t")
-        if len(parts) == 2 and parts[1].strip().lstrip("-").isdigit():
-            cs[parts[0].strip()] = int(parts[1])
-    r["ccache_stats"] = {k: v for k, v in cs.items()
-                         if v and not k.endswith("_timestamp") and not k.startswith("stats_")}
-    r["hits"] = cs.get("direct_cache_hit", 0) + cs.get("preprocessed_cache_hit", 0)
-    r["direct_hits"] = cs.get("direct_cache_hit", 0)
-    r["misses"] = cs.get("cache_miss", 0)
-    # The counters of ccache 4.14 for a call that it did not cache (the others are hits,
-    # misses and storage counts; all non-zero counters are in ccache_stats).
-    uncacheable = {"autoconf_test", "bad_compiler_arguments", "bad_input_file", "bad_output_file",
-                   "called_for_link", "called_for_preprocessing", "compile_failed",
-                   "compiler_check_failed", "compiler_produced_empty_output",
-                   "compiler_produced_no_output", "compiler_produced_stdout",
-                   "could_not_find_compiler", "could_not_use_modules",
-                   "could_not_use_precompiled_header", "disabled", "error_hashing_extra_file",
-                   "internal_error", "modified_input_file", "multiple_source_files",
-                   "no_input_file", "output_to_stdout", "preprocessor_error",
-                   "unsupported_code_directive", "unsupported_compiler_option",
-                   "unsupported_environment_variable", "unsupported_source_encoding",
-                   "unsupported_source_language"}
-    r["not_cached"] = {k: v for k, v in cs.items() if v and k in uncacheable}
-    r["ccache_size_bytes"] = cs.get("cache_size_kibibyte", 0) * 1024
-    r["cacheable"] = r["n"] - sum(r["not_cached"].values())
-    r["full_hits"] = r["hits"] == r["cacheable"]
-    if r["hits"] + r["misses"] != r["cacheable"]:
-        reasons.append("hits + misses != N - not_cached")
-    kib = open(os.path.join(tmp, "ccache-kib.txt")).read().split()
-    r["ccache_dir_bytes"] = int(kib[0]) * 1024 if kib else None
-    r["ccache_conf"] = json.loads(kv["ccache_conf"]) if "ccache_conf" in kv else None
+    ccache_counters()
+elif kv["kind"] == "ccache-helper":
+    # ccache with slicecache as its remote storage (phase 9): ccache's counters, and the
+    # slicecache server and store, as for the cache arm.
+    cs = ccache_counters()
+    for k in ("remote_storage_read_hit", "remote_storage_read_miss", "remote_storage_write",
+              "remote_storage_error", "remote_storage_timeout", "direct_cache_hit",
+              "preprocessed_cache_hit", "cache_miss", "local_storage_write",
+              "local_storage_read_hit"):
+        r[k] = cs.get(k, 0)
+    for k in ("remote_storage_error", "remote_storage_timeout", "local_storage_write"):
+        if r[k]:
+            reasons.append(k + " above 0")
+    loc = load("sccache.json").get("cache_location", "")
+    r["location_ok"] = loc == "slicecache: " + os.path.join(work, "store")
+    if not r["location_ok"]:
+        reasons.append("server does not use the WORK store")
+    r["cache_location"] = loc.replace(work, "$WORK")
+    if kv.get("helper_store") != os.path.join(work, "store"):
+        reasons.append("the ccache helper URL does not name the WORK store")
+    s = load("slicecache.json")
+    r["slicecache"] = s
+    if not s:
+        reasons.append("no slicecache stats")
+    if s.get("evicted", 0) or s.get("refused", 0):
+        reasons.append("evicted or refused above 0")
+    if not os.path.exists(sp):
+        reasons.append("no CPU time of the server")
+    if kv.get("machine"):  # two machines: the peer fields of this server, since its start
+        for k in ("bytes_received", "bytes_served_peers", "bytes_served_local", "bytes_sent",
+                  "bad_chunks", "peers"):
+            r[k] = s.get(k, 0)
+        if r["bad_chunks"]:
+            reasons.append("bad_chunks above 0")
+        if r["step"] == "ccache-peer" and not r["peers"]:
+            reasons.append("no peer")
 else:
     r["hits"] = r["misses"] = None
 for k in ("path_gate_objects", "gate_excused_objects"):
@@ -907,6 +964,8 @@ CB2=$M2${SUB:+/$SUB}/build-ccache
 CCACHE_BIN=
 ccache_setup() {
   CCACHE_BIN=$(command -v ccache) || die "ccache is not on PATH"
+  # The variables of the ccache arm (phase 9) must not reach the reference arm.
+  unset CCACHE_REMOTE_STORAGE CCACHE_REMOTE_ONLY CCACHE_NOCOMPRESS CCACHE_BASEDIR XDG_STATE_HOME
   local sloppy
   sloppy=$("$CCACHE_BIN" -k sloppiness 2>/dev/null || true) # the owner's value, read only
   export CCACHE_DIR=$WORK/ccache CCACHE_CONFIGPATH=$WORK/ccache.conf
@@ -988,6 +1047,174 @@ ccache_folder() { # a worktree inside the first folder, as for slicecache
   git -C "$SRC" worktree prune
 }
 
+# ---------------------------------------------------------------- ccache arm (phase 9, CCH-05)
+# ccache is the launcher and slicecache is its remote storage, through the lines that
+# `slicecache setup --ccache` writes. Setup runs with HOME, CARGO_HOME and TMPDIR in WORK, so it
+# writes only below WORK/ccache-home; the script then sources the env file that setup wrote.
+# docs/cpp.md: base_dir = the root of the folder that is built, and -ffile-prefix-map=<root>=.
+# in the C and C++ flags; hash_dir stays at its default (true). The script starts the server
+# before each build, so the helper finds it and never starts one.
+HB1=$SRC${SUB:+/$SUB}/build-ccache-helper
+HB2=$M2${SUB:+/$SUB}/build-ccache-helper
+HELPER_READY=0
+helper_setup() {
+  [ "$HELPER_READY" = 0 ] || return 0
+  local helper ver chome=$WORK/ccache-home envsh
+  helper=$(dirname "$SLICECACHE")/ccache-storage-slicecache
+  [ -x "$helper" ] || die "missing program $helper (it must be next to $SLICECACHE)"
+  CCACHE_BIN=${CCACHE_GIVEN:-$(command -v ccache)} || die "ccache is not on PATH (or set CCACHE_BIN)"
+  ver=$("$CCACHE_BIN" --version 2>/dev/null | head -1 | sed -n 's/^ccache version \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+  [ -n "$ver" ] || die "cannot read the version of $CCACHE_BIN"
+  [ "${ver%%.*}" -gt 4 ] || { [ "${ver%%.*}" -eq 4 ] && [ "${ver#*.}" -ge 13 ]; } \
+    || die "$CCACHE_BIN is ccache $ver; the arm needs 4.13 or later"
+  # A server that the helper starts reads only the config file and the store of the URL (C9-03):
+  # give it the settings of the server of this script.
+  {
+    printf 'socket = "%s"\n' "$SLICECACHE_SOCKET"
+    printf 'max_store_bytes = %s\n' "$max_store"
+    grep -q '^mdns' "$WORK/config.toml" || printf 'mdns = false\n'
+  } >>"$WORK/config.toml"
+  mkdir -p "$chome" "$WORK/state"
+  env -i HOME="$chome" PATH="$PATH" SHELL=/bin/sh CARGO_HOME="$chome/.cargo" TMPDIR="$T" \
+    SLICECACHE_CONFIG="$WORK/config.toml" SLICECACHE_STORE="$WORK/store" \
+    "$SLICECACHE" setup --ccache >"$LOGS/setup-ccache.log" 2>&1 \
+    || { cat "$LOGS/setup-ccache.log"; die "slicecache setup --ccache failed"; }
+  envsh=$chome/.local/share/slicecache/env.sh
+  [ -f "$envsh" ] || die "setup wrote no $envsh"
+  grep -q "@store=$WORK/store'" "$envsh" || die "$envsh does not name the store $WORK/store"
+  # shellcheck disable=SC1090 # the file that setup wrote: the three ccache lines (C9-14)
+  . "$envsh"
+  [ -n "${CCACHE_REMOTE_STORAGE:-}" ] && [ "${CCACHE_REMOTE_ONLY:-}" = 1 ] && [ "${CCACHE_NOCOMPRESS:-}" = 1 ] \
+    || die "the env file of setup did not set the ccache variables"
+  HELPER_STORE=$(printf '%s' "$CCACHE_REMOTE_STORAGE" | sed -n 's/.*@store=\([^ ]*\).*/\1/p')
+  export CCACHE_DIR=$WORK/ccache-dir CCACHE_CONFIGPATH=$WORK/ccache-helper.conf
+  export XDG_STATE_HOME=$WORK/state # the log of the helper; it has the HOME of the build
+  : >"$CCACHE_CONFIGPATH"
+  HELPERS_ON=1
+  HELPER_READY=1
+}
+
+helper_conf() { # the ccache settings in force, as JSON; paths of WORK as $WORK
+  "$CCACHE_BIN" -p | python3 -I -c '
+import json, re, sys
+work = sys.argv[1]
+keep = ("base_dir", "hash_dir", "compression", "direct_mode", "depend_mode", "sloppiness",
+        "remote_only", "remote_storage", "file_clone", "hard_link", "inode_cache")
+out = {}
+for line in sys.stdin:
+    m = re.match(r"\(([^)]*)\) (\w+) = (.*)$", line.rstrip("\n"))
+    if m and m.group(2) in keep:
+        out[m.group(2)] = m.group(3).replace(work, "$WORK")
+print(json.dumps(out, sort_keys=True))
+' "$WORK"
+}
+
+# helper_configure ROOT BUILDDIR: the configure runs its compiler checks with ccache off, so no
+# helper and no server start before the server of the script.
+helper_configure() {
+  (
+    export CCACHE_DISABLE=1
+    # shellcheck disable=SC2046 # the flags hold no spaces
+    configure "$1" "$2" "$CCACHE_BIN" $(ccache_flags "$1")
+  )
+}
+
+# The server of the script, then the stats socket: the owner binds the CRSH socket before it.
+helper_server_start() {
+  local i=0
+  server_start
+  until store_alive; do
+    i=$((i + 1))
+    [ $i -le 30 ] || die "the store of the measurement server does not answer"
+    sleep 1
+  done
+}
+
+helper_build() { # root builddir name: the timed build with base_dir = root
+  export CCACHE_BASEDIR=$1
+  "$CCACHE_BIN" --zero-stats >/dev/null
+  build "$2" "$3"
+}
+
+helper_cold() {
+  need_space
+  src_prepare
+  helper_setup
+  server_stop
+  [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
+  git -C "$SRC" worktree prune
+  git -C "$SRC" checkout -qf "$(commit_of 1)"
+  rm -f "$WORK/ccache-helper-cold.done"
+  safe_rm "$WORK/store"
+  safe_rm "$CCACHE_DIR"
+  safe_rm "$HB1"
+  helper_configure "$SRC" "$HB1"
+  helper_server_start
+  helper_build "$SRC" "$HB1" ccache-helper-cold
+  row ccache-cold c1 "$HB1" ccache-helper "ccache_conf=$(helper_conf)" "helper_store=$HELPER_STORE"
+  touch "$WORK/ccache-helper-cold.done"
+}
+
+helper_warm() {
+  [ -e "$WORK/ccache-helper-cold.done" ] && [ -d "$HB1" ] || die "ccache-warm needs the build of ccache-cold"
+  helper_setup
+  git -C "$SRC" checkout -qf "$(commit_of 1)"
+  local i=1
+  while [ $i -le "$WARM_RUNS" ]; do
+    need_space
+    cmake --build "$HB1" --target clean -j "$JOBS" >/dev/null
+    helper_server_start
+    helper_build "$SRC" "$HB1" "ccache-helper-warm$i"
+    if [ $i -eq "$WARM_RUNS" ]; then smoke "$HB1" "ccache-helper-warm$i" >"$T/smoke.json"; fi
+    row ccache-warm c1 "$HB1" ccache-helper "rep=$i" "ccache_conf=$(helper_conf)" "helper_store=$HELPER_STORE"
+    i=$((i + 1))
+  done
+}
+
+helper_folder() { # a git worktree inside the first folder, as for the other arms
+  [ -e "$WORK/ccache-helper-cold.done" ] || die "ccache-folder needs the store of ccache-cold"
+  need_space
+  helper_setup
+  local g compiles
+  [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
+  git -C "$SRC" worktree prune
+  git -C "$SRC" worktree add -q --detach "$M2" "$(commit_of 1)"
+  helper_configure "$M2" "$HB2"
+  helper_server_start
+  helper_build "$M2" "$HB2" ccache-helper-folder
+  g=$(path_gate "$HB2" /.claude/worktrees/m2 "$HB2/compile_commands.json" "$SRC" "$WORK_GIVEN/src" 2>"$LOGS/ccache-helper-folder-gate.log")
+  compiles=$(ninja_compiles "$HB2")
+  smoke "$HB2" ccache-helper-folder >"$T/smoke.json"
+  row ccache-folder c1 "$HB2" ccache-helper "path_gate_objects=${g% *}" "gate_excused_objects=${g#* }" \
+    "gate_ninja_compiles=$compiles" "ccache_conf=$(helper_conf)" "helper_store=$HELPER_STORE"
+  git -C "$SRC" worktree remove --force "$M2"
+  git -C "$SRC" worktree prune
+}
+
+helper_peer() { # two machines: each entry of the build comes from the peer
+  [ -n "${PEER_KEY_FILE:-}" ] || die "ccache-peer needs PEER_KEY_FILE"
+  need_space
+  src_prepare
+  helper_setup
+  local rep=1 runs=${PEER_RUNS:-3}
+  while [ $rep -le "$runs" ]; do
+    need_space
+    helpers_stop
+    server_stop
+    safe_rm "$HB1"
+    safe_rm "$WORK/store"
+    safe_rm "$CCACHE_DIR"
+    git -C "$SRC" checkout -qf "$(commit_of 1)"
+    helper_configure "$SRC" "$HB1"
+    helper_server_start
+    wait_peer
+    helper_build "$SRC" "$HB1" "ccache-helper-peer$rep"
+    if [ $rep -eq "$runs" ]; then smoke "$HB1" "ccache-helper-peer$rep" >"$T/smoke.json"; fi
+    row ccache-peer c1 "$HB1" ccache-helper "rep=$rep" "ccache_conf=$(helper_conf)" "helper_store=$HELPER_STORE"
+    rep=$((rep + 1))
+  done
+}
+
 for s in "$@"; do
   echo "== $PROJECT: $s ($(now_iso))"
   case "$s" in
@@ -1003,9 +1230,13 @@ for s in "$@"; do
     local) step_local ;;
     toolchain) toolchain_text && echo ;;
     ccache-ref) ccache_cold && ccache_warm && ccache_folder ;;
-    ccache-cold) ccache_cold ;;
-    ccache-warm) ccache_warm ;;
-    ccache-folder) ccache_folder ;;
+    ccache-ref-cold) ccache_cold ;;
+    ccache-ref-warm) ccache_warm ;;
+    ccache-ref-folder) ccache_folder ;;
+    ccache-cold) helper_cold ;;
+    ccache-warm) helper_warm ;;
+    ccache-folder) helper_folder ;;
+    ccache-peer) helper_peer ;;
     *) die "unknown step '$s'" ;;
   esac
 done

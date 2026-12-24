@@ -37,7 +37,7 @@
 - [x] **CCH-02**: slicecache speaks the ccache storage-helper protocol (greeting, `get`, `put`, `remove`, `stop`, `info`, `exists`), with keys of at most 255 bytes and entry size limits, tested without a ccache binary
 - [x] **CCH-03**: The helper reaches the store through the process that owns the store lease and never opens the store itself
 - [x] **CCH-04**: `slicecache setup --ccache` configures ccache to use slicecache with `compression = false`, and the release packages and `install.sh` install what the chosen URL form needs
-- [ ] **CCH-05**: A C/C++ project built with ccache gets hits from a second folder and from a peer, measured with the CMEAS script
+- [x] **CCH-05**: A C/C++ project built with ccache gets hits from a second folder and from a peer, measured with the CMEAS script
 
 ### C/C++ path defines
 
@@ -94,7 +94,7 @@
 | CCH-02 | Phase 9 | Complete |
 | CCH-03 | Phase 9 | Complete |
 | CCH-04 | Phase 9 | Complete |
-| CCH-05 | Phase 9 | Pending |
+| CCH-05 | Phase 9 | Complete |
 | CFLT-01 | Phase 10 | Complete |
 | CFLT-02 | Phase 10 | Complete |
 

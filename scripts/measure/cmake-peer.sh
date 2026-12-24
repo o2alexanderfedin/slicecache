@@ -7,7 +7,11 @@
 #   cmake-peer.sh peer PROJECT       A fills and serves; B 3x from the peer, no cache, local store
 #                                    (PEER_RESUME=rest: only the steps after the peer runs, when
 #                                    a run stopped there; the rows so far are kept)
-#   cmake-peer.sh cleanup            stop the servers, delete ~/cmeas on both machines
+#   cmake-peer.sh peer-ccache PROJECT  (phase 9) the same with the ccache arm: A fills with
+#                                    ccache-cold and serves; B 3x ccache-peer from the peer. The
+#                                    pinned ccache 4.14.4 is downloaded into ~/cmeas/ccache of
+#                                    each machine and checked by its SHA-256 before it is unpacked
+#   cmake-peer.sh cleanup            stop the servers and helpers, delete ~/cmeas on both machines
 # Only the machines slicecache-a and slicecache-b are accepted (D-02). Every build runs with
 # JOBS jobs (default 4) at nice 15 in the machine. The machines share the processor and disk of
 # the Mac, so the rows also record the load of the Mac (HOST_LOAD=orb).
@@ -32,7 +36,7 @@ for m in "$A" "$B"; do
   esac
 done
 [ "$A" != "$B" ] && [ "$MACHINES" = "$A,$B" ] || die "MACHINES must be two different names"
-[ $# -gt 0 ] || die "usage: $0 provision | gate | single PROJECT STEP... | peer PROJECT | cleanup"
+[ $# -gt 0 ] || die "usage: $0 provision | gate | single PROJECT STEP... | peer PROJECT | peer-ccache PROJECT | cleanup"
 
 JOBS=${JOBS:-4}
 DRIVER_WORK=${DRIVER_WORK:-$HOME/slicecache-measure/cmake}
@@ -76,14 +80,17 @@ provision() {
   echo "== build on $A"
   on "$A" "cd $CHECKOUT && git submodule update --init -q && RUSTC_WRAPPER= CARGO_INCREMENTAL=0 nice -n 15" \
     "cargo build -q --release --locked -j $JOBS -p slicecache -p slicecache-measure" \
-    "&& mkdir -p ~/bin && cp target/release/slicecache target/release/sccache target/release/slicecache-measure ~/bin/"
+    "&& mkdir -p ~/bin && cp target/release/slicecache target/release/sccache target/release/slicecache-measure" \
+    "target/release/ccache-storage-slicecache ~/bin/"
   mkdir -p "$STAGE"
-  on "$A" "cp ~/bin/slicecache ~/bin/sccache ~/bin/slicecache-measure '$STAGE'/"
-  on "$B" "mkdir -p ~/bin && cp '$STAGE'/slicecache '$STAGE'/sccache '$STAGE'/slicecache-measure ~/bin/"
-  rm -f "${STAGE:?}"/slicecache "${STAGE:?}"/sccache "${STAGE:?}"/slicecache-measure
+  on "$A" "cp ~/bin/slicecache ~/bin/sccache ~/bin/slicecache-measure ~/bin/ccache-storage-slicecache '$STAGE'/"
+  on "$B" "mkdir -p ~/bin && cp '$STAGE'/slicecache '$STAGE'/sccache '$STAGE'/slicecache-measure" \
+    "'$STAGE'/ccache-storage-slicecache ~/bin/"
+  rm -f "${STAGE:?}"/slicecache "${STAGE:?}"/sccache "${STAGE:?}"/slicecache-measure \
+    "${STAGE:?}"/ccache-storage-slicecache
   rmdir "$STAGE" 2>/dev/null || true
   for m in "$A" "$B"; do
-    on "$m" "sha256sum ~/bin/sccache ~/bin/slicecache | cut -c1-16"
+    on "$m" "sha256sum ~/bin/sccache ~/bin/slicecache ~/bin/ccache-storage-slicecache | cut -c1-16"
   done
 }
 
@@ -153,13 +160,72 @@ peer() { # project (D-26)
   echo "rows: $out/runs.jsonl ($(wc -l <"$out/runs.jsonl" | tr -d ' '))"
 }
 
+# ---------------------------------------------------------------- ccache arm (phase 9, CCH-05)
+CCACHE_URL=https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-linux-x86_64-musl-static.tar.xz
+CCACHE_SHA256=fd8e69ccb112308b60e4d2af96dab4f862f92118d115a10510bd6bfd8f52285b
+CCACHE_DIR_VM='$HOME/cmeas/ccache' # in each machine; never installed into the system
+
+ccache_get() { # machine: the pinned ccache in ~/cmeas/ccache, checked before it is unpacked
+  on "$1" "d=$CCACHE_DIR_VM; mkdir -p \$d && cd \$d && if [ ! -x \$d/ccache ]; then" \
+    "curl -fsSL -o ccache.tar.xz '$CCACHE_URL' &&" \
+    "echo '$CCACHE_SHA256  ccache.tar.xz' | sha256sum -c --quiet - &&" \
+    "tar -xJf ccache.tar.xz --strip-components=1 && rm -f ccache.tar.xz; fi && \$d/ccache --version | head -1"
+}
+
+peer_ccache() { # project: A fills with the ccache arm and serves; B 3x from the peer
+  local p=$1
+  local out=$DRIVER_WORK/peer-ccache-$p key ipa ipb ta tb
+  local wa="\$HOME/cmeas/$p-cc-peer-a" wb="\$HOME/cmeas/$p-cc-peer-machine-b" # another length
+  local gt=""
+  [ "$p" != abseil ] || gt="GTEST_DIR=\$HOME/cmeas/googletest"
+  mkdir -p "$out"
+  : >"$out/runs.jsonl"
+  local m
+  for m in "$A" "$B"; do
+    on "$m" "[ -x ~/bin/ccache-storage-slicecache ]" || die "no helper in ~/bin of $m: run provision"
+    ccache_get "$m" || die "the ccache of $m is missing or its SHA-256 differs"
+  done
+  key=$(openssl rand -hex 32)
+  for m in "$A" "$B"; do
+    printf '%s\n' "$key" | on "$m" "umask 077; mkdir -p ~/cmeas; cat >~/cmeas/peer.key; chmod 600 ~/cmeas/peer.key"
+  done
+  ipa=$(on "$A" "hostname -I | awk '{print \$1}'")
+  ipb=$(on "$B" "hostname -I | awk '{print \$1}'")
+  on "$A" "rm -rf $wa/runs.jsonl $wa/store"
+  on "$B" "rm -rf $wb/runs.jsonl $wb/store"
+  local cc="PATH=$CCACHE_DIR_VM:\$PATH"
+  ta=$(front "$A" "$p" "$wa" "$cc" -- toolchain | sed -n '/^==/!p' | tail -1)
+  tb=$(front "$B" "$p" "$wb" "$cc" -- toolchain | sed -n '/^==/!p' | tail -1)
+  echo "toolchain A: $ta"
+  echo "toolchain B: $tb"
+  [ "$ta" = "$tb" ] || echo "cmake-peer: the toolchains differ; the rows will be invalid" >&2
+  local pa="$cc PEER_KEY_FILE=\$HOME/cmeas/peer.key PEER_PORT=$PEER_PORT PEER_ADDRS=$ipb:$PEER_PORT $gt MACHINE=A"
+  local pb="$cc PEER_KEY_FILE=\$HOME/cmeas/peer.key PEER_PORT=$PEER_PORT PEER_ADDRS=$ipa:$PEER_PORT $gt MACHINE=B"
+  echo "== $A: fill with the ccache arm, then serve"
+  front "$A" "$p" "$wa" $pa "TOOLCHAIN_PEER='$tb'" -- ccache-cold serve
+  echo "== $B: the ccache arm from the peer, ${PEER_RUNS:-3} runs"
+  front "$B" "$p" "$wb" $pb "TOOLCHAIN_PEER='$ta'" "PEER_RUNS=${PEER_RUNS:-3}" -- ccache-peer \
+    || { front "$A" "$p" "$wa" $pa -- unserve || true; die "the ccache peer runs failed"; }
+  echo "== $A: stop serving"
+  front "$A" "$p" "$wa" $pa -- unserve
+  on "$A" "cat $wa/runs.jsonl" >>"$out/runs.jsonl"
+  on "$B" "cat $wb/runs.jsonl" >>"$out/runs.jsonl"
+  for m in "$A" "$B"; do
+    on "$m" "rm -f ~/cmeas/peer.key $wa/config.toml $wb/config.toml"
+  done
+  ! grep -q "$key" "$out/runs.jsonl" || die "the group key is in the rows"
+  key=
+  echo "rows: $out/runs.jsonl ($(wc -l <"$out/runs.jsonl" | tr -d ' '))"
+}
+
 cleanup() { # stop the servers of the measurement, delete the work folders, check no process is left
   local m
   for m in "$A" "$B"; do
     on "$m" "for w in ~/cmeas/*/; do [ -d \"\$w/store\" ] || continue;" \
       "SLICECACHE_STORE=\${w}store SLICECACHE_SOCKET=\${w}daemon.sock SLICECACHE_CONFIG=\${w}config.toml" \
       "SCCACHE_CONF=\${w}none.toml SCCACHE_DIR=\${w}plain ~/bin/sccache --stop-server >/dev/null 2>&1 || true; done;" \
-      "rm -rf -- \"\${HOME:?}/cmeas\"; if pgrep -u \"\$(id -u)\" -x sccache; then echo 'a server is left'; exit 1; fi; echo '$m clean'"
+      "rm -rf -- \"\${HOME:?}/cmeas\"; if pgrep -u \"\$(id -u)\" -x sccache; then echo 'a server is left'; exit 1; fi;" \
+      "if pgrep -u \"\$(id -u)\" -f '[c]cache-storage-slicecache'; then echo 'a ccache helper is left'; exit 1; fi; echo '$m clean'"
   done
 }
 
@@ -174,6 +240,10 @@ case "$1" in
   peer)
     [ $# -eq 2 ] || die "usage: $0 peer PROJECT"
     peer "$2"
+    ;;
+  peer-ccache)
+    [ $# -eq 2 ] || die "usage: $0 peer-ccache PROJECT"
+    peer_ccache "$2"
     ;;
   cleanup) cleanup ;;
   *) die "unknown command '$1'" ;;
