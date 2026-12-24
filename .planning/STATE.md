@@ -5,10 +5,10 @@ milestone_name: C/C++ Support
 current_phase: 10
 current_phase_name: Faults and Documentation
 status: completed
-stopped_at: Phase 9 verified; all v1.1 phases complete, ready for the milestone audit
+stopped_at: v1.1 milestone audit refreshed (tech_debt, 24/24 requirements); ready for complete-milestone by owner choice
 last_updated: "2026-12-24T05:45:00.000Z"
-last_activity: 2026-12-23
-last_activity_desc: Phase 9 verified (passed) and complete
+last_activity: 2026-12-24
+last_activity_desc: v1.1 milestone audit refreshed (tech_debt)
 state_head: 0a63f16e0a709d95099f32d65ca3d6f3ea380994
 progress:
   total_phases: 6
@@ -32,7 +32,7 @@ See: .planning/PROJECT.md (updated 2026-12-21)
 Phase: 10 of 10 (all v1.1 phases complete)
 Plan: -
 Status: All phases complete
-Last activity: 2026-12-23 — Phase 9 verified (passed) and complete
+Last activity: 2026-12-24 — v1.1 milestone audit refreshed (tech_debt, no blockers)
 
 Progress: [██████████] 100%
 
