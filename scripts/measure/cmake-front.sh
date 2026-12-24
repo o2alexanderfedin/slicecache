@@ -535,21 +535,22 @@ row() {
     rm -f "$T/ccache-stats.txt" "$T/ccache-kib.txt"
   fi
   # The cache on disk, measured the same way for each arm: du of its folders, after its server
-  # stopped. The tool and the build tool, with their versions.
+  # stopped. The tool and the build tool, with their versions (sed, not head: with pipefail, head
+  # can stop a program that writes its version in more than one write, such as GNU make 4.3).
   local du_dirs="" tool="" btool
   case "$kind" in
-    cache) du_dirs=$WORK/store tool="$("$SCCACHE" --version 2>/dev/null | head -1) (slicecache fork)" ;;
-    sccache) du_dirs=$SCCACHE_DIR tool="$("$SCCACHE" --version 2>/dev/null | head -1) (stock)" ;;
-    ccache) du_dirs=$CCACHE_DIR tool=$(ccache --version | head -1) ;;
+    cache) du_dirs=$WORK/store tool="$("$SCCACHE" --version 2>/dev/null | sed -n 1p) (slicecache fork)" ;;
+    sccache) du_dirs=$SCCACHE_DIR tool="$("$SCCACHE" --version 2>/dev/null | sed -n 1p) (stock)" ;;
+    ccache) du_dirs=$CCACHE_DIR tool=$(ccache --version | sed -n 1p) ;;
     ccache-helper)
       du_dirs=$WORK/store # the cache; the ccache folder (remote only) is in ccache_dir_bytes
-      tool="$("$CCACHE_BIN" --version | head -1) + $("$SCCACHE" --version 2>/dev/null | head -1) (slicecache fork)"
+      tool="$("$CCACHE_BIN" --version | sed -n 1p) + $("$SCCACHE" --version 2>/dev/null | sed -n 1p) (slicecache fork)"
       ;;
   esac
   # shellcheck disable=SC2086 # the paths of WORK hold no spaces
   local du_kib=""
   [ -z "$du_dirs" ] || du_kib=$(du -sk $du_dirs 2>/dev/null | awk '{s += $1} END {print s + 0}')
-  if [ "$BUILD_SYS" = make ]; then btool=$(make --version | head -1); else btool="ninja $(ninja --version)"; fi
+  if [ "$BUILD_SYS" = make ]; then btool=$(make --version | sed -n 1p); else btool="ninja $(ninja --version)"; fi
   set -- "$@" "cache_du_kib=$du_kib" "cache_tool=$tool" "build_tool=$btool"
   if [ -s "$WORK/ident.json" ]; then set -- "$@" "ident=$(cat "$WORK/ident.json")"; fi
   # The raw inputs of the row stay in WORK/private, also when the row is refused.
