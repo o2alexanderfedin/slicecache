@@ -9,6 +9,8 @@
 #   folder        slicecache: a git worktree of the same commit at another path; then the tests
 #   plain-cold, plain-warm, plain-folder   the same with stock sccache: SCCACHE_DIR, an empty
 #                 SCCACHE_CONF and SCCACHE_SERVER_UDS in WORK, SCCACHE_BASEDIRS = the folder root
+#   default-cold, default-folder   stock sccache out of the box: as plain, but with no
+#                 SCCACHE_BASEDIRS and the default cache size; its own SCCACHE_DIR and socket
 #   serve, unserve, peer   two machines, through `cmake-peer.sh rust-peer` (as in cmake-front.sh)
 #   toolchain     print the rustc and cargo versions as one line
 # Each build appends one JSON row to WORK/runs.jsonl. The CPU time is the build command plus the
@@ -16,6 +18,8 @@
 # The disk bytes are `du -sk` of the store or of SCCACHE_DIR after the server stops. Each build
 # runs with JOBS jobs (default 4) at nice NICE (default 15); the tests too (-j and --test-threads).
 # The target folder is in the folder of each build, so the root of the folder covers it.
+# Each folder step counts the rustc outputs in target/debug of the second folder that hold the path
+# of the first folder (path_gate_objects), and as a control those that hold the path of the second.
 set -euo pipefail
 JOBS=${JOBS:-4}
 NICE=${NICE:-15}
@@ -51,7 +55,7 @@ safe_rm() { # a strict descendant of WORK, or nothing
 
 SCCACHE=${SCCACHE_BIN:-$repo/target/release/sccache}
 SLICECACHE=${SLICECACHE_BIN:-$repo/target/release/slicecache}
-for b in "$SCCACHE" "$SLICECACHE"; do [ -x "$b" ] || die "missing program $b"; done
+need_slicecache() { for b in "$SCCACHE" "$SLICECACHE"; do [ -x "$b" ] || die "missing program $b"; done; }
 [ -x /usr/bin/time ] || die "/usr/bin/time is missing"
 SLICECACHE_SHA=$(git -C "$repo" rev-parse HEAD)
 SLICEFS_URL=${SLICEFS_URL:-https://github.com/o2alexanderfedin/slicefs.git}
@@ -85,13 +89,16 @@ if [ -n "${PEER_KEY_FILE:-}" ]; then
 fi
 
 ARM=none
+ARM_LABEL=none # the arm in the rows
 PROG=
-arm_env() { # none | slicecache | sccache: the variables of one arm, and no others
+arm_env() { # none | slicecache | sccache | sccache-default: the variables of one arm, and no others
   ARM=$1
+  ARM_LABEL=$1
   unset SCCACHE_DIR SCCACHE_CONF SCCACHE_SERVER_UDS SCCACHE_BASEDIRS SCCACHE_CACHE_SIZE SCCACHE_IDLE_TIMEOUT
   case "$1" in
     none) PROG= ;;
     slicecache)
+      need_slicecache
       PROG=$SCCACHE
       export SLICECACHE_STORE=$WORK/store SLICECACHE_SOCKET=$WORK/daemon.sock
       export SLICECACHE_CONFIG=$WORK/config.toml SLICECACHE_MAX_STORE_BYTES=214748364800
@@ -105,10 +112,18 @@ arm_env() { # none | slicecache | sccache: the variables of one arm, and no othe
       export SCCACHE_DIR=$WORK/sccache-dir SCCACHE_CONF=$WORK/sccache-empty.toml
       export SCCACHE_SERVER_UDS=$WORK/sccache.sock SCCACHE_CACHE_SIZE=200G SCCACHE_IDLE_TIMEOUT=0
       ;;
+    sccache-default) # the same server code; no SCCACHE_BASEDIRS (see build) and no cache size
+      ARM=sccache
+      ARM_LABEL="plain sccache (default)"
+      PROG=${PLAIN_SCCACHE:?PLAIN_SCCACHE must name the stock sccache}
+      : >"$WORK/sccache-empty.toml"
+      export SCCACHE_DIR=$WORK/sccache-default-dir SCCACHE_CONF=$WORK/sccache-empty.toml
+      export SCCACHE_SERVER_UDS=$WORK/sccache-default.sock SCCACHE_IDLE_TIMEOUT=0
+      ;;
   esac
   [ ${#WORK} -lt 90 ] || die "WORK is too long for a socket path"
 }
-cache_dir() { case "$ARM" in slicecache) echo "$WORK/store" ;; sccache) echo "$WORK/sccache-dir" ;; *) echo "" ;; esac; }
+cache_dir() { case "$ARM" in slicecache) echo "$WORK/store" ;; sccache) echo "$SCCACHE_DIR" ;; *) echo "" ;; esac; }
 
 # ---------------------------------------------------------------- server
 SERVER_PID=
@@ -187,7 +202,7 @@ build() {
   rm -f "$T"/time "$T"/server-time "$T"/stats.json "$T"/slicecache.json "$T"/tests.json "$T"/cache-kib
   export CARGO_TARGET_DIR=$dir/target
   safe_rm "$CARGO_TARGET_DIR"
-  if [ "$ARM" = sccache ]; then export SCCACHE_BASEDIRS=$dir; fi
+  if [ "$ARM_LABEL" = sccache ]; then export SCCACHE_BASEDIRS=$dir; fi
   [ -z "$PROG" ] || server_start "$T/server-time"
   [ "${PEER_WAIT:-0}" != 1 ] || wait_peer # before the timed build: each entry from the peer
   uptime | sed 's/.*load average[s]*: //' >"$T/load-before"
@@ -238,7 +253,7 @@ PY
 row() {
   local step=$1
   shift
-  python3 -I - "$ROWS" "$T" "step=$step" "arm=$ARM" "machine=${MACHINE:-mac}" \
+  python3 -I - "$ROWS" "$T" "step=$step" "arm=$ARM_LABEL" "machine=${MACHINE:-mac}" \
     "platform=$(uname -s) $(uname -m)" "toolchain=$(toolchain_text)" "toolchain_peer=${TOOLCHAIN_PEER:-}" \
     "slicefs_tag=$SLICEFS_TAG" "slicefs_commit=$(git -C "$SRC" rev-parse HEAD)" \
     "slicecache_sha=$SLICECACHE_SHA" "program=$([ -z "$PROG" ] || "$PROG" --version)" \
@@ -298,7 +313,7 @@ if kv.get("toolchain_peer"):
     r["toolchain_equal"] = kv["toolchain_peer"] == kv["toolchain"]
 for k, v in kv.items():
     if k.startswith("x_"):
-        r[k[2:]] = v
+        r[k[2:]] = int(v) if v.isdigit() else v
 with open(rows, "a") as f:
     f.write(json.dumps(r, sort_keys=True) + "\n")
 print("row", r["arm"], r["step"], "hits", r.get("hits"), "misses", r.get("misses"), "wall", r["wall"],
@@ -330,6 +345,40 @@ step_warm() { # arm
   row warm
   safe_rm "$SRC/target"
 }
+# path_gate DIR FIRST SECOND [MAX_MTIME]: of the rustc outputs in DIR/target/debug (rlib, rmeta,
+# dylib, so and programs, in deps/ and, with the build-dir layout of cargo 1.100, in build/*/*/out/;
+# not the .d, .o and .a files), the count that holds the path FIRST, the count that holds the path
+# SECOND (a control: the scan reads the files), and the count of files. With MAX_MTIME (epoch
+# seconds), only files not newer than it. Not fatal: "- - -" if the scan fails.
+path_gate() {
+  python3 -I - "$@" <<'PY' 2>>"$LOGS/path-gate.log" || echo "- - -"
+import glob, os, sys
+top = os.path.join(sys.argv[1], "target", "debug")
+first, second = (os.fsencode(a.rstrip("/") + "/") for a in sys.argv[2:4])
+limit = float(sys.argv[4]) if len(sys.argv) > 4 else None
+dirs = [os.path.join(top, "deps")] + sorted(glob.glob(os.path.join(top, "build", "*", "*", "out")))
+n_first = n_second = n = 0
+for d in dirs:
+    for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        p = os.path.join(d, name)
+        if not os.path.isfile(p) or os.path.islink(p):
+            continue
+        ext = os.path.splitext(name)[1]
+        if ext not in (".rlib", ".rmeta", ".dylib", ".so") and not (ext == "" and os.access(p, os.X_OK)):
+            continue
+        if limit is not None and os.path.getmtime(p) > limit:
+            continue
+        data = open(p, "rb").read()
+        n += 1
+        if first in data:
+            n_first += 1
+            print("path of the first folder in", p, file=sys.stderr)
+        n_second += second in data
+if n == 0:
+    sys.exit("no rustc outputs in " + top)
+print(n_first, n_second, n)
+PY
+}
 step_folder() { # arm: a git worktree of the same commit, at another path, with a fresh target
   arm_env "$1"
   [ -d "$(cache_dir)" ] || die "folder needs the cache of cold"
@@ -337,8 +386,14 @@ step_folder() { # arm: a git worktree of the same commit, at another path, with 
   git -C "$SRC" worktree prune
   git -C "$SRC" worktree add -q --detach "$F2" "$(git -C "$SRC" rev-parse HEAD)"
   build "$F2" "$1-folder"
+  local g
+  g=$(path_gate "$F2" "$SRC" "$F2")
+  echo "path gate $1: $g (first folder, second folder, files)"
   tests "$F2" "$1-folder"
-  row folder
+  # shellcheck disable=SC2086 # three words
+  set -- $g
+  row folder "x_path_gate_objects=$1" "x_second_folder_path_objects=$2" "x_path_gate_files=$3"
+  [ "${KEEP_FOLDER:-0}" != 1 ] || return 0
   git -C "$SRC" worktree remove --force "$F2"
   git -C "$SRC" worktree prune
 }
@@ -389,6 +444,7 @@ for s in "$@"; do
     nocache) step_nocache ;;
     cold | warm | folder) "step_$s" slicecache ;;
     plain-cold | plain-warm | plain-folder) "step_${s#plain-}" sccache ;;
+    default-cold | default-folder) "step_${s#default-}" sccache-default ;;
     serve) step_serve ;;
     unserve) step_unserve ;;
     peer) step_peer ;;
