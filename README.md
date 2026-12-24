@@ -6,6 +6,61 @@ A build cache that keeps each piece of data one time and shares it peer to peer.
 
 The reasons for the main design choices are in [Why slicecache](docs/why.md).
 
+## Results at a glance
+
+All builds ran on one shared Mac (macOS, 32 threads) and on two Linux VMs on that Mac, with other work at the same time. So the times compare the setups under the same conditions; they are not benchmarks. Details and raw rows: [Measured facts](#measured-facts) and [docs/measurements](docs/measurements/).
+
+The setups:
+
+- **slicecache**: the cache of slicecache (cargo through `sccache`, C/C++ through the CMake launcher).
+- **plain sccache**: stock sccache with its local cache folder.
+- **plain ccache**: stock ccache 4.14 with its local cache folder and its default zstd compression.
+- **ccache + slicecache**: ccache with the helper `ccache-storage-slicecache`; the slicecache store keeps the entries.
+
+### Cache hits
+
+| Build | slicecache | plain sccache | plain ccache | ccache + slicecache |
+|---|---|---|---|---|
+| Rust (SliceFS): a clone in another folder | **529 of 564** | 290 of 564 (342 with `SCCACHE_BASEDIRS`) | no Rust | no Rust |
+| Rust: an empty machine, the cache is on a peer | **804 of 809**, build 47.5 s → 23.6 s | needs a cache server | no Rust | no Rust |
+| C++ (abseil, 439 compiles): second build | **439 of 439** | not measured yet | not measured yet | plan 09-06 |
+| C++ (abseil): git worktree | **439 of 439** | not measured yet | not measured yet | plan 09-06 |
+| C++ (private project, LLVM 22, 377 compiles): second build | **377 of 377** | not measured yet | 377 of 377 | plan 09-06 |
+| C++ (private project): git worktree | **375 of 377** | not measured yet | 375 of 377 | plan 09-06 |
+| C/C++: an empty machine, the cache is on a peer | plan 08-03 | needs a cache server | needs a cache server | plan 09-06 |
+
+The 2 misses of the private project come from code that uses a path of its build folder (a `-D` value). No cache can share these; [cpp-relocatable-paths.md](docs/cpp-relocatable-paths.md) shows the project change that makes them shareable.
+
+### Disk use
+
+| Content | slicecache store | sccache format (zstd per entry) | plain ccache |
+|---|---|---|---|
+| Rust: a real, old local sccache folder | **3.2 GiB** | 8.4 GiB (the folder) | - |
+| C++ (private project): one build | **1,719 MiB** | 1,927 MiB \* | 1,929 MiB |
+| C++ (abseil): one build | 162 MiB | **136 MiB** \* | not measured yet |
+| C++ (abseil): added by a commit that changes a header | **21.6 MiB** | 42.7 MiB \* | not measured yet |
+| Rust: bytes sent by a peer to fill an empty machine | **243 MB for 1,417 MB of entries (17%)** | - | - |
+
+\* Computed, not from a real sccache run: each distinct object file one time, compressed with zstd level 1, as sccache stores its entries.
+
+For one small build, a per-file zstd cache can be smaller than the store (abseil). The store gains when builds have equal chunks: large objects, new versions of the same code, and many machines.
+
+### Speed
+
+| Build | No cache or cold | Full cache |
+|---|---|---|
+| C++ (abseil), CPU | 1,567 s | 335–356 s (4.5 times less) |
+| C++ (private project), CPU, slicecache | 9,419 s | 714–742 s (13 times less) |
+| C++ (private project), CPU, plain ccache | 8,983 s | 668–847 s |
+
+On a cache hit, slicecache and plain ccache use about the same CPU time.
+
+### Still to measure
+
+- Linux with GCC, and C/C++ from a peer machine (plan 08-03, running).
+- ccache + slicecache: second folder and peer (plan 09-06).
+- plain sccache on abseil: cold, warm and git worktree.
+
 ## Install
 
 On macOS or Linux, run one command on each machine:
