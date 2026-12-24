@@ -104,7 +104,8 @@ single() { # project step...
 }
 
 peer() { # project (D-26)
-  local p=$1 out=$DRIVER_WORK/peer-$p key ipa ipb ta tb
+  local p=$1
+  local out=$DRIVER_WORK/peer-$p key ipa ipb ta tb
   local wa="\$HOME/cmeas/$p-peer-a" wb="\$HOME/cmeas/$p-peer-machine-b" # another length
   local gt=""
   [ "$p" != abseil ] || gt="GTEST_DIR=\$HOME/cmeas/googletest"
