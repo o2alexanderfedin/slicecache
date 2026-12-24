@@ -9,7 +9,7 @@ use crate::config;
 use crate::cpp_paths::{CppPaths, RealFs};
 use crate::daemon;
 use crate::http::{HttpFrontend, PrivateSocket};
-use crate::late_cache::LateCache;
+use crate::late_cache::{EarlyMisses, LateCache};
 use anyhow::Result;
 use sccache::cache::Storage;
 use sccache::config::Config as Settings;
@@ -124,10 +124,11 @@ fn storage(settings: &Settings, runtime: &Handle) -> Arc<dyn Storage> {
     ))
 }
 
-fn open() -> Result<Arc<dyn Cache>> {
+fn open(early_misses: &EarlyMisses) -> Result<Arc<dyn Cache>> {
     let config = config::from_environment()?;
     let folder = StoreFolder::open(&config.store)?;
     let engine = daemon::engine(&folder, &config, Arc::new(SystemClock::default()))?;
+    let engine = early_misses.add_to(engine);
     // Storage calls can run until the process ends, so only its end may give the lock back.
     std::mem::forget(folder);
     // Before the socket of `slicecache stats`: when that answers, ccache helpers find this one.
