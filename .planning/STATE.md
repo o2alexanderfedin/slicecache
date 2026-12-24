@@ -182,6 +182,7 @@ Resume file: None
 | 261221-lto | Check bitcode for OUT_DIR, keep recache per checkout | 2026-12-21 | [261221-lto](./quick/261221-lto-check-bitcode-for-out-dir-keep-recache-per-checkout/) |
 | 20261222 | Default size limit follows the free disk space | 2026-12-22 | [20261222](./quick/20261222-size-limit-by-free-space/) |
 | 20261223 | Two v1.1 audit findings: ccache setup text, helper server settings | 2026-12-23 | [20261223](./quick/20261223-audit-fixes/) |
+| 20261224 | README tables from the apples-to-apples matrix | 2026-12-24 | [20261224](./quick/20261224-apples-to-apples/) |
 
 ## Operator Next Steps
 
