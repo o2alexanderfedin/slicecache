@@ -70,7 +70,10 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
   1. One script measures abseil-cpp cold, warm, in a second folder and over a series of 3 or more commits, and reports the hit rate, the reasons for non-cacheable compiles, the disk use against plain entries, and the time
   2. The same measurement between two machines reports the bytes that the second machine received from its peer
   3. The script runs on macOS with Apple clang and on Linux with GCC, and the report gives the results of both
-**Plans**: TBD
+**Plans**: 3/3 plans executed
+- [x] 08-01-PLAN.md
+- [x] 08-02-PLAN.md
+- [x] 08-03-PLAN.md
 **Notes**: The result tells how much the ccache path of Phase 9 is worth. If C/C++ entries give little chunk dedup, record this before Phase 9 starts.
 
 ### Phase 8.1: C/C++ Path Defines Across Folders (INSERTED)
@@ -136,7 +139,7 @@ Phases execute in numeric order: 6 → 7 → 8 → 8.1 → 9 → 10
 |-------|-----------|----------------|--------|-----------|
 | 6. C/C++ Through the Linked sccache | v1.1 | 3/3 | Complete    | 2026-12-21 |
 | 7. C/C++ Launcher Setup | v1.1 | 2/2 | Complete    | 2026-12-21 |
-| 8. Real CMake Project Measurement | v1.1 | 0/TBD | Not started | - |
+| 8. Real CMake Project Measurement | v1.1 | 3/3 | In Progress | - |
 | 8.1. C/C++ Path Defines Across Folders | v1.1 | 3/3 | Complete    | 2026-12-23 |
 | 9. ccache Storage Helper | v1.1 | 5/6 | In Progress | - |
 | 10. Faults and Documentation | v1.1 | 3/3 | Complete    | 2026-12-23 |

@@ -5,16 +5,16 @@ milestone_name: C/C++ Support
 current_phase: 8
 current_phase_name: Real CMake Project Measurement
 status: executing
-stopped_at: Phase 10 complete, ready to execute Phase 8
-last_updated: "2026-12-23T09:37:18.430Z"
+stopped_at: Completed 08-03-PLAN.md
+last_updated: "2026-12-24T03:49:24.101Z"
 last_activity: 2026-12-23
 last_activity_desc: Phase 10 complete, transitioned to Phase 8
-state_head: 99e68e5d55ed31718ef33ad5679160cdcb454820
+state_head: 19e5245ecf83fb6ce3bbf847d7bea0d2ac13f619
 progress:
   total_phases: 6
   completed_phases: 4
   total_plans: 20
-  completed_plans: 17
+  completed_plans: 19
   percent: 67
 ---
 
@@ -83,6 +83,7 @@ Progress: [███████░░░] 67%
 | Phase 10 P01 | 55 min | 3 tasks | 3 files |
 | Phase 10 P02 | 25 min | 2 tasks | 2 files |
 | Phase 10 P03 | 45min | 3 tasks | 6 files |
+| Phase 08 P03 | 73min | 4 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -134,6 +135,8 @@ From v1.0:
 - [Phase 10]: ccache fault tests check ccache's own remote_storage_timeout counter (must stay 0) for the 10 s data-timeout; wall-clock limits get 5 s for a loaded machine
 - [Phase 10]: ccache test references compile the same line through ccache with no remote storage (GCC records ccache's -fdiagnostics-urls flag)
 - [Phase 10]: ccache test sandboxes set XDG_RUNTIME_DIR so the helper endpoint is in the sandbox
+- [Phase 08]: Phase 8 verdict: finish Phase 9 as planned, no larger; C/C++ chunk dedup pays only across versions, second folder and peer work (peer 0.16 of entry bytes)
+- [Phase 08]: clang2rust on Linux (D-28) not measured, by the time rule of the 08-03 run; Linux stays abseil only
 
 ### Pending Todos
 
@@ -162,8 +165,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-23T08:54:06.642Z
-Stopped at: Phase 10 complete, ready to execute Phase 8
+Last session: 2026-12-24T03:49:23.637Z
+Stopped at: Completed 08-03-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
