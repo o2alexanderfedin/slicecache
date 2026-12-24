@@ -206,17 +206,19 @@ build() {
 }
 
 # tests DIR NAME: cargo test of the workspace with the env of the build; its own server (not timed
-# in the row). TESTS (default --workspace) is the fixed set for all arms.
+# in the row). TESTS is the fixed set for all arms: the full suite of SliceFS takes far more than
+# 10 minutes at 4 threads, so the default is the tests of five crates (about 5 minutes).
+TESTS_DEFAULT="-p chunk-store -p metadata -p object-core -p pools -p prolly --tests"
 tests() {
   local dir=$1 log=$LOGS/$2-tests.log rc=0 start end
   [ -z "$PROG" ] || server_start "$T/test-server-time"
   start=$(date +%s)
   # shellcheck disable=SC2086 # TESTS holds cargo arguments
   (cd "$dir" && RUSTC_WRAPPER=$PROG perl -e 'alarm shift; exec @ARGV' "${TEST_TIMEOUT:-1800}" \
-    cargo test --locked ${TESTS:---workspace} --no-fail-fast -j "$JOBS" -- --test-threads="$JOBS" >"$log" 2>&1) || rc=$?
+    cargo test --locked ${TESTS:-$TESTS_DEFAULT} --no-fail-fast -j "$JOBS" -- --test-threads="$JOBS" >"$log" 2>&1) || rc=$?
   end=$(date +%s)
   server_stop
-  python3 -I - "$log" "$rc" $((end - start)) "${TESTS:---workspace}" >"$T/tests.json" <<'PY'
+  python3 -I - "$log" "$rc" $((end - start)) "${TESTS:-$TESTS_DEFAULT}" >"$T/tests.json" <<'PY'
 import json, re, sys
 text = open(sys.argv[1], errors="replace").read()
 n = {"passed": 0, "failed": 0, "ignored": 0}
