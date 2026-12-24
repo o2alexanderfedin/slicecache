@@ -16,7 +16,7 @@
     {
       "number": "8",
       "name": "Real CMake Project Measurement",
-      "status": "in_progress"
+      "status": "complete"
     },
     {
       "number": "8.1",
@@ -35,9 +35,9 @@
     }
   ],
   "next": {
-    "command": "/gsd-progress --next",
-    "label": "Advance to the next step (verify)",
-    "reason": "Phase 3 of 6 · 83% · ready to verify"
+    "command": "/gsd-audit-milestone",
+    "label": "Audit the milestone",
+    "reason": "All 6 phases complete · 100%"
   },
-  "updated_at": "2026-12-24T05:20:19.219Z"
+  "updated_at": "2026-12-24T05:45:00.000Z"
 }

@@ -32,7 +32,7 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
 
 - [x] **Phase 6: C/C++ Through the Linked sccache** - Isolated tests; C/C++ compiles get hits, also from a second folder, with paths relative to the project root and correct dependency files (completed 2026-12-21)
 - [x] **Phase 7: C/C++ Launcher Setup** - `slicecache setup` sets the CMake compiler launcher, `--off` removes it, and setup warns about conflicts (completed 2026-12-21)
-- [ ] **Phase 8: Real CMake Project Measurement** - Hit rate, disk use, time and peer bytes on abseil-cpp, on macOS with Apple clang and on Linux with GCC
+- [x] **Phase 8: Real CMake Project Measurement** - Hit rate, disk use, time and peer bytes on abseil-cpp, on macOS with Apple clang and on Linux with GCC (completed 2026-12-23)
 - [x] **Phase 8.1: C/C++ Path Defines Across Folders** (INSERTED) - A `-D` path value that does not reach the compiler output no longer splits the key per folder (rule K); the opt-in swap (P) was built and then removed by owner decision
 - [x] **Phase 9: ccache Storage Helper** - Spike with real ccache, the protocol, store access through the lease owner, setup and install, hits from a second folder and a peer (completed 2026-12-23)
 - [x] **Phase 10: Faults and Documentation** - A stopped, slow or full slicecache is a miss on both paths; the docs tell how to use C/C++ caching and its limits (completed 2026-12-23)
@@ -70,7 +70,7 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
   1. One script measures abseil-cpp cold, warm, in a second folder and over a series of 3 or more commits, and reports the hit rate, the reasons for non-cacheable compiles, the disk use against plain entries, and the time
   2. The same measurement between two machines reports the bytes that the second machine received from its peer
   3. The script runs on macOS with Apple clang and on Linux with GCC, and the report gives the results of both
-**Plans**: 3/3 plans executed
+**Plans**: 3/3 plans complete
 - [x] 08-01-PLAN.md
 - [x] 08-02-PLAN.md
 - [x] 08-03-PLAN.md
@@ -139,7 +139,7 @@ Phases execute in numeric order: 6 → 7 → 8 → 8.1 → 9 → 10
 |-------|-----------|----------------|--------|-----------|
 | 6. C/C++ Through the Linked sccache | v1.1 | 3/3 | Complete    | 2026-12-21 |
 | 7. C/C++ Launcher Setup | v1.1 | 2/2 | Complete    | 2026-12-21 |
-| 8. Real CMake Project Measurement | v1.1 | 3/3 | In Progress | - |
+| 8. Real CMake Project Measurement | v1.1 | 3/3 | Complete    | 2026-12-23 |
 | 8.1. C/C++ Path Defines Across Folders | v1.1 | 3/3 | Complete    | 2026-12-23 |
 | 9. ccache Storage Helper | v1.1 | 6/6 | Complete    | 2026-12-23 |
 | 10. Faults and Documentation | v1.1 | 3/3 | Complete    | 2026-12-23 |
