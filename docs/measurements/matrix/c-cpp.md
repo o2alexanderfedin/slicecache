@@ -83,6 +83,27 @@ Steps of each arm: **cold** (empty cache), **warm** (the same build again in the
 - The cold build of slicecache used 1,790 s of CPU: 13% more than no cache, and more than the other caches (1,419 to 1,608 s). Its wall time (563 s) was also the longest, with a load of 29 to 42.
 - Machine B got all 439 compiles from A in 45.3 s and 158.7 s of CPU (slicecache), against 348.5 s and 1,381.6 s with no cache on B. It received 162.8 MiB over the network for 1,006.8 MiB of entries (0.16), with 0 bad chunks. ccache + slicecache: 40.8 s and 104.3 s of CPU, 169.3 MiB for 1,022.6 MiB (0.17), 0 bad chunks.
 
+## Out of the box
+
+The arms above give stock sccache and stock ccache their best setup for a second folder. These four arms use each tool out of the box: an empty config file, no `base_dir`, no `SCCACHE_BASEDIRS`, no `-ffile-prefix-map` in the flags, and the default cache size, compression, hash_dir and direct (preprocessor cache) mode. Only the cache folder, the config file and the server socket are in the work folder, and the sccache server runs in the foreground as above. The steps are cold and folder (the same git worktree as above), each one time, on the Mac, on 2026-12-24 after the matrix above. The limits are the same (4 jobs, nice 15). Another agent ran on the Mac at the same time; the load average was 30 to 50. Code: `cmake-front.sh` with `REF_DEFAULT=1`, at commit `05ae158`. The rows are the last four of [c-sqlite.jsonl](c-sqlite.jsonl) and [cpp-abseil.jsonl](cpp-abseil.jsonl).
+
+| Project | Arm | Step | Hits | Misses | Not cacheable | Wall (s) | CPU (s) | of it cache server (s) | Cache on disk (MiB) | Tests passed | Objects with a path of the first folder | Objects with the path of their own folder | Load before, after |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| SQLite | plain ccache (default) | cold | 0 | 102 | 1 | 29.3 | 63.6 | - | 11.2 | - | - | - | 34.24, 31.58 |
+| SQLite | plain ccache (default) | folder | 0 | 102 | 1 | 31.0 | 65.0 | - | 15.6 | 12 of 12 | 0 of 102 | 70 of 102 | 30.86, 35.49 |
+| SQLite | plain sccache (default) | cold | 0 | 102 | 1 | 33.8 | 65.4 | 45.3 | 5.7 | - | - | - | 37.3, 38.01 |
+| SQLite | plain sccache (default) | folder | 2 | 100 | 1 | 28.4 | 58.7 | 40.1 | 11.4 | 12 of 12 | 1 of 102 | 69 of 102 | 38.25, 34.68 |
+| abseil | plain ccache (default) | cold | 2 | 437 | 0 | 447.3 | 1543.2 | - | 162.7 | - | - | - | 32.24, 32.67 |
+| abseil | plain ccache (default) | folder | 2 | 437 | 0 | 434.3 | 1719.2 | - | 318.6 | 358 of 359 (1) | 0 of 439 | 438 of 439 | 31.51, 49.96 |
+| abseil | plain sccache (default) | cold | 2 | 437 | 0 | 405.3 | 1637.5 | 1502.4 | 208.0 | - | - | - | 32.31, 39.74 |
+| abseil | plain sccache (default) | folder | 6 | 433 | 0 | 409.4 | 1637.0 | 1510.4 | 414.3 | 359 of 359 | 4 of 439 | 434 of 439 | 37.46, 36.01 |
+
+(1) The same macOS test failure as in the abseil table above.
+
+- Out of the box, the second folder did not use the cache of the first folder. ccache got 0 hits (SQLite), and 2 (abseil, the two compiles with the same key, as in the cold build). The compile lines and the debug info hold the absolute path of each folder, so the keys are different. The second folder used about the CPU time of a build with no cache: SQLite 65.0 s (ccache) and 58.7 s (sccache) against 54.5 s, abseil 1,719 s and 1,637 s against 1,584 s. With the setup for a second folder, the same step got all hits with 16 to 19 s (SQLite) and 129 to 150 s (abseil). slicecache does the path setup itself and also got all hits there.
+- Stock sccache does not put the build folder in its key. Thus some hits in the second folder gave objects with the paths of the first folder: `opcodes.o` in SQLite, and the 4 googletest objects in abseil (googletest is outside the two folders, so their compile lines are the same). ccache puts the folder in the key when there is debug info (`hash_dir`, on by default), so it gave no such objects.
+- Each folder adds its own entries: after the second folder, the cache on disk is about two times the cold figure. Most objects (70 of 102 in SQLite, 434 to 438 of 439 in abseil) hold the absolute path of their own folder, so a machine with another path also cannot share them.
+
 ## Notes
 
 - **Peer runs.** The work folders of A and B have different paths and lengths (`cmeas/<project>-peer-a` and `cmeas/<project>-peer-machine-b`). googletest is at the same path on both machines, because its headers are outside the abseil root. The Linux load columns are the load of machine B. The load of the Mac during the peer steps was 9 to 21.
@@ -90,4 +111,4 @@ Steps of each arm: **cold** (empty cache), **warm** (the same build again in the
 - **ccache versions.** The Mac uses ccache 4.14.3 (the installed one). The Linux machines use the pinned ccache 4.14.4 that `cmake-peer.sh` downloads and checks by its SHA-256.
 - **A step that ran two times.** The first SQLite peer step of slicecache stopped after the build on B and gave no row: with `pipefail`, `make --version | head -1` can stop GNU make 4.3 before it writes all its text (25 of 300 tries on B). Commit `44cf63b` reads the versions with `sed -n 1p`. The step then ran again (A cold, B peer, B no cache); those three rows are in the table.
 - **Server start.** `cmake-front.sh` now waits until the timed server answers before it zeroes the stats. Before, `--zero-stats` could start a second server first, and then the timed server stopped at once and its CPU time was lost. A dry run before this matrix showed this one time.
-- To run again: `WORK=<folder> PROJECT=sqlite|abseil WARM_RUNS=1 SCCACHE_REF_BIN=<stock sccache> scripts/measure/cmake-front.sh ident nocache cold warm folder ccache-ref ccache-cold ccache-warm ccache-folder`, then the same with `sccache-ref` as the only step. For abseil, set `ABSEIL_COMMIT=c74b5eef58a62c50fff819c69773e93ef9afd356` (c1 is then `0421b82`). For the peers: `PEER_RUNS=1 PEER_LOCAL=0 cmake-peer.sh peer <project>` and `PEER_RUNS=1 cmake-peer.sh peer-ccache <project>`.
+- To run again: `WORK=<folder> PROJECT=sqlite|abseil WARM_RUNS=1 SCCACHE_REF_BIN=<stock sccache> scripts/measure/cmake-front.sh ident nocache cold warm folder ccache-ref ccache-cold ccache-warm ccache-folder`, then the same with `sccache-ref` as the only step. For abseil, set `ABSEIL_COMMIT=c74b5eef58a62c50fff819c69773e93ef9afd356` (c1 is then `0421b82`). For the peers: `PEER_RUNS=1 PEER_LOCAL=0 cmake-peer.sh peer <project>` and `PEER_RUNS=1 cmake-peer.sh peer-ccache <project>`. For the arms out of the box, set `REF_DEFAULT=1` and use a new work folder: `cmake-front.sh ccache-ref-cold ccache-ref-folder`, then `cmake-front.sh sccache-ref-cold sccache-ref-folder`.
