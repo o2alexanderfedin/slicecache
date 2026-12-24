@@ -273,7 +273,7 @@ All builds ran with 4 jobs at nice 15 on a shared machine (the Mac also ran a lo
 
 - **Second folder:** the git worktree got all 439 compiles from the store that the first folder filled (878 remote read hits, 0 misses). Its path gate found 0 objects with a path of the first folder.
 - **Store:** one build is 770 MiB of plain entries (876 entries: a manifest and a result for each compile). The store keeps them in 179 MiB (0.233). The sccache path kept its entries of the same build in 162 MiB (0.225 of 719 MiB).
-- **Smoke test:** 358 of 359 abseil tests passed after the third warm build and after the worktree build. `absl_random_internal_randen_hwaes_test` failed. This is a fault of ccache, not of the store: abseil compiles `randen_hwaes.cc` with `-Xarch_x86_64 -maes`, and ccache 4.14.3 compiles it without `-maes`. A compile of this one file through stock ccache with local storage only (no slicecache) also gives an object with no AES instruction; the same command with no ccache gives an object with one. On Linux (GCC, no `-Xarch_*` flags) all 359 tests passed.
+- **Smoke test:** 358 of 359 abseil tests passed after the third warm build and after the worktree build. `absl_random_internal_randen_hwaes_test` failed. This comes from ccache, not from the store: abseil compiles `randen_hwaes.cc` with `-Xarch_x86_64 -maes`. A compile of this one file through stock ccache 4.14.3 with local storage only (no slicecache) gives an object with no AES instruction; the same command with no ccache gives an object with one. So ccache does not apply `-Xarch_x86_64 -maes` to this compile. On Linux (GCC, no `-Xarch_*` flags) all 359 tests passed.
 
 ### Two machines (GCC on Linux)
 
