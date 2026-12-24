@@ -1,3 +1,7 @@
+---
+status: complete
+---
+
 # Summary: update SliceFS to v2.8 (several mounts)
 
 ## What changed
@@ -88,3 +92,7 @@ v2.8 does not change any of them.
   publish its own tag of live roots; and `daemon.lock` must become a lock for each process
   role. That is a design task of its own, not part of this update.
 - When SliceFS tags `v2.8.0`, change `rev` to `tag = "v2.8.0"` in both `Cargo.toml` files.
+
+## Follow-up
+
+The dependencies now use the SliceFS tag `v2.8.0` (done later on develop).
