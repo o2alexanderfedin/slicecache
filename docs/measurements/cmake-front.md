@@ -6,6 +6,8 @@ abseil-cpp with GCC 13.3 on Linux (an OrbStack machine): the same hits as on mac
 
 Two machines (Linux): machine B, with an empty store, got all 439 compiles of abseil from machine A, in a folder of another length (googletest at the same path on both), in each of 3 runs. It received 162 MiB over the network for 1,008 MiB of entries (0.16; the Rust figure of v1.0 is 0.17), with 0 bad chunks. A build from the peer took 61 s and 212 s of CPU, against 497 s and 1,973 s with no cache.
 
+ccache with slicecache as its remote storage (Phase 9), abseil: a git worktree on macOS got all 439 compiles from the store, and machine B with an empty store got all 439 from machine A in each of 3 runs, with 0 bad chunks and 0 remote errors (see [ccache through slicecache](#ccache-through-slicecache)).
+
 clang2rust (the owner's project, LLVM 22 clang) on macOS: warm builds and a worktree got all or all but 2 compiles from the cache, in slicecache and in stock ccache, with about the same CPU time in both. ccache's direct mode did not help, because the clang headers turn it off. The store kept one build in 11% less disk than ccache and than a per-file zstd cache.
 
 ## abseil-cpp on macOS (Apple clang)
@@ -84,6 +86,8 @@ CPU time is the main figure: other work ran on the Mac, and the load average wen
 For C/C++ objects, chunk dedup does not make the store smaller than a plain per-file zstd cache for one build (0.84). It pays only across versions: a commit that changes a header added half the bytes, and the gap closed to 0.97 after 4 commits. The Rust figure is similar in kind (one build: 0.19 of plain entry bytes). So for abseil, the case for Phase 9 rests on sharing (peers, no cache service) and on long series of versions, not on the disk use of one build.
 
 clang2rust changes this: its objects are large (about 25 MiB of plain entry for each compile) and have many equal chunks, so the store is 11% smaller than a per-file zstd cache, and than ccache, for one build (baseline/disk 1.12), and the gap grows over the series (1.13). Its warm builds also show that ccache's direct mode gives no gain on a project that includes the clang headers. So on the owner's main project, the sccache path of slicecache is as fast as ccache on a hit, and uses less disk. For this project, the ccache path (Phase 9) gives no more speed on a hit than the sccache path, because ccache's direct mode is off; its value is for builds that already call ccache.
+
+The ccache path is now measured on abseil, in a second folder and from a peer: see [ccache through slicecache](#ccache-through-slicecache).
 
 ## clang2rust on macOS
 
@@ -242,6 +246,78 @@ clang2rust on Linux was not measured (D-28): the time rule of this run allowed o
 | B | nocache | 1 | 439 | - | - | - | - | - | - | - | 497.5 | 1972.8 | 3.8 | 22.8, 28.2 | yes | yes |
 | B | local | 1 | 439 | 439 | 0 | 0.0 | 0.0 | - | 0 | 0 | 45.9 | 179.1 | 4.5 | 26.2, 24.2 | yes | yes |
 
+## ccache through slicecache
+
+Plan 09-06 (CCH-05). ccache is the CMake launcher, and its remote storage is slicecache: ccache starts the helper `ccache-storage-slicecache`, and the helper sends each request to the slicecache server of the store. The arm uses the three lines that `slicecache setup --ccache` writes (`CCACHE_REMOTE_STORAGE`, `CCACHE_REMOTE_ONLY=1`, `CCACHE_NOCOMPRESS=1`). The script runs the real `slicecache setup --ccache` with HOME in WORK, and sources the env file that it writes.
+
+The ccache settings of the arm, as `ccache -p` shows them in each row (`ccache_conf`):
+
+- `remote_only = true` and `compression = false`: from setup.
+- `base_dir` = the root of the folder that is built, and `-ffile-prefix-map=<root>=.` in `CMAKE_C_FLAGS` and `CMAKE_CXX_FLAGS`. These are the settings of [docs/cpp.md](../cpp.md#ccache) for hits in another folder. They are the user's settings: setup does not write them.
+- `hash_dir = true` (the default). The plan named `hash_dir = false`, but docs/cpp.md says not to use it: with the prefix map, ccache gets hits in another folder without it.
+- `direct_mode = true` (the default). The ccache config file in WORK is empty.
+
+The rows show ccache's remote counters (`remote_storage_read_hit`, `remote_storage_read_miss`, `remote_storage_write`, `remote_storage_error`, `remote_storage_timeout`) and the slicecache stats. A row is not valid when it has a remote error or timeout, when ccache wrote to its local storage, or when the server or the helper URL names a store outside WORK. Every row of this section is valid. In direct mode, ccache reads or writes two remote entries for each compile: the manifest and the result. So 878 remote read hits are 439 compiles.
+
+All builds ran with 4 jobs at nice 15 on a shared machine (the Mac also ran a long test run of the owner). The load average is in each row. The times compare arms; they are not absolute figures.
+
+### macOS (Apple clang)
+
+| Machine | Step | Rep | N | Remote read hits | Remote read misses | Remote writes | Remote errors | Remote timeouts | Local writes | Hits (direct, preprocessed) | Misses | Wall (s) | CPU (s) | of it server (s) | Store on disk (MiB) | Jobs | Load before, after | Valid |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| - | ccache-cold | 1 | 439 | 3 | 875 | 875 | 0 | 0 | 0 | 2 (1, 1) | 437 | 328.2 | 1189.3 | 7.8 | 179.2 | 4 | 12.1, 16.8 | yes |
+| - | ccache-warm | 1 | 439 | 878 | 0 | 0 | 0 | 0 | 0 | 439 (439, 0) | 0 | 21.9 | 136.3 | 6.6 | 179.2 | 4 | 16.3, 19.0 | yes |
+| - | ccache-warm | 2 | 439 | 878 | 0 | 0 | 0 | 0 | 0 | 439 (439, 0) | 0 | 21.6 | 136.5 | 6.0 | 179.3 | 4 | 17.6, 17.1 | yes |
+| - | ccache-warm | 3 | 439 | 878 | 0 | 0 | 0 | 0 | 0 | 439 (439, 0) | 0 | 20.2 | 125.8 | 5.7 | 179.3 | 4 | 16.8, 19.5 | yes |
+| - | ccache-folder | 1 | 439 | 878 | 0 | 0 | 0 | 0 | 0 | 439 (439, 0) | 0 | 19.8 | 125.2 | 5.6 | 179.5 | 4 | 13.2, 15.0 | yes |
+
+- **Second folder:** the git worktree got all 439 compiles from the store that the first folder filled (878 remote read hits, 0 misses). Its path gate found 0 objects with a path of the first folder.
+- **Store:** one build is 770 MiB of plain entries (876 entries: a manifest and a result for each compile). The store keeps them in 179 MiB (0.233). The sccache path kept its entries of the same build in 162 MiB (0.225 of 719 MiB).
+- **Smoke test:** 358 of 359 abseil tests passed after the third warm build and after the worktree build. `absl_random_internal_randen_hwaes_test` failed. This is a fault of ccache, not of the store: abseil compiles `randen_hwaes.cc` with `-Xarch_x86_64 -maes`, and ccache 4.14.3 compiles it without `-maes`. A compile of this one file through stock ccache with local storage only (no slicecache) also gives an object with no AES instruction; the same command with no ccache gives an object with one. On Linux (GCC, no `-Xarch_*` flags) all 359 tests passed.
+
+### Two machines (GCC on Linux)
+
+`scripts/measure/cmake-peer.sh peer-ccache abseil`. Machine A fills its store with `ccache-cold` and then serves it. Machine B, with the same group key, an empty store and a folder of another length, builds the same commit with the ccache arm 3 times; its store and its ccache folder are deleted before each run. Both machines use ccache 4.14.4 (the musl static file of the ccache release, checked by its SHA-256, unpacked in the work folder).
+
+| Machine | Step | Rep | N | Remote read hits | Hits | Bytes received (MiB) | Entry bytes from the peer (MiB) | received/from peer | Bad chunks | Remote errors, timeouts | Wall (s) | CPU (s) | Load of the Mac before, after | Valid |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A | ccache-cold | 1 | 439 | 2 | 1 | 0.0 | 0.0 | - | 0 | 0, 0 | 436.5 | 1705.7 | 16.8, 18.8 | yes |
+| B | ccache-peer | 1 | 439 | 878 | 439 | 169.2 | 1,022.7 | 0.165 | 0 | 0, 0 | 39.2 | 113.2 | 16.9, 17.3 | yes |
+| B | ccache-peer | 2 | 439 | 878 | 439 | 169.2 | 1,026.9 | 0.165 | 0 | 0, 0 | 36.8 | 111.3 | 18.0, 19.2 | yes |
+| B | ccache-peer | 3 | 439 | 878 | 439 | 169.3 | 1,021.9 | 0.166 | 0 | 0, 0 | 37.6 | 108.0 | 18.8, 19.0 | yes |
+
+- **Peer:** in each run, B got all 439 compiles from A, with 0 bad chunks and 0 remote errors or timeouts. ctest passed 359 of 359 tests after the third run.
+- **Bytes:** B received 0.165 of the entry bytes over the network, about the same as the sccache path (0.161).
+
+### Against the sccache path and stock ccache
+
+| abseil | ccache through slicecache | sccache path of slicecache |
+|---|---|---|
+| Second folder, macOS: hits of 439 | 439 | 439 |
+| Second folder, macOS: CPU (s) | 125 | 365 (*) |
+| Warm, macOS: CPU (s) | 126 to 136 | 335 to 356 (*) |
+| Cold, Linux (machine A): CPU (s) | 1,706 | 1,730 |
+| Peer, B, 3 runs: hits of 439 | 439, 439, 439 | 439, 439, 439 |
+| Peer, B: CPU (s) | 108 to 113 | 202 to 220 |
+| Peer, B: wall (s) | 37 to 39 | 58 to 62 |
+| Peer, B: received / entry bytes | 0.165 | 0.161 |
+| Store on disk, one build (MiB) | 179 (macOS), 213 (Linux) | 162 (macOS), 205 (Linux) |
+
+(*) The macOS rows of the sccache path (plan 08-01) were taken before the rule of 4 jobs (ninja's default number of jobs), at a load of 41 to 168. Compare their hits and CPU time only, and the CPU time only roughly. The Linux rows of both paths were taken in the same way (4 jobs, nice 15, the same two machines).
+
+- **A hit costs less CPU with ccache:** all 439 hits were direct hits, so ccache did not run the preprocessor. The sccache path runs the preprocessor for each hit. From the peer, B used about half the CPU of the sccache path. On clang2rust this gain is not there, because the clang headers turn ccache's direct mode off (see [clang2rust](#clang2rust-on-macos)).
+- **A miss costs the same:** the cold build on machine A used 1,706 s of CPU with ccache and 1,730 s with the sccache path.
+- **Disk:** the ccache entries take 4% (Linux) to 11% (macOS) more disk than the sccache entries of the same build. ccache also stores a manifest for each compile.
+- **Stock ccache (`ccache-ref` of plan 08-02):** it was measured on clang2rust only, not on abseil, so there is no row for the same project and step. This plan did not add one (the time rule of the owner: no extra builds). On clang2rust, stock ccache and the sccache path got the same hits with about the same CPU time.
+
+### Limits of the ccache arm
+
+- The CPU time of the helper is not counted. The helper keeps running after the ccache process that started it ends, so the time of the build command does not include it. The CPU time of the server is counted, as for the other arms.
+- `base_dir` and `-ffile-prefix-map` are the user's settings. Without them, a second folder misses for reasons of ccache, whatever the storage.
+- With `remote_only = true`, ccache keeps no local copy. When slicecache has a fault, each compile is a miss (X9 of Phase 9).
+- The owner socket of the helper is in `/tmp/slicecache-<uid>/`, named by a hash of the store path, so it is not in WORK. The store, config, ccache folder, ccache config, helper log (`XDG_STATE_HOME`) and setup's home folder are in WORK.
+- The configure runs with `CCACHE_DISABLE=1`, so its compiler checks start no helper and no server before the server of the script.
+
 ## Phase 9 verdict
 
 For C/C++ objects the store keeps one build in 0.18 to 0.23 of the plain entry bytes (abseil: 0.225 with Apple clang, 0.205 with GCC; clang2rust: 0.185), about as Rust does (0.19 of plain entry bytes, Phase 5 fill; the v1.0 figure 0.30 has another denominator). But most of this is zstd, not chunk dedup: against a cache that keeps each object file once with zstd level 1, the chunk store is larger for one abseil build (baseline/disk 0.84 on macOS, 0.76 on Linux) and only slightly smaller for clang2rust (1.12). Chunk dedup pays across versions: a commit that changes a header added about half the bytes of the baseline, and after 4 commits the ratio is 0.97 (macOS), 0.89 (Linux) and 1.13 (clang2rust). The second folder (100% for abseil, 375 of 377 for clang2rust) and the peer (all hits, 0.16 of the entry bytes over the network) work for C/C++ as they do for Rust.
@@ -282,6 +358,14 @@ Linux and two machines (plan 08-03):
 - Commands: `MACHINES=slicecache-a,slicecache-b ABSEIL_COMMIT=c74b5eef scripts/measure/cmake-peer.sh provision`, `gate`, `single tiny cold warm folder` (the preflight, D-30), `peer tiny`, `single abseil count cold warm folder series nocache`, `peer abseil`, then `cleanup`. The scripts run from a checkout of the same commit in each machine; the work folders are on the disk of each machine.
 - The first `peer abseil` run stopped after the 3 peer runs: A's server needed a moment to exit after its socket closed, and the script did not wait. The rest (B with no cache, B with the local store) ran with `PEER_RESUME=rest`; no build was repeated.
 - The group key was made for the run, written only into files of mode 0600 in the machines, and deleted at the end. The committed rows do not hold it.
+
+ccache arm (plan 09-06):
+
+- Date: 2026-12-24 (UTC). macOS: the same Mac, with Apple clang 21.0.0, CMake 4.4.4 and ccache 4.14.3. Linux: the same two OrbStack machines as plan 08-03, with GCC 13.3.0, CMake 3.28.3 and ccache 4.14.4 (`ccache-4.14.4-linux-x86_64-musl-static.tar.xz`, SHA-256 `fd8e69cc...2285b`, checked before it was unpacked into the work folder of each machine).
+- slicecache: built with `cargo build --release --locked -p slicecache -p slicecache-measure` from the commit in each row, on the Mac and in `slicecache-a` (copied to B).
+- Each build ran with 4 jobs (`cmake --build -j 4`) at nice 15, on the Mac and in the machines, which share the processor of the Mac. Each row records the jobs and the load average of the machine (and of the Mac) before and after its build.
+- Commands: `WORK=<folder> PROJECT=tiny scripts/measure/cmake-front.sh ccache-cold ccache-warm ccache-folder` (the self-test), `WORK=<folder> PROJECT=abseil ABSEIL_COMMIT=c74b5eef scripts/measure/cmake-front.sh ccache-cold ccache-warm ccache-folder`, then `MACHINES=slicecache-a,slicecache-b ABSEIL_COMMIT=c74b5eef scripts/measure/cmake-peer.sh provision`, `peer-ccache tiny` (the preflight), `peer-ccache abseil` and `cleanup`. Each build ran once.
+- Each `ccache-*` step runs `slicecache setup --ccache` under `env -i` with `HOME`, `CARGO_HOME` and `TMPDIR` in WORK and `SLICECACHE_CONFIG` and `SLICECACHE_STORE` of WORK, checks that the env file names the WORK store, and sources it. The script starts the server before each build and stops the helpers (`ccache --stop-storage-helpers`) and the server after each row. The stock ccache steps of plan 08-02 are now `ccache-ref` or `ccache-ref-cold`, `ccache-ref-warm` and `ccache-ref-folder`.
 
 ## Limits
 
