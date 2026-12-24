@@ -137,7 +137,18 @@ The store limit counts the disk bytes of the store, not the plain entry bytes. I
 
 ### With the tests
 
-With the tests, N is 1,141 compiles. These rows are measured after the src part (see below when present).
+With the tests, N is 1,141 compiles. Only the slicecache arm was measured, with a cold build and two warm builds. The other steps were stopped by owner decision (2026-12-23): at 4 jobs on the shared Mac they needed about 5 more hours, and they would only repeat the results of the src part.
+
+| Arm | Step | Rep | N | Hits | Misses | Cache on disk (MiB) | Entry bytes (MiB) | Wall (s) | CPU (s) | of it server (s) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| slicecache | cold | 1 | 1,141 | 0 | 1,140 | 3,254 | 17,958 | 6,275 | 22,183 | 18,688 |
+| slicecache | warm | 1 | 1,141 | 1,140 | 0 | 3,254 | 17,958 | 1,439 | 4,426 | 1,560 |
+| slicecache | warm | 2 | 1,141 | 1,140 | 0 | 3,254 | 17,958 | 1,296 | 4,217 | 1,138 |
+
+- The rows are marked not valid because one of the 1,141 compiles was neither a hit nor a miss in the server stats. No build failed, and the cache had no error.
+- A warm build with all hits still took 22 to 24 minutes. Most of this time is outside the server (2,866 and 3,079 s of CPU): it links several hundred test programs. A compiler cache does not make links faster.
+- The store keeps the 1,140 entries (17,958 MiB plain) in 3,254 MiB on disk (0.181). The per-file zstd-1 baseline needs 3,711 MiB, so the store is 12% smaller.
+- In another folder, the test compiles get a `-D` value with an absolute path of the source folder. Without the project change in [cpp-relocatable-paths.md](../cpp-relocatable-paths.md) they miss there. With that change, an earlier measurement shared 762 of 763 of them.
 
 ### What the owner can do
 
