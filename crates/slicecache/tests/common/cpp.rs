@@ -458,7 +458,11 @@ pub fn warm_up(program: &Path) {
     loop {
         match Command::new(program).env_clear().output() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                assert!(Instant::now() < limit, "{} stays busy: {e}", program.display());
+                assert!(
+                    Instant::now() < limit,
+                    "{} stays busy: {e}",
+                    program.display()
+                );
                 std::thread::sleep(Duration::from_millis(20));
             }
             _ => return,

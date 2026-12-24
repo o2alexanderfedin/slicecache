@@ -245,7 +245,10 @@ fn warm_up_waits_while_a_new_program_is_busy() {
     let cache = CppSandbox::new();
     let program = cache.path("busy-true");
     std::fs::copy("/bin/true", &program).unwrap();
-    let writer = std::fs::OpenOptions::new().write(true).open(&program).unwrap();
+    let writer = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&program)
+        .unwrap();
     let busy = std::process::Command::new(&program).status().unwrap_err();
     assert_eq!(busy.kind(), std::io::ErrorKind::ExecutableFileBusy);
     let holder = std::thread::spawn(move || {
