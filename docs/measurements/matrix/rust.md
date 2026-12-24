@@ -20,6 +20,7 @@ The setups:
 - **no cache**: `RUSTC_WRAPPER` empty.
 - **slicecache**: `RUSTC_WRAPPER` = the `sccache` of this repository (sccache 0.21.0 with the slicecache store), commit `862fe82` (the scripts are from `9a5ba7d` and `53d8919`, with the same program code). It has its own `SLICECACHE_STORE`, a store limit of 200 GiB and no group key on the Mac. It sets `SCCACHE_BASEDIRS` itself to the folder of each compile. On macOS it also caches linked programs (tests, binaries).
 - **plain sccache**: stock sccache 0.21.0 (the same version as our fork). `SCCACHE_DIR` in the work folder, `SCCACHE_CONF` = an empty file, its own `SCCACHE_SERVER_UDS`, `SCCACHE_CACHE_SIZE=200G`, and `SCCACHE_BASEDIRS` = the root of the folder of each build, for the server and for cargo. This is its documented setup for a second folder. It does not cache linked programs.
+- **plain sccache (default)**: stock sccache 0.21.0 out of the box (see [Out of the box](#out-of-the-box)). The same as plain sccache, but with no `SCCACHE_BASEDIRS`, the default cache size (10 GiB) and its own `SCCACHE_DIR` and socket. No `--remap-path-prefix` in the flags. Steps: cold and folder only. ccache has no Rust arm, because ccache does not cache Rust.
 
 The steps:
 
@@ -60,16 +61,35 @@ On Linux sccache does not cache links, so 318 entries are cacheable (565 on macO
 - Cold: both caches used a little more CPU than no cache (1,726 s and 1,773 s against 1,599 s). The wall times changed with the load of the Mac (20 to 67), so they do not show which cache is faster.
 - Peer: machine B with an empty store got all 318 entries from machine A, in a folder at another path. It received 227 MB for 1,474 MB of entries, with 0 bad chunks. The build took 169 s and 926 s of CPU, against 345 s and 1,244 s with no cache on B.
 
+## Out of the box
+
+Stock sccache uses absolute paths by default. This arm shows what this does to a second folder (a git worktree at another path) with no setup for it. It ran on the Mac on 2026-12-24 (UTC 20:09 to 20:22), with the same build, `-j 4` and `nice 15`. Another agent built C/C++ projects at the same time. The plain sccache rows (best setup) are from the table above, for comparison.
+
+| Setup | Step | Hits | Misses | Not cacheable | Wall (s) | CPU (s): all = build + server | Cache on disk | Load (1 min) before → after | Tests | Outputs with a path of the first folder |
+|---|---|---|---|---|---|---|---|---|---|---|
+| plain sccache (default) | cold | 0 | 320 | 270 | 278 | 1,716 = 980 + 736 | 264 MiB | 33.1 → 39.7 | - | - |
+| plain sccache (default) | folder | 290 | **30** | 270 | 200 | 1,387 = 971 + 416 | 371 MiB | 38.4 → 34.7 | 614 passed, 0 failed | **0** of 753 (261 hold the path of the second folder) |
+| plain sccache (best setup) | folder | 309 | 11 | 270 | 243 | 1,433 = 1,135 + 299 | 386 MiB | 27.8 → 66.3 | 614 passed, 0 failed | not counted; see below |
+| slicecache | folder | 530 | 35 | 25 | 74 | 334 = 50 + 284 | 1,090 MiB | 22.0 → 25.0 | 614 passed, 0 failed | - |
+
+The path check reads the rustc outputs of the second folder (rlib, rmeta, dylib and programs, not the `.d`, `.o` and `.a` files) and counts those that hold the path of the first folder. As a control, it also counts those that hold the path of the second folder. The disk value of the folder step is the 264 MiB of cold plus the entries of the 30 misses. It holds no test entries: this arm has no warm step, and the size is read before the test run.
+
+- Out of the box, stock sccache got 290 of 320 compiles from the cache in the second folder, and 309 with `SCCACHE_BASEDIRS`. The 30 misses are the 11 library crates of the SliceFS workspace and 19 crates from crates.io (`serde`, `serde_json`, `thiserror`, `toml`, the `aws-*` crates and others). Each output that holds a folder path compiled again. The rlibs of the 30 misses differ from those of the first folder; the other 218 rlibs are equal. We did not find the cause for each crates.io crate.
+- No output of the second folder holds the path of the first folder (0 of 753). So the cost of the default setup for Rust is the misses, not wrong paths.
+- The plain sccache best-setup row had no `--remap-path-prefix`, and `SCCACHE_BASEDIRS` changes only the cache key. So its hits gave the second folder the outputs compiled in the first folder, and those outputs keep paths of the first folder. In the cold target of this run, 19 of 248 rlibs hold the path of the first folder (the 11 workspace crates and 8 crates from crates.io). We did not run that row again, so its count is not measured. slicecache sets the base folder and the path map itself.
+
 ## How the run went
 
 - The tests: the full SliceFS suite takes much more than 10 minutes at 4 threads. It ran after the slicecache warm build and was stopped after 887 s. All other test runs used a fixed subset: `cargo test -p chunk-store -p metadata -p object-core -p pools -p prolly --tests` (37 test programs). The row of the slicecache warm build gives the counts of these 37 programs from the log of the stopped full suite. All of them had finished, with 614 passed, 0 failed and 8 ignored, the same as in the other runs. The full-suite counts up to the stop are in the row as `tests_full_suite_stopped`.
 - Each test run compiled 33 crates again, because `-p` selects other features than `--workspace`. These compiles are not in the rows of the builds: each test run has its own server.
+- Out of the box arm: the path check in the run looked only in `target/debug/deps`, and cargo 1.100 leaves that folder empty (the outputs are in `target/debug/build/<crate>/<hash>/out`). The run wrote no count. The row has the count of the fixed check (commit after `b8728f1`) ran on the kept second folder after the tests, on the files not newer than the end of the build, so the 33 crates of the test run are not in it. The build was not run again.
 - Tool versions: rustc 1.100.1 and cargo 1.100.1 on all machines (the same toolchain line on A and B), sccache 0.21.0 in both cache setups.
 
 To run it again (Mac, then the two machines; the VMs need the lock of the measurement):
 
 ```sh
 WORK=/path/to/work PLAIN_SCCACHE=/path/to/stock/sccache \
-  scripts/measure/rust-matrix.sh toolchain nocache cold warm folder plain-cold plain-warm plain-folder
+  scripts/measure/rust-matrix.sh toolchain nocache cold warm folder plain-cold plain-warm plain-folder \
+  default-cold default-folder
 scripts/measure/cmake-peer.sh provision && scripts/measure/cmake-peer.sh rust-peer && scripts/measure/cmake-peer.sh cleanup
 ```

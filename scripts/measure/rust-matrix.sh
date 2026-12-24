@@ -18,7 +18,7 @@
 # The disk bytes are `du -sk` of the store or of SCCACHE_DIR after the server stops. Each build
 # runs with JOBS jobs (default 4) at nice NICE (default 15); the tests too (-j and --test-threads).
 # The target folder is in the folder of each build, so the root of the folder covers it.
-# Each folder step counts the outputs in target/debug/deps of the second folder that hold the path
+# Each folder step counts the rustc outputs in target/debug of the second folder that hold the path
 # of the first folder (path_gate_objects), and as a control those that hold the path of the second.
 set -euo pipefail
 JOBS=${JOBS:-4}
@@ -345,25 +345,37 @@ step_warm() { # arm
   row warm
   safe_rm "$SRC/target"
 }
-# path_gate DIR FIRST SECOND: of the files in DIR/target/debug/deps (not the .d files), the count
-# that holds the path FIRST, the count that holds the path SECOND (a control: the scan reads the
-# files), and the count of files. Not fatal: "- - -" if the scan fails.
+# path_gate DIR FIRST SECOND [MAX_MTIME]: of the rustc outputs in DIR/target/debug (rlib, rmeta,
+# dylib, so and programs, in deps/ and, with the build-dir layout of cargo 1.100, in build/*/*/out/;
+# not the .d, .o and .a files), the count that holds the path FIRST, the count that holds the path
+# SECOND (a control: the scan reads the files), and the count of files. With MAX_MTIME (epoch
+# seconds), only files not newer than it. Not fatal: "- - -" if the scan fails.
 path_gate() {
   python3 -I - "$@" <<'PY' 2>>"$LOGS/path-gate.log" || echo "- - -"
-import os, sys
-deps = os.path.join(sys.argv[1], "target", "debug", "deps")
+import glob, os, sys
+top = os.path.join(sys.argv[1], "target", "debug")
 first, second = (os.fsencode(a.rstrip("/") + "/") for a in sys.argv[2:4])
+limit = float(sys.argv[4]) if len(sys.argv) > 4 else None
+dirs = [os.path.join(top, "deps")] + sorted(glob.glob(os.path.join(top, "build", "*", "*", "out")))
 n_first = n_second = n = 0
-for name in sorted(os.listdir(deps)):
-    p = os.path.join(deps, name)
-    if name.endswith(".d") or not os.path.isfile(p):
-        continue
-    data = open(p, "rb").read()
-    n += 1
-    if first in data:
-        n_first += 1
-        print("path of the first folder in", p, file=sys.stderr)
-    n_second += second in data
+for d in dirs:
+    for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        p = os.path.join(d, name)
+        if not os.path.isfile(p) or os.path.islink(p):
+            continue
+        ext = os.path.splitext(name)[1]
+        if ext not in (".rlib", ".rmeta", ".dylib", ".so") and not (ext == "" and os.access(p, os.X_OK)):
+            continue
+        if limit is not None and os.path.getmtime(p) > limit:
+            continue
+        data = open(p, "rb").read()
+        n += 1
+        if first in data:
+            n_first += 1
+            print("path of the first folder in", p, file=sys.stderr)
+        n_second += second in data
+if n == 0:
+    sys.exit("no rustc outputs in " + top)
 print(n_first, n_second, n)
 PY
 }
