@@ -315,7 +315,7 @@ All builds ran with 4 jobs at nice 15 on a shared machine (the Mac also ran a lo
 - The CPU time of the helper is not counted. The helper keeps running after the ccache process that started it ends, so the time of the build command does not include it. The CPU time of the server is counted, as for the other arms.
 - `base_dir` and `-ffile-prefix-map` are the user's settings. Without them, a second folder misses for reasons of ccache, whatever the storage.
 - With `remote_only = true`, ccache keeps no local copy. When slicecache has a fault, each compile is a miss (X9 of Phase 9).
-- The owner socket of the helper is in `/tmp/slicecache-<uid>/`, named by a hash of the store path, so it is not in WORK. The store, config, ccache folder, ccache config, helper log (`XDG_STATE_HOME`) and setup's home folder are in WORK.
+- The owner socket of the helper is in `/tmp/slicecache-<uid>/`, named by a hash of the store path, so it is not in WORK. ccache puts the socket of the helper in its `temporary_dir`: on the Mac in `CCACHE_DIR/tmp` (in WORK); where `XDG_RUNTIME_DIR` is set, below that folder. The store, config, ccache folder, ccache config, helper log (`XDG_STATE_HOME`) and setup's home folder are in WORK.
 - The configure runs with `CCACHE_DISABLE=1`, so its compiler checks start no helper and no server before the server of the script.
 
 ## Phase 9 verdict
@@ -362,7 +362,7 @@ Linux and two machines (plan 08-03):
 ccache arm (plan 09-06):
 
 - Date: 2026-12-24 (UTC). macOS: the same Mac, with Apple clang 21.0.0, CMake 4.4.4 and ccache 4.14.3. Linux: the same two OrbStack machines as plan 08-03, with GCC 13.3.0, CMake 3.28.3 and ccache 4.14.4 (`ccache-4.14.4-linux-x86_64-musl-static.tar.xz`, SHA-256 `fd8e69cc...2285b`, checked before it was unpacked into the work folder of each machine).
-- slicecache: built with `cargo build --release --locked -p slicecache -p slicecache-measure` from the commit in each row, on the Mac and in `slicecache-a` (copied to B).
+- slicecache: built with `cargo build --release --locked -p slicecache -p slicecache-measure`. On the Mac at `590e9bc`; the macOS rows name `560358d`, which differs from it only in `scripts/measure`. In `slicecache-a` at `560358d`, the commit of the peer rows, and copied to B.
 - Each build ran with 4 jobs (`cmake --build -j 4`) at nice 15, on the Mac and in the machines, which share the processor of the Mac. Each row records the jobs and the load average of the machine (and of the Mac) before and after its build.
 - Commands: `WORK=<folder> PROJECT=tiny scripts/measure/cmake-front.sh ccache-cold ccache-warm ccache-folder` (the self-test), `WORK=<folder> PROJECT=abseil ABSEIL_COMMIT=c74b5eef scripts/measure/cmake-front.sh ccache-cold ccache-warm ccache-folder`, then `MACHINES=slicecache-a,slicecache-b ABSEIL_COMMIT=c74b5eef scripts/measure/cmake-peer.sh provision`, `peer-ccache tiny` (the preflight), `peer-ccache abseil` and `cleanup`. Each build ran once.
 - Each `ccache-*` step runs `slicecache setup --ccache` under `env -i` with `HOME`, `CARGO_HOME` and `TMPDIR` in WORK and `SLICECACHE_CONFIG` and `SLICECACHE_STORE` of WORK, checks that the env file names the WORK store, and sources it. The script starts the server before each build and stops the helpers (`ccache --stop-storage-helpers`) and the server after each row. The stock ccache steps of plan 08-02 are now `ccache-ref` or `ccache-ref-cold`, `ccache-ref-warm` and `ccache-ref-folder`.
