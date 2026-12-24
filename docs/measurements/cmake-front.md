@@ -2,6 +2,10 @@
 
 abseil-cpp with Apple clang on macOS: every warm build and the build in a second folder got all 439 compiles from the cache, and used 4.5 times less CPU than a build with no cache. The store keeps the plain entries in 0.23 of their size, but for one build a cache that keeps each object file once with zstd level 1 is about 15% smaller; chunk dedup only pays across versions (after 4 commits: 0.97).
 
+abseil-cpp with GCC 13.3 on Linux (an OrbStack machine): the same hits as on macOS in every step (439 of 439 warm and in a second folder, 0 not cacheable), and warm builds used 11 to 14 times less CPU than a build with no cache. The store is 0.205 of the plain entries, but 32% larger than a per-file zstd cache for one build (0.76), and the gap closes to 0.89 after 4 commits.
+
+Two machines (Linux): machine B, with an empty store, got all 439 compiles of abseil from machine A, in a folder of another length, in each of 3 runs. It received 162 MiB over the network for 1,008 MiB of entries (0.16; the Rust figure of v1.0 is 0.17), with 0 bad chunks. A build from the peer took 61 s and 212 s of CPU, against 497 s and 1,973 s with no cache.
+
 clang2rust (the owner's project, LLVM 22 clang) on macOS: warm builds and a worktree got all or all but 2 compiles from the cache, in slicecache and in stock ccache, with about the same CPU time in both. ccache's direct mode did not help, because the clang headers turn it off. The store kept one build in 11% less disk than ccache and than a per-file zstd cache.
 
 ## abseil-cpp on macOS (Apple clang)
@@ -23,7 +27,7 @@ The v1.0 figures for Rust (SliceFS through the same `sccache`), for comparison:
 | Warm build | 439 of 439 | 334 of 334 |
 | Second folder | 439 of 439 (100%) | 529 of 564 (94%) |
 | Disk of the store against plain entry bytes, one build | 0.23 | 0.19 (Phase 5 fill) |
-| Bytes from a peer | measured in plan 08-03 | 17% |
+| Bytes from a peer against entry bytes | 0.16 (GCC on Linux, see [Two machines](#two-machines)) | 17% |
 
 The older v1.0 figure 0.30 has another denominator (sccache entries as written, zstd inside zip, for an aged cache of many builds), so it is not compared here.
 
@@ -156,11 +160,93 @@ The worktree misses come from `-D` values with a path of the build folder that t
 
 ## Linux (GCC)
 
-Measured in plan 08-03.
+abseil-cpp with GCC 13.3 (Ubuntu 24.04) on `slicecache-a`, an OrbStack machine on the same Mac (8 cores, 15 GB). The same abseil commits (c1 to c4) and googletest tag as on macOS.
+
+Before any Linux number, the C/C++ tests of slicecache ran on this machine with GCC as `cc`: `SLICECACHE_TEST_REQUIRE_TOOLS=ninja cargo test -p slicecache --test cpp` passed (19 of 19). This closes the open item of Phase 6 (GCC never executed).
+
+**Timings:** each build ran with 4 jobs (`cmake --build -j 4`) at nice 15 in the machine. The machine shares the processor of the Mac, and other work ran on the Mac (load average of the Mac 21 to 38 during these builds; the rows record it). So the times compare the builds of this table with each other; they are not absolute figures, and they cannot be compared with the macOS times (other compiler, other number of jobs).
+
+### macOS and Linux side by side
+
+| | macOS, Apple clang 21 | Linux, GCC 13.3 |
+|---|---|---|
+| N (C/C++ entries) | 439 | 439 |
+| Not cacheable | 0 | 0 |
+| Warm hits, 3 runs | 439, 439, 439 | 439, 439, 439 |
+| Second folder (git worktree) | 439 (100%) | 439 (100%) |
+| Series hits c2, c3, c4 | 438, 377, 439 | 438, 377, 439 |
+| Plain entry bytes, one build | 719.2 MiB | 1,002.3 MiB |
+| Store disk bytes, one build | 162.1 MiB | 205.1 MiB |
+| disk/entry: one build, after the series | 0.225, 0.177 | 0.205, 0.160 |
+| baseline zstd/disk: one build, after the series | 0.841, 0.974 | 0.758, 0.892 |
+| Bytes that c3 added: store, baseline | 21.6, 42.7 MiB | 28.7, 53.0 MiB |
+| CPU: no cache, cold, warm (s) | 1,567, 1,726, 335 to 356 | 2,168, 2,111, 157 to 206 |
+| Warm CPU against no cache | 4.5 times less | 11 to 14 times less |
+| ctest on builds from the cache | 359 of 359 | 359 of 359 |
+
+- **Hits:** the same on both platforms, in every step. GCC also gives no non-cacheable compile.
+- **Disk:** The plain entries of GCC are 39% larger than those of Apple clang, and they pack a little better (0.205). Against the per-file zstd baseline, the store does worse for one build on Linux (0.76 against 0.84). Across versions it pays in the same way: c3 added about half the bytes of the baseline (28.7 against 53.0 MiB).
+- **Time:** a warm build costs less on Linux, compared with no cache, than on macOS. The server CPU of a warm build is 80 to 103 s here; on macOS it was about 200 s. The two platforms ran with other job counts on other processors, so this is not a compiler comparison.
+
+Full table (raw rows: `cmake-front/abseil-linux.jsonl`; the load is of the machine, and of the Mac in brackets):
+
+| Arm | Step | Commit | Rep | N | C/C++ hits | Misses | Not cacheable | Hit rate | Cache on disk (MiB) | disk/entry | baseline zstd/disk | Disk added (MiB) | Wall (s) | CPU (s) | of it server (s) | Jobs | Load before, after | Valid |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| slicecache | cold | c1 | 1 | 439 | 1 | 438 | 0 | 0.2% | 205.1 | 0.205 | 0.758 | - | 536.9 | 2110.6 | 2022.2 | 4 | 0.4, 4.2 (Mac: 38.3, 31.3) | yes |
+| slicecache | warm | c1 | 1 | 439 | 439 | 0 | 0 | 100.0% | 205.1 | 0.205 | 0.758 | - | 42.4 | 167.9 | 83.2 | 4 | 3.6, 3.8 (Mac: 28.8, 25.4) | yes |
+| slicecache | warm | c1 | 2 | 439 | 439 | 0 | 0 | 100.0% | 205.1 | 0.205 | 0.758 | - | 39.8 | 157.3 | 79.9 | 4 | 3.5, 4.0 (Mac: 24.7, 21.9) | yes |
+| slicecache | warm | c1 | 3 | 439 | 439 | 0 | 0 | 100.0% | 205.1 | 0.205 | 0.758 | - | 51.9 | 205.8 | 102.7 | 4 | 3.5, 4.0 (Mac: 21.0, 23.8) | yes |
+| slicecache | folder | c1 | 1 | 439 | 439 | 0 | 0 | 100.0% | 205.1 | 0.205 | 0.758 | - | 58.8 | 233.8 | 117.5 | 4 | 3.4, 4.0 (Mac: 29.9, 32.2) | yes |
+| slicecache | series | c2 | 1 | 439 | 438 | 1 | 0 | 99.8% | 205.3 | 0.205 | 0.758 | 0.2 | 61.2 | 243.0 | 124.2 | 4 | 4.0, 4.2 (Mac: 27.2, 33.5) | yes |
+| slicecache | series | c3 | 1 | 439 | 377 | 62 | 0 | 85.9% | 234.0 | 0.160 | 0.892 | 28.7 | 212.8 | 845.5 | 746.2 | 4 | 3.8, 4.2 (Mac: 34.4, 24.5) | yes |
+| slicecache | series | c4 | 1 | 439 | 439 | 0 | 0 | 100.0% | 234.0 | 0.160 | 0.892 | 0.0 | 51.1 | 202.6 | 102.5 | 4 | 3.6, 3.9 (Mac: 23.9, 25.8) | yes |
+| none | nocache | c1 | 1 | 439 | - | - | - | - | - | - | - | - | 546.9 | 2167.8 | 0.0 | 4 | 3.4, 3.8 (Mac: 25.3, 26.5) | yes |
+
+| After | Entries | Entry bytes (MiB) | Disk bytes (MiB) | disk/entry | Baseline files (distinct) | Baseline raw (MiB) | Baseline zstd-1 (MiB) | baseline zstd/disk | Evicted | Refused |
+|---|---|---|---|---|---|---|---|---|---|---|
+| cold c1 #1 | 435 | 1,002.3 | 205.1 | 0.205 | 439 (435) | 994.3 | 155.5 | 0.758 | 0 | 0 |
+| warm c1 #1 | 435 | 1,002.3 | 205.1 | 0.205 | 878 (435) | 994.3 | 155.5 | 0.758 | 0 | 0 |
+| warm c1 #2 | 435 | 1,002.3 | 205.1 | 0.205 | 1317 (435) | 994.3 | 155.5 | 0.758 | 0 | 0 |
+| warm c1 #3 | 435 | 1,002.3 | 205.1 | 0.205 | 1756 (435) | 994.3 | 155.5 | 0.758 | 0 | 0 |
+| folder c1 #1 | 435 | 1,002.3 | 205.1 | 0.205 | 2195 (435) | 994.3 | 155.5 | 0.758 | 0 | 0 |
+| series c2 #1 | 436 | 1,003.2 | 205.3 | 0.205 | 2634 (436) | 995.2 | 155.7 | 0.758 | 0 | 0 |
+| series c3 #1 | 498 | 1,461.8 | 234.0 | 0.160 | 3073 (474) | 1,360.0 | 208.7 | 0.892 | 0 | 0 |
+| series c4 #1 | 498 | 1,461.8 | 234.0 | 0.160 | 3512 (474) | 1,360.0 | 208.7 | 0.892 | 0 | 0 |
+
+- No eviction and no refusal (`SLICECACHE_MAX_STORE_BYTES` 200 GiB; the machine reported 471 GiB free on the disk that it shares with the Mac; the disk guard was 20 GiB).
+- The second folder has no miss, so its split is empty. ctest passed 359 of 359 tests on the third warm build, the second folder and the build with no cache.
+
+clang2rust on Linux was not measured (D-28): the time rule of this run allowed only the builds that the success criteria need, and the probe adds the install of LLVM 22 and a Rust nightly on both machines and at least four builds of about 50 minutes or more. Linux stays abseil only (`cmake-front/clang2rust-linux.txt`).
 
 ## Two machines
 
-Measured in plan 08-03.
+`scripts/measure/cmake-peer.sh peer abseil` on `slicecache-a` (A) and `slicecache-b` (B), with GCC 13.3 on both. A builds abseil cold with peering on (the fill) and then serves its store. B, with the same group key and an empty store, builds the same commit 3 times; its store is deleted before each run. Then B builds once with no cache and once from its own full store (the store of the third peer run). B's folder has another length than A's (`~/cmeas/abseil-peer-machine-b/src` against `~/cmeas/abseil-peer-a/src`), so the root rule of Phase 6 works across machines. googletest is at the same path on both machines (see Limits). Both machines had the same compiler, cmake and package versions (each row checks this).
+
+| B | Hits of 439 | Bytes received | Entry bytes from the peer | Received/entry | Bad chunks | Wall (s) | CPU (s) |
+|---|---|---|---|---|---|---|---|
+| From the peer, 3 runs (median; range) | 439, 439, 439 | 162.7 MiB (162.1 to 162.7) | 1,007.6 MiB (1,006.8 to 1,007.6) | 0.161 (0.161 to 0.162) | 0, 0, 0 | 60.8 (57.6 to 62.4) | 212.2 (202.3 to 220.1) |
+| No cache | - | - | - | - | - | 497.5 | 1,972.8 |
+| Full local store | 439 | 0 | 0 | - | 0 | 45.9 | 179.1 |
+
+- **Bytes:** B received 0.16 of the entry bytes over the network. This is the store's chunk dedup and zstd together: the network carries compressed chunks, and the bytes are less than A's store on disk (205 MiB). The v1.0 figure for Rust was 0.17. A sent 487.4 MiB in all, the sum of what B received in the 3 runs.
+- **Hits:** all 439 compiles came from the peer in each run, with 0 bad chunks. ctest passed 359 of 359 tests on the third peer build.
+- **Time:** a build from the peer costs about as much as a warm build (CPU 212 s against 179 s from the local store) and 9 times less CPU than no cache. The network of two machines on one Mac is fast; with a slow network the bytes would count more (Phase 5 measured shaping for Rust).
+- The two-machine table, with the load of the machine and of the Mac (21 to 34) for each build (raw rows: `cmake-front/abseil-peer.jsonl`):
+
+| Machine | Step | Rep | N | C/C++ hits | Misses | Bytes received (MiB) | Entry bytes from the peer (MiB) | received/from peer | Bad chunks | Peers | Wall (s) | CPU (s) | Load of the machine | Load of the Mac before, after | Toolchains equal | Valid |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A | cold | 1 | 439 | 1 | 438 | 0.0 | 0.0 | - | 0 | 0 | 440.7 | 1729.8 | 3.7 | 34.1, 23.5 | yes | yes |
+| B | peer | 1 | 439 | 439 | 0 | 162.1 | 1,007.6 | 0.161 | 0 | 1 | 60.8 | 212.2 | 3.7 | 21.0, 24.6 | yes | yes |
+| B | peer | 2 | 439 | 439 | 0 | 162.7 | 1,006.8 | 0.162 | 0 | 1 | 57.6 | 202.3 | 3.8 | 25.8, 23.4 | yes | yes |
+| B | peer | 3 | 439 | 439 | 0 | 162.7 | 1,007.6 | 0.161 | 0 | 1 | 62.4 | 220.1 | 3.8 | 22.7, 25.0 | yes | yes |
+| B | nocache | 1 | 439 | - | - | - | - | - | - | - | 497.5 | 1972.8 | 3.8 | 22.8, 28.2 | yes | yes |
+| B | local | 1 | 439 | 439 | 0 | 0.0 | 0.0 | - | 0 | 0 | 45.9 | 179.1 | 4.5 | 26.2, 24.2 | yes | yes |
+
+## Phase 9 verdict
+
+For C/C++ objects the store keeps one build in 0.18 to 0.23 of the plain entry bytes (abseil: 0.225 with Apple clang, 0.205 with GCC; clang2rust: 0.185), about as Rust does (0.19 of plain entry bytes, Phase 5 fill; the v1.0 figure 0.30 has another denominator). But most of this is zstd, not chunk dedup: against a cache that keeps each object file once with zstd level 1, the chunk store is larger for one abseil build (baseline/disk 0.84 on macOS, 0.76 on Linux) and only slightly smaller for clang2rust (1.12). Chunk dedup pays across versions: a commit that changes a header added about half the bytes of the baseline, and after 4 commits the ratio is 0.97 (macOS), 0.89 (Linux) and 1.13 (clang2rust). The second folder (100% for abseil, 375 of 377 for clang2rust) and the peer (all hits, 0.16 of the entry bytes over the network) work for C/C++ as they do for Rust.
+
+**Recommendation:** finish Phase 9 as planned; do not make it larger. The ccache path does not add disk gain or speed (ccache's direct mode is off on clang2rust, and the chunk gain within one build is small). Its value is that users who already call ccache get the second folder and the peer, which these results show work for C/C++. The last plan (09-06, the ccache arm of this measurement) can use abseil only. The decision stays with the owner.
 
 ## Method
 
@@ -185,6 +271,15 @@ clang2rust (plan 08-02):
 - Worktree split: the slicecache worktree build ran with a debug log of its server. The split counts the misses whose log has the line of the path-text rule (a basedir is left in the preprocessed text), and of them those whose compile line has a `-D` value with a path of the folder.
 - Command: `WORK=<folder> PROJECT=clang2rust C2R_TESTS=OFF scripts/measure/cmake-front.sh count cold warm folder series ccache-ref`, then the same with `C2R_TESTS=ON` in a new `WORK`. The private files (commit SHAs, logs, raw stats) are in `WORK/private` on the Mac, outside git.
 
+Linux and two machines (plan 08-03):
+
+- Date: 2026-12-24 (UTC). Two OrbStack machines on the same Mac: `slicecache-a` and `slicecache-b`, Ubuntu 24.04, x86_64, 8 cores and 15 GB each, one virtual network, no shaping. Each build ran with 4 jobs at nice 15 in the machine; each row records the load of the machine and of the Mac (OrbStack `mac uptime`) before and after its build.
+- Compiler: GCC 13.3.0 (`gcc-13`, `g++-13` 13.3.0-6ubuntu2~24.04.2), CMake 3.28.3, Ninja 1.11.1, from the Ubuntu archive; the same on both machines.
+- slicecache: built in `slicecache-a` with `cargo build --release --locked -p slicecache -p slicecache-measure` at `58c2260` and copied to B (the same programs on both). The script commit is in each row (`fad4000`; the B rows with no cache and with the local store: `2a5b15c`, a change of the scripts only). The product code differs from the macOS rows (`a986c19`): Phase 8.1 rule K, the removal of the path swap, and the Phase 9 and 10 work came in between.
+- Commands: `MACHINES=slicecache-a,slicecache-b ABSEIL_COMMIT=c74b5eef scripts/measure/cmake-peer.sh provision`, `gate`, `single tiny cold warm folder` (the preflight, D-30), `peer tiny`, `single abseil count cold warm folder series nocache`, `peer abseil`, then `cleanup`. The scripts run from a checkout of the same commit in each machine; the work folders are on the disk of each machine.
+- The first `peer abseil` run stopped after the 3 peer runs: A's server needed a moment to exit after its socket closed, and the script did not wait. The rest (B with no cache, B with the local store) ran with `PEER_RESUME=rest`; no build was repeated.
+- The group key was made for the run, written only into files of mode 0600 in the machines, and deleted at the end. The committed rows do not hold it.
+
 ## Limits
 
 - Debug builds only, one machine, no network.
@@ -195,3 +290,7 @@ clang2rust (plan 08-02):
 - clang2rust: the baseline counts all object files in the build folder, also about 21 objects (62 MiB plain) of the Rust part that are not C/C++ compiles of the project. This makes the baseline about 0.5% too large; the missing dependency files make it a few percent too small.
 - clang2rust: the ccache cause (`#embed` turns the direct mode off) comes from the ccache log of 10 compiles run by hand after the matrix, not from the timed builds. The timed builds show the effect: 32 direct hits of 377.
 - clang2rust: the times are from a shared machine with 4 jobs. They compare the arms; they do not tell how fast a build is on a free machine.
+- Linux and two machines: the two OrbStack machines run on one Mac. They share its processor and disk, and the network between them is virtual and fast, with no shaping. The bytes are exact; the times are relative only.
+- Linux: one compiler (GCC 13.3 of Ubuntu 24.04), one distribution. clang2rust was not built on Linux.
+- Headers outside the project root: the root rule maps only the project root, so a header outside it (here googletest, which abseil takes from `ABSL_LOCAL_GOOGLETEST_DIR`) is part of the key with its full path. The peer run put googletest at the same path on both machines; with googletest at another path, the test compiles of abseil would miss on B. This is the same rule as for system headers, and was not measured.
+- The store limit: no row evicted or refused an entry (200 GiB limit). One abseil build needs 205 MiB on disk with GCC, well below the smallest default limit (10 GiB).
