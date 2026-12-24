@@ -28,8 +28,8 @@
 ### Measurement
 
 - [ ] **CMEAS-01**: A script measures a real CMake project (abseil-cpp first): cold, warm, a second folder and a series of 3 or more commits; it reports hit rate, non-cacheable reasons, disk use against plain entries, and time
-- [ ] **CMEAS-02**: The same measurement between two machines reports bytes received from the peer
-- [ ] **CMEAS-03**: The measurement runs on macOS (Apple clang) and on Linux (GCC)
+- [x] **CMEAS-02**: The same measurement between two machines reports bytes received from the peer
+- [x] **CMEAS-03**: The measurement runs on macOS (Apple clang) and on Linux (GCC)
 
 ### ccache storage helper
 
@@ -82,8 +82,8 @@
 | CSET-02 | Phase 7 | Complete |
 | CSET-03 | Phase 7 | Complete |
 | CMEAS-01 | Phase 8 | Pending |
-| CMEAS-02 | Phase 8 | Pending |
-| CMEAS-03 | Phase 8 | Pending |
+| CMEAS-02 | Phase 8 | Complete |
+| CMEAS-03 | Phase 8 | Complete |
 | CPATH-01 | Phase 8.1 | Complete |
 | CPATH-02 | Phase 8.1 | Complete |
 | CPATH-03 | Phase 8.1 | Dropped (owner decision 2026-12-23; removed) |

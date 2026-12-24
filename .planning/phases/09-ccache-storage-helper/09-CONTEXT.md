@@ -132,3 +132,10 @@ Not in this phase: the C/C++ basedir, root detection and `-ffile-prefix-map` (Ph
 
 *Phase: 09-ccache-storage-helper*
 *Context gathered: 2026-12-21*
+
+## Phase 8 result
+
+- C/C++ store, one build: 0.205 to 0.225 of plain entry bytes (abseil, GCC and Apple clang), 0.185 (clang2rust); Rust 0.19 (Phase 5 fill). Most of it is zstd: against per-file zstd-1, baseline/disk is 0.76 (GCC) and 0.84 (Apple clang) for abseil, 1.12 for clang2rust.
+- Chunk dedup pays across versions: a header change added about half the bytes of the baseline; after 4 commits baseline/disk is 0.89 (GCC), 0.97 (Apple clang), 1.13 (clang2rust).
+- Second folder 439 of 439 (abseil, both platforms); peer: 439 of 439 hits, 0.16 of entry bytes over the network, 0 bad chunks (Rust: 0.17).
+- Recommendation: finish Phase 9 as planned, no larger; its value is the second folder and the peer for ccache users, not disk or speed. 09-06 can use abseil only. Owner decides. Report: [docs/measurements/cmake-front.md](../../../docs/measurements/cmake-front.md#phase-9-verdict).

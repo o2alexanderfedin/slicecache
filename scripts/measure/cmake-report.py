@@ -5,7 +5,8 @@
 Stdlib only. One section per project and platform: the build table (hits against N, non-cacheable
 compiles, disk_bytes/entry_bytes of slicecache, the per-file zstd baseline against disk_bytes, the
 disk bytes each series commit added, wall and CPU time, load), then the non-cacheable reasons and
-the smoke results. Invalid rows are marked.
+the smoke results. Invalid rows are marked. Rows of two machines (cmake-peer.sh) also get a peer
+table: the bytes that came over the network against the entry bytes that came from the peer.
 """
 
 import json
@@ -53,6 +54,8 @@ def build_table(rows):
         lb = r.get("load_before")
         load = "-" if r.get("load") is None else (
             "{:.1f}".format(r["load"]) if lb is None else "{:.1f}, {:.1f}".format(lb, r["load"]))
+        if r.get("host_load") is not None:  # an OrbStack machine: the load of the Mac too
+            load += " (Mac: {})".format(host_load(r))
         hits = r.get("hits")
         rate = "-" if hits is None or not r["n"] else "{:.1%}".format(float(hits) / r["n"])
         out.append(
@@ -146,6 +149,37 @@ def folder_split(rows):
     return out
 
 
+def host_load(r):
+    hb, h = r.get("host_load_before"), r.get("host_load")
+    if h is None:
+        return "-"
+    return "{:.1f}".format(h) if hb is None else "{:.1f}, {:.1f}".format(hb, h)
+
+
+def peer_table(rows):
+    rows = [r for r in rows if r.get("machine")]
+    if not rows:
+        return []
+    out = ["| Machine | Step | Rep | N | C/C++ hits | Misses | Bytes received (MiB) | "
+           "Entry bytes from the peer (MiB) | received/from peer | Bad chunks | Peers | Wall (s) | "
+           "CPU (s) | Load of the machine | Load of the Mac before, after | Toolchains equal | Valid |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        kind = r.get("kind")
+        recv, served = r.get("bytes_received"), r.get("bytes_served_peers")
+        out.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
+            r["machine"], r["step"], r.get("rep", 1), r["n"],
+            "-" if r.get("hits") is None else r["hits"],
+            "-" if r.get("misses") is None else r["misses"],
+            mib(recv) if kind == "cache" else "-", mib(served) if kind == "cache" else "-",
+            ratio(recv, served), "-" if r.get("bad_chunks") is None else r["bad_chunks"],
+            "-" if r.get("peers") is None else r["peers"], secs(r.get("wall")), secs(r.get("cpu")),
+            "-" if r.get("load") is None else "{:.1f}".format(r["load"]), host_load(r),
+            {True: "yes", False: "**no**"}.get(r.get("toolchain_equal"), "-"),
+            "yes" if r.get("valid") else "**no**: " + "; ".join(r.get("invalid_reasons", []))))
+    return out
+
+
 def smoke(rows):
     base = None
     for r in rows:
@@ -196,6 +230,13 @@ def main(paths):
             print("Misses of the second folder (from the debug log of its server):")
             print()
             print("\n".join(fs))
+            print()
+        pt = peer_table(rs)
+        if pt:
+            print("Two machines (bytes over the network; the load of the Mac, whose processor the "
+                  "machines share):")
+            print()
+            print("\n".join(pt))
             print()
         sm = smoke(rs)
         if sm:
