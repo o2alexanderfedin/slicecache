@@ -169,6 +169,27 @@ fn a_folder_that_others_can_open_is_refused() {
     assert!(!sandbox.path("other").exists());
 }
 
+/// No daemon can listen in a folder that other users can open, so a client names the folder
+/// and the fix, not only "no daemon listens".
+#[test]
+fn a_client_names_a_socket_folder_that_others_can_open() {
+    let sandbox = Sandbox::new();
+    let open = sandbox.path("open");
+    make_dir(&open, 0o755);
+    let client = sandbox.store("store").socket(&open.join("d.sock"));
+    for args in [&["stats"][..], &["get", "6b6579"]] {
+        let out = client.command(args).output().unwrap();
+        let text = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        assert!(text.contains("other users can open the folder"), "{text}");
+        assert!(
+            text.contains(&format!("chmod 700 {}", path_text(&open))),
+            "{text}"
+        );
+    }
+    assert_eq!(mode(&open), 0o755);
+}
+
 #[test]
 fn a_socket_path_over_103_bytes_is_refused() {
     let sandbox = Sandbox::new();
