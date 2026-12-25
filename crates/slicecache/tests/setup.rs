@@ -1080,7 +1080,13 @@ fn setup_ccache_stops_when_the_helper_cannot_start() {
         "{stderr}"
     );
     assert!(stderr.contains("ccache cannot use the cache"), "{stderr}");
-    assert!(!stderr.contains("did not end"), "{stderr}");
+    let helper_lines = stderr.lines().filter(|line| line.contains(HELPER));
+    assert!(
+        !helper_lines
+            .clone()
+            .any(|line| line.contains("did not end")),
+        "{stderr}"
+    );
     assert!(!machine.home().join(ENV).exists());
     assert!(!machine.home().join(".cargo/config.toml").exists());
     // A plain setup does not need the helper, and says nothing about it.
@@ -1088,4 +1094,30 @@ fn setup_ccache_stops_when_the_helper_cannot_start() {
     assert!(out.status.success(), "{out:?}");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains(HELPER), "{stderr}");
+}
+
+#[test]
+fn the_installed_setup_ccache_stops_when_the_installed_helper_cannot_start() {
+    let machine = Machine::new();
+    let path = fake_ccache(&machine);
+    let plain = machine.setup_with(&[], "", &[("PATH", &path)]);
+    assert!(plain.status.success(), "{plain:?}");
+    // A new install warms sccache, and says nothing about it when that works.
+    let stderr = String::from_utf8_lossy(&plain.stderr);
+    assert!(!stderr.contains("sccache"), "{stderr}");
+    let helper = machine.program(HELPER);
+    std::fs::write(&helper, [0u8, 1, 2, 3]).unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The installed program copies nothing; it checks the helper that is there.
+    let mut c = machine.command(&machine.program("slicecache"));
+    let out = c
+        .args(["setup", "--ccache"])
+        .env("PATH", &path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("ccache cannot use the cache"), "{stderr}");
+    assert!(!machine.read(ENV).contains(CCACHE_GROUP));
 }

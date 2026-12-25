@@ -376,10 +376,14 @@ enum HelperUse {
 fn install(folder: &Path, helper_use: HelperUse) -> Result<()> {
     let from = own_folder()?;
     std::fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
+    let end = Instant::now() + WARM_LIMIT;
     if from == folder.canonicalize()? {
+        // Nothing to copy, but ccache must be able to start the helper that is there.
+        if helper_use != HelperUse::Unused {
+            check_helper(&folder.join(ccache::HELPER), helper_use, end)?;
+        }
         return Ok(());
     }
-    let end = Instant::now() + WARM_LIMIT;
     for name in PROGRAMS {
         let source = from.join(name);
         if name == ccache::HELPER && helper_use != HelperUse::Required && !source.exists() {
@@ -400,9 +404,9 @@ fn install(folder: &Path, helper_use: HelperUse) -> Result<()> {
             return Err(e).with_context(|| format!("cannot install {}", source.display()));
         }
         let path = folder.join(name);
-        let shown = path.display();
         if name == "sccache" {
             // It ends at once, and starts no server.
+            let shown = path.display();
             let fault = match warm(&path, &["--version"], end) {
                 Warm::Ended(status) if status.success() => continue,
                 Warm::Ended(status) => format!("{shown} --version ended with {status}"),
@@ -414,27 +418,36 @@ fn install(folder: &Path, helper_use: HelperUse) -> Result<()> {
                 Warm::CannotStart(e) => format!("{shown} cannot start: {e}"),
             };
             eprintln!("warning: {fault}");
-        } else if name == ccache::HELPER && helper_use != HelperUse::Unused {
-            // With no `CRSH_IPC_ENDPOINT`, the helper ends at once with the status 2.
-            let fault = match warm(&path, &[], end) {
-                Warm::Ended(status) if status.code() == Some(2) => continue,
-                Warm::TimedOut => {
-                    eprintln!(
-                        "warning: a first run of {shown} did not end within {} s; the first \
-                         ccache compile can miss the cache",
-                        WARM_LIMIT.as_secs()
-                    );
-                    continue;
-                }
-                Warm::Ended(status) => format!("{shown} does not run: it ended with {status}"),
-                Warm::CannotStart(e) => format!("{shown} cannot start: {e}"),
-            };
-            if helper_use == HelperUse::Required {
-                bail!("{fault}; ccache cannot use the cache, so setup stops");
-            }
-            eprintln!("warning: {fault}; ccache cannot use the cache");
+        } else if name == ccache::HELPER {
+            check_helper(&path, helper_use, end)?;
         }
     }
+    Ok(())
+}
+
+/// Run the helper one time (see [`warm`]). A helper that does not run fails `--ccache`, and is
+/// a warning when the env file keeps a ccache group. With no group, nothing is said.
+fn check_helper(path: &Path, helper_use: HelperUse, end: Instant) -> Result<()> {
+    let shown = path.display();
+    // With no `CRSH_IPC_ENDPOINT`, the helper ends at once with the status 2.
+    let fault = match warm(path, &[], end) {
+        Warm::Ended(status) if status.code() == Some(2) => return Ok(()),
+        _ if helper_use == HelperUse::Unused => return Ok(()),
+        Warm::TimedOut => {
+            eprintln!(
+                "warning: a first run of {shown} did not end within {} s; the first ccache \
+                 compile can miss the cache",
+                WARM_LIMIT.as_secs()
+            );
+            return Ok(());
+        }
+        Warm::Ended(status) => format!("{shown} does not run: it ended with {status}"),
+        Warm::CannotStart(e) => format!("{shown} cannot start: {e}"),
+    };
+    if helper_use == HelperUse::Required {
+        bail!("{fault}; ccache cannot use the cache, so setup stops");
+    }
+    eprintln!("warning: {fault}; ccache cannot use the cache");
     Ok(())
 }
 
