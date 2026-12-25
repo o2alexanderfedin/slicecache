@@ -9,7 +9,7 @@ use crate::config;
 use crate::cpp_paths::{CppPaths, RealFs};
 use crate::daemon;
 use crate::http::{HttpFrontend, PrivateSocket};
-use crate::late_cache::{EarlyMisses, LateCache};
+use crate::late_cache::{Counted, EarlyMisses, LateCache};
 use anyhow::Result;
 use sccache::cache::Storage;
 use sccache::config::Config as Settings;
@@ -17,7 +17,6 @@ use slicecache_api::{Cache, Frontend};
 use slicecache_core::SystemClock;
 use slicecache_sccache::SccacheStorage;
 use slicecache_store_slicefs::{StoreFolder, private_dir};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::runtime::Handle;
@@ -28,12 +27,20 @@ const SWITCHED_ON: [&str; 2] = [
     "SCCACHE_CACHE_LINKED",           // cache test programs and other programs
 ];
 
+/// The socket of a server of an older release, which `--stop-server` stops with a run of this
+/// program that has this variable.
+const OLD_SERVER: &str = "SLICECACHE_OLD_SERVER_SOCKET";
+
 pub fn sccache_main() {
     // Before the environment changes: a basedir of the user switches the C/C++ rule off, and
     // sccache removes PWD from the environment of a compile.
     let user_basedirs = std::env::var_os("SCCACHE_BASEDIRS").is_some();
     let hook = CppPaths::new(RealFs, user_basedirs, std::env::var_os("PWD"));
-    let socket = server_socket();
+    let old_server = std::env::var_os(OLD_SERVER).map(PathBuf::from);
+    if old_server.is_none() && std::env::args_os().skip(1).eq(["--stop-server"]) {
+        stop_old_server();
+    }
+    let socket = old_server.unwrap_or_else(server_socket);
     // When this fails, sccache says that it cannot use the socket, and compiles.
     let _ = socket.parent().map(private_dir);
     let shares = config::from_environment().is_ok_and(|config| config.network.is_some());
@@ -97,10 +104,32 @@ fn server_socket() -> PathBuf {
         Ok(config) => config::sccache_socket(&config.store),
         // A server that has no cache and can say why.
         Err(e) => {
-            let mut hasher = DefaultHasher::new();
-            format!("{e:#}").hash(&mut hasher);
-            config::sockets_folder().join(format!("{:016x}.sock", hasher.finish()))
+            let stem = config::socket_stem(format!("{e:#}").as_bytes());
+            config::sockets_folder().join(format!("{stem}.sock"))
         }
+    }
+}
+
+/// Up to 0.4.0 the socket had another name. A server of such a release still keeps the lock of
+/// the store after an update, and then the new server has no cache. `slicecache setup` stops
+/// the server with the new program, so this stops the old one too. Best effort.
+fn stop_old_server() {
+    let Ok(config) = config::from_environment() else {
+        return;
+    };
+    let old = config::old_sccache_socket(&config.store);
+    let runs = std::os::unix::net::UnixStream::connect(&old).is_ok();
+    if !runs || old == config::sccache_socket(&config.store) {
+        return;
+    }
+    if let Ok(program) = std::env::current_exe() {
+        let _ = std::process::Command::new(program)
+            .arg("--stop-server")
+            .env(OLD_SERVER, &old)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
     }
 }
 
@@ -123,11 +152,12 @@ fn storage(settings: &Settings, runtime: &Handle) -> Arc<dyn Storage> {
     ))
 }
 
-fn open(early_misses: &EarlyMisses) -> Result<Arc<dyn Cache>> {
+fn open(early_misses: &EarlyMisses) -> Result<Counted> {
     let config = config::from_environment()?;
     let folder = StoreFolder::open(&config.store)?;
     let engine = daemon::engine(&folder, &config, Arc::new(SystemClock::default()))?;
-    let engine = early_misses.add_to(engine);
+    let counted = early_misses.add_to(engine);
+    let engine = counted.cache();
     // Storage calls can run until the process ends, so only its end may give the lock back.
     std::mem::forget(folder);
     // Before the socket of `slicecache stats`: when that answers, ccache helpers find this one.
@@ -144,7 +174,7 @@ fn open(early_misses: &EarlyMisses) -> Result<Arc<dyn Cache>> {
         }
         Err(e) => tracing::warn!("`slicecache stats` does not work with this server: {e}"),
     }
-    Ok(engine)
+    Ok(counted)
 }
 
 /// Serve the frames of ccache storage helpers on the CRSH socket of the store. A fault leaves

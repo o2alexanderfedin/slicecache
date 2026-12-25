@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
-use owner::{OwnerBackend, Starter};
+use owner::{OwnerBackend, Sockets, Starter};
 use rustix::fs::Mode;
 use slicecache_api::Clock;
 use slicecache_core::SystemClock;
@@ -73,7 +73,7 @@ pub fn main() -> ExitCode {
         endpoint.display(),
         store.map_or("none".into(), |store| store.to_string_lossy())
     ));
-    let (owner, server, max_value, starter): (_, _, _, Arc<dyn Starter>) = match (store, config) {
+    let (sockets, max_value, starter): (_, _, Arc<dyn Starter>) = match (store, config) {
         (Some(store), Some(config)) => {
             let (store, config) = (PathBuf::from(store), PathBuf::from(config));
             let settings = config::helper_settings(&config, &store);
@@ -84,16 +84,19 @@ pub fn main() -> ExitCode {
                 Err(e) => Arc::new(NoStart(format!("cannot find sccache: {e}"))),
             };
             let max_value = settings.as_ref().map_or(MAX_VALUE, |s| s.max_entry_bytes);
-            let server = settings.as_ref().ok().map(|s| s.server_socket.clone());
-            (settings.map(|s| s.owner_socket), server, max_value, starter)
+            let sockets = settings.map(|s| Sockets {
+                owner: s.owner_socket,
+                server: s.server_socket,
+            });
+            (sockets, max_value, starter)
         }
         _ => {
             let text = "the URL has no @store or @config; run `slicecache setup --ccache` again";
             let starter = Arc::new(NoStart(text.to_owned()));
-            (Err(text.to_owned()), None, MAX_VALUE, starter)
+            (Err(text.to_owned()), MAX_VALUE, starter)
         }
     };
-    if let Err(text) = &owner {
+    if let Err(text) = &sockets {
         log.line(text);
     }
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::default());
@@ -102,15 +105,7 @@ pub fn main() -> ExitCode {
         Arc::new(move |text: &str| log.line(text))
     };
     let config = config.map(PathBuf::from).unwrap_or_default();
-    let backend = OwnerBackend::new(
-        owner,
-        server,
-        config,
-        max_value,
-        clock.clone(),
-        starter,
-        line,
-    );
+    let backend = OwnerBackend::new(sockets, config, max_value, clock.clone(), starter, line);
     let activity = Arc::new(Activity::new(clock));
     let watched = Watched {
         inner: backend,

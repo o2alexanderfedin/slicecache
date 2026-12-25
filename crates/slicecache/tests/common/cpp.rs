@@ -5,7 +5,6 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -152,13 +151,9 @@ impl CppSandbox {
         String::from_utf8(self.sccache(&["--show-stats"]).stdout).unwrap()
     }
 
-    /// The socket of the sccache server of this store, made as `server_socket()` in
-    /// `sccache_main.rs` makes it.
+    /// The socket of the sccache server of this store.
     pub fn server_socket(&self) -> PathBuf {
-        let mut hasher = DefaultHasher::new();
-        self.store().hash(&mut hasher);
-        let folder = format!("/tmp/slicecache-{}", rustix::process::getuid().as_raw());
-        Path::new(&folder).join(format!("{:016x}.sock", hasher.finish()))
+        slicecache::sccache_socket(&self.store())
     }
 
     /// The CRSH socket of the store owner of this sandbox (see [`crsh_socket`]).
@@ -402,13 +397,9 @@ fn text(path: &Path) -> String {
     path.to_str().unwrap().to_owned()
 }
 
-/// The socket on which the owner of `store` serves ccache frames, made as
-/// `config::crsh_socket` makes it.
+/// The socket on which the owner of `store` serves ccache frames.
 pub fn crsh_socket(store: &Path) -> PathBuf {
-    let mut hasher = DefaultHasher::new();
-    store.hash(&mut hasher);
-    let folder = format!("/tmp/slicecache-{}", rustix::process::getuid().as_raw());
-    Path::new(&folder).join(format!("{:016x}.crsh", hasher.finish()))
+    slicecache::crsh_socket(store)
 }
 
 /// The helper form of the ccache URL. The sandbox paths have no space, so they need no

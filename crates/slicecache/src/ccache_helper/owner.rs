@@ -10,6 +10,7 @@ use slicecache_api::Clock;
 use slicecache_crsh::{Backend, Client, ClientError, Fault, Info, Key};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,8 +22,15 @@ pub const PUT_DEADLINE: Duration = Duration::from_secs(8);
 /// After a timeout or a failed start, each request is err at once for this time. So a slow or
 /// absent owner costs one wait, not one wait per compile.
 pub const FAULT_MEMORY: Duration = Duration::from_secs(2);
+/// When a server runs but its owner socket does not come within the deadline of a request,
+/// each request is err at once for this time. The server can have failed to open the store
+/// (another process has it) or to bind the socket, and then each wait would cost the deadline.
+pub const LATE_OWNER_MEMORY: Duration = Duration::from_secs(30);
 /// The time between two connects while the owner starts.
 const RETRY_STEP: Duration = Duration::from_millis(50);
+/// While a request waits for the owner socket of a server that runs, it checks after this many
+/// connects that the server still runs.
+const SERVER_CHECK_STEPS: u32 = 20;
 /// The most idle owner connections that the helper keeps.
 const POOL: usize = 4;
 
@@ -38,14 +46,20 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 type Start = Shared<BoxFuture<'static, Result<(), String>>>;
 
+/// The two sockets of a store.
+pub struct Sockets {
+    /// The CRSH socket of the store owner.
+    pub owner: PathBuf,
+    /// The socket of the sccache server of the store. When it answers and the owner socket does
+    /// not, that server is still opening the store.
+    pub server: PathBuf,
+}
+
 /// Forwards each request to the owner of the store, on its CRSH socket. It never opens the
 /// store itself.
 pub struct OwnerBackend {
-    /// The owner socket, or the text of a settings error, which is then each answer.
-    owner: Result<PathBuf, String>,
-    /// The socket of the sccache server of the store. When a start fails because a server
-    /// already runs and this socket answers, that server is still opening the store.
-    server: Option<PathBuf>,
+    /// The sockets, or the text of a settings error, which is then each answer.
+    sockets: Result<Sockets, String>,
     config: PathBuf,
     max_value: u64,
     clock: Arc<dyn Clock>,
@@ -101,8 +115,7 @@ impl Op {
 
 impl OwnerBackend {
     pub fn new(
-        owner: Result<PathBuf, String>,
-        server: Option<PathBuf>,
+        sockets: Result<Sockets, String>,
         config: PathBuf,
         max_value: u64,
         clock: Arc<dyn Clock>,
@@ -112,15 +125,14 @@ impl OwnerBackend {
         let state = State {
             pool: Vec::new(),
             fault: None,
-            owner: Err(owner
+            owner: Err(sockets
                 .as_ref()
                 .err()
                 .cloned()
                 .unwrap_or("no request yet".to_owned())),
         };
         OwnerBackend {
-            owner,
-            server,
+            sockets,
             config,
             max_value,
             clock,
@@ -135,21 +147,40 @@ impl OwnerBackend {
         if let Some(text) = self.remembered() {
             return Err(Fault(text));
         }
-        let owner = self
-            .owner
+        let sockets = self
+            .sockets
             .as_ref()
             .map_err(|text| Fault::new(text.clone()))?;
         let deadline = self.clock.sleep(op.deadline());
+        // Set while the request waits for the owner socket of a server that runs.
+        let late = AtomicBool::new(false);
         tokio::select! {
-            answer = self.exchange(owner, &op) => answer,
+            answer = self.exchange(sockets, &op, &late) => answer,
             () = deadline => {
                 let secs = op.deadline().as_secs();
-                Err(self.remember(format!("the store owner did not answer in {secs} s")))
+                Err(match late.load(Ordering::SeqCst) {
+                    true => self.remember(
+                        format!(
+                            "a sccache server runs but has not opened the store owner socket \
+                             in {secs} s; see its log"
+                        ),
+                        LATE_OWNER_MEMORY,
+                    ),
+                    false => self.remember(
+                        format!("the store owner did not answer in {secs} s"),
+                        FAULT_MEMORY,
+                    ),
+                })
             }
         }
     }
 
-    async fn exchange(&self, owner: &Path, op: &Op) -> Result<Reply, Fault> {
+    async fn exchange(
+        &self,
+        sockets: &Sockets,
+        op: &Op,
+        late: &AtomicBool,
+    ) -> Result<Reply, Fault> {
         let pooled = self.state.lock().unwrap().pool.pop();
         if let Some(mut client) = pooled {
             match op.send(&mut client).await {
@@ -158,7 +189,7 @@ impl OwnerBackend {
                 answer => return self.done(client, answer),
             }
         }
-        let mut client = self.connect(owner).await?;
+        let mut client = self.connect(sockets, late).await?;
         let answer = op.send(&mut client).await;
         self.done(client, answer)
     }
@@ -178,23 +209,43 @@ impl OwnerBackend {
     }
 
     /// A connection to the owner. When nobody answers, start the owner (one start for all
-    /// requests) and connect again until it answers.
-    async fn connect(&self, owner: &Path) -> Result<Client, Fault> {
+    /// requests) and connect again until it answers. A server that runs but still opens the
+    /// store gets no start: its owner socket comes soon, so wait for it until the deadline of
+    /// the request (`late` says so).
+    async fn connect(&self, sockets: &Sockets, late: &AtomicBool) -> Result<Client, Fault> {
+        let owner = &sockets.owner;
         if let Some(found) = self.try_connect(owner).await {
             return found;
         }
-        if let Err(text) = self.start_once().await {
-            // A server that runs already but still opens the store makes the start fail. Its
-            // owner socket comes soon: wait for it until the deadline of the request.
-            if !self.server_answers().await {
-                return Err(self.remember(format!("cannot start the store owner: {text}")));
-            }
+        let mut started = !self.server_answers(sockets).await;
+        if started {
+            self.start(sockets).await?;
         }
+        late.store(true, Ordering::SeqCst);
+        let mut steps = 0;
         loop {
             if let Some(found) = self.try_connect(owner).await {
                 return found;
             }
             self.clock.sleep(RETRY_STEP).await;
+            steps += 1;
+            // The server can end meanwhile (its idle time): then start one, once per request.
+            if !started && steps % SERVER_CHECK_STEPS == 0 && !self.server_answers(sockets).await {
+                started = true;
+                self.start(sockets).await?;
+            }
+        }
+    }
+
+    /// Start the owner. A start fails also when a server runs already (it came meanwhile):
+    /// that is no fault.
+    async fn start(&self, sockets: &Sockets) -> Result<(), Fault> {
+        match self.start_once().await {
+            Err(text) if !self.server_answers(sockets).await => Err(self.remember(
+                format!("cannot start the store owner: {text}"),
+                FAULT_MEMORY,
+            )),
+            _ => Ok(()),
         }
     }
 
@@ -222,11 +273,10 @@ impl OwnerBackend {
     }
 
     /// True when the sccache server of the store accepts a connection.
-    async fn server_answers(&self) -> bool {
-        match &self.server {
-            Some(path) => tokio::net::UnixStream::connect(path).await.is_ok(),
-            None => false,
-        }
+    async fn server_answers(&self, sockets: &Sockets) -> bool {
+        tokio::net::UnixStream::connect(&sockets.server)
+            .await
+            .is_ok()
     }
 
     fn start_once(&self) -> Start {
@@ -244,13 +294,14 @@ impl OwnerBackend {
         (self.clock.now() < *end).then(|| text.clone())
     }
 
-    /// Turn the fault memory on. Only a new fault gets a log line, not each request.
-    fn remember(&self, text: String) -> Fault {
+    /// Turn the fault memory on for `memory`. Only a new fault gets a log line, not each
+    /// request.
+    fn remember(&self, text: String, memory: Duration) -> Fault {
         let now = self.clock.now();
         let new = {
             let mut state = self.state.lock().unwrap();
             let new = !state.fault.as_ref().is_some_and(|(end, _)| now < *end);
-            state.fault = Some((now + FAULT_MEMORY, text.clone()));
+            state.fault = Some((now + memory, text.clone()));
             state.owner = Err(text.clone());
             new
         };
@@ -394,12 +445,13 @@ mod tests {
     }
 
     /// Counts its calls. Each start waits for a permit of `gate`, then binds `owner` (ok) or
-    /// gives an error (no owner).
+    /// gives an error (no owner, or `refuse` as a server that runs already does).
     struct FakeStarter {
         calls: AtomicUsize,
         gate: Arc<Semaphore>,
         path: PathBuf,
         owner: Option<Arc<FakeOwner>>,
+        refuse: AtomicBool,
     }
 
     impl FakeStarter {
@@ -412,8 +464,12 @@ mod tests {
         fn start(&self) -> BoxFuture<'static, Result<(), String>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let (gate, path, owner) = (self.gate.clone(), self.path.clone(), self.owner.clone());
+            let refuse = self.refuse.load(Ordering::SeqCst);
             async move {
                 gate.acquire().await.unwrap().forget();
+                if refuse {
+                    return Err("a server runs already".to_owned());
+                }
                 match owner {
                     Some(owner) => {
                         serve(&path, owner);
@@ -449,12 +505,15 @@ mod tests {
             gate,
             path: path.clone(),
             owner,
+            refuse: AtomicBool::new(false),
         });
         let log = Arc::new(Mutex::new(Vec::new()));
         let lines = log.clone();
         let backend = Arc::new(OwnerBackend::new(
-            Ok(path.clone()),
-            Some(server.clone()),
+            Ok(Sockets {
+                owner: path.clone(),
+                server: server.clone(),
+            }),
             PathBuf::from("/c/config.toml"),
             1 << 20,
             clock.clone(),
@@ -679,13 +738,13 @@ mod tests {
 
     /// A sccache server that runs but has not yet bound the owner socket: it accepts each
     /// connection and closes it.
-    fn serve_sccache(path: &Path) {
+    fn serve_sccache(path: &Path) -> tokio::task::JoinHandle<()> {
         let listener = tokio::net::UnixListener::bind(path).unwrap();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 drop(stream);
             }
-        });
+        })
     }
 
     /// Advance the clock in retry steps until the request ends, at most `limit` in all.
@@ -703,13 +762,15 @@ mod tests {
         }
     }
 
+    /// The race: no server answers, a start fails because a server came meanwhile, and that
+    /// server binds the owner socket late.
     #[tokio::test]
     async fn a_failed_start_waits_for_a_server_that_runs_and_binds_late() {
         let t = test(None);
-        serve_sccache(&t.server);
         let b = t.backend.clone();
         let request = tokio::spawn(async move { b.get(b"k").await });
         waiting(&t.backend, 1).await;
+        serve_sccache(&t.server);
         t.starter.gate.add_permits(1);
         run_until_done(&t.clock, &request, Duration::from_secs(1)).await;
         assert!(!request.is_finished(), "it waits for the owner socket");
@@ -731,14 +792,60 @@ mod tests {
         assert_eq!(t.backend.get(b"k").await, Ok(None), "no fault memory");
     }
 
+    /// While a server runs and opens the store, requests wait for its owner socket and start
+    /// no `sccache --start-server` each.
     #[tokio::test]
-    async fn a_server_that_never_binds_is_a_fault_at_the_deadline() {
+    async fn requests_while_a_server_binds_late_start_nothing() {
+        let t = test(None);
+        serve_sccache(&t.server);
+        t.starter.gate.add_permits(100);
+        let mut requests = Vec::new();
+        for _ in 0..4 {
+            let b = t.backend.clone();
+            requests.push(tokio::spawn(async move { b.get(b"k").await }));
+            settle().await;
+            t.clock.advance(RETRY_STEP);
+            settle().await;
+        }
+        assert_eq!(t.starter.calls(), 0, "no start while the server answers");
+        serve(&t.path, Arc::new(FakeOwner::default()));
+        for request in requests {
+            run_until_done(&t.clock, &request, Duration::from_secs(1)).await;
+            assert_eq!(request.await.unwrap(), Ok(None));
+        }
+        assert_eq!(t.starter.calls(), 0);
+    }
+
+    /// A server that ends (its idle time, for example) while a request waits for its owner
+    /// socket: the request starts a new one.
+    #[tokio::test]
+    async fn a_server_that_ends_during_the_wait_is_started_again() {
+        let t = test(Some(Arc::new(FakeOwner::default())));
+        t.starter.refuse.store(true, Ordering::SeqCst);
+        let sccache = serve_sccache(&t.server);
+        t.starter.gate.add_permits(100);
+        let b = t.backend.clone();
+        let request = tokio::spawn(async move { b.get(b"k").await });
+        run_until_done(&t.clock, &request, Duration::from_millis(500)).await;
+        assert!(!request.is_finished(), "it waits for the owner socket");
+        t.starter.refuse.store(false, Ordering::SeqCst);
+        sccache.abort();
+        settle().await;
+        run_until_done(&t.clock, &request, Duration::from_secs(2)).await;
+        assert!(request.is_finished(), "no new start");
+        assert_eq!(request.await.unwrap(), Ok(None));
+        assert_eq!(t.starter.calls(), 1);
+    }
+
+    /// A server that runs and never binds the owner socket (it cannot open the store): the
+    /// wait costs one deadline, then requests are err at once for a long time, and the log
+    /// says why.
+    #[tokio::test]
+    async fn a_server_that_never_binds_is_remembered_for_long_and_named() {
         let t = test(None);
         serve_sccache(&t.server);
         let b = t.backend.clone();
         let request = tokio::spawn(async move { b.get(b"k").await });
-        waiting(&t.backend, 1).await;
-        t.starter.gate.add_permits(1);
         run_until_done(
             &t.clock,
             &request,
@@ -748,10 +855,20 @@ mod tests {
         assert!(!request.is_finished(), "not before the deadline");
         run_until_done(&t.clock, &request, Duration::from_millis(200)).await;
         let text = request.await.unwrap().unwrap_err().0;
-        assert!(text.contains("did not answer"), "{text}");
-        assert_eq!(t.log.lock().unwrap().len(), 1);
+        assert!(
+            text.contains("has not opened the store owner socket"),
+            "{text}"
+        );
+        assert_eq!(*t.log.lock().unwrap(), [text]);
+        t.clock
+            .advance(LATE_OWNER_MEMORY - Duration::from_millis(200));
         let answer = t.backend.get(b"k").now_or_never().expect("at once");
         assert!(answer.is_err(), "the fault memory is on");
+        assert_eq!(t.starter.calls(), 0);
+
+        t.clock.advance(Duration::from_millis(200));
+        serve(&t.path, Arc::new(FakeOwner::default()));
+        assert_eq!(t.backend.get(b"k").await, Ok(None), "tried again");
     }
 
     #[tokio::test]
@@ -780,10 +897,10 @@ mod tests {
             gate: Arc::new(Semaphore::new(0)),
             path: PathBuf::from("/none"),
             owner: None,
+            refuse: AtomicBool::new(false),
         });
         let backend = OwnerBackend::new(
             Err("the config file x, line 2: bad".to_owned()),
-            None,
             PathBuf::from("/c/config.toml"),
             1 << 20,
             clock,

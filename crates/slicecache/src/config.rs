@@ -11,6 +11,7 @@ use slicecache_store_slicefs::StoreFolder;
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 const MAX_ENTRY_BYTES: u64 = 1 << 30;
@@ -111,10 +112,12 @@ pub const SERVER_SETTINGS: [&str; 5] = [
 /// The settings that the helper does not give to that server: the store and the config come
 /// from the URL of the helper; the socket of one project must not move the server of all
 /// projects; the helper reads its entry limit from the config file only, and the two limits
-/// must agree; the project root is a value of one compile. A test checks that each name of the
+/// must agree; the project root is a value of one compile; the socket of an old server is for
+/// one run of `sccache --stop-server`. A test checks that each name of the
 /// code is in one of the two lists.
 #[cfg(test)]
-const NOT_FOR_THE_SERVER: [&str; 5] = [
+const NOT_FOR_THE_SERVER: [&str; 6] = [
+    "SLICECACHE_OLD_SERVER_SOCKET",
     "SLICECACHE_STORE",
     "SLICECACHE_CONFIG",
     "SLICECACHE_SOCKET",
@@ -181,19 +184,34 @@ pub fn sockets_folder() -> PathBuf {
 /// depends only on the store, because the helper knows only the store and the config file. The
 /// path is far below the limit of a socket path.
 pub fn crsh_socket(store: &Path) -> PathBuf {
-    sockets_folder().join(format!("{:016x}.crsh", store_hash(store)))
+    sockets_folder().join(format!(
+        "{}.crsh",
+        socket_stem(store.as_os_str().as_bytes())
+    ))
 }
 
 /// The socket of the sccache server of `store`: each store has its own server.
 pub fn sccache_socket(store: &Path) -> PathBuf {
-    sockets_folder().join(format!("{:016x}.sock", store_hash(store)))
+    sockets_folder().join(format!(
+        "{}.sock",
+        socket_stem(store.as_os_str().as_bytes())
+    ))
 }
 
-/// The hash of a store path that names the sockets of its owner.
-pub fn store_hash(store: &Path) -> u64 {
+/// The name of a socket for `bytes` (a store path): the first 8 bytes of their BLAKE3 hash, in
+/// hex. The separate programs (`slicecache`, `sccache`, the ccache helper) must find the same
+/// name, also when they come from other builds or toolchains, so the hash is a fixed one.
+pub fn socket_stem(bytes: &[u8]) -> String {
+    hex::encode(&blake3::hash(bytes).as_bytes()[..8])
+}
+
+/// The socket of the sccache server of `store` in releases up to 0.4.0, which named it with
+/// `DefaultHasher`. Only `sccache --stop-server` uses it, to stop such a server after an
+/// update: else it keeps the lock of the store. Remove it a few releases later.
+pub fn old_sccache_socket(store: &Path) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     store.hash(&mut hasher);
-    hasher.finish()
+    sockets_folder().join(format!("{:016x}.sock", hasher.finish()))
 }
 
 /// The config file (it may be absent) and the store folder, as a daemon with these settings
@@ -439,6 +457,15 @@ mod tests {
     }
 
     #[test]
+    fn socket_names_come_from_a_fixed_hash_of_the_store_path() {
+        let store = Path::new("/home/a/.local/share/slicecache/store");
+        let folder = sockets_folder();
+        assert_eq!(crsh_socket(store), folder.join("aeda8ea9a24d1649.crsh"));
+        assert_eq!(sccache_socket(store), folder.join("aeda8ea9a24d1649.sock"));
+        assert_ne!(old_sccache_socket(store), sccache_socket(store));
+    }
+
+    #[test]
     fn the_helper_settings_come_from_the_file_only() {
         let folder = tempfile::tempdir().unwrap();
         let store = folder.path().join("store");
@@ -502,18 +529,31 @@ mod tests {
                 }
                 continue;
             }
-            let text = std::fs::read_to_string(&path).unwrap();
-            for (at, _) in text.match_indices("\"SLICECACHE_") {
-                let rest = &text[at + 1..];
-                let end = rest
-                    .find(|c: char| !(c.is_ascii_uppercase() || c == '_'))
-                    .unwrap_or(rest.len());
-                if end > "SLICECACHE_".len() {
-                    names.insert(rest[..end].to_owned());
-                }
+            names.extend(names_in(&std::fs::read_to_string(&path).unwrap()));
+        }
+        names
+    }
+
+    /// Each quoted `SLICECACHE_*` name in `text`. A name has upper case letters, digits and `_`.
+    fn names_in(text: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for (at, _) in text.match_indices("\"SLICECACHE_") {
+            let rest = &text[at + 1..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+                .unwrap_or(rest.len());
+            if end > "SLICECACHE_".len() {
+                names.push(rest[..end].to_owned());
             }
         }
         names
+    }
+
+    #[test]
+    fn a_name_in_the_code_can_have_digits() {
+        // Not one literal, so that this file has no such name for the test of the lists.
+        let name = format!("{}S3_REGION", "SLICECACHE_");
+        assert_eq!(names_in(&format!("x(\"{name}\")")), [name]);
     }
 
     #[test]
