@@ -2,9 +2,11 @@
 
 mod common;
 
-use common::cpp::{CppSandbox, copy_tree, holds, required};
+use common::cpp::{CppSandbox, copy_tree, holds, prefix_maps, required, warm_up};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 /// A C file whose function returns its own path.
 const NAMES_ITS_PATH: &str = "const char *w(void) { return __FILE__; }\n";
@@ -114,6 +116,40 @@ fn teardown_leaves_nothing_listening() {
     }
     let lock = std::fs::File::open(cache.store().join("daemon.lock")).unwrap();
     lock.try_lock().unwrap();
+}
+
+/// A process that another test thread starts while the teardown has the lock has a copy of
+/// the lock file until its exec. The lock must be free after the teardown all the same.
+#[test]
+fn the_lock_is_free_after_its_give_back_while_a_child_starts() {
+    use std::os::unix::process::CommandExt;
+    let cache = CppSandbox::new();
+    let path = cache.path("daemon.lock");
+    std::fs::File::create(&path).unwrap();
+    let held = std::fs::File::open(&path).unwrap();
+    held.lock().unwrap();
+    let mut child = Command::new("/bin/sh");
+    // SAFETY: the closure only sleeps, which is safe between fork and exec.
+    unsafe {
+        child.pre_exec(|| {
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(())
+        })
+    };
+    let child = std::thread::spawn(move || child.args(["-c", "exit 0"]).status().unwrap());
+    std::thread::sleep(Duration::from_millis(300)); // the child sleeps before its exec
+    common::give_back(held).unwrap();
+    let free = std::fs::File::open(&path).unwrap().try_lock();
+    assert!(child.join().unwrap().success());
+    free.unwrap();
+}
+
+/// A program that cannot start is the fault of the test, so the warm-up says so at once.
+#[test]
+#[should_panic(expected = "does not start")]
+fn the_warm_up_of_a_missing_program_fails() {
+    let cache = CppSandbox::new();
+    warm_up(&cache.path("no-such-program"));
 }
 
 #[test]
@@ -636,16 +672,6 @@ const UNUSED_ROOT: &str = "int u(void) { return 1; }\n";
 /// `-DROOT="<root>/a"`, a path of the clone in a quoted define, as CMake writes it.
 fn root_define(root: &Path) -> String {
     format!("-DROOT=\"{}/a\"", text(root))
-}
-
-/// The `-ffile-prefix-map` flags that slicecache adds for a clone at `root`, in its order.
-fn prefix_maps(root: &Path) -> Vec<String> {
-    let mut spellings = spellings(root).to_vec();
-    spellings.sort_by_key(String::len);
-    spellings
-        .iter()
-        .map(|s| format!("-ffile-prefix-map={s}=."))
-        .collect()
 }
 
 #[test]

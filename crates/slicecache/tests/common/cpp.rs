@@ -4,7 +4,6 @@ use super::Sandbox;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -246,10 +245,9 @@ impl CppSandbox {
         statuses.push(("sccache --stop-server".to_owned(), stopped.status));
         // When the thread panics, the server can be one of other settings, and would hold the
         // lock.
-        if !std::thread::panicking()
-            && let Ok(lock) = File::open(self.path("store/daemon.lock"))
-        {
-            let _ = lock.lock(); // the server has it to its end
+        let lock = self.path("store/daemon.lock");
+        if !std::thread::panicking() && lock.exists() {
+            super::wait_for_unlock(&lock).unwrap(); // the server has it to its end
         }
         statuses
     }
@@ -442,8 +440,8 @@ pub fn ccache_stats(print_stats: &str) -> BTreeMap<String, u64> {
 /// On Linux, a start can also fail with "Text file busy" just after a test copies or writes
 /// the program. Tests run in threads of one process: when another test starts a process while
 /// this file is open for writing, the new process keeps a copy of that file handle until its
-/// exec. So try again while the file is busy, and panic if it stays busy. After a return, the
-/// program starts.
+/// exec. So try again while the file is busy, and panic if it stays busy. Any other start
+/// error (no such file, no right to run it) panics at once. After a return, the program starts.
 pub fn warm_up(program: &Path) {
     let limit = Instant::now() + Duration::from_secs(10);
     loop {
@@ -456,7 +454,8 @@ pub fn warm_up(program: &Path) {
                 );
                 std::thread::sleep(Duration::from_millis(20));
             }
-            _ => return,
+            Err(e) => panic!("{} does not start: {e}", program.display()),
+            Ok(_) => return,
         }
     }
 }

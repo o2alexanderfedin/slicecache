@@ -42,6 +42,24 @@ pub fn free_port() -> u16 {
     }
 }
 
+/// Wait until no process has the lock of the file `path`, then give the lock back at once
+/// (see [`give_back`]).
+pub fn wait_for_unlock(path: &Path) -> std::io::Result<()> {
+    let file = File::open(path)?;
+    file.lock()?;
+    give_back(file)
+}
+
+/// Give back the lock of `file`, and close it.
+///
+/// The lock belongs to the open file, not to this handle. When another test thread starts a
+/// process while the lock is held, that process can have a copy of the open file until its
+/// exec. A close would then leave the lock to that copy, and the next lock of the file would
+/// fail for a short time. An unlock gives it back for all copies.
+pub fn give_back(file: File) -> std::io::Result<()> {
+    file.unlock()
+}
+
 /// A temp folder that holds all that a test makes: stores, sockets, files and HOME.
 pub struct Sandbox(TempDir);
 
