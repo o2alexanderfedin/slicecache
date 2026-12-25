@@ -23,7 +23,7 @@ v1.1 C/C++ Support shipped on 2026-12-25 as release 0.5.0 (archive: `milestones/
 **Target features (scope set after research):**
 - A C/C++ hit that does not run the preprocessor (direct mode, as in ccache and sccache), and keeps sharing across folders and peers (CPP-06, #92)
 - Lower cost on each hit and miss: fewer round trips to the daemon, and less cost for hashing, compression and chunking
-- Faster ways to write the output files (clone or hard link instead of copy)
+- ~~Faster ways to write the output files (clone or hard link)~~: deferred (owner, 2026-12-25), see REQUIREMENTS OUT-01
 - Less cost on a cold build: what slicecache adds to a compile that is not in the cache
 - Faster fetches from peers
 - A repeatable speed matrix (CPU and wall time) against stock ccache and sccache, at default settings
