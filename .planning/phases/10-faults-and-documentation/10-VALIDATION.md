@@ -62,7 +62,7 @@ The option P test of 10-01 (CPATH-03) is not counted: the owner dropped CPATH-03
 
 ### Audit run (2026-12-24)
 
-Run on this Mac with real ccache 4.14.3 and ninja (`SLICECACHE_TEST_REQUIRE_TOOLS=ninja,ccache`): `cpp_faults` 7 passed, `ccache_faults` 7 passed. The doc verify lines of 10-02 (Tasks 1, 2) and 10-03 (Task 3) pass. The security audit of this phase found one doc omission (the 30 s fault memory after a server that does not open the store); `docs/cpp.md` now names it (commit 9ed5c99).
+Run on this Mac with real ccache 4.14.3 and ninja (`SLICECACHE_TEST_REQUIRE_TOOLS=ninja,ccache`): `cpp_faults` 7 passed, `ccache_faults` 7 passed. The doc verify lines of 10-02 (Tasks 1, 2) and 10-03 (Task 3) pass. The security audit of this phase found one doc omission (the 30 s fault memory after a server that ran before the request and does not open the store); `docs/cpp.md` now names it (commit 1d307d7).
 
 ---
 

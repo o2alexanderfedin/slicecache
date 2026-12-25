@@ -263,6 +263,11 @@ impl OwnerBackend {
         let mut state = self.state.lock().unwrap();
         match found {
             Ok(client) => {
+                // The folder can have come between the check and the connect.
+                if let Some(why) = open_folder(owner) {
+                    state.owner = Err(why.clone());
+                    return Some(Err(Fault(why)));
+                }
                 state.owner = Ok(());
                 Some(Ok(client))
             }

@@ -75,9 +75,9 @@ created: "2026-12-24"
 Run on this Mac with real ccache 4.14.3 and ninja (`SLICECACHE_TEST_REQUIRE_TOOLS=ninja,ccache`):
 `protocol` 30, `ccache` 11, `ccache_helper` 9, `daemon` 19, `setup` 22 passed; `slicecache --lib` 100 passed and 1 failed.
 
-The failed test was `setup::tests::run_for_does_not_wait_for_a_process_that_the_program_leaves`. It failed each time (5 of 5). Cause: macOS holds the first start of a new program for some seconds while it checks the file (4.5 s measured for a new shell script), and the test gave `run_for` only 2 s. This is a test fault, not a product fault: setup calls `run_for` with the real, already-known `ccache` and a 5 s limit. Fix (commit 82b759d): the test starts its script once with no limit before it measures. After the fix: `setup::` unit tests 38 passed.
+The failed test was `setup::tests::run_for_does_not_wait_for_a_process_that_the_program_leaves`. It failed each time (5 of 5). Cause: macOS holds the first start of a new program for some seconds while it checks the file (4.5 s measured for a new shell script), and the test gave `run_for` only 2 s. This is a test fault, not a product fault: setup calls `run_for` with the real, already-known `ccache` and a 5 s limit. Fix (commit 2705692): the test starts its script once with no limit before it measures. After the fix: `setup::` unit tests 38 passed.
 
-Tests added with the security audit of this phase (each failed before its fix): `a_failed_bind_keeps_a_file_that_is_not_a_socket` and `a_failed_bind_keeps_the_socket_of_a_helper_that_runs` in `tests/ccache_helper.rs` (commit b4124d1), and the unit test `an_owner_socket_in_a_folder_that_others_can_open_gets_no_request` in `ccache_helper/owner.rs` (commit 5601fcd). After both fixes: `slicecache --lib` 102, `ccache` 11, `ccache_helper` 11, `ccache_faults` 7, `daemon` 19, `setup` 22 passed.
+Tests added with the security audit of this phase (each failed before its fix): `a_failed_bind_keeps_a_file_that_is_not_a_socket` and `a_failed_bind_keeps_the_socket_of_a_helper_that_runs` in `tests/ccache_helper.rs` (commit 4733d58), and the unit test `an_owner_socket_in_a_folder_that_others_can_open_gets_no_request` in `ccache_helper/owner.rs` (commit 03ada5b). After both fixes: `slicecache --lib` 102, `ccache` 11, `ccache_helper` 11, `ccache_faults` 7, `daemon` 19, `setup` 22 passed.
 
 ---
 
