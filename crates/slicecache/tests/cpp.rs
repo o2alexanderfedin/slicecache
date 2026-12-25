@@ -736,6 +736,12 @@ const REACHES_THE_OBJECT: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     ("g3.c", UNUSED_ROOT, &["-g3"]),
+    // A pragma that names the path define only through another macro.
+    (
+        "pragma_y.c",
+        "#define Y ROOT\n#pragma message(Y)\nint py(void) { return 3; }\n",
+        &[],
+    ),
     // gcc and clang both take this spelling of a recorded command line.
     ("record.c", UNUSED_ROOT, &["-frecord-gcc-switches"]),
 ];

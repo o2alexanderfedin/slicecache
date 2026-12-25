@@ -112,6 +112,8 @@ fn run_script(name: &str, home: &Path, vars: &[(&str, &Path)], args: &[&str]) ->
     c.env("PATH", "/usr/bin:/bin")
         .env("HOME", home)
         .env("NICE", "0");
+    // If a guard breaks, the script stops at its check for programs, before any build.
+    c.env("SCCACHE_BIN", "/nonexistent");
     for (k, v) in vars {
         c.env(k, v);
     }
