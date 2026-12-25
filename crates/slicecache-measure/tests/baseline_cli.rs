@@ -81,6 +81,53 @@ fn whole_file_duplicates_count_once_over_runs() {
     assert_eq!(r3["run_zstd_bytes"], 0);
 }
 
+/// A cache entry of a compile holds the object and the files that the compile writes beside
+/// it: the dependency file (CMake names it `<object>.d`, sccache's default is `<stem>.d`), and
+/// `.dwo`, `.gcno`, `.su`, `.ci`, `.dia` when flags ask for them. The baseline counts them too,
+/// but not a `.d` or `.dwo` with no object (cargo writes `.d` files in the same build folder).
+#[test]
+fn the_files_beside_an_object_count_and_lone_ones_do_not() {
+    let work = tempfile::tempdir().unwrap();
+    let state = work.path().join("state.json");
+    let dir = work.path().join("build");
+    let obj = object(1, 5000);
+    let (cmake_d, plain_d, dwo) = (object(2, 900), object(3, 800), object(4, 3000));
+    put(&dir, "CMakeFiles/a.dir/a.cpp.o", &obj);
+    put(&dir, "CMakeFiles/a.dir/a.cpp.o.d", &cmake_d);
+    put(&dir, "CMakeFiles/a.dir/a.cpp.dwo", &dwo);
+    put(&dir, "b.o", &object(5, 4000));
+    put(&dir, "b.d", &plain_d);
+    put(&dir, "target/debug/deps/x-1234.d", &object(6, 700));
+    put(&dir, "lone.dwo", &object(7, 600));
+
+    let r = baseline(&state, &dir);
+    assert_eq!(r["files"], 2, "objects");
+    assert_eq!(r["distinct"], 2);
+    assert_eq!(r["side_files"], 3, "{r}");
+    assert_eq!(r["side_distinct"], 3);
+    let sizes = obj.len() + cmake_d.len() + dwo.len() + 4000 + plain_d.len();
+    assert_eq!(r["raw_bytes"], sizes as u64);
+    let packed = zstd1(&obj) + zstd1(&cmake_d) + zstd1(&dwo) + zstd1(&object(5, 4000));
+    assert_eq!(r["zstd_bytes"], packed + zstd1(&plain_d));
+}
+
+/// A state file of an older version, with no fields for the side files, still loads.
+#[test]
+fn an_old_state_file_loads() {
+    let work = tempfile::tempdir().unwrap();
+    let state = work.path().join("state.json");
+    std::fs::write(
+        &state,
+        br#"{"files":1,"distinct":1,"raw_bytes":5,"zstd_bytes":4,"hashes":["00"]}"#,
+    )
+    .unwrap();
+    let dir = work.path().join("build");
+    put(&dir, "x.o", &object(1, 100));
+    let r = baseline(&state, &dir);
+    assert_eq!(r["files"], 2);
+    assert_eq!(r["side_files"], 0);
+}
+
 #[test]
 fn a_state_file_in_the_build_folder_is_refused() {
     let work = tempfile::tempdir().unwrap();
