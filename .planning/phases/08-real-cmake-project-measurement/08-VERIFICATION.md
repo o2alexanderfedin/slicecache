@@ -1,103 +1,114 @@
 ---
 phase: 08-real-cmake-project-measurement
-verified: 2026-12-25T05:30:00Z
-verified_head: 90a535b
+verified: 2026-12-25T15:27:19Z
+verified_head: df2aebd
 status: passed
-score: 21/21 must-haves verified (2 by override)
+score: 21/21 must-haves verified
 covered_files:
-  - .planning/phases/08-real-cmake-project-measurement/08-01-PLAN.md
-  - .planning/phases/08-real-cmake-project-measurement/08-01-SUMMARY.md
-  - .planning/phases/08-real-cmake-project-measurement/08-02-PLAN.md
-  - .planning/phases/08-real-cmake-project-measurement/08-02-SUMMARY.md
-  - .planning/phases/08-real-cmake-project-measurement/08-03-PLAN.md
-  - .planning/phases/08-real-cmake-project-measurement/08-03-SUMMARY.md
-  - crates/slicecache-measure/src/baseline.rs
-  - crates/slicecache-measure/src/lib.rs
-  - crates/slicecache-measure/src/main.rs
-  - crates/slicecache-measure/tests/baseline_cli.rs
-  - docs/measurements/cmake-front.md
-  - docs/measurements/cmake-front/abseil-linux.jsonl
-  - docs/measurements/cmake-front/abseil-macos.jsonl
-  - docs/measurements/cmake-front/abseil-peer.jsonl
-  - docs/measurements/cmake-front/clang2rust-linux.txt
-  - docs/measurements/cmake-front/clang2rust-macos.jsonl
-  - scripts/measure/cmake-front.sh
-  - scripts/measure/cmake-peer.sh
-  - scripts/measure/cmake-report.py
-covered_digest: "v4:sha256:5a23efaee06510d6f352ee96bf0628e2c9234c23e9fed6f37122ee5f960892ff"
+  - ".planning/phases/08-real-cmake-project-measurement/08-01-PLAN.md"
+  - ".planning/phases/08-real-cmake-project-measurement/08-01-SUMMARY.md"
+  - ".planning/phases/08-real-cmake-project-measurement/08-02-PLAN.md"
+  - ".planning/phases/08-real-cmake-project-measurement/08-02-SUMMARY.md"
+  - ".planning/phases/08-real-cmake-project-measurement/08-03-PLAN.md"
+  - ".planning/phases/08-real-cmake-project-measurement/08-03-SUMMARY.md"
+  - "crates/slicecache-measure/src/baseline.rs"
+  - "crates/slicecache-measure/src/lib.rs"
+  - "crates/slicecache-measure/src/main.rs"
+  - "crates/slicecache-measure/tests/baseline_cli.rs"
+  - "docs/measurements/cmake-front.md"
+  - "docs/measurements/cmake-front/abseil-linux.jsonl"
+  - "docs/measurements/cmake-front/abseil-macos.jsonl"
+  - "docs/measurements/cmake-front/abseil-peer.jsonl"
+  - "docs/measurements/cmake-front/clang2rust-linux.txt"
+  - "docs/measurements/cmake-front/clang2rust-macos.jsonl"
+  - "docs/measurements/matrix/cpp-abseil.jsonl"
+  - "scripts/measure/cmake-front.sh"
+  - "scripts/measure/cmake-peer.sh"
+  - "scripts/measure/cmake-report.py"
+covered_digest: "v4:sha256:ed72d69bf54e7c1ff36e2de25cf269ecb44b12d450087c92b7a86793837ab1c9"
 behavior_unverified: 0
-overrides_applied: 2
-overrides:
-  - must_have: "clang2rust rows exist for cold, 2 warm, a worktree and a series of 4 first-parent develop commits that change cpp/src; each row is valid (08-02)"
-    reason: "The full matrix (cold, 2 warm, worktree, series c2-c4, ccache reference) exists and is valid for the clang2rust src part (N = 377, tests OFF). Tests-ON matrix measured on 2026-12-25 (8 jobs at nice 15, slicecache 2671d71): slicecache cold 0/1,141, warm 1,141/1,141, folder 462/1,141 (679 misses kept per folder by path -D values that the code uses), series c2 1,139, c3 1,136, c4 0/1,177 (605 commits; one new compile option for all targets); stock ccache cold 14, warm 1,141, folder 462. Store 3,257 MiB against ccache 3,745 MiB after the cold build. Rows: the 9 night-mac rows of docs/measurements/cmake-front/clang2rust-macos.jsonl; text: cmake-front.md 'With the tests'. The rows are marked valid: false only because the server got 1,141 compile requests for the 1,142 entries of compile_commands.json (hits + misses = 1,141; 0 cache errors). clang2rust is not a roadmap success criterion; the roadmap criteria rest on abseil-cpp."
-    accepted_by: "owner (decision of 2026-12-23 as recorded in 08-02-SUMMARY.md and docs/measurements/cmake-front.md 'With the tests'; entered by gsd-verifier)"
-    accepted_at: "2026-12-23T00:00:00Z"
-  - must_have: "clang2rust on Linux follows D-28: a probe of at most 90 minutes; if configure and the cpp2rust target build pass, a src-only peer run; else the report names the reason and Linux stays abseil only (08-03)"
-    reason: "The probe ran 2026-12-25; blocked by clang2rust source (macOS-only headers); see cmake-front.md (PR #129). The fallback branch holds: docs/measurements/cmake-front/clang2rust-linux.txt and the report name the reason, and Linux stays abseil only. D-28 was 'accepted by default, owner may override'; CONTEXT says clang2rust is never the GCC data point, so SC3 does not depend on it."
-    accepted_by: "owner (time rule of the 08-03 run as recorded in 08-03-SUMMARY.md Deviation 1 and clang2rust-linux.txt; entered by gsd-verifier)"
-    accepted_at: "2026-12-24T00:00:00Z"
-human_verification: []
+overrides_applied: 0
 re_verification:
   previous_status: passed
-  previous_score: 21/21
+  previous_score: "21/21 (2 by override)"
   gaps_closed: []
   gaps_remaining: []
   regressions: []
+  overrides_removed:
+    - "08-02 clang2rust rows (truth 12): the override named an owner decision of 2026-12-23 that only stopped the tests-ON matrix. That matrix was measured later, and the owner did not rule on the new rows. The truth holds on its own words without an override (see truth 12)."
+    - "08-03 D-28 (truth 20): the probe ran on 2026-12-25 and took the fallback branch that the truth names. The truth holds without an override (see truth 20)."
 advisory: []
 ---
 
 # Phase 8: Real CMake Project Measurement Verification Report
 
 **Phase Goal:** Numbers from a real CMake project show if C/C++ builds get the store-once gain and the peer gain that Rust builds get. Until this phase, chunk dedup for C/C++ entries is a hypothesis.
-**Verified:** 2026-12-25T05:30:00Z (code HEAD 90a535b)
+**Verified:** 2026-12-25T15:27:19Z
+**Code HEAD:** develop df2aebd (worktree `final-reverify`)
 **Status:** passed
-**Re-verification:** Yes. The last report was stale: since its commit (b5c5106) three covered files changed: `scripts/measure/cmake-front.sh` (+40/-18), `scripts/measure/cmake-peer.sh` (+40/-18) and `crates/slicecache-measure/tests/baseline_cli.rs` (+100, three guard tests). All other covered inputs did not change.
+**Re-verification:** Yes. The last report (passed, 21/21 with 2 overrides) went stale because covered files changed. It had no `gaps:`, so all 21 truths were checked again. In PR #133 a measurement agent, not a verifier, edited the two overrides by hand and kept `accepted_by: owner` lines from earlier decisions. I derived both again from the evidence and removed both overrides (see truths 12 and 20).
 
-## Re-verification method
+## What changed since the last report (edb1b19..df2aebd)
 
-Rules of this pass: nothing was run that builds or measures (no measurement script, no build, no cargo by the verifier). Evidence is the committed records, the script source and the orchestrator's test log.
+- `crates/slicecache-measure/src/baseline.rs`, `main.rs`, `tests/baseline_cli.rs` (600d3a6): the baseline also counts the files that a compile writes beside its object (`<object>.d`, `<stem>.d`, `.dwo`, `.gcno`, `.su`, `.ci`, `.dia`), as `side_files` and `side_distinct`; an old state file still loads. Two new tests.
+- `scripts/measure/cmake-front.sh`: `EXTRA_ROOTS` becomes `SLICECACHE_EXTRA_ROOTS` of the builds and is recorded as a count in the row; CMake builds run with `-- -d keepdepfile`, so the dependency files stay for the baseline.
+- `scripts/measure/cmake-peer.sh`: `GTEST_DIR_B`, `PEER_EXTRA_ROOTS`, `PEER_NOCACHE`. The machine check (lines 40-45) did not change.
+- `docs/measurements/cmake-front.md`: restructured. The main abseil macOS table now uses the Darwin rows of `matrix/cpp-abseil.jsonl` (4 jobs, nice 15); the 08-01 rows of `abseil-macos.jsonl` are marked superseded. A new series table (night of 2026-12-25), the tests-ON matrix of clang2rust, the Linux probe of clang2rust, and the peer run with googletest at another path on B.
+- Rows: `abseil-macos.jsonl` +4 (`run: night-mac`, series c1 to c4); `abseil-peer.jsonl` +2 (`run: night-gtest`); `clang2rust-macos.jsonl`: the 3 partial tests-ON rows of 2026-12-23 are replaced by 9 tests-ON rows of 2026-12-25; `clang2rust-linux.txt` gets the probe result.
+- `08-02-SUMMARY.md`, `08-03-SUMMARY.md`: frontmatter only (`requirements-completed`).
 
-1. `git diff --quiet b5c5106 HEAD -- docs/measurements/cmake-front docs/measurements/cmake-front.md crates/slicecache-measure/src scripts/measure/cmake-report.py` exits 0. The numbers that prove the goal did not change. They were read again with python3 (counts below).
-2. `git diff --stat 90a535b HEAD -- . ':!.planning'` is empty: the worktree HEAD (018265f) differs from 90a535b only in planning files, so the test log applies to the code at 90a535b.
-3. The script diff since b5c5106 was read in full. It comes from PR #105 (`9aba078`, review findings of phases 8 and 9) and `948caa6` (read the output first, then grep). It changes: `server_start`, `compiler_id`, `ccache` config check and `helper_setup` read the output into a variable before `grep` (pipefail safety); `head -1` becomes `sed -n 1p`; `count` stops for `PROJECT=sqlite`; a make build with no launcher call stops; `requests_not_compile` goes to `not_cached` only for make builds; `ident.json` goes to a row only when `ident.key` matches; the `du` folder is quoted (`du_dirs` always holds one folder, lines 563-567); `cmake-peer.sh` sends more variables into the machines, and `key_put`/`key_drop` remove the group key with an EXIT trap also when a run fails (the only `trap` in the script, lines 91 and 101). None of these changes the CMake path of the committed rows: `configure`, the `build` cmake branch, `count` for tiny/abseil/clang2rust, and the row fields of the committed rows are the same.
-4. `bash -n` passes for both scripts (also checked by the test `the_measure_scripts_parse`).
-5. The guards of the plan truths are in the script at new line numbers: refusal of WORK in the owner's clang2rust, `~/Library/Caches` and `~/.local/share/slicecache` (`cmake-front.sh` line 90), `unset` of inherited cache variables (142-145), `RUSTC_WRAPPER=` (154), `git clone -q --no-hardlinks` of the owner repo (401), port 4226 only in a comment (46). `cmake-peer.sh` allows only `slicecache-a` and `slicecache-b` (lines 36-45).
-6. Test gate by the orchestrator on this code: `cargo test --workspace --locked --no-fail-fast`, with `a_compile_never_reaches_another_sccache` skipped locally (it uses port 4226; CI runs it). Log ends with `EXIT 0`; 48 `test result` lines; 505 passed, 0 failed, 1 ignored; no `FAILED` or `panicked` line. By name, these are `ok`: the five `baseline_cli` tests (`whole_file_duplicates_count_once_over_runs`, `a_state_file_in_the_build_folder_is_refused`, `the_measure_scripts_parse`, `cmake_front_refuses_a_work_folder_of_the_owner`, `cmake_peer_refuses_a_machine_that_is_not_allowed`), `late_cache::tests::a_get_before_a_slow_open_ends_is_counted_as_a_miss` (PR #97) and `cmake_uses_the_launcher_and_a_rebuild_gets_hits` (the test of deferred item 1).
-7. Must-have count: 3 roadmap success criteria + 6 `must_haves.truths` in each of 08-01, 08-02 and 08-03 = 21. The PLANs have no `<human-check>` block and no `prohibitions:` block.
+## Evidence scope
+
+1. **Tests.** I did not run cargo or any measurement. All code at df2aebd is the same as at develop d857c5e (`git diff --stat d857c5e df2aebd -- . ':!.planning'` shows only `cmake-front.md`, `abseil-macos.jsonl` and `clang2rust-macos.jsonl`). CI run 51772751526 on d857c5e: `rust` (Linux) 512 passed, 0 failed; `macos` 513 passed, 0 failed. In both logs these are `ok`: `whole_file_duplicates_count_once_over_runs`, `a_state_file_in_the_build_folder_is_refused`, `the_files_beside_an_object_count_and_lone_ones_do_not`, `an_old_state_file_loads`, `the_measure_scripts_parse`, `cmake_front_refuses_a_work_folder_of_the_owner`, `cmake_peer_refuses_a_machine_that_is_not_allowed`, `a_get_before_a_slow_open_ends_is_counted_as_a_miss`, `cmake_uses_the_launcher_and_a_rebuild_gets_hits`.
+2. **Scripts parse:** `bash -n` on `cmake-front.sh` and `cmake-peer.sh` passes (run here).
+3. **Rows:** every JSONL file was read with python3. The counts below are from that read.
+4. **Privacy:** `! grep -Eq '/Users/|clang2rust/|\.cpp' clang2rust-macos.jsonl` succeeds; `commit` is null in all 20 rows.
+5. **`verify.artifacts`:** 08-01 5/5, 08-02 3/3 (exit 0); 08-03 3/4 (exit 1): `docs/measurements/cmake-front.md` "Missing pattern: bytes_received". The field name was not in the report at edb1b19 either; the report gives the value as the column "Bytes received" (lines 256 and 268) and in the text (line 262). I count the artifact as present (Info row). **`verify.key-links`:** 08-01 3/3, 08-03 2/2 (exit 0); 08-02 1/2 (exit 1): pattern `clone --no-hardlinks` not found, because the script has `git clone -q --no-hardlinks` (line 406). The link is there; only the pattern text differs (Info row).
+6. **Must-have count:** 3 roadmap success criteria + 6 truths in each of 08-01, 08-02, 08-03 = 21. No `<human-check>` block and no `prohibitions:` block in the PLANs.
 
 ## Goal Achievement
 
-The goal is achieved and the result still stands. abseil-cpp gives C/C++ numbers on both compilers and on two machines. Store once: one build is kept in 0.225 (Apple clang) and 0.205 (GCC) of the plain entry bytes; Rust is 0.19. Peer: machine B gets 439 of 439 compiles for 0.161 of the entry bytes over the network, with 0 bad chunks; Rust is 0.17. The hypothesis has an answer: most of the store gain inside one abseil build is zstd, not chunk dedup (baseline/disk 0.84 and 0.76); chunk dedup pays across versions (0.97 and 0.89 after 4 commits) and within one clang2rust build (1.12). The report states this plainly and 09-CONTEXT.md has the note.
+The goal is achieved. abseil-cpp gives C/C++ numbers on two compilers and two machines:
+
+- **Store once:** one build is kept in 0.227 (Apple clang, matrix row) and 0.205 (GCC) of the plain entry bytes; Rust is 0.19.
+- **Peer:** machine B gets 439 of 439 compiles for about 0.16 of the entry bytes over the network, with 0 bad chunks (3 runs of 2026-12-24, and one run of 2026-12-25 with googletest at another path on B and `SLICECACHE_EXTRA_ROOTS`).
+- **The hypothesis has an answer:** inside one abseil build, most of the gain is zstd, not chunk dedup (baseline/disk 0.836 on macOS, 0.758 on Linux). Chunk dedup pays across versions (0.986 after the night series c4 on macOS) and inside one clang2rust build (src part 1.12; tests-ON cold build: baseline 3,727 MiB against a store of 3,257 MiB). The report states this, and `09-CONTEXT.md` has the "Phase 8 result" note.
 
 ### Observable Truths
 
 | # | Truth | Status | Evidence |
 |---|---|---|---|
-| 1 | SC1: one script measures abseil-cpp cold, warm, second folder and a series of 3 or more commits, and reports hit rate, non-cacheable reasons, disk use against plain entries, and time | VERIFIED | `cmake-front.sh` has the steps count/cold/warm/folder/series/nocache. `abseil-macos.jsonl`: 9 rows, all valid; cold 1 hit, warm 439 x3, folder 439, series 438/377/439; `not_cached` `{}`; entry and disk bytes and `wall`/`cpu` in every row. Report tables match the rows (report and rows unchanged). |
-| 2 | SC2: the same measurement between two machines reports the bytes that the second machine received from its peer | VERIFIED | `abseil-peer.jsonl`: 6 valid rows; B peer x3, `bytes_received` 169,958,869 / 170,594,567 / 170,557,647 against about 1,056 MB of entry bytes (0.161), hits 439 of 439, `bad_chunks` 0, `toolchain_equal` true. The `peer` path of `cmake-peer.sh` keeps its steps; only the key handling moved into `key_put`/`key_drop`. |
-| 3 | SC3: the script runs on macOS with Apple clang and on Linux with GCC, and the report gives both | VERIFIED | macOS rows: Apple clang, Darwin. Linux rows: GCC 13.3.0 (Ubuntu), Linux; 9 valid rows on slicecache-a. Report table "macOS and Linux side by side". Records unchanged. |
-| 4 | 08-01: the tiny profile runs end to end, writes one row per build, warm and folder hits = N minus non-cacheable | VERIFIED | `tiny` generator and all steps in the script. The same run path produced the abseil rows. Not run again (no-builds rule). |
-| 5 | 08-01: each row holds project, platform, compiler, step, label, N, hits/misses, not_cached, slicecache stats, wall/CPU, load, SHA | VERIFIED | Row keys read from the JSONL. The script change only adds `build_sys` to the row inputs and narrows when `not a compile` is added. |
-| 6 | 08-01: the measurement never uses the owner's caches | VERIFIED | Every cache row has `location_ok: true`. Guards in the script (line 90 refusal, 142-145 unsets, 154 `RUSTC_WRAPPER=`). New test evidence: `cmake_front_refuses_a_work_folder_of_the_owner` passes (WORK in HOME, `.cache`, `Library/Caches`, `.local/share/slicecache`, `projects/clang2rust`, `.cargo` and the repo are refused, and the folder is not made). |
-| 7 | 08-01: second-folder gate (no first-root path in objects; `ninja -n` has no compile) | VERIFIED | `folder` rows: `gate_path_objects` 0 and `gate_ninja_compiles` 0 (macOS, Linux, clang2rust). Gate code not changed by the new diff. |
-| 8 | 08-01: `slicecache-measure baseline` adds objects to a cumulative state, BLAKE3 whole-file dedup, zstd-1 sizes; each row carries it | VERIFIED | `baseline.rs` unchanged; `whole_file_duplicates_count_once_over_runs` and `a_state_file_in_the_build_folder_is_refused` pass. Every cache row has `baseline{...}`. |
-| 9 | 08-01: report has the abseil macOS table (N, cold, warm, folder, series 4, no cache, reasons, disk ratios, baseline ratios, time, ctest) | VERIFIED | `docs/measurements/cmake-front.md` unchanged and complete; ctest 359/359 in the `smoke` field. |
-| 10 | 08-02: nothing built, configured or written in the owner's clang2rust repo | VERIFIED | `git clone -q --no-hardlinks` into WORK (line 401), configure with `-S` on the clone. New test evidence: a WORK in `~/projects/clang2rust` is refused by `cmake_front_refuses_a_work_folder_of_the_owner`. |
-| 11 | 08-02: the clang2rust profile configures like the owner (LLVM 22.1.4, Ninja, Debug, tests on) with explicit launchers and empty RUSTC_WRAPPER | VERIFIED | Profile kept in the script; rows `compiler` "clang version 22.1.4"; tests-ON rows N = 1,141. |
-| 12 | 08-02: rows for cold, 2 warm, worktree and series of 4, each valid | PASSED (override) | src part (N = 377): 11 valid rows (cold, 2 warm, folder, c2-c4, and 4 ccache rows). Tests-ON matrix measured 2026-12-25: 9 rows (slicecache cold, warm, folder, c2-c4; ccache cold, warm, folder), valid: false only because the server got 1,141 compile requests for 1,142 entries. Override 1. |
-| 13 | 08-02: ccache reference arm (sandboxed CCACHE_DIR and CCACHE_CONFIGPATH) has cold, 2 warm, worktree rows | VERIFIED | 4 `arm: ccache` rows, all valid. The config check now reads `ccache -p` once and greps the text; the checks are the same (`base_dir` from the WORK config file, or with `REF_DEFAULT=1` only `cache_dir` in WORK). |
-| 14 | 08-02: second-folder result split into kept-per-folder and other misses | VERIFIED | clang2rust folder row `folder_split` {misses 2, kept_per_folder 2, other_misses 0, matches_row true}. |
-| 15 | 08-02: committed clang2rust rows and report hold only aggregates | VERIFIED | `! grep -Eq '/Users/\|clang2rust/\|\.cpp' clang2rust-macos.jsonl` succeeds; `commit` null. |
-| 16 | 08-03: cmake-peer.sh runs only on slicecache-a and slicecache-b | VERIFIED | Lines 36-45 of `cmake-peer.sh`. New test evidence: `cmake_peer_refuses_a_machine_that_is_not_allowed` passes (other names, the same name twice, and three names are refused). |
-| 17 | 08-03: `cargo test -p slicecache --test cpp` with ninja required passes with GCC before Linux numbers | VERIFIED | The 19-of-19 run on slicecache-a is in the report; independent: CI Ubuntu job with `SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache`. The workspace run on this code passed (505 passed, 0 failed). |
-| 18 | 08-03: abseil matrix with GCC 13.3 on slicecache-a has valid rows with the same fields | VERIFIED | `abseil-linux.jsonl`: 9 valid rows, cold 1, warm 439 x3, folder 439, series 438/377/439, nocache. |
-| 19 | 08-03: peer run: B empty store, other folder length, 3 runs with bytes_received vs bytes_served_peers, hits vs N, bad_chunks 0, time; B no cache and B local; equal toolchains | VERIFIED | `abseil-peer.jsonl`: A cold, B peer x3, B nocache, B local; `toolchain_equal` true on all 6 rows; `bad_chunks` 0. |
-| 20 | 08-03: clang2rust on Linux follows D-28 | PASSED (override) | Probe ran 2026-12-25; blocked by clang2rust source (macOS-only headers); `clang2rust-linux.txt` and cmake-front.md give the reason (PR #129). Override 2. |
-| 21 | 08-03: report gives macOS and Linux side by side, two-machine bytes, Phase 9 verdict; 09-CONTEXT.md has a note | VERIFIED | Report sections present and unchanged; `09-CONTEXT.md` "## Phase 8 result". |
+| 1 | SC1: one script measures abseil-cpp cold, warm, second folder and a series of 3+ commits, and reports hit rate, non-cacheable reasons, disk use against plain entries, and time | ✓ VERIFIED | `cmake-front.sh` steps `count cold warm folder series nocache` (unchanged in kind). Matrix Darwin rows (made with `cmake-front.sh`, matrix/c-cpp.md "Code"): nocache, cold 2/439, warm 439/439, folder 439/439, all valid. Night series rows of `abseil-macos.jsonl`: c1 2, c2 438, c3 377, c4 439 of 439, all valid, `not_cached` `{}`. Each row has entry bytes, disk bytes, baseline, wall and CPU. |
+| 2 | SC2: the same measurement between two machines reports the bytes that the second machine received from its peer | ✓ VERIFIED | `abseil-peer.jsonl` 8 rows, all valid. B peer x3: `bytes_received` 169,958,869 / 170,594,567 / 170,557,647; 439/439; `bad_chunks` 0; `toolchain_equal` true. New night-gtest row: B 439/439 from the peer, 170,372,005 bytes, `extra_roots` 1, googletest at another path on B. |
+| 3 | SC3: the script runs on macOS with Apple clang and on Linux with GCC, and the report gives both | ✓ VERIFIED | Darwin rows (Apple clang) in the matrix and `abseil-macos.jsonl`; `abseil-linux.jsonl` 9 valid rows, GCC 13.3.0. Report section "macOS and Linux side by side" (line 193). |
+| 4 | 08-01: the tiny profile runs end to end, one row per build, warm and folder hits = N minus non-cacheable | ✓ VERIFIED | The `tiny` profile is in the script (lines 116, 268). Evidence of the run is the 08-01 record; not run again here. The same step code made the valid abseil and clang2rust rows. See the Info row on `keepdepfile`. |
+| 5 | 08-01: each row holds project, platform, compiler, step, label, N, hits and misses, `not_cached`, slicecache stats, wall and CPU, load, slicecache SHA | ✓ VERIFIED | Keys read from the JSONL rows, old and new; new rows add `extra_roots` and `side_files`/`side_distinct` in `baseline`. |
+| 6 | 08-01: the measurement never uses the owner's caches | ✓ VERIFIED | Every `slicecache` row in all files has `location_ok: true`. Guards in the script: WORK refusals (lines 85-96, including `~/Library/Caches` and `~/.local/share/slicecache`), all `SCCACHE_*`, `CCACHE_*` and `SLICECACHE_*` of the caller unset (lines 144-146; `EXTRA_ROOTS` is read before that from its own name), `RUSTC_WRAPPER=` (line 158), port 4226 only in a comment (line 46). `cmake_front_refuses_a_work_folder_of_the_owner` ok in CI. |
+| 7 | 08-01: second-folder gate (no first-root path in objects; `ninja -n` has no compile) | ✓ VERIFIED | All `folder` rows have `gate_path_objects` 0 (where the arm records it) and `gate_ninja_compiles` 0: abseil macOS, matrix, Linux, and both clang2rust folder rows. |
+| 8 | 08-01: `slicecache-measure baseline` adds objects to a cumulative state, BLAKE3 whole-file dedup, zstd-1 sizes; each row carries it | ✓ VERIFIED | `baseline.rs` keeps the BLAKE3 set and zstd level 1 (`add_file`); side files are added with the same dedup. Four baseline tests ok in CI. Cache rows carry `baseline`; the night rows show `side_files` 439 per build. |
+| 9 | 08-01: the report has the abseil macOS (Apple clang) table: N, cold, warm, second folder, series of 4, no-cache time, non-cacheable reasons, disk/entry and baseline/disk after cold and after the series, wall and CPU, ctest on builds from the cache | ✓ VERIFIED | `cmake-front.md`: main table (lines 39-44) from the matrix rows: N 439, no cache 1,584 s CPU, cold, warm, folder, not cacheable 0, disk/entry 0.227, baseline/disk 0.836, wall and CPU. I checked the ratio from the row: 170,848,256 / 753,962,032 = 0.2266, 142,899,857 / 170,848,256 = 0.836. Series table (lines 66-80) from the night rows: c1 to c4 with 0.226 and 0.855 after cold, 0.178 and 0.986 after c4. ctest: 359 of 359 on warm, folder and no cache (matrix `smoke` field). |
+| 10 | 08-02: nothing is built, configured or written in the owner's repository | ✓ VERIFIED | `git clone -q --no-hardlinks` of the owner's repository into WORK (`cmake-front.sh` line 406); the WORK guard refuses a WORK in or around it (lines 92-96); `cmake_front_refuses_a_work_folder_of_the_owner` ok. Report Method: the link of the owner's `compile_commands.json` and its `git status` were the same before and after. |
+| 11 | 08-02: the clang2rust profile configures like the owner (LLVM 22.1.4, Ninja, Debug, tests on) with explicit launchers and empty `RUSTC_WRAPPER` | ✓ VERIFIED | The 9 tests-ON rows of 2026-12-25: `compiler` "clang version 22.1.4", N 1,142 (tests on), `location_ok` true, the main program ran `--help` with exit 0 on the cache builds. Explicit launchers and `RUSTC_WRAPPER=` are in the script. |
+| 12 | 08-02: rows exist for cold, 2 warm, a worktree and a series of 4 first-parent develop commits that change the C++ sources; each row is valid (no eviction, no refusal, the main program runs `--help` with exit 0 on builds from the cache) | ✓ VERIFIED | Reading: the truth names the steps and its own validity rule; "tests on" is in truth 11, not in this truth. The src part (tests OFF, N = 377, 2026-12-23) has every step that the truth names: cold, warm x2, folder, series c2 to c4, all with `valid: true`, `evicted` 0, `refused` 0, smoke ok on the cache builds; plus 4 valid ccache rows. See the Warning row on the tests-ON rows, and "Note on truth 12" below. No override is used. |
+| 13 | 08-02: ccache reference arm (sandboxed `CCACHE_DIR` and `CCACHE_CONFIGPATH`) has cold, 2 warm, worktree rows | ✓ VERIFIED | src part: 4 `arm: ccache` rows (cold, warm x2, folder), all valid. Tests-ON: cold, warm, folder (marked not valid, see Warning). |
+| 14 | 08-02: the second-folder result is split into kept-per-folder and other misses | ✓ VERIFIED | src folder row: `folder_split` misses 2, kept per folder 2, other 0, `matches_row` true. Tests-ON folder row: misses 679, kept per folder 679, other 0, `matches_row` true. |
+| 15 | 08-02: the committed clang2rust rows and report hold only aggregates | ✓ VERIFIED | Privacy grep (scope item 4) succeeds; `commit` null in all rows; the report names commits only as c1 to c4. |
+| 16 | 08-03: `cmake-peer.sh` runs only on slicecache-a and slicecache-b | ✓ VERIFIED | Lines 40-45 unchanged; `cmake_peer_refuses_a_machine_that_is_not_allowed` ok in CI. |
+| 17 | 08-03: `cargo test -p slicecache --test cpp` with ninja required passes with GCC before Linux numbers | ✓ VERIFIED | The 19-of-19 run on slicecache-a is in the 08-03 record. Independent: CI job `rust` (Ubuntu, GCC, `SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache`) passes `tests/cpp.rs` at d857c5e. |
+| 18 | 08-03: abseil matrix with GCC 13.3 on slicecache-a has valid rows with the same fields | ✓ VERIFIED | `abseil-linux.jsonl` unchanged: 9 valid rows, cold 1, warm 439 x3, folder 439, series 438/377/439, nocache. |
+| 19 | 08-03: peer run: B with an empty store, folder of another length, 3 runs with bytes received against bytes served, hits against N, bad chunks 0, time; B no cache and B local; equal toolchains | ✓ VERIFIED | `abseil-peer.jsonl`: A cold, B peer x3, B nocache, B local (2026-12-24), `toolchain_equal` true, `bad_chunks` 0, wall and CPU in each row. |
+| 20 | 08-03: clang2rust on Linux follows D-28: a probe of at most 90 minutes; if configure and the main target build pass, a src-only peer run; else the report names the reason and Linux stays abseil only | ✓ VERIFIED | The probe ran on 2026-12-25 on slicecache-a (PR #129, about 45 minutes from the first install to the stop, as PR #129 states). The build did not pass: it stopped after 333 of 377 compiles, because one source file includes macOS-only system headers with no platform guard. So the "else" branch applies, and it holds: `clang2rust-linux.txt` and `cmake-front.md` "clang2rust on Linux: the probe of 2026-12-25" (lines 245-250) give the reason; there is no clang2rust peer file; Linux stays abseil only. No override is needed. |
+| 21 | 08-03: the report gives macOS and Linux side by side, the two-machine bytes, a Phase 9 verdict; `09-CONTEXT.md` has a note | ✓ VERIFIED | Report sections "macOS and Linux side by side" (193), "Two machines" (252), "Phase 9 verdict" (349); `09-CONTEXT.md` "## Phase 8 result" (line 136). |
 
-**Score:** 21/21 truths verified (19 VERIFIED, 2 PASSED by override; 0 present, behavior-unverified)
+**Score:** 21/21 truths verified (0 by override; 0 present, behavior-unverified)
 
-Both overrides still hold: they rest on owner decisions about the extra project clang2rust, the script change does not touch them, and the roadmap criteria rest on abseil-cpp.
+### Note on truth 12 (the tests-ON matrix)
+
+My reading: truth 12 lists the steps and gives its own validity rule; the "tests on" configuration is part of truth 11. The src-part rows meet every element of truth 12, so it is VERIFIED with no override.
+
+The tests-ON matrix of 2026-12-25 is extra evidence, not the basis of the verdict. It has cold, one warm, folder and series c2 to c4 for slicecache, and cold, one warm and folder for ccache. By the truth's own rule (no eviction, no refusal, `--help` exit 0) its rows are good. But all 9 rows have `valid: false` with the reason `hits + misses != N - not_cached`: in each step the server got 1,141 compile requests for the 1,142 entries of `compile_commands.json` (cause not found; 0 cache errors, 0 compile failures). This is the Warning row below. The plan's Task 2 asked for this matrix with the tests on, and its automated check (`all(x['valid'] for x in r)`) fails on the committed file.
+
+The owner's decision of 2026-12-23 was only to stop the tests-ON steps. The owner did not rule on the 9 rows measured later, so this report does not cite that decision as an acceptance of anything.
 
 ### Advisory (New Scope, Unevidenced)
 
@@ -107,110 +118,88 @@ None.
 
 | Artifact | Expected | Status | Details |
 |---|---|---|---|
-| `scripts/measure/cmake-front.sh` | single-machine runner, profiles tiny/abseil/clang2rust | VERIFIED | `bash -n` passes; the three profiles and the steps are present; also holds the later SQLite profile and sccache arm |
-| `scripts/measure/cmake-report.py` | JSONL to Markdown | VERIFIED | unchanged |
-| `scripts/measure/cmake-peer.sh` | two-machine driver | VERIFIED | `bash -n` passes; machine check, `orb -m`, peer steps kept; key cleanup now also on failure |
-| `crates/slicecache-measure/src/baseline.rs` | per-file zstd baseline | VERIFIED | unchanged; its tests pass |
-| `crates/slicecache-measure/tests/baseline_cli.rs` | baseline tests (+ guard tests added by 08-VALIDATION) | VERIFIED | 5 tests, all `ok` in the log |
-| `docs/measurements/cmake-front.md` | report | VERIFIED | unchanged |
-| `docs/measurements/cmake-front/abseil-macos.jsonl` | raw rows | VERIFIED | 9 rows, all valid |
-| `docs/measurements/cmake-front/abseil-linux.jsonl` | raw rows | VERIFIED | 9 rows, all valid |
-| `docs/measurements/cmake-front/abseil-peer.jsonl` | peer rows | VERIFIED | 6 rows, all valid |
-| `docs/measurements/cmake-front/clang2rust-macos.jsonl` | aggregate rows | VERIFIED | 20 rows (11 src valid, 9 tests-ON of 2026-12-25 marked not valid (1,141 requests for 1,142 entries); override 1) |
-| `docs/measurements/cmake-front/clang2rust-peer.jsonl` | only if the D-28 probe passed | N/A | not made (override 2) |
+| `scripts/measure/cmake-front.sh` | single-machine runner, profiles tiny, abseil, clang2rust | ✓ VERIFIED | `bash -n` passes; `EXTRA_ROOTS` and `keepdepfile` added |
+| `scripts/measure/cmake-report.py` | JSONL to Markdown | ✓ VERIFIED | unchanged |
+| `scripts/measure/cmake-peer.sh` | two-machine driver | ✓ VERIFIED | `bash -n` passes; machine check unchanged |
+| `crates/slicecache-measure/src/baseline.rs` | per-file zstd baseline | ✓ VERIFIED | side files added; tests ok |
+| `crates/slicecache-measure/tests/baseline_cli.rs` | baseline and guard tests | ✓ VERIFIED | 7 tests, all ok in CI |
+| `docs/measurements/cmake-front.md` | report | ✓ VERIFIED | restructured; tables agree with the rows that they name |
+| `docs/measurements/cmake-front/abseil-macos.jsonl` | raw rows | ✓ VERIFIED | 13 rows, all valid (9 of 08-01, marked superseded in the report; 4 night series) |
+| `docs/measurements/matrix/cpp-abseil.jsonl` | rows of the main macOS table | ✓ VERIFIED | Darwin `none` and `slicecache` rows: 4, all valid |
+| `docs/measurements/cmake-front/abseil-linux.jsonl` | raw rows | ✓ VERIFIED | 9 rows, all valid |
+| `docs/measurements/cmake-front/abseil-peer.jsonl` | peer rows | ✓ VERIFIED | 8 rows, all valid |
+| `docs/measurements/cmake-front/clang2rust-macos.jsonl` | aggregate rows | ✓ VERIFIED | 20 rows: 11 src valid, 9 tests-ON with `valid: false` (Warning) |
+| `docs/measurements/cmake-front/clang2rust-linux.txt` | reason when the D-28 probe does not pass | ✓ VERIFIED | names the probe and the blocker |
 
 ### Key Link Verification
 
 | From | To | Via | Status | Details |
 |---|---|---|---|---|
-| cmake-front.sh | lib.sh | `. "$here/lib.sh"` | WIRED | unchanged |
-| cmake-front.sh | linked sccache | explicit `-DCMAKE_*_COMPILER_LAUNCHER` | WIRED | `configure` cmake branch unchanged |
-| cmake-report.py | cmake-front.md | rendered tables | WIRED | unchanged |
-| cmake-front.sh | owner's clang2rust | read-only clone | WIRED | `git clone -q --no-hardlinks` at line 401 |
-| cmake-front.sh | ccache | `CCACHE_DIR`, `CCACHE_CONFIGPATH` in WORK | WIRED | same checks, now on the text of one `ccache -p` call |
-| cmake-peer.sh | cmake-front.sh | `orb -m <machine> bash` | WIRED | `${FRONT:-cmake-front.sh}` at line 82 |
-| cmake-front.md | 09-CONTEXT.md | Phase 9 verdict note | WIRED | unchanged |
+| `cmake-front.sh` | `lib.sh` | `. "$here/lib.sh"` | ✓ WIRED | unchanged |
+| `cmake-front.sh` | linked sccache | explicit `-DCMAKE_*_COMPILER_LAUNCHER` | ✓ WIRED | unchanged |
+| `cmake-front.sh` | owner's repository | read-only clone `--no-hardlinks` | ✓ WIRED | line 406 |
+| `cmake-front.sh` | ccache | `CCACHE_DIR`, `CCACHE_CONFIGPATH` in WORK | ✓ WIRED | unchanged |
+| `cmake-front.sh` | `slicecache-measure baseline` | per-build baseline into the row | ✓ WIRED | night rows carry `side_files` |
+| `cmake-peer.sh` | `cmake-front.sh` | `orb -m <machine> bash` | ✓ WIRED | `EXTRA_ROOTS`/`GTEST_DIR` per machine added |
+| `cmake-front.md` | JSONL rows | tables | ✓ WIRED | main table names the matrix rows; series table names the night rows |
+| `cmake-front.md` | `09-CONTEXT.md` | Phase 9 verdict note | ✓ WIRED | unchanged |
 
 ### Data-Flow Trace (Level 4)
 
 | Artifact | Data | Source | Real data | Status |
 |---|---|---|---|---|
-| cmake-front.md tables | hits, bytes, ratios, times | committed JSONL rows (unchanged since b5c5106) | yes: the rows were read again and agree with the report | FLOWING |
+| `cmake-front.md` tables | hits, bytes, ratios, times | the JSONL rows that each table names | yes: hits, CPU and ratios of the main table and the night series table agree with the rows | FLOWING |
 
 ### Behavioral Spot-Checks
 
 | Behavior | Command | Result | Status |
 |---|---|---|---|
-| Scripts parse | `bash -n cmake-front.sh && bash -n cmake-peer.sh` | ok | PASS |
-| Committed records unchanged | `git diff --quiet b5c5106 HEAD -- docs/measurements/cmake-front docs/measurements/cmake-front.md crates/slicecache-measure/src scripts/measure/cmake-report.py` | exit 0 | PASS |
-| No code change after 90a535b | `git diff --stat 90a535b HEAD -- . ':!.planning'` | empty | PASS |
-| Row counts and validity | python3 read of the JSONL files | abseil macOS 9/9, Linux 9/9, peer 6/6; clang2rust 11 of 14 | PASS |
-| No private data in clang2rust rows | `! grep -Eq '/Users/\|clang2rust/\|\.cpp' clang2rust-macos.jsonl` | ok | PASS |
-| Guard tests and baseline tests | the five `baseline_cli` tests in the orchestrator's log | all `ok` | PASS |
-| Measurement scripts, builds, cargo | not run by the verifier | hard rules of this pass | SKIP |
+| Scripts parse | `bash -n cmake-front.sh && bash -n cmake-peer.sh` | ok | ✓ PASS |
+| Baseline and guard tests | CI run 51772751526, both jobs | all ok | ✓ PASS |
+| Night tables against rows | python3 read of the `night-mac` rows | abseil series: disk/entry 0.226 and 0.178, baseline/disk 0.855 and 0.986, CPU 1,186 / 241 / 503 / 202 s; tests-ON: store 3,257 MiB, baseline 3,727 MiB, folder +610 MiB, after c4 6,228 against 8,694 MiB; all as in the report | ✓ PASS |
+| Row counts and validity | python3 read of all JSONL files | abseil macOS 13/13, matrix Darwin 4/4, Linux 9/9, peer 8/8; clang2rust 11 valid of 20 | ✓ PASS |
+| `location_ok` and folder gates | python3 read | all slicecache rows `location_ok` true; all folder gates 0 | ✓ PASS |
+| No private data in clang2rust rows | grep | ok | ✓ PASS |
+| Measurement scripts, builds | not run | rule of this pass | ? SKIP |
 
 ### Probe Execution
 
-No probe is declared by the plans and no `scripts/*/tests/probe-*.sh` exists. Not applicable.
+No `scripts/*/tests/probe-*.sh` exists and the plans declare none. The D-28 "probe" is a measurement step, not a probe script; its result is checked in truth 20.
 
 ### Requirements Coverage
 
 | Requirement | Source Plan | Description | Status | Evidence |
 |---|---|---|---|---|
-| CMEAS-01 | 08-01, 08-02 | A script measures a real CMake project (abseil-cpp first): cold, warm, second folder, series of 3+; hit rate, non-cacheable reasons, disk against plain entries, time | SATISFIED | Truths 1, 4-9. REQUIREMENTS.md: checked, "Complete" |
-| CMEAS-02 | 08-03 | The same measurement between two machines reports bytes received from the peer | SATISFIED | Truths 2, 19. REQUIREMENTS.md: checked, "Complete" |
-| CMEAS-03 | 08-01, 08-03 | Runs on macOS (Apple clang) and Linux (GCC) | SATISFIED | Truths 3, 17, 18. REQUIREMENTS.md: checked, "Complete" |
+| CMEAS-01 | 08-01, 08-02 | A script measures a real CMake project (abseil-cpp first): cold, warm, second folder, series of 3+; hit rate, non-cacheable reasons, disk against plain entries, time | ✓ SATISFIED | Truths 1, 4-9 |
+| CMEAS-02 | 08-03 | The same measurement between two machines reports bytes received from the peer | ✓ SATISFIED | Truths 2, 19 |
+| CMEAS-03 | 08-01, 08-03 | Runs on macOS (Apple clang) and Linux (GCC) | ✓ SATISFIED | Truths 3, 17, 18 |
 
-No orphaned requirements: REQUIREMENTS.md maps only CMEAS-01 to CMEAS-03 to Phase 8 (lines 84-86), and all three IDs appear in the plan frontmatter.
+The new `requirements-completed` fields (08-02: CMEAS-01; 08-03: CMEAS-02, CMEAS-03) agree with the plans. REQUIREMENTS.md maps no other ID to Phase 8.
 
 ### Anti-Patterns Found
 
 | File | Line | Pattern | Severity | Impact |
 |---|---|---|---|---|
-| (phase files) | - | TBD/FIXME/XXX | none found | - |
-| `clang2rust-macos.jsonl` | rows 12-20 | the server got 1,141 compile requests for the 1,142 entries of compile_commands.json (tests-ON matrix of 2026-12-25) | Info | rows marked not valid, not used for any criterion; 0 cache errors. Not the PR #97 cause (these builds include PR #97); which entry does not reach the server is not known |
-
-### Deferred items (deferred-items.md)
-
-Both items are marked resolved, and the code agrees:
-
-- Get before the store opens: PR #97. `crates/slicecache/src/late_cache.rs` has `a_get_before_a_slow_open_ends_is_counted_as_a_miss` (ok in the log); `cmake_uses_the_launcher_and_a_rebuild_gets_hits` is also ok.
-- Socket folder must be private: PR #98. `crates/slicecache-store-slicefs/src/folder.rs:209` gives the "chmod 700" message; tests in `crates/slicecache/tests/daemon.rs` and `sccache.rs` check it.
-
-### Code review findings (08-REVIEW.md and 08-REVIEW-DISPOSITION.md)
-
-The disposition file now records all 8 findings as `fixed` (PR #105, open 0). The fix of each is present in the source read for this pass:
-
-| Finding | Fix present in source | Test |
-|---|---|---|
-| WR-01: `count` crashes for PROJECT=sqlite | yes: `step_count` stops with a message for make builds | none |
-| WR-02: make build with no launcher call gives a valid N = 0 row | yes: `build` stops when `.compiles` is 0 | none |
-| IN-01: `requests_not_compile` folded into `not_cached` for every project | yes: only when `build_sys` is make | none |
-| IN-02: `cmake-peer.sh` does not send the new arm variables | yes: `front_env` sends them | none |
-| IN-03: shellcheck directive on the wrong line | yes: removed; `du` folder quoted (always one folder) | none |
-| IN-04: `ident.json` on later rows of the same WORK | yes: only when `ident.key` matches | none |
-| IN-05: group key left on the machines when a run fails | yes: `key_put`/`key_drop` with an EXIT trap | none |
-| IN-06: `until ... \| grep -q` under pipefail | yes: answer read into a variable, then searched | none |
-
-None of these touches a must-have of this phase: they are about the later SQLite, stock-sccache and Rust-peer arms, or about failure paths outside the committed measurement. The CMake path of the committed rows is functionally the same.
+| (changed files) | - | TBD/FIXME/XXX | none | - |
+| `clang2rust-macos.jsonl` | rows 12-20 | 9 tests-ON rows with `valid: false`: 1 of 1,142 entries of `compile_commands.json` does not reach the server in each step; cause not known; one warm build per arm | ⚠️ Warning | Not used for a roadmap criterion. The plan 08-02 automated check (`all(x['valid'] for x in r)`) fails on the committed file. See "Note on truth 12". |
+| `08-03-PLAN.md` / `cmake-front.md` | 256, 268 | `verify.artifacts` pattern `bytes_received` not in the report (the report says "Bytes received") | ℹ️ Info | Literal pattern only; the bytes are in the report |
+| `08-02-PLAN.md` / `cmake-front.sh` | 406 | `verify.key-links` pattern `clone --no-hardlinks` does not match `clone -q --no-hardlinks` | ℹ️ Info | Literal pattern only; the read-only clone is there |
+| `cmake-front.md` | 243 | "clang2rust on Linux was not measured (D-28): the time rule of this run ..." stands before the probe section (245) that gives the later result | ℹ️ Info | Old text; the next section and `clang2rust-linux.txt` give the result. Line 410 ("clang2rust was not built on Linux") is also old. |
+| `cmake-front.md` | Limits, about line 403 | "The numbers on this page are from runs before the fix" (side files), but the night series table (baseline 139.2 MiB) is from a run after the fix | ℹ️ Info | The night series baseline counts side files, the matrix row (136.3 MiB) does not; the two ratios (0.836 and 0.855) are not equal for that reason |
+| `cmake-front.sh` | 492 | `-- -d keepdepfile` is a Ninja option; the tiny profile was not run again after this change | ℹ️ Info | The night runs (abseil, clang2rust) used it with Ninja and gave valid rows; make builds take the other branch |
 
 ### Human Verification Required
 
-None. This is a measurement phase; its results are committed rows and a report, and they were checked against each other, against the script source and against the test log.
+None.
 
 ### Gaps Summary
 
-No gaps and no new warnings. The roadmap criteria rest on abseil-cpp, and the committed abseil rows support all three on both platforms and between two machines. The script changes since the last verification close the review findings and make pipes safe under pipefail; they keep the CMake path, the owner-cache guards and the two-machine restriction, and three of those guards now have passing tests. Two plan truths about clang2rust stay carried by the owner overrides above.
+No gaps. The roadmap criteria rest on abseil-cpp, and its rows support all three on both platforms and between two machines; the restructured report agrees with the rows it names. Both overrides of the last report are removed:
 
-Things to know:
-
-- The tiny self-test time ("under 5 minutes") and the GCC test run on slicecache-a were not run again; they rest on the 08-01 and 08-03 records and on CI.
-- The macOS abseil rows of 08-01 were taken before the 4-job rule (load 41 to 168). The report says to compare their hits and CPU time only.
-- The WR-01 to IN-06 fixes have no tests of their own (they need real builds or machines). A later re-run of the SQLite or peer arms is their first real check.
-- `a_compile_never_reaches_another_sccache` was not in the local run (port 4226); CI runs it. It is not a test of this phase.
-- If the covered files change again, this report must be run again; the covered digest above is bound to the present text.
+- Truth 20 (D-28) now holds on its own: the probe ran, did not pass, and the fallback branch is in the records.
+- Truth 12 holds on its own words through the valid src-part rows. The owner's decision of 2026-12-23 (stop the tests-ON steps) does not cover the tests-ON rows measured later, so it is not cited as an acceptance. Those 9 rows are a Warning: one warm build per arm, and `valid: false` because one compile request is missing in each step.
 
 ---
 
-_Verified: 2026-12-25T05:30:00Z (code HEAD 90a535b)_
+_Verified: 2026-12-25T15:27:19Z_
 _Verifier: Claude (gsd-verifier)_

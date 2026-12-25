@@ -1,7 +1,7 @@
 ---
 phase: 07-c-c-launcher-setup
-verified: 2026-12-25T06:15:07Z
-verified_head: edb1b19
+verified: 2026-12-25T15:27:19Z
+verified_head: df2aebd
 status: passed
 score: 14/14 must-haves verified
 covered_files:
@@ -18,15 +18,13 @@ covered_files:
   - "crates/slicecache/tests/setup.rs"
   - "docs/cpp.md"
   - "install.sh"
-covered_digest: "v4:sha256:459fba086c5ed1078bc5cdc7c2d3cba5a16fef51051cc9d0fa670fc3de1ba892"
+covered_digest: "v4:sha256:b5db19579c1dc131b6f261ab43e402c61ca5b3ef49d20a85f9690a7f97f936f7"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
-  previous_status: human_needed
-  previous_score: 12/14
-  gaps_closed:
-    - "Truth 13: a project like clang2rust: the env launcher wins over its `if(CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)` default (was PRESENT_BEHAVIOR_UNVERIFIED; now tested by `a_guarded_cmake_project_in_two_worktrees_uses_slicecache_and_shares_the_objects`, PR #124)"
-    - "Truth 14: a project like clang2rust: a second worktree gets hits, and the object holds no path of the first folder (was PRESENT_BEHAVIOR_UNVERIFIED; now tested by the same test)"
+  previous_status: passed
+  previous_score: 14/14
+  gaps_closed: []
   gaps_remaining: []
   regressions: []
 ---
@@ -34,119 +32,121 @@ re_verification:
 # Phase 7: C/C++ Launcher Setup Verification Report
 
 **Phase Goal:** A user switches the C/C++ launcher on and off with one command, and setup tells the user about conflicts before a build uses the wrong tool.
-**Verified:** 2026-12-25T06:15:07Z
+**Verified:** 2026-12-25T15:27:19Z
+**Code HEAD:** develop df2aebd (worktree `final-reverify`)
 **Status:** passed
-**Re-verification:** Yes, after the gap closure in PR #124. This report is for develop edb1b19.
+**Re-verification:** Yes. The last report (passed, 14/14, edb1b19) went stale because covered files changed. It had no `gaps:`, so all 14 truths were checked again at this HEAD.
 
-**History:**
-- First report: passed, 14/14, HEAD 26b3cc3. Truths 13 and 14 had only a smoke run as evidence.
-- Second report: human_needed, 12/14, HEAD 90a535b (2026-12-25T05:25:48Z). The phase 7 files changed after 26b3cc3 in PRs #106 to #110 and #116 to #121. The `CCACHE_*` warning became value-based (07-REVIEW WR-01). `setup --ccache --off` was added. `run_for` and `stop_helpers` were fixed (WR-02, WR-03). `config_and_store` refuses an absent named config file (WR-04). Socket names come from a BLAKE3 hash (IN-01). The ccache version parser was fixed (IN-02). All 7 review findings are `fixed`, and 07-SECURITY.md has `threats_open: 0`. Truths 13 and 14 had no test, and #103 and #120 had changed the wrapper since the smoke run. So they were PRESENT_BEHAVIOR_UNVERIFIED.
-- This report: PR #124 adds the e2e test `a_guarded_cmake_project_in_two_worktrees_uses_slicecache_and_shares_the_objects` (crates/slicecache/tests/setup.rs, lines 616-733). It closes truths 13 and 14.
+## What changed since the last report (edb1b19..df2aebd)
 
-**Method (delta check):** `git diff --stat 90a535b edb1b19 -- crates install.sh docs` shows only three files. `crates/slicecache/tests/setup.rs` has +119 lines and no removed lines, so the older tests did not change. `docs/cpp.md` has 5 changed lines. `docs/measurements/path-defines.md` also changed, but it is not a covered file and no truth uses it. `.github/workflows/rust.yml` also changed (PR #123 adds a CI job for the unit tests of the sccache fork); it is not a covered file. No file under `crates/slicecache/src/` and no `install.sh` change. Thus the evidence of truths 1 to 12 from the second report stays valid. I read the new test and its helpers (`Machine::command`, `sh`, `wait_until`, `common::cpp::holds`). I ran no cargo command, no build and no setup. The run evidence for the new test is from CI: see Behavioral Spot-Checks.
+- `crates/slicecache/src/config.rs`: new `own_real_folder()` (socket folder check for the sccache front and the ccache helper) and `SLICECACHE_EXTRA_ROOTS` in the test-only list `NOT_FOR_THE_SERVER`. No function that setup calls (`env_file()`, `home()`, `variables()`, `programs_folder()`, `config_and_store()`) changed.
+- `crates/slicecache/tests/setup.rs`:
+  - `cmake_uses_the_launcher_and_a_rebuild_gets_hits` (f641397): before the rebuild after the wipe, the test starts the server and waits until `stats` answers (`uptime_seconds`), so a slow store open cannot make a hit a miss (lines 594-602). The assertions on the hits did not change.
+  - `a_guarded_cmake_project_in_two_worktrees_uses_slicecache_and_shares_the_objects` (0b60f26): the control project is now built, and the test asserts that the fake ccache was called for the 3 `.cpp` compiles (lines 696-705). This closes the Info note of the last report (the control asserted only the guard condition).
+- `docs/cpp.md`: the CPU figure in the first paragraph ("5 to 6 times less CPU", was 4.5), the new section "A dependency outside the project" (`SLICECACHE_EXTRA_ROOTS`), and that variable in the list of settings that the helper does not give to the server.
+- `07-0x-SUMMARY.md`: frontmatter only (`requirements-completed`).
+- No change to `setup.rs`, `setup/launcher.rs`, `setup/conflicts.rs`, `setup/ccache.rs`, `lib.rs` or `install.sh` (`git diff edb1b19 df2aebd` is empty for them).
 
-**docs/cpp.md delta:** the path section now says that the map is added only for compilers that are new enough (this agrees with #120). The Limits section now names `$XDG_STATE_HOME/slicecache/compilers` and adds a "socket folder" item. No truth of phase 7 depends on these lines.
+## Evidence scope
+
+I did not run cargo. All code at df2aebd is the same as at develop d857c5e (`git diff --stat d857c5e df2aebd -- . ':!.planning'` shows only measurement docs). CI run 51772751526 on d857c5e ended `success`: job `rust` (Linux, 160053796361) 512 passed, 0 failed; job `macos` (160053796171) 513 passed, 0 failed; no `FAILED` or `panicked` line in either log. Both Test steps set `SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache`, so the CMake tests panic instead of skipping when a tool is missing. Each test cited below is `ok` one time in each log. I looked up every test of `tests/setup.rs` by name: all 23 are `ok` one time on Linux and one time on macOS (among them `setup_adds_one_line_to_the_shell_profile_and_off_removes_it`, `zsh_with_zdotdir_set_in_zshenv_gets_the_launcher_in_each_shell`, `a_profile_that_is_not_utf8_gets_and_loses_the_line`, `a_profile_that_cannot_be_written_does_not_stop_setup_or_off`, `conflicts_are_warnings_that_ask_for_a_new_configure`, `another_remote_storage_of_ccache_is_a_warning`). The `setup::` unit tests (launcher, conflicts, ccache group): 39 lines, all `ok`, in each log.
+
+`verify.artifacts`: 07-01 3/3, 07-02 3/3 (exit 0). `verify.key-links`: 07-01 3/3, 07-02 3/3 (exit 0). The PLANs have no `<human-check>` block and no `prohibitions:` block.
 
 ## Goal Achievement
 
 ### Observable Truths
 
-The ROADMAP success criteria (SC) come first, then the PLAN truths and the owner decisions of 07-CONTEXT.md. The PLAN truths that name `.zshrc` or `[ -f F ] && . F` are taken in the amended form (amendment of 2026-12-22 in `07-CONTEXT.md`).
+ROADMAP SC1 to SC3 first, then the PLAN truths and the owner decisions of 07-CONTEXT.md. The PLAN truths that name `.zshrc` or `[ -f F ] && . F` are taken in the amended form (amendment of 2026-12-22 in 07-CONTEXT.md).
 
 | # | Truth | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | SC1: `setup` writes an env file that sets both CMake launcher variables to the linked `sccache` and prints the one line to source it. After the line is sourced, a new CMake configure and build use slicecache, and a rebuild after a wipe gets hits | VERIFIED | Carried forward (no source change since 90a535b). `run()` calls `launcher::env_text(wrapper, &env_old)` and prints the `C/C++:` source line. `cmake_uses_the_launcher_and_a_rebuild_gets_hits` is unchanged. The new test also checks the `CMAKE_CXX_COMPILER_LAUNCHER:STRING=<installed sccache>` entry (line 700) and gets hits through that launcher (line 716) |
-| 2 | SC2: `setup --off` removes what setup wrote for C/C++, `sccache` stays on disk, and a build tree that cached the launcher path still builds | VERIFIED | Carried forward. The `--off` branch of setup.rs did not change since 90a535b. Tests `c_and_cxx_get_the_launcher_and_off_removes_it`, `setup_ccache_gives_remote_hits_and_off_removes_the_lines`, `setup_ccache_off_removes_only_the_ccache_group` and the old-tree step of the CMake test are unchanged |
-| 3 | SC3: when `CC`, `CXX`, a `CCACHE_*` variable or another launcher conflicts, setup prints a warning that names it and says that an existing build tree needs a new configure | VERIFIED | Carried forward. `conflicts.rs` and the warning loop in `run()` did not change. The value-based `CCACHE_*` filter (WR-01) and its unit and e2e tests are unchanged |
-| 4 | Owner: env file is `~/.local/share/slicecache/env.sh` (from the HOME rule), POSIX sh | VERIFIED | Carried forward. `config::env_file()` did not change |
-| 5 | Owner, as amended 2026-12-22: setup edits the shell profile by default with one marked, guarded line, idempotent; zsh gets `~/.zshenv` (and `$ZDOTDIR/.zshenv`), an older `.zshrc` line is removed | VERIFIED | Carried forward. `launcher.rs` did not change; the profile tests are unchanged |
-| 6 | `--off` removes only the marked line(s), from every candidate profile | VERIFIED | Carried forward. `launcher::all_profile_files` and the `--off` loop did not change |
-| 7 | The line is guarded, names the installed path, and exits 0 when env.sh is missing | VERIFIED | Carried forward. `source_line` did not change |
-| 8 | Setup and `--off` refuse, before any change, an env.sh whose line 1 is not the marker | VERIFIED | Carried forward. `check_ours` and its callers did not change; `a_refusal_changes_nothing` is unchanged |
-| 9 | With SHELL unset or another shell, no profile is edited and the user is told to add the line | VERIFIED | Carried forward. `profile_files` did not change |
-| 10 | Equal launcher, a plain `CC=clang`, and no `CCACHE_*` give no warning (injected lookup) | VERIFIED | Carried forward. The `setup::conflicts` unit tests did not change |
-| 11 | Help texts, module doc and install.sh header name C/C++ | VERIFIED | Carried forward. setup.rs and `install.sh` did not change |
-| 12 | Owner (Phase 6 decision): the root override is `SLICECACHE_PROJECT_ROOT` | VERIFIED | Carried forward. `a_tree_without_git_uses_the_override` is unchanged |
-| 13 | A project like clang2rust: the env launcher wins over its `if(CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)` default | VERIFIED | New test, project from `guarded_project` (lines 637-652) with the guard after `project()`. Control without the env file: line 687 asserts that `find_program` found the fake ccache (`CCACHE_PROGRAM:FILEPATH=<fake>`), so the guard condition is true unless a launcher is set. With the env line sourced and the fake still first on PATH (line 698): line 700 asserts the sccache launcher entry in CMakeCache.txt; lines 716-717 assert that sccache counted exactly 3 new hits and 0 new misses for the 3 compiles of folder B (primary proof that sccache, not ccache, ran each compile); lines 718-722 assert that the fake ccache was never called in the configure and build of both folders (support) |
-| 14 | A project like clang2rust: a second worktree gets hits, and the object holds no path of the first folder | VERIFIED | Same test. Folder A (`one/g`) and folder B (`other/two/g`) are at different paths. Lines 707-710: folder A gives exactly 3 misses that are all put, and no hit (`wait_until` panics after its time limit). Lines 716-717: folder B gives exactly 3 hits and 0 misses, so each compile in B is a hit. Line 730: none of `a.cpp.o` (which names its path with `__FILE__`), `b.cpp.o`, `c.cpp.o` of B holds the path of A, as written or with no symbolic link (line 725). All compile with `-g` |
+| 1 | SC1: `setup` writes an env file that sets both CMake launcher variables to the linked `sccache` and prints the one line to source it; after the line is sourced, a new CMake configure and build use slicecache, and a rebuild after a wipe gets hits | ✓ VERIFIED | `setup.rs` unchanged (`launcher::env_text`, `C/C++:` source line). `cmake_uses_the_launcher_and_a_rebuild_gets_hits` ok on Linux and macOS: hits after the wipe (line 605). The new guarded test reads `CMAKE_CXX_COMPILER_LAUNCHER:STRING=<installed sccache>` from CMakeCache.txt (lines 710, 717). |
+| 2 | SC2: `setup --off` removes what setup wrote for C/C++, `sccache` stays on disk, and a build tree that cached the launcher path still builds | ✓ VERIFIED | `--off` branch unchanged. `c_and_cxx_get_the_launcher_and_off_removes_it`, `setup_ccache_gives_remote_hits_and_off_removes_the_lines`, `setup_ccache_off_removes_only_the_ccache_group` ok; the old-tree step of the CMake test ok. |
+| 3 | SC3: when `CC`, `CXX`, a `CCACHE_*` variable or another launcher conflicts, setup prints a warning that names it and says that an existing build tree needs a new configure | ✓ VERIFIED | `conflicts.rs` and the warning loop in `setup.rs` unchanged; `conflicts_are_warnings_that_ask_for_a_new_configure`, `another_remote_storage_of_ccache_is_a_warning`, `hash_dir_false_in_the_config_file_of_ccache_is_a_warning` and the `setup::conflicts` unit tests ok in both jobs. |
+| 4 | Owner: env file is `~/.local/share/slicecache/env.sh` (HOME rule), POSIX sh | ✓ VERIFIED | `config::env_file()` unchanged. |
+| 5 | Owner, amended 2026-12-22: setup edits the shell profile by default with one marked, guarded line, idempotent; zsh gets `~/.zshenv` (and `$ZDOTDIR/.zshenv`); an older `.zshrc` line is removed | ✓ VERIFIED | `launcher.rs` unchanged; `setup_adds_one_line_to_the_shell_profile_and_off_removes_it`, `zsh_with_zdotdir_set_in_zshenv_gets_the_launcher_in_each_shell`, `a_profile_that_is_not_utf8_gets_and_loses_the_line` ok in both jobs. |
+| 6 | `--off` removes only the marked line(s), from every candidate profile | ✓ VERIFIED | `launcher::all_profile_files` and the `--off` loop unchanged; `setup_adds_one_line_to_the_shell_profile_and_off_removes_it` and `a_profile_that_cannot_be_written_does_not_stop_setup_or_off` ok. |
+| 7 | The line is guarded, names the installed path, and exits 0 when env.sh is missing | ✓ VERIFIED | `source_line` unchanged. |
+| 8 | Setup and `--off` refuse, before any change, an env.sh whose line 1 is not the marker | ✓ VERIFIED | `check_ours` unchanged; `a_refusal_changes_nothing` ok. |
+| 9 | With SHELL unset or another shell, no profile is edited and the user is told to add the line | ✓ VERIFIED | `profile_files` unchanged; the `setup::launcher` unit tests ok in both jobs. |
+| 10 | An equal launcher, a plain `CC=clang`, and no `CCACHE_*` give no warning (injected lookup) | ✓ VERIFIED | `setup::conflicts` unit tests unchanged and ok. |
+| 11 | Help texts, module doc and install.sh header name C/C++ | ✓ VERIFIED | `setup.rs` and `install.sh` unchanged. |
+| 12 | Owner (Phase 6 decision): the root override is `SLICECACHE_PROJECT_ROOT` | ✓ VERIFIED | `a_tree_without_git_uses_the_override` ok; `docs/cpp.md` still names it. |
+| 13 | A project with the guard `if(CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)`: the env launcher wins over the ccache default | ✓ VERIFIED | `a_guarded_cmake_project_in_two_worktrees_uses_slicecache_and_shares_the_objects` ok on both OSes. Control: `find_program` found the fake ccache (line 694), and the control build called it for 3 compiles (lines 696-705), so the guard really fires without the env file. With the env line sourced and the fake still first on PATH: the sccache launcher is in CMakeCache.txt (line 717), folder B gives exactly 3 hits and 0 new misses (lines 730-734), and the fake ccache was not called (lines 735-739). |
+| 14 | The same project: a second worktree gets hits, and the object holds no path of the first folder | ✓ VERIFIED | Same test: folder A gives 3 misses that are put and no hit (lines 724-727); folder B gives 3 hits (lines 730-733); no object of B holds the path of A, as written or with no symbolic link (lines 741-748). |
 
 **Score:** 14/14 truths verified (0 present, behavior-unverified)
-
-**Note on truth 13 (info, not a gap):** the control at lines 682-687 asserts the guard condition, not the guard effect. It does not build the control project, and no assertion shows that the fake writes `ccache-calls` when it is the launcher. The proof that the env launcher wins is thus lines 716-717 (sccache counts a hit for each compile), with line 718 as support. A stronger control would build the control project and assert that `ccache-calls` exists. This does not change the result.
 
 ### Required Artifacts
 
 | Artifact | Expected | Status | Details |
 |----------|----------|--------|---------|
-| `crates/slicecache/src/setup/launcher.rs` | env text, groups, quoting, source line, profile files | VERIFIED | No change since 90a535b; carried forward |
-| `crates/slicecache/src/setup/conflicts.rs` | conflict rules, `Programs`, `PathPrograms`, hash-dir check | VERIFIED | No change since 90a535b; carried forward |
-| `crates/slicecache/src/setup/ccache.rs` | the ccache group | VERIFIED | No change since 90a535b; carried forward |
-| `crates/slicecache/src/setup.rs` | on and off wiring | VERIFIED | No change since 90a535b; carried forward |
-| `crates/slicecache/src/config.rs` | `home()`, `env_file()`, `variables()`, `config_and_store()` | VERIFIED | No change since 90a535b; carried forward |
-| `crates/slicecache/tests/setup.rs` | e2e on/off, profiles, refusal, CMake, conflicts, ccache, guarded CMake in two worktrees | VERIFIED | 23 tests (one new). Additions only since 90a535b |
-| `install.sh` | passes options to `setup` | VERIFIED | No change since 26b3cc3 |
+| `crates/slicecache/src/setup/launcher.rs` | env text, groups, quoting, source line, profile files | ✓ VERIFIED | unchanged since edb1b19 |
+| `crates/slicecache/src/setup/conflicts.rs` | conflict rules, `Programs`, `PathPrograms` | ✓ VERIFIED | unchanged |
+| `crates/slicecache/src/setup/ccache.rs` | the ccache group | ✓ VERIFIED | unchanged |
+| `crates/slicecache/src/setup.rs` | on and off wiring | ✓ VERIFIED | unchanged |
+| `crates/slicecache/src/config.rs` | `home()`, `env_file()`, `variables()`, `config_and_store()` | ✓ VERIFIED | these functions unchanged; one new helper for other phases |
+| `crates/slicecache/tests/setup.rs` | e2e on/off, profiles, refusal, CMake, conflicts, ccache, guarded CMake in two worktrees | ✓ VERIFIED | two tests made stricter (store open wait; control build through the fake ccache) |
+| `install.sh` | passes options to `setup` | ✓ VERIFIED | unchanged |
 
 ### Key Link Verification
 
 | From | To | Via | Status |
 |------|----|-----|--------|
-| setup.rs | setup/launcher.rs | check_ours, env_text, with_group, without_group, source_line, profile_files, old_profile_files, all_profile_files, with_profile_line | WIRED (no change since 90a535b) |
-| setup.rs | setup/conflicts.rs | `conflicts(&vars, &path_programs, wrapper, new_url)`, each printed as `warning:`, then the reconfigure line | WIRED (no change) |
-| setup.rs | setup/ccache.rs | `ccache::url_in`, `GROUP`, `VARIABLES`, `HELPER` | WIRED (no change) |
-| setup.rs | config.rs | `env_file()`, `home()`, `variables()`, `programs_folder()`, `config_and_store()` | WIRED (no change) |
-| tests/setup.rs | setup.rs | source line taken from the `C/C++:` stdout line (`source_line(&machine.good_setup(..))`, line 689 of the new test) | WIRED |
+| `setup.rs` | `setup/launcher.rs` | `check_ours`, `env_text`, `with_group`, `without_group`, `source_line`, `profile_files`, `old_profile_files`, `all_profile_files`, `with_profile_line` | ✓ WIRED (unchanged) |
+| `setup.rs` | `setup/conflicts.rs` | `conflicts(&vars, &path_programs, wrapper, new_url)`, each printed as `warning:`, then the reconfigure line | ✓ WIRED (unchanged) |
+| `setup.rs` | `setup/ccache.rs` | `ccache::url_in`, `GROUP`, `VARIABLES`, `HELPER` | ✓ WIRED (unchanged) |
+| `setup.rs` | `config.rs` | `env_file()`, `home()`, `variables()`, `programs_folder()`, `config_and_store()` | ✓ WIRED (unchanged) |
+| `tests/setup.rs` | `setup.rs` | the source line is taken from the `C/C++:` stdout line (`source_line(&machine.good_setup(..))`) | ✓ WIRED |
 
 ### Data-Flow Trace (Level 4)
 
 | Artifact | Data | Source | Real data | Status |
 |----------|------|--------|-----------|--------|
-| env.sh launcher value | `wrapper` | `config::programs_folder()/sccache` | yes: the CMake tests read the path back from CMakeCache.txt (new test line 700) | FLOWING |
+| env.sh launcher value | `wrapper` | `config::programs_folder()/sccache` | yes: the CMake tests read the path back from CMakeCache.txt | FLOWING |
 | profile line | `source_line(env_file)` | `config::env_file()` | yes: the zsh tests run the line in a real shell | FLOWING |
-| conflict warnings | `vars`, `PATH` lookup, group URL | `config::variables()`, `PathPrograms::new(PATH)`, `ccache::url_in(&new_env)` | yes: e2e tests set real variables and check the exact stderr lines | FLOWING |
+| conflict warnings | `vars`, PATH lookup, group URL | `config::variables()`, `PathPrograms::new(PATH)`, `ccache::url_in(&new_env)` | yes: e2e tests set real variables and check the stderr lines | FLOWING |
 
 ### Behavioral Spot-Checks
 
-I ran no tests (shared machine rules). The evidence for the new test is the CI log of PR #124 (run 51735978938, head 3512aa4). `git diff 3512aa4 edb1b19 -- crates` is empty, so the crate code is the same as develop edb1b19.
-
 | Behavior | Evidence | Status |
 |----------|----------|--------|
-| New test on Linux | job 159935634518 (`rust`, Test step): `test a_guarded_cmake_project_in_two_worktrees_uses_slicecache_and_shares_the_objects ... ok` | PASS |
-| New test on macOS | job 159935634855 (`macos`, Test step): the same line, `ok` | PASS |
-| The `ok` is a real run, not a skip | Both Test steps run `cargo test --workspace --locked` with no filter, with `CI` set and `SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache` (rust.yml lines 55-57 and 118-120). On that path the test panics when cmake or ninja is missing (lines 664-668) | PASS |
-| Sandbox | `Machine::command` clears the environment and sets PATH, a sandbox HOME and `SCCACHE_IDLE_TIMEOUT` only. No caller `CC`, `CXX`, `CMAKE_*` or `CCACHE_*` reaches the configure, and no real cache folder is used | PASS |
-| Truths 1 to 12 | Carried forward from the second report (gate run at 90a535b: 505 passed, 0 failed). No source file changed since then | PASS |
+| Guarded CMake project, Linux | job 160053796361: `a_guarded_cmake_project_in_two_worktrees_uses_slicecache_and_shares_the_objects ... ok` | ✓ PASS |
+| Guarded CMake project, macOS | job 160053796171: same line, `ok` | ✓ PASS |
+| CMake launcher and rebuild after wipe | `cmake_uses_the_launcher_and_a_rebuild_gets_hits ... ok` in both jobs | ✓ PASS |
+| on/off, ccache group, refusal | `c_and_cxx_get_the_launcher_and_off_removes_it`, `setup_ccache_gives_remote_hits_and_off_removes_the_lines`, `setup_ccache_off_removes_only_the_ccache_group`, `a_refusal_changes_nothing` ok in both jobs | ✓ PASS |
+| The `ok` is a real run | `SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache` in both Test steps; the CMake tests panic when cmake or ninja is missing | ✓ PASS |
 
 ### Probe Execution
 
-No probes are declared for this phase, and `scripts/*/tests/probe-*.sh` is not part of it. Step 7c does not apply.
+No probes declared for this phase. Not applicable.
 
 ### Requirements Coverage
 
 | Requirement | Source Plan | Description | Status | Evidence |
 |-------------|-------------|-------------|--------|----------|
-| CSET-01 | 07-01, 07-02 | setup writes the env file with both launcher variables to the linked sccache, and prints the source line | SATISFIED | Truths 1, 4, 5, 7, 13 |
-| CSET-02 | 07-01, 07-02 | `--off` removes what setup wrote for C/C++, keeps sccache, and an old tree still builds | SATISFIED | Truths 2, 6, 8 |
-| CSET-03 | 07-02 | warnings for CC, CXX, CCACHE_* or another launcher, and the reconfigure note | SATISFIED | Truths 3, 10 |
+| CSET-01 | 07-01, 07-02 | setup writes the env file with both launcher variables to the linked sccache, and prints the source line | ✓ SATISFIED | Truths 1, 4, 5, 7, 13 |
+| CSET-02 | 07-01, 07-02 | `--off` removes what setup wrote for C/C++, keeps sccache, and an old tree still builds | ✓ SATISFIED | Truths 2, 6, 8 |
+| CSET-03 | 07-02 | warnings for CC, CXX, CCACHE_* or another launcher, and the reconfigure note | ✓ SATISFIED | Truths 3, 10 |
 
-All three IDs are in REQUIREMENTS.md (`[x]`, Phase 7, Complete). REQUIREMENTS.md maps no other ID to Phase 7, so there are no orphaned requirements.
+The new `requirements-completed` fields of 07-01 and 07-02 agree with the plan frontmatter. REQUIREMENTS.md maps no other ID to Phase 7.
 
 ### Anti-Patterns Found
 
 | File | Line | Pattern | Severity | Impact |
 |------|------|---------|----------|--------|
-| `crates/slicecache/tests/setup.rs` | 681-687 | The control asserts the guard condition only (comment says "the test can see the guard fire") | Info | The result of truth 13 rests on lines 716-718, see the note above |
-
-The new lines have no `TBD`, `FIXME`, `XXX`, `TODO`, `HACK`, `todo!` or `unimplemented!`.
+| changed files of this delta | - | TBD/FIXME/XXX/TODO/HACK | none | No marker found. |
 
 ### Human Verification Required
 
-None. The manual check of the second report (a guarded CMake project in two worktrees) is now an automated test that ran on Linux and macOS CI.
+None.
 
 ### Gaps Summary
 
-No gaps. The three success criteria hold on develop edb1b19. Truths 13 and 14 were the open items of the second report. The new e2e test now covers them: with the env file sourced, a CMake project with the clang2rust guard uses the installed sccache and never calls ccache, each compile in the second worktree is a hit, and no object of the second worktree holds the path of the first. The test passed on Linux and macOS CI, where the skip path panics.
+No gaps. No source file of the setup command changed since edb1b19. The two changed tests are stricter than before: the rebuild test waits until the store is open, and the guarded-project test now proves that its control build really goes through ccache. Both pass on Linux and macOS CI for the same code. All three success criteria and all 14 truths hold at df2aebd.
 
 ---
 
-_Verified: 2026-12-25T06:15:07Z_
+_Verified: 2026-12-25T15:27:19Z_
 _Verifier: Claude (gsd-verifier)_
