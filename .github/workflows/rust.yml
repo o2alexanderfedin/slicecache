@@ -44,10 +44,12 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/ccache" && cd "$RUNNER_TEMP/ccache"
           file=ccache-4.14.4-linux-x86_64-musl-static.tar.xz
-          curl -fsSLO "https://github.com/ccache/ccache/releases/download/v4.14.4/$file"
+          curl --retry 3 -fsSLO "https://github.com/ccache/ccache/releases/download/v4.14.4/$file"
           echo "fd8e69ccb112308b60e4d2af96dab4f862f92118d115a10510bd6bfd8f52285b  $file" | sha256sum -c
           tar -xJf "$file" --strip-components 1
-          ./ccache --version | head -1
+          # Saved first: `head` can close the pipe early, and pipefail would end the step.
+          version="$(./ccache --version)"
+          echo "${version%%$'\n'*}"
           echo "$PWD" >> "$GITHUB_PATH"
       - name: Test
         run: cargo test --workspace --locked
@@ -58,10 +60,13 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/ccache-4.13" && cd "$RUNNER_TEMP/ccache-4.13"
           file=ccache-4.13-linux-x86_64-musl-static.tar.xz
-          curl -fsSLO "https://github.com/ccache/ccache/releases/download/v4.13/$file"
+          curl --retry 3 -fsSLO "https://github.com/ccache/ccache/releases/download/v4.13/$file"
           echo "08659fb94c3100f3c70f9e5b4c19a42299407476d3fcd42fde97665d87176cae  $file" | sha256sum -c
           tar -xJf "$file" --strip-components 1
-          ./ccache --version | head -1 | grep -q 'version 4\.13$'
+          version="$(./ccache --version)"
+          first="${version%%$'\n'*}"
+          echo "$first"
+          [[ "$first" == *'version 4.13' ]]
           cd "$GITHUB_WORKSPACE"
           PATH="$RUNNER_TEMP/ccache-4.13:$PATH" cargo test -p slicecache --test ccache --locked \
             a_second_compile_gets_a_remote_hit_through_the_helper
