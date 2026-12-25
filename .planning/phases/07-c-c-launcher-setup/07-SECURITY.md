@@ -64,8 +64,6 @@ created: "2026-12-24"
 |------------|---------------|--------|------|--------|
 | 2026-12-24 | 11 | 11 | 0 | Claude (gsd-secure-phase, retroactive, ASVS L1) |
 
-Note: the review finding WR-01 of 07-REVIEW.md (ccache variables hidden by name) is fixed in code: `conflicts()` now skips a ccache variable only when its value is the one the env file's group sets. `07-REVIEW-DISPOSITION.md` still shows it as open and is stale.
-
 ---
 
 ## Sign-Off
