@@ -152,7 +152,7 @@ impl OwnerBackend {
             .as_ref()
             .map_err(|text| Fault::new(text.clone()))?;
         let deadline = self.clock.sleep(op.deadline());
-        // Set while the request waits for the owner socket of a server that runs.
+        // Set while the request waits for the owner socket of a server that ran before it.
         let late = AtomicBool::new(false);
         tokio::select! {
             answer = self.exchange(sockets, &op, &late) => answer,
@@ -221,10 +221,13 @@ impl OwnerBackend {
         if started {
             self.start(sockets).await?;
         }
-        late.store(true, Ordering::SeqCst);
+        // Only a server that ran before this request and has no owner socket: a server that
+        // this request started can be slow to open the store, and gets the short memory.
+        late.store(!started, Ordering::SeqCst);
         let mut steps = 0;
         loop {
             if let Some(found) = self.try_connect(owner).await {
+                late.store(false, Ordering::SeqCst);
                 return found;
             }
             self.clock.sleep(RETRY_STEP).await;
@@ -232,6 +235,7 @@ impl OwnerBackend {
             // The server can end meanwhile (its idle time): then start one, once per request.
             if !started && steps % SERVER_CHECK_STEPS == 0 && !self.server_answers(sockets).await {
                 started = true;
+                late.store(false, Ordering::SeqCst);
                 self.start(sockets).await?;
             }
         }
@@ -867,6 +871,47 @@ mod tests {
         assert_eq!(t.starter.calls(), 0);
 
         t.clock.advance(Duration::from_millis(200));
+        serve(&t.path, Arc::new(FakeOwner::default()));
+        assert_eq!(t.backend.get(b"k").await, Ok(None), "tried again");
+    }
+
+    /// The owner socket of a late server comes, and then the owner does not answer: that is a
+    /// slow owner, with the short fault memory, and no late server.
+    #[tokio::test]
+    async fn an_owner_that_binds_late_and_hangs_is_a_slow_owner() {
+        let t = test(None);
+        serve_sccache(&t.server);
+        let b = t.backend.clone();
+        let request = tokio::spawn(async move { b.get(b"k").await });
+        run_until_done(&t.clock, &request, Duration::from_millis(500)).await;
+        let owner = Arc::new(FakeOwner::default());
+        owner.hang.store(true, Ordering::SeqCst);
+        serve(&t.path, owner.clone());
+        run_until_done(&t.clock, &request, GET_DEADLINE).await;
+        assert!(request.is_finished());
+        let text = request.await.unwrap().unwrap_err().0;
+        assert!(text.contains("did not answer"), "{text}");
+        t.clock.advance(FAULT_MEMORY);
+        owner.hang.store(false, Ordering::SeqCst);
+        assert_eq!(t.backend.get(b"k").await, Ok(None), "tried again");
+    }
+
+    /// After a start of this request (here it fails because a server came meanwhile), a slow
+    /// open of the store is not the fault of a server that runs on with no owner socket: the
+    /// fault memory is the short one.
+    #[tokio::test]
+    async fn after_a_start_of_this_request_the_fault_memory_is_short() {
+        let t = test(None);
+        t.starter.refuse.store(true, Ordering::SeqCst);
+        let b = t.backend.clone();
+        let request = tokio::spawn(async move { b.get(b"k").await });
+        waiting(&t.backend, 1).await;
+        serve_sccache(&t.server); // as the start does
+        t.starter.gate.add_permits(1);
+        run_until_done(&t.clock, &request, GET_DEADLINE + RETRY_STEP).await;
+        let text = request.await.unwrap().unwrap_err().0;
+        assert!(text.contains("did not answer"), "{text}");
+        t.clock.advance(FAULT_MEMORY);
         serve(&t.path, Arc::new(FakeOwner::default()));
         assert_eq!(t.backend.get(b"k").await, Ok(None), "tried again");
     }
