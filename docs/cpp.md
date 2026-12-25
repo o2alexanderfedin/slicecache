@@ -101,7 +101,7 @@ unset CCACHE_REMOTE_STORAGE CCACHE_REMOTE_ONLY CCACHE_NOCOMPRESS
 
 The helper program stays on disk.
 
-**After an update.** ccache keeps a helper running between compiles. When ccache is on `PATH`, each run of setup, and thus each run of the install command, stops the helpers of the URL with `ccache --stop-storage-helpers`. When it is not, for example in the terminal of an IDE, an old helper runs until it stops by itself after a time with no work. To stop it at once, run `ccache --stop-storage-helpers` in a shell that has ccache. The next compile then starts the new helper.
+**After an update.** ccache keeps a helper running between compiles. When ccache is on `PATH`, each run of setup, and thus each run of the install command, stops the helpers of the URL with `ccache --stop-storage-helpers`. The next compile then starts the new helper.
 
 **Not two caches in one build.** Do not use the CMake launcher and ccache in one build. Each compile then goes through two caches. Two caches make each compile slower, and keep each entry two times. Setup warns when `CC`, `CXX`, `PATH` or a launcher variable puts ccache in front of the compiler (see [Switch it on](#switch-it-on)), also with `--ccache`. Setup cannot see a CMake project that puts ccache in front of the compiler itself, for example with `RULE_LAUNCH_COMPILE`. For a CMake project, use the launcher only. Use ccache for builds that already call it.
 
