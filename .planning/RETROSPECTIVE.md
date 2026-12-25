@@ -60,6 +60,41 @@ Work ran from 2026-12-17 to 2026-12-21, with 208 commits on the branch history.
 
 ---
 
+## Milestone: v1.1 — C/C++ Support
+
+**Shipped:** 2026-12-25 (release 0.5.0)
+**Phases:** 6 (one inserted: 8.1) | **Plans:** 20 | **Sessions:** not recorded
+
+Work ran from 2026-12-21 to 2026-12-25.
+
+### What Was Built
+- C and C++ through the linked sccache fork as the CMake compiler launcher, with paths relative to the project root. abseil in a second worktree: 439 of 439 hits with no settings (stock sccache 6, stock ccache 2).
+- `slicecache setup` for C/C++ (launcher, `--off`, conflict warnings) and `--ccache`.
+- Rule K for `-D` path values and `SLICECACHE_EXTRA_ROOTS` (phase 8.1).
+- `ccache-storage-slicecache`, the ccache 4.13+ storage helper, in the new crate `slicecache-crsh`.
+- Measurement on abseil (macOS, Linux), SQLite, the owner's C++ project and two machines; fault matrices for both paths.
+
+### What Worked
+- **Comparison with the stock tools at default settings.** It showed the main result in one table (439 against 6 and 2) and kept the README short.
+- **Dogfood on a real C++ project.** clang2rust found cases that abseil did not: path defines (rule K), `EXCLUDE_FROM_ALL` targets in `compile_commands.json`, and a ccache bug (ccache#1896, fix submitted as ccache#1897).
+- **Closing audit and re-verification of all phases before the close.** Each tech-debt item was fixed or kept with a reason.
+
+### What Was Inefficient
+- **The opt-in path swap (P) was built in two plans and then removed** by owner decision: identical builds must come from relative paths, not from patched output. The decision came after the work.
+- **Long measurement runs on a shared Mac.** Some runs took 3 to 5 hours, and a few rows were not valid (N one too high) and had to be measured again.
+- **An inference was written as a fact.** A report said one entry was "not compiled through the launcher"; the real cause (an `EXCLUDE_FROM_ALL` target) was found later with a configure-only check.
+- **An upstream rule was read too late.** ccache forbids issues, PRs and comments from AI agents; one issue and one comment were posted before the rule was read.
+
+### Patterns Established
+- Count only what the default build compiles (`ninja -t commands`), not every `compile_commands.json` entry.
+- Raw measurement rows are never edited; a wrong row is marked and measured again.
+- Read an upstream project's CONTRIBUTING.md before posting anything there.
+
+### Key Lessons
+1. Ask the owner about a design direction (such as output patching) before two plans are built on it.
+2. Write what was measured, not what it probably means; find the cause with a cheap check before the text says it.
+3. A cache that is correct can still be slower: slicecache runs the preprocessor on each hit, ccache does not (#92).
+
 ## Cross-Milestone Trends
 
 ### Process Evolution
@@ -67,13 +102,16 @@ Work ran from 2026-12-17 to 2026-12-21, with 208 commits on the branch history.
 | Milestone | Sessions | Phases | Key Change |
 |-----------|----------|--------|------------|
 | v1.0 | not recorded | 11 (6 of them inserted: 01.1, 02.1, 03.1, 03.2, 03.3, 04.1) | First milestone. Measurement first, then daily use from phase 3; decided phases inserted as the numbers came in |
+| v1.1 | not recorded | 6 (1 inserted: 8.1) | Independent verifier for every phase, closing audit with all tech debt fixed or kept with a reason, dogfood on an outside C++ project |
 
 ### Cumulative Quality
 
 | Milestone | Tests | Coverage | Zero-Dep Additions |
 |-----------|-------|----------|-------------------|
 | v1.0 | 262 workspace tests at phase 4; sccache fork 749 to 756 library tests | not recorded | not recorded |
+| v1.1 | CI: 512 (Linux) and 513 (macOS) tests, sccache fork 789 | not recorded | `slicecache-crsh` |
 
 ### Top Lessons (Verified Across Milestones)
 
-1. Only one milestone is complete. Verify the v1.0 lessons in v2.0 before they go here.
+1. Measure on real builds of real projects early: in v1.0 (size limit, `OUT_DIR`) and in v1.1 (path defines, `EXCLUDE_FROM_ALL`, ccache#1896) they found what the tests did not.
+2. Look for an upstream mechanism or rule first: `SCCACHE_BASEDIRS` in v1.0; the ccache helper protocol and ccache's contribution rules in v1.1.

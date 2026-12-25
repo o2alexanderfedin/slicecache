@@ -12,16 +12,13 @@ The same bytes are stored and sent one time across builds, versions and machines
 
 v1.0 supports this value. On an aged sccache cache the store needs 30% of the space that sccache uses. In the two-machine spike (two virtual machines on one Mac), machine B used entries of 1,417 MB and received 243 MB (17%) from machine A. The 17% comes from dedup and zstd together; the run does not separate them.
 
-## Current Milestone: v1.1 C/C++ Support
+## Current State
 
-**Goal:** C and C++ builds (CMake, Make, and CUDA through nvcc) use slicecache and share their compiles across folders and peers, as Rust builds do today (GitHub issue #33, FRONT-01).
+v1.1 C/C++ Support shipped on 2026-12-25 as release 0.5.0 (archive: `milestones/v1.1-ROADMAP.md`, audit passed). C and C++ builds use slicecache through the linked sccache as the CMake compiler launcher, or through ccache with the `ccache-storage-slicecache` helper. abseil in a second worktree got 439 of 439 hits with no settings (stock sccache 6, stock ccache 2).
 
-**Target features:**
-- The linked sccache fork caches C/C++ compiles: the setup command also sets the C/C++ compiler launcher (for example `CMAKE_C_COMPILER_LAUNCHER`, `CMAKE_CXX_COMPILER_LAUNCHER`, or `CC`/`CXX` wrappers)
-- Share across folders and machines for C/C++ (`SCCACHE_BASEDIRS`, prefix-map flags), as D-09 does for Rust
-- A `ccache-storage-slicecache` helper for the ccache 4.13+ storage-helper protocol, with ccache compression off
-- Measurement on a real CMake project: hit rate, disk use and peer bytes; cold and warm; a second folder and a peer
-- A fault or timeout in slicecache is a miss, never a build error
+## Next Milestone Goals
+
+Not chosen yet. Candidates: the preprocessor cache (direct mode) for C/C++ hits (#92, the warm-build speed gap to ccache), Rust `CARGO_MANIFEST_DIR` sharing (CPATH-06, #67), and the next build tool from the Active list below.
 
 ## Requirements
 
@@ -40,6 +37,12 @@ v1.0 supports this value. On an aged sccache cache the store needs 30% of the sp
 - ✓ mDNS discovery on one LAN (NET-02) — v1.0, **partial:** the two machines of phase 5 found each other by mDNS, but `mdns_finds_the_peer` is `#[ignore]` (needs multicast), so CI does not run it
 - ✓ Deadline on peer fetches (NET-06) — v1.0, **partial:** `FIND_WAIT` is 1 s per peer, but `COPY_WAIT` (30 s) is one deadline for the whole get, not one per peer
 - ✓ One command installs slicecache for all cargo projects; one option shares the cache with other machines; one command switches it off (OPS-05) — v1.0, **partial:** the install URL (`releases/latest`) works only from release 0.2.0, and `install.sh` was tested on local files only
+- ✓ C/C++ through the linked sccache: C and C++ compiles are cached with paths relative to the project root and correct dependency files; a second folder gets hits with no settings (HARN-01, HARN-02, CPP-01 to CPP-05) — v1.1
+- ✓ C/C++ setup: `slicecache setup` sets the CMake compiler launcher, `--off` removes it, and setup warns about conflicts (CSET-01 to CSET-03) — v1.1
+- ✓ C/C++ path defines: a `-D`/`-U` path value that the output does not use does not split the key per folder (rule K); extra roots (CPATH-01, CPATH-02, CPATH-04, CPATH-05) — v1.1
+- ✓ ccache storage helper for ccache 4.13+, through the process that owns the store; `setup --ccache` (CCH-01 to CCH-05) — v1.1
+- ✓ Measurement on real CMake projects on macOS and Linux and between two machines (CMEAS-01 to CMEAS-03) — v1.1
+- ✓ A stopped, slow or full slicecache is a miss on both C/C++ paths; docs for both paths and their limits (CFLT-01, CFLT-02) — v1.1
 - ✓ Two-machine spike: machine A builds, machine B builds the same commit; bytes moved and times recorded (SPIKE-01 to SPIKE-04) — v1.0, **partial:** two OrbStack Linux machines on one Mac and a virtual network (owner's choice), not two machines on one LAN; no cold page cache and no wired LAN against Wi-Fi run (SPIKE-01, SPIKE-04)
 
 ### Active
@@ -51,7 +54,9 @@ Next milestone candidates (v2 requirements in the archived `milestones/v1.0-REQU
 - [ ] A circuit breaker per peer, so a slow peer never slows a build past a short deadline (RES-02); this also closes the NET-06 gap
 - [ ] Peers on other networks: rendezvous, Kademlia DHT, and NAT traversal or a relay (NET-03, NET-04, RES-03). Today the transport is IPv4 only
 - [ ] Optional backend: S3-compatible object store as an always-on copy, asked after peers, only after trust ships; then Azure Blob Storage and Google Cloud Storage (BACK-01, BACK-02)
-- [ ] **v1.1:** C/C++ and CUDA through the linked sccache and a ccache storage helper (FRONT-01, issue #33)
+- [ ] C/C++ preprocessor cache (direct mode) on the slicecache store, so a hit skips the preprocessor as with ccache (CPP-06, issue #92). On the clang2rust warm build slicecache took 793 s against 691 s for ccache
+- [ ] Rust: share crates that use `env!("CARGO_MANIFEST_DIR")` only as a file path (CPATH-06, issue #67)
+- [ ] CUDA through nvcc (CUDA-01, deferred from v1.1 by decision of 2026-12-21; issue #33 stays open for it)
 - [ ] Front ends through native cache hooks: Go GOCACHEPROG, Gradle and Maven build caches, Turborepo/Nx remote cache, BuildKit cache for Docker builds (FRONT-02 to FRONT-04, FRONT-06; issues #34 to #36, #38)
 - [ ] Front end: Remote Execution API cache (CAS and action cache) for Bazel, Buck2, Pants and other clients (FRONT-05)
 - [ ] Languages with no native hook (for example C#/F# MSBuild, Scala): path chosen per language — REAPI-based build rules or a hook of our own (FRONT-07)
@@ -65,6 +70,7 @@ Next milestone candidates (v2 requirements in the archived `milestones/v1.0-REQU
 - A copy of SliceFS code — use its crates as dependencies; generic parts that SliceFS does not have go into SliceFS
 - A hosted cache service — slicecache must work with no service to run or pay for
 - Redis backend — it is a service to run, and memory is expensive for build results. Peers, or one slicecache peer that is always on, do the same job
+- Opt-in swap of path defines in the compiler output (CPATH-03, the "P" swap of phase 8.1) — dropped by owner decision on 2026-12-23: identical binaries must come from relative paths in the project, not from patched output
 - Outputs with no absolute path of the project or target folder (SHARE-04) — dropped by D-09: outputs keep the paths of the folder that built them, as between machines
 - A shared or copied `target/` folder between worktrees — cargo ran the code of the other worktree with no warning; slicecache shares equal disk blocks instead
 
@@ -81,6 +87,12 @@ Next milestone candidates (v2 requirements in the archived `milestones/v1.0-REQU
   - Two builds of one commit do not give byte-identical sccache entries (138 of 387 differ), but only the zip member order differs.
   - SliceFS clean build with a full cache: 31 to 36 s with linked programs cached, against 64 to 71 s with them not cached (macOS). With no cache at all, a SliceFS build of `ad4351ad` took 103 s.
   - Two-machine spike (two OrbStack Linux machines on one Intel Mac, virtual network, slicecache debug build): no cache 47.5 s; empty cache with peer A 23.6 s; at 100 Mbit/s 36.9 s; full local cache 11.8 s. 804 of 809 hits, 0 wrong chunks. These numbers are not comparable with the 125 s and 38 s above.
+- **State after v1.1 (2026-12-25):**
+  - 9 crates (new: `slicecache-crsh`, the ccache storage-helper protocol). About 28,900 lines of Rust in `crates/` (a `wc -l` of all `.rs` files), not counted: the sccache fork in `third_party/sccache` (branch `slicecache-linked`).
+  - Release 0.5.0 (C/C++ support). The owner's C++ project clang2rust builds through slicecache since 2026-12-25 (dogfood).
+  - Measured (4 jobs, one Mac): a second folder got 439 of 439 hits for abseil and 102 of 102 for SQLite; an empty Linux VM built abseil from a peer in 45 s against 349 s with no cache, with 16% of the entries received.
+  - Gap: on a C/C++ hit slicecache runs the preprocessor; sccache and ccache skip it (#92).
+  - ccache bug found in the work: `-Xarch_<arch>` options are dropped when no `-arch` is given (ccache#1896); the owner submitted the fix as ccache#1897.
 - **Open questions that v1.0 answered:**
   - sccache storage: no OpenDAL backend and no HTTP server. slicecache implements the sccache `Storage` trait in one process (decision of 2026-12-19).
   - Tools that compress their entries: for sccache the fork gives plain entries, and SliceFS compresses each new chunk one time. BuildKit layers are still open.
@@ -113,8 +125,8 @@ Next milestone candidates (v2 requirements in the archived `milestones/v1.0-REQU
 |----------|-----------|---------|
 | P2P is the main transport; S3 optional | No cache service to run or pay for | ✓ Good — v1.0 shares entries between two machines with no service; S3 is still v2 |
 | Chunk store used as a library, not a FUSE mount | FUSE measured about 11% slower | ✓ Good — the SliceFS crates work as a library; no change in SliceFS was necessary for the peer exchange |
-| Support a wide range of languages, Docker builds included | User goal: one cache for every build a group runs | — Pending: v1.0 covers Rust through sccache only |
-| Reach languages through native hooks first, REAPI later, in phases | Reuse what tools already speak; REAPI then covers Bazel/Buck2/Pants languages | — Pending: the sccache hook works; the others are v2 |
+| Support a wide range of languages, Docker builds included | User goal: one cache for every build a group runs | — Pending: Rust (v1.0) and C/C++ (v1.1) are done |
+| Reach languages through native hooks first, REAPI later, in phases | Reuse what tools already speak; REAPI then covers Bazel/Buck2/Pants languages | ✓ Good so far — v1.1 added C/C++ through the sccache launcher and the ccache storage helper; the other hooks are still to come |
 | Path for languages with no native hook decided per language | Effort and fit differ by ecosystem | — Pending |
 | Milestone 1 is the LAN spike plus the aged-cache measurement, with no fixed pass bar | Decide the full design from real numbers | ✓ Good — the numbers gave clear answers: decode before chunks, chunk dedup is necessary, a peer is faster than the compiler |
 | libp2p is the peer layer from v1, with mDNS, rendezvous and Kademlia discovery, each behind the `Discovery` trait | User choice: node registration and discovery from the start; libp2p covers all three (research proposed TCP, then iroh) | ✓ Good — phase 4 confirmed rust-libp2p, not iroh (the iroh text in `.claude/CLAUDE.md` is old). rust-libp2p 0.57 with QUIC, TCP fallback and mDNS in `slicecache-net-libp2p`; rendezvous and Kademlia are v2. It added `aws-lc-sys` (C code) to the build |
@@ -129,6 +141,10 @@ Next milestone candidates (v2 requirements in the archived `milestones/v1.0-REQU
 | D-09: a worktree or folder is another machine; slicecache sets `SCCACHE_BASEDIRS` to the folder of each compile and keeps every `env!` value in the key except `OUT_DIR` (2026-12-20) | Reuse the sccache mechanism for other machines, with nothing of our own | ✓ Good — a second SliceFS clone got 529 of 564 compiles from the cache (290 before); replaces the remap and store-guard design of plans 03.3-01/02 (tag `attempt/remap-folders`); SHARE-04 dropped |
 | D-10: a proc macro is compiled with `--remap-path-prefix` for its cwd and the Cargo build root when basedirs are set (2026-12-21) | Proc macros are not cached, so no key changes, but the crates that use them get the same key in each folder | ✓ Good — measured 529 of 564 |
 | A crate that keeps its `OUT_DIR` as data gets a key per checkout; rustc gets `--remap-path-prefix` for `OUT_DIR`, the outputs are scanned for it, and for `-C linker-plugin-lto` the bitcode is scanned bit by bit; `SCCACHE_RECACHE` stays per checkout (quick tasks 261221-fcy, 261221-lto) | A crate that reads its `OUT_DIR` at run time must not get the folder of another build | ✓ Good — still 529 of 564; ⚠️ Revisit: a value that rustc computes from the path at compile time is not found |
+| C/C++ first through the linked sccache; the ccache storage helper second (2026-12-21) | One cache path for Rust and C/C++; ccache users keep ccache | ✓ Good — both paths shipped in 0.5.0 |
+| Rule K: a `-D` path value keeps a key per folder only when the code uses it (phase 8.1) | Path defines split CMake projects per folder; most are not used by the output | ✓ Good — abseil and clang2rust share across worktrees; a used path still stays per folder |
+| No patching of compiler output (opt-in swap P removed, 2026-12-23) | Identical builds must come from relative paths, not from patched binaries | ✓ Good — the swap code was removed; the docs give the CMake pattern for relative paths |
+| A fault, timeout or full store is a miss on every C/C++ path, never a build error | A cache must never stop a build | ✓ Good — fault matrices for the sccache and ccache paths |
 
 ## Evolution
 
@@ -148,4 +164,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-21 after start of milestone v1.1*
+*Last updated: 2026-12-25 after v1.1 milestone*
