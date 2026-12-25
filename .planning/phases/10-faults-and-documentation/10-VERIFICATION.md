@@ -1,9 +1,9 @@
 ---
 phase: 10-faults-and-documentation
-verified: 2026-12-25T05:36:17Z
+verified: 2026-12-25T06:18:22Z
 status: passed
 score: 16/16 must-haves verified (the option P must-have dropped by owner decision)
-verified_head: 90a535bcf34d41f1d6a46d2b42d7201677f85103
+verified_head: edb1b1975023f5398f509539ee072e93da94c6b3
 covered_files:
   - .planning/phases/10-faults-and-documentation/10-01-PLAN.md
   - .planning/phases/10-faults-and-documentation/10-01-SUMMARY.md
@@ -13,6 +13,7 @@ covered_files:
   - .planning/phases/10-faults-and-documentation/10-03-SUMMARY.md
   - README.md
   - crates/slicecache-core/src/fetch.rs
+  - crates/slicecache-store-slicefs/src/folder.rs
   - crates/slicecache/src/ccache_helper/owner.rs
   - crates/slicecache/src/compiler_version.rs
   - crates/slicecache/src/config.rs
@@ -24,38 +25,62 @@ covered_files:
   - crates/slicecache/tests/common/cpp.rs
   - crates/slicecache/tests/cpp_faults.rs
   - docs/cpp.md
-covered_digest: "v4:sha256:35e400fcafdaf53abaa2ed84e6505c8a2e7e4f8b493c098f2ab0de53955574d9"
+covered_digest: "v4:sha256:b36bac1bbb6c703af3794d1da4f9cf8ebc76131280b860d9a46b622baeeb4092"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
   previous_status: passed
   previous_score: 16/16
-  previous_head: 26b3cc32821803dfeca71ccd8ffd3076fbe05e51
+  previous_head: 90a535bcf34d41f1d6a46d2b42d7201677f85103
+  mode: delta (docs/cpp.md only; no cargo run)
   gaps_closed: []
   gaps_remaining: []
   regressions: []
+  advisories_closed:
+    - "docs/cpp.md did not tell about the socket folder refusal of PR #121: closed by the new Limits bullet 'The socket folder' (l.151)"
+    - "docs/cpp.md named only ~/.local/state for the compiler answers, and l.112 said 'each compile': closed by l.142 ($XDG_STATE_HOME first) and l.112 ('a compiler that is new enough for it')"
 dropped:
   - must_have: "10-01: with SLICECACHE_CPP_PATH_SWAP=all and no server able to start, a program built from a path define runs and prints a path that names the same folder as the define"
     requirement: CPATH-03
     by: owner decision 2026-12-23 (REQUIREMENTS.md lines 46 and 89; PR #72, merged 2026-12-23T08:53:29Z)
-    reason: "Option P was removed from the code (commit ccc15ab), and its fault test went with it. The verifier did not accept this; it follows the recorded owner decision, as 08.1-VERIFICATION.md did. The owner may review it. This still holds at 90a535b: REQUIREMENTS.md line 46 and line 89 still record CPATH-03 as dropped."
+    reason: "Option P was removed from the code (commit ccc15ab), and its fault test went with it. The verifier did not accept this; it follows the recorded owner decision, as 08.1-VERIFICATION.md did. The owner may review it. This still holds at 90a535b and edb1b19: REQUIREMENTS.md line 46 and line 89 still record CPATH-03 as dropped."
 advisory:
-  - finding: "docs/cpp.md does not tell about the socket folder refusal of PR #121. When the sccache socket folder is not a folder of this user, or other users can open it, the compile runs without the cache and sccache prints one stderr line (`slicecache: sccache compiles without the cache: ...`, with the `chmod 700 <folder>` fix). The 'When slicecache fails' part also does not list the two new cpp_faults.rs tests for this case."
+  - finding: "docs/cpp.md l.151 says 'The ccache helper does the same check on this folder'. The helper check (owner.rs open_folder, l.385) uses std::fs::metadata, which follows a symbolic link; the sccache check (sccache_main.rs own_private_dir) uses symlink_metadata and refuses a link. So a link to a private folder of this user passes the helper but not sccache."
     category: other
-    reason: "The page's rule 'a fault of slicecache does not stop a build' holds for this case (both new tests assert exit 0 and a byte-equal object through compile_a). But no sentence of the page describes it: docs/cpp.md l.163 ('the next compile starts a new server'), l.164 and README l.93 ('the server tries again every 10 seconds', '--show-stats says why') are about other cases; here no server ever starts and only the stderr line says why. The must-haves name stopped, slow and full faults, and this case is none of them, so it does not fail a must-have. A one-line bullet under 'With the launcher' (and the fault kind in the cpp_faults.rs list) closes it."
-    evidence_status: "code and tests read; doc grep for socket/chmod 700/without the cache found no such text"
-  - finding: "docs/cpp.md line 142 names the probe folder `~/.local/state/slicecache/compilers`. The code uses `$XDG_STATE_HOME/slicecache/compilers` when XDG_STATE_HOME is set (config.rs state_folder). Line 112 says the map goes on 'each compile'; after PR #120 that holds only with the Limits text of line 142."
+    reason: "Precision only. The security result that the sentence gives holds: a folder that another user owns, or that group or other users can open, is refused by both checks, and the helper then sends no request (owner.rs l.258, l.267; test an_owner_socket_in_a_folder_that_others_can_open_gets_no_request). A link to a private folder of this user gives another user no place to listen. Either say 'a similar check', or use symlink_metadata in open_folder."
+    evidence_status: "code read; no test run"
+  - finding: "The cpp_faults.rs list of 'When slicecache fails' (docs/cpp.md l.158) still does not name the socket folder case, although cpp_faults.rs has two tests for it. The case is now described under Limits (l.151)."
     category: other
-    reason: "Small precision points; the default path and the rule are correct."
-    evidence_status: "code read"
+    reason: "Rest of the PR #121 advisory. The fault behavior is described; only the test list is short by one kind."
+    evidence_status: "doc and test read"
 ---
 
 # Phase 10: Faults and Documentation Verification Report
 
 **Phase Goal:** On both C/C++ paths, a slicecache fault never breaks a build, and a user can read how to set up C/C++ caching and what its limits are.
-**Verified:** 2026-12-25, at develop 90a535b (worktree branch `bugfix/v1.1-reverify`, which adds only planning commits)
+**Verified:** 2026-12-25T06:18:22Z, delta re-verification at develop edb1b19 (worktree branch `bugfix/v1.1-final-audit`). The full check before it was at develop 90a535b.
 **Status:** passed
 **Re-verification:** Yes. The prior report (head 26b3cc3) was a pass with no gaps. Code, tests and docs changed after it (PRs #97 to #121), so each must-have was loaded again from the three PLANs and the ROADMAP, and checked against the files at this head.
+
+## Delta re-verification at edb1b19 (2026-12-25T06:18:22Z)
+
+`git diff 90a535b edb1b19` changes only one file of this phase: `docs/cpp.md` (5 lines). The other changes are `.github/workflows/rust.yml` (a new fork unit-test job), `crates/slicecache/tests/setup.rs` (one new phase 7 test), `docs/measurements/path-defines.md` and `.planning` files. No code file of this phase changed, so the fault tests of the full check at 90a535b still apply. No cargo run, measurement or VM was used for this delta. Submodule `third_party/sccache` is still at 2c5d2d4d.
+
+Each new sentence of `docs/cpp.md`, checked against the code:
+
+| Doc line | Sentence | Code | Result |
+|----------|----------|------|--------|
+| l.112 | The map goes on each compile "of a compiler that is new enough for it (GCC 8, Clang 10 or Apple clang 13 or later)" | `compiler_version.rs` l.21-27: `GCC_FLOOR = 8`, `CLANG_FLOOR = 10`, `APPLE_CLANG_FLOOR = 13`; `cpp_paths.rs` l.418 adds the map only when `takes_prefix_map` is true | MATCHES |
+| l.142 | The answers are kept in `$XDG_STATE_HOME/slicecache/compilers`, or in `~/.local/state/slicecache/compilers` when `XDG_STATE_HOME` is not set | `sccache_main.rs` l.40: `config::state_folder().join("compilers")`; `config.rs` l.265-267: `XDG_STATE_HOME`, else `HOME/.local/state`, then `slicecache`. (A relative `XDG_STATE_HOME` is also ignored, `config.rs` l.431-433, as the XDG rules say) | MATCHES |
+| l.151 | The sccache socket is in `/tmp/slicecache-<uid>` | `config.rs` l.176-181 `sockets_folder()`; l.194 `sccache_socket` | MATCHES |
+| l.151 | The folder must be a real folder (not a symbolic link) of this user, with no access for group and other users | `sccache_main.rs` l.137-150 `own_private_dir`: `symlink_metadata`, `is_dir()` and `uid == geteuid`; then `private_dir` / `check_private` (`folder.rs` l.195-214): `mode & 0o077 == 0` | MATCHES ("mode 700" is the usual case of "no access for group and other users") |
+| l.151 | When the folder is not like this, each compile runs without the cache | `sccache_main.rs` l.122-134 `usable()`: the socket becomes `/dev/null/slicecache.sock`, so no server starts and sccache compiles locally. Tests `a_socket_folder_that_others_can_open_is_not_used` and `a_socket_in_a_folder_that_others_can_open_gets_no_connect` (`cpp_faults.rs`), passed in the full check at 90a535b | MATCHES |
+| l.151 | stderr names the folder and the fix: `chmod 700 <folder>`, or "that user or root must remove it" | `sccache_main.rs` l.130 prints `slicecache: sccache compiles without the cache: {why}`; `folder.rs` l.209 gives "... or run: chmod 700 <folder>"; `sccache_main.rs` l.144-147 gives "... that user or root must remove it" | MATCHES |
+| l.151 | The ccache helper does the same check on this folder, does not use a socket in a bad folder, and ccache compiles without the remote cache | `config.rs` l.186 `crsh_socket` is in the same folder. `owner.rs` l.385-400 `open_folder`: owner uid and `mode & 0o077`; l.258 and l.267 give a `Fault` before and after the connect, so no request goes out and ccache gets an error answer (a miss). Test `an_owner_socket_in_a_folder_that_others_can_open_gets_no_request` | MATCHES in result. One precision point: `open_folder` uses `metadata`, which follows a symbolic link, so it is not exactly "the same check" (see Advisory). Not a gap: each folder that another user can use is refused by both |
+
+CFLT-01 is not contradicted: each new case ends in an uncached or unmapped compile, not a build error. CFLT-02 is not contradicted: the page now also tells the socket folder limit and the `XDG_STATE_HOME` folder, which closes both advisories of the 90a535b check. Truths SC3, 13 and 14 still hold. Line numbers after l.150 of `docs/cpp.md` moved down by one (Limits now ends at l.153, "When slicecache fails" starts at l.155); the old numbers in the tables below are from 90a535b.
+
+Result: status passed, score 16/16, no gaps, 2 small advisories (see frontmatter).
 
 ## What changed since the prior verdict
 
@@ -202,5 +227,5 @@ No gaps. Both C/C++ paths keep a full fault matrix, and all 16 of its tests pass
 
 ---
 
-_Verified: 2026-12-25T05:36:17Z_
+_Verified: 2026-12-25T05:36:17Z (full, at 90a535b); 2026-12-25T06:18:22Z (delta, at edb1b19)_
 _Verifier: Claude (gsd-verifier)_

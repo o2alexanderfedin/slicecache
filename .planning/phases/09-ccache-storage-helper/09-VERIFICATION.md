@@ -1,7 +1,7 @@
 ---
 phase: 09-ccache-storage-helper
-verified: 2026-12-25T05:32:17Z
-verified_head: 90a535b
+verified: 2026-12-25T06:46:53Z
+verified_head: edb1b19
 status: passed
 score: 5/5 must-haves verified
 covered_files:
@@ -55,7 +55,7 @@ covered_files:
   - "scripts/measure/cmake-peer.sh"
   - "scripts/measure/cmake-report.py"
   - "scripts/try-installation.sh"
-covered_digest: "v4:sha256:50bf7b859b276b9e83d469cf97cad989df0737f9e3e56ee6fc2605639ea6e862"
+covered_digest: "v4:sha256:cb7be60d3ad2891424a2b09357d70513af9357867384e543a2377836a98df6a8"
 behavior_unverified: 0
 overrides_applied: 1
 overrides:
@@ -66,7 +66,7 @@ overrides:
 re_verification:
   previous_status: passed
   previous_score: 5/5
-  previous_head: 1de7be3
+  previous_head: 90a535b
   gaps_closed: []
   gaps_remaining: []
   regressions: []
@@ -83,6 +83,15 @@ human_verification: []
 **Evidence rule of this run:** the verifier ran no cargo, build, ccache or measurement. Test evidence is the orchestrator's gate on this HEAD: `cargo test --workspace --locked --no-fail-fast -j 4 -- --skip a_compile_never_reaches_another_sccache`, exit 0, 505 passed, 0 failed, 1 ignored (`mdns_finds_the_peer`, needs multicast), 1 filtered (`a_compile_never_reaches_another_sccache`, port 4226, CI runs it). Log: `/Users/alexanderfedin/.claude/jobs/107ba55a/tmp/reverify-test.log`, read by the verifier. Measurement evidence is the committed rows in `docs/measurements/cmake-front/`. `git diff --stat 3d6738b 90a535b` on those rows and on `cmake-front.md` is empty, so the rows are the ones that the first verdict used.
 
 **Did the real-ccache tests run?** Yes. The ccache tests skip with a "skipped" line when ccache 4.13 or later is not on `PATH` (`tests/common/cpp.rs:165-183,212-227`), and the test harness hides that line for a passed test. So the pass count alone is not proof. The proof: ccache 4.14.3 is at `~/.local/bin/ccache` on this machine; the log has ccache's own error line `ccache: error: unknown remote storage scheme: slicecache` (line 231), which only a real ccache prints, from a test behind the same `ccache_ready()` gate; `tests/ccache.rs` took 10.55 s, `tests/ccache_faults.rs` 23.61 s and `tests/setup.rs` 69.47 s, which agrees with real compiles. `tests/setup.rs` has its own gate (`ccache_ready` at `tests/setup.rs:714-723`, a plain `ccache --version` from `PATH`); it ran in the same `cargo test` process environment as `tests/ccache.rs`, so the same ccache was found, and its 69 s run time agrees. In CI, `SLICECACHE_TEST_REQUIRE_TOOLS` names ccache (`.github/workflows/rust.yml:57,74,102`), so a missing ccache fails there instead of a skip, and CI runs `a_second_compile_gets_a_remote_hit_through_the_helper` with ccache 4.13 (`rust.yml:59-74`). The verifier did not touch the user's ccache folder.
+
+## Delta re-verification at edb1b19 (2026-12-25T06:46:53Z)
+
+A delta check, not a full run. No cargo, no measurement.
+
+- Between 90a535b and edb1b19, only 3 covered files changed: `.github/workflows/rust.yml` (adds the `sccache fork` job; the `rust` and `macos` jobs did not change), `crates/slicecache/tests/setup.rs` (one new phase 7 test; lines added only) and `docs/cpp.md` (compiler floor, `XDG_STATE_HOME`, and a new "socket folder" limit). With these 3 files put back to their 90a535b bytes, `verification.fingerprint` gives the old digest `50bf7b85...` again. The two `Cargo.toml` files that gsd-tools named did not change (`git diff 90a535b edb1b19` is empty); the tool named them by the modification time of the fresh checkout.
+- The new `docs/cpp.md` sentence about the ccache helper matches `ccache_helper/owner.rs` `open_folder` (lines 385-400): the helper does not use the owner socket in a folder that another user owns or can open, so ccache compiles without the remote cache. One wording difference: the helper follows a symbolic link (`metadata`), and the sccache path refuses one. Both refuse a folder of another user, so this is no security gap (advisory, also in the phase 10 report).
+- No file in `crates/slicecache/src`, `crates/slicecache-crsh` or the ccache tests changed. The 5 truths carry forward.
+- Result: passed, 5/5.
 
 ## Goal Achievement
 
