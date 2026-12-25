@@ -1,10 +1,46 @@
-# slicecache
+# <img src="docs/assets/slicecache-logo.svg" alt="SliceCache" width="480">
 
 A build cache that keeps each piece of data one time and shares it peer to peer.
 
-**Status: early.** slicecache works as the cache of cargo builds through sccache, and machines with the same group key share their caches. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
+**Status: early.** slicecache works as the cache of cargo builds through sccache, and of C and C++ builds through the CMake compiler launcher and through ccache ([C and C++ builds](docs/cpp.md)). Machines with the same group key share their caches. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
 
 The reasons for the main design choices are in [Why slicecache](docs/why.md).
+
+## Performance
+
+Same commit, same Mac, 4 jobs per build, the same conditions for each tool. sccache 0.21 and ccache 4.14 use their default settings.
+
+**Hits when the code is built in a second folder** (a git worktree):
+
+| Project | slicecache | sccache | ccache |
+|---|---|---|---|
+| Rust: SliceFS | 530 of 565 | 290 of 320 | - |
+| C: SQLite | 102 of 102 | 2 of 102 | 0 of 102 |
+| C++: abseil | 439 of 439 | 6 of 439 | 2 of 439 |
+
+sccache and ccache use absolute paths. To share between folders, they need settings by hand (`SCCACHE_BASEDIRS`, `base_dir`, `-ffile-prefix-map`). slicecache needs no settings.
+
+**An empty machine gets the cache from a peer** (two Linux VMs):
+
+| Project | Build with no cache | Build from the peer | Data received |
+|---|---|---|---|
+| Rust: SliceFS | 345 s | 169 s | 15% of the cache entries |
+| C: SQLite | 28 s | 14 s | 38% |
+| C++: abseil | 349 s | 45 s | 16% |
+
+sccache and ccache cannot do this without a cache server.
+
+**CPU time of a build with a full cache** (sccache and ccache with the settings for a second folder):
+
+| Project | No cache | slicecache | sccache | ccache |
+|---|---|---|---|---|
+| Rust: SliceFS | 1,599 s | 233 s | 1,214 s | - |
+| C: SQLite | 55 s | 23 s | 13 s | 12 s |
+| C++: abseil | 1,584 s | 273 s | 135 s | 133 s |
+
+For Rust, slicecache also caches the linked test programs. For C and C++, sccache and ccache skip the preprocessor on a hit, and slicecache does not yet ([#92](https://github.com/o2alexanderfedin/slicecache/issues/92)).
+
+All rows, disk use and setups: [Rust](docs/measurements/matrix/rust.md), [C and C++](docs/measurements/matrix/c-cpp.md).
 
 ## Install
 
@@ -14,10 +50,12 @@ On macOS or Linux, run one command on each machine:
 curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh
 ```
 
-That is all. All cargo projects of your user now share one cache, also in an IDE, and no project needs a change.
+That is all. All cargo projects of your user now share one cache, also in an IDE, and no project needs a change. CMake projects use the cache too, in new build folders ([C and C++ builds](docs/cpp.md)).
 
 | To do this | Run |
 |---|---|
+| Use it for C and C++ | read [C and C++ builds](docs/cpp.md) |
+| Use it as the remote storage of ccache (4.13 or later) | the same command, with `-s -- --ccache` at its end ([ccache](docs/cpp.md#ccache)) |
 | Share the cache with your other machines | the same command, with `-s -- --share` at its end. It shows a group key |
 | Add a machine to the group | the same command on that machine, with `-s -- --join` at its end. It asks for the key |
 | Update | the same command again |
@@ -50,11 +88,13 @@ What to know:
 - The first build starts a server in the background. `slicecache stats` shows its numbers. sccache ends the server after 10 minutes with no build; the store stays. With a group key the server does not end, because other machines use it.
 - `incremental = false` is necessary for the crates of your own workspace, because sccache does not cache incremental builds. Small changes to one crate can then compile more slowly.
 - On macOS, test programs and other programs are cached too. A program comes from the cache only if each file that the linker read is still the same. Your tests still run each time. `SCCACHE_CACHE_LINKED=0` turns this off. On other systems, sccache does not cache programs.
-- Worktrees and clones of a project share entries, as machines do: slicecache sets `SCCACHE_BASEDIRS` to the folder of each compile. Code that reads its folder (`env!("CARGO_MANIFEST_DIR")`, `CARGO_BIN_EXE_<name>`) compiles again. Code that keeps `env!("OUT_DIR")` as data, for example to read a file at run time, compiles again too, also between machines; code that only `include!`s from `OUT_DIR` is shared. A second clone of SliceFS got 529 of 564 compiles from the cache, 290 without it ([measurement](docs/measurements/share-across-folders.md)). Set `SCCACHE_BASEDIRS` yourself to change it.
-- If slicecache cannot start, the build goes on without a cache, and the server tries again every 10 seconds. While the server runs, `sccache --show-stats` says why, in the line `Cache location`. With no server, that line shows the folder of a normal sccache, which this program does not use.
+- Worktrees and clones of a project share entries, as machines do: slicecache sets `SCCACHE_BASEDIRS` to the folder of each compile. Code that reads its folder (`env!("CARGO_MANIFEST_DIR")`, `CARGO_BIN_EXE_<name>`) compiles again. Code that keeps `env!("OUT_DIR")` as data, for example to read a file at run time, compiles again too, also between machines; code that only `include!`s from `OUT_DIR` is shared. A second clone of SliceFS got 530 of 565 entries from the cache, as in the table above ([measurement](docs/measurements/matrix/rust.md)). Set `SCCACHE_BASEDIRS` yourself to change it.
+- C/C++: two folders give identical objects only through identical relative paths. slicecache does this for the file paths by itself: it maps the project root to `.` in `__FILE__` and the debug info, and removes it from the key. A `-D` value with an absolute path of the project (`-DDATA_DIR="${CMAKE_SOURCE_DIR}/data"`) is different: slicecache cannot change it. When the code uses the macro, or with `-g3`, a recorded command line, a precompiled header or a module flag, the compile stays per folder. An unused one does not. In a second worktree of a large CMake project, this shared 71 of 724 test compiles, against 0 before ([measurement](docs/measurements/path-defines.md)). To share the others, the project must give the path to the program at run time: [what to change in a C/C++ project, and why](docs/cpp-relocatable-paths.md). In a measurement of the owner with that change, 762 of 763 test compiles in a second worktree were identical.
+- If slicecache cannot start, the build goes on without a cache, and the server tries again every 10 seconds. While the server runs, `sccache --show-stats` says why, in the line `Cache location`.
 - Do not run `slicecache daemon` on the same store. Only one process can have the store, so the other one has no cache.
 - You can keep your normal sccache. This program has its own server and ignores `SCCACHE_SERVER_PORT` and `SCCACHE_SERVER_UDS`.
 - Paths in `SLICECACHE_*` variables must be absolute.
+- C/C++: the limits (compiler versions, IDEs, build folders) and what a fault of slicecache does to a C/C++ build are in [C and C++ builds](docs/cpp.md).
 
 ## What it is for
 
@@ -218,7 +258,8 @@ slicecache does not replace your build tools. It gives them a cache in the forms
 
 - [sccache](https://github.com/mozilla/sccache), as its storage layer, in one process;
 - the cache of the [Remote Execution API](https://github.com/bazelbuild/remote-apis), for Bazel, Buck2 and other clients;
-- other tools later (for example Gradle or ccache), if there is a need.
+- [ccache](https://ccache.dev) 4.13 or later, as its remote storage, through the helper program `ccache-storage-slicecache` ([C and C++ builds](docs/cpp.md#ccache));
+- other tools later (for example Gradle), if there is a need.
 
 ## Design rules
 
@@ -227,20 +268,11 @@ slicecache does not replace your build tools. It gives them a cache in the forms
 - The parts that other projects can use (the exchange of chunks by content ID, signed cache entries, the eviction policy) go into small crates with stable traits.
 - slicecache uses the SliceFS crates as dependencies, not as copies. It uses existing protocols and libraries where they fit.
 
-## Measured facts
+## More measurements
 
-These numbers are from one macOS machine and the SliceFS workspace. See [SliceFS issue #705](https://github.com/o2alexanderfedin/slicefs/issues/705) and [SliceFS PR #707](https://github.com/o2alexanderfedin/slicefs/pull/707).
-
-| Measurement | Result |
-|---|---|
-| Compile with an empty cache | 125 s wall time, 794 s CPU |
-| Compile with a full cache | 38 s wall time, 153 s CPU |
-| Old local sccache folder: plain, then in a SliceFS store | 8.4 GiB, then 3.2 GiB |
-| One `target/debug` folder: plain, then in a SliceFS store | 11.6 GiB, then 3.7 GiB |
-| One new cache of one build: plain, then in a SliceFS store | 239 MiB, then 238 MiB |
-| sccache cache folder on a SliceFS FUSE mount, against direct disk | about 11% slower |
-
-The gain comes from many builds, versions and machines, not from one build. The cost of a FUSE mount is the reason that slicecache uses the chunk store as a library.
+- [Rust and C/C++ across cache setups](docs/measurements/matrix/)
+- [C/C++ through CMake: abseil, a private C++ project, Linux, two machines](docs/measurements/cmake-front.md)
+- [Rust through sccache](docs/measurements/sccache-front.md) and [across folders](docs/measurements/share-across-folders.md)
 
 ## License
 

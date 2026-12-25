@@ -15,9 +15,17 @@ if found=$(grep -E "$forbidden" <<<"$tree"); then
     fail "slicecache-core must not depend on these crates" "$found"
 fi
 
-# 2. No global state: the composition root injects each part.
+# 2. The ccache protocol crate is for other projects too: no store, index, network, HTTP,
+#    sccache or core crate.
+tree=$(cargo tree -p slicecache-crsh -e normal --locked --prefix none)
+forbidden='^(chunk-store|object-core|storage|storage-engine|redb|axum|hyper|libp2p|sccache|slicecache-core) '
+if found=$(grep -E "$forbidden" <<<"$tree"); then
+    fail "slicecache-crsh must not depend on these crates" "$found"
+fi
+
+# 3. No global state: the composition root injects each part.
 dirs=()
-for crate in slicecache-api slicecache-core slicecache-store-slicefs slicecache-index-redb slicecache-net-libp2p slicecache-sccache slicecache; do
+for crate in slicecache-api slicecache-core slicecache-crsh slicecache-store-slicefs slicecache-index-redb slicecache-net-libp2p slicecache-sccache slicecache; do
     dirs+=("crates/$crate/src")
 done
 global='^[[:space:]]*((pub(\([^)]*\))?[[:space:]]+)?static[[:space:]]|(std::)?thread_local!)'

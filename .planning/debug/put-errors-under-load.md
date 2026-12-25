@@ -1,8 +1,8 @@
 ---
-status: awaiting_human_verify
+status: resolved
 trigger: "running 3 copies of the tests/cpp.rs test binary at once, 4 of 6 runs failed: wait_for(\"puts\") timed out, and sccache stats showed \"Cache write errors\" >= 1"
 created: 2026-12-22T05:11:53Z
-updated: 2026-12-22T06:30:00Z
+updated: 2026-12-24T23:40:00Z
 ---
 
 ## Current Focus
@@ -114,3 +114,9 @@ files_changed:
   - crates/slicecache/src/late_cache.rs
   - crates/slicecache/tests/cpp.rs
   - third_party/sccache (fork commit on branch bugfix/put-errors-under-load of o2alexanderfedin/sccache; src/server.rs)
+
+## Resolution
+
+Verified by measurement, not by a person. Both fixes (commits 2c91859 and 32bbce2, 2026-12-21) were in the binaries used for the phase 8 measurements. Cold `ninja -j` builds on a busy machine show 0 cache write errors:
+- clang2rust on macOS (`docs/measurements/cmake-front/clang2rust-macos.jsonl`): 10 rows, `cache_write_errors: 0`; the cold c1 row had 377 misses at load 18.9.
+- abseil on macOS and Linux, and the C++ matrix: all rows `cache_write_errors: 0`.

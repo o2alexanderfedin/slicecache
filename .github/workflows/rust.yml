@@ -34,16 +34,44 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked --no-deps -- -D warnings
       - name: Architecture
         run: scripts/check-architecture.sh
-      # ccache is not required here: the packaged ccache of Ubuntu can be older than 4.13,
-      # which has no storage helpers (not checked). The ccache test is required on macOS.
       - name: Install ninja
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build
+      # The ccache of Ubuntu can be older than 4.13, which has no storage helpers. So the
+      # official static build, pinned by its SHA-256 and checked before it is unpacked.
+      - name: Install ccache 4.14.4
+        run: |
+          mkdir "$RUNNER_TEMP/ccache" && cd "$RUNNER_TEMP/ccache"
+          file=ccache-4.14.4-linux-x86_64-musl-static.tar.xz
+          curl --retry 3 -fsSLO "https://github.com/ccache/ccache/releases/download/v4.14.4/$file"
+          echo "fd8e69ccb112308b60e4d2af96dab4f862f92118d115a10510bd6bfd8f52285b  $file" | sha256sum -c
+          tar -xJf "$file" --strip-components 1
+          # Saved first: `head` can close the pipe early, and pipefail would end the step.
+          version="$(./ccache --version)"
+          echo "${version%%$'\n'*}"
+          echo "$PWD" >> "$GITHUB_PATH"
       - name: Test
         run: cargo test --workspace --locked
         env:
-          SLICECACHE_TEST_REQUIRE_TOOLS: ninja
+          SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache
+      # The oldest ccache with storage helpers: the tracer test must pass with it too.
+      - name: ccache 4.13 floor
+        run: |
+          mkdir "$RUNNER_TEMP/ccache-4.13" && cd "$RUNNER_TEMP/ccache-4.13"
+          file=ccache-4.13-linux-x86_64-musl-static.tar.xz
+          curl --retry 3 -fsSLO "https://github.com/ccache/ccache/releases/download/v4.13/$file"
+          echo "08659fb94c3100f3c70f9e5b4c19a42299407476d3fcd42fde97665d87176cae  $file" | sha256sum -c
+          tar -xJf "$file" --strip-components 1
+          version="$(./ccache --version)"
+          first="${version%%$'\n'*}"
+          echo "$first"
+          [[ "$first" == *'version 4.13' ]]
+          cd "$GITHUB_WORKSPACE"
+          PATH="$RUNNER_TEMP/ccache-4.13:$PATH" cargo test -p slicecache --test ccache --locked \
+            a_second_compile_gets_a_remote_hit_through_the_helper
+        env:
+          SLICECACHE_TEST_REQUIRE_TOOLS: ccache
       # The disk of the runner cannot share blocks, so these tests run again on Btrfs.
       - name: Test share-target on Btrfs
         run: |
@@ -54,6 +82,24 @@ jobs:
           cargo test -p slicecache --test share_target --locked
         env:
           SLICECACHE_TEST_CLONES: 1
+
+  # The sccache fork is not in the workspace, so the jobs above do not run its unit tests.
+  fork:
+    name: sccache fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: true
+      - name: Install the pinned toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: third_party/sccache
+      - name: Unit tests of the fork
+        working-directory: third_party/sccache
+        run: cargo test --lib --locked
 
   # Only the linker of macOS reports its inputs, so programs are cached only there.
   macos:

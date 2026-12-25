@@ -12,13 +12,17 @@
 //!    switch.
 //! 2. A rustc line (the program is rustc, or `--crate-name`): no change (D-09, D-10).
 //! 3. Not one C-family `-c` compile, or a prefix map of the user on the line: no basedir.
-//!    A compiler that is not GCC or Clang by its name (`nvcc`, `tcc`, ...): no map, and a key
-//!    per folder as in 6, because it may not take `-ffile-prefix-map`.
+//!    A compiler that is not GCC or Clang by its name (`nvcc`, `tcc`, ...), or one that is too
+//!    old for `-ffile-prefix-map` (GCC before 8, Clang before 10, Apple clang before 13, see
+//!    [`crate::compiler_version`]): no map, and a key per folder as in 6.
 //! 4. The root: `SLICECACHE_PROJECT_ROOT` when it holds the source, else the nearest `.git` above
 //!    the source, else the cwd when it holds the source. A root of `/` is no root.
 //! 5. A root: two maps and two basedirs for it, and also for the cwd when the cwd is outside it.
 //!    "Outside" is decided on the real folders, because the compiler records the real cwd: a
-//!    build folder that is a link out of the root is outside it.
+//!    build folder that is a link out of the root is outside it. Each folder of
+//!    `SLICECACHE_EXTRA_ROOTS` (`:` between them) gets two maps and two basedirs too, unless the
+//!    root holds it; an entry that is not absolute, is `/`, cannot be resolved or holds `:` or
+//!    `=` is skipped. When step 4 finds no root, an extra root that holds the source is the root.
 //! 6. No root: no basedir, no map, and the folders go into `SCCACHE_C_CUSTOM_CACHE_BUSTER`, so
 //!    another folder misses.
 //!
@@ -26,6 +30,7 @@
 //! gives the basedirs of the server. No fault here may stop a build: when a path cannot be read,
 //! the compile gets no basedir and no map.
 
+use crate::compiler_version::PrefixMapSupport;
 use sccache::CompileHook;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::MetadataExt;
@@ -35,6 +40,9 @@ const BASEDIRS: &str = "SCCACHE_BASEDIRS";
 const BUSTER: &str = "SCCACHE_C_CUSTOM_CACHE_BUSTER";
 /// The root of the project, for a tree with no `.git`.
 const PROJECT_ROOT: &str = "SLICECACHE_PROJECT_ROOT";
+/// More folders that get the maps and basedirs of the root, separated by `:`: a dependency
+/// outside the project (googletest in another folder) that is at another path on each machine.
+const EXTRA_ROOTS: &str = "SLICECACHE_EXTRA_ROOTS";
 
 /// What the rule needs to know of the file system.
 pub trait FsProbe: Send + Sync {
@@ -137,7 +145,8 @@ fn exe_name(exe: &OsStr) -> &str {
     name.unwrap_or_default()
 }
 
-/// Compilers that take `-ffile-prefix-map` (GCC 8 and Clang 10 or newer).
+/// Names of GCC and Clang. Only these can get `-ffile-prefix-map`, and only when they are new
+/// enough (see [`crate::compiler_version`]).
 const MAP_COMPILERS: [&str; 6] = ["cc", "c++", "gcc", "g++", "clang", "clang++"];
 
 /// True when the compiler is GCC or Clang by its name: one of [`MAP_COMPILERS`], also after a
@@ -269,6 +278,8 @@ impl Change {
 /// The C/C++ path rule as the hook of the linked sccache.
 pub struct CppPaths<P: FsProbe> {
     probe: P,
+    /// Whether a compiler takes `-ffile-prefix-map`; asked last, only for GCC or Clang by name.
+    compilers: Box<dyn PrefixMapSupport>,
     /// The user set `SCCACHE_BASEDIRS` before slicecache changed the environment.
     user_basedirs: bool,
     /// `PWD` of the process, which sccache removes from the environment of the compile.
@@ -276,9 +287,15 @@ pub struct CppPaths<P: FsProbe> {
 }
 
 impl<P: FsProbe> CppPaths<P> {
-    pub fn new(probe: P, user_basedirs: bool, pwd: Option<OsString>) -> Self {
+    pub fn new(
+        probe: P,
+        compilers: Box<dyn PrefixMapSupport>,
+        user_basedirs: bool,
+        pwd: Option<OsString>,
+    ) -> Self {
         CppPaths {
             probe,
+            compilers,
             user_basedirs,
             pwd,
         }
@@ -330,6 +347,7 @@ impl<P: FsProbe> CppPaths<P> {
         source: &Path,
         cwd: &Path,
         env_vars: &[(OsString, OsString)],
+        extras: &[PathBuf],
     ) -> Option<PathBuf> {
         let wanted = env_vars.iter().find(|(k, _)| k == PROJECT_ROOT);
         let wanted = wanted.map(|(_, v)| lexical(Path::new(v)));
@@ -343,7 +361,28 @@ impl<P: FsProbe> CppPaths<P> {
         if let Some(root) = self.git_root(source) {
             return (!is_slash(&root)).then_some(root);
         }
-        (!is_slash(cwd) && self.holds(cwd, source)).then(|| cwd.to_path_buf())
+        if !is_slash(cwd) && self.holds(cwd, source) {
+            return Some(cwd.to_path_buf());
+        }
+        extras
+            .iter()
+            .find(|extra| self.holds(extra, source))
+            .cloned()
+    }
+
+    /// The folders of `SLICECACHE_EXTRA_ROOTS` that can be a basedir and a map, each once.
+    fn extra_roots(&self, env_vars: &[(OsString, OsString)]) -> Vec<PathBuf> {
+        let Some((_, value)) = env_vars.iter().find(|(k, _)| k == EXTRA_ROOTS) else {
+            return Vec::new();
+        };
+        let mut out: Vec<PathBuf> = Vec::new();
+        for part in std::env::split_paths(value) {
+            let folder = lexical(&part);
+            if folder.is_absolute() && self.spellings(&folder).is_some() && !out.contains(&folder) {
+                out.push(folder);
+            }
+        }
+        out
     }
 
     /// The two spellings of `folder`: as found, then with no symbolic link. `None` when a
@@ -384,25 +423,32 @@ impl<P: FsProbe> CppPaths<P> {
         if !takes_prefix_map(exe) {
             return self.per_folder(&source, &cwd, env_vars);
         }
-        let shared = self.root(&source, &cwd, env_vars).and_then(|root| {
-            let mut folders = vec![root.clone()];
-            // The spellings of the cwd are the logical one and the real one, so both get a map.
-            if !self.cwd_in_root(&root, physical) {
-                folders.push(cwd.clone());
-            }
-            let spellings = folders
-                .iter()
-                .map(|folder| self.spellings(folder))
-                .collect::<Option<Vec<_>>>()?;
-            let mut spellings = spellings.concat();
-            // Both compilers compare a map by text, not by path component. GCC takes the last
-            // map that matches and Clang the longest, so the longer spelling comes later. Equal
-            // spellings stay: the number of maps is part of the key. A folder whose name only
-            // starts with a mapped name (`proj-src` beside `proj`) still gets `.-src/...` in
-            // its paths, but such a path is no basedir, so the key holds it.
-            spellings.sort_by_key(String::len);
-            Some(spellings)
-        });
+        let extras = self.extra_roots(env_vars);
+        let shared = self
+            .root(&source, &cwd, env_vars, &extras)
+            .and_then(|root| {
+                let mut folders = vec![root.clone()];
+                let others = extras.iter().filter(|extra| !self.holds(&root, extra));
+                folders.extend(others.cloned());
+                // The spellings of the cwd are the logical one and the real one, so both get a map.
+                if !self.cwd_in_root(&root, physical) {
+                    folders.push(cwd.clone());
+                }
+                let spellings = folders
+                    .iter()
+                    .map(|folder| self.spellings(folder))
+                    .collect::<Option<Vec<_>>>()?;
+                let mut spellings = spellings.concat();
+                // Both compilers compare a map by text, not by path component. GCC takes the last
+                // map that matches and Clang the longest, so the longer spelling comes later. Equal
+                // spellings stay: the number of maps is part of the key. A folder whose name only
+                // starts with a mapped name (`proj-src` beside `proj`) still gets `.-src/...` in
+                // its paths, but such a path is no basedir, so the key holds it.
+                spellings.sort_by_key(String::len);
+                Some(spellings)
+            });
+        // The probe of the version comes last, so other compiles do not pay for it.
+        let shared = shared.filter(|_| self.compilers.takes_prefix_map(exe, env_vars, physical));
         match shared {
             Some(spellings) => Change {
                 flags: spellings
@@ -604,8 +650,21 @@ mod tests {
         ROOT_FS.iter().fold(fs, |fs, (a, b)| fs.real(a, b))
     }
 
+    /// Each compiler that is GCC or Clang by name takes the map.
+    struct AllNew;
+
+    impl PrefixMapSupport for AllNew {
+        fn takes_prefix_map(&self, _: &OsStr, _: &[(OsString, OsString)], _: &Path) -> bool {
+            true
+        }
+    }
+
+    fn new_hook(fs: FakeFs, user_basedirs: bool, pwd: Option<OsString>) -> CppPaths<FakeFs> {
+        CppPaths::new(fs, Box::new(AllNew), user_basedirs, pwd)
+    }
+
     fn hook(fs: FakeFs) -> CppPaths<FakeFs> {
-        CppPaths::new(fs, false, None)
+        new_hook(fs, false, None)
     }
 
     /// The hook on `text` in `cwd`, with `SCCACHE_BASEDIRS` set to the cwd, as
@@ -653,10 +712,43 @@ mod tests {
         assert_eq!(var(&env_vars, BUSTER), None);
     }
 
+    /// A dependency outside the project (googletest at `/deps/gt`) gets the maps and basedirs
+    /// of the root through `SLICECACHE_EXTRA_ROOTS`. A bad entry is skipped, and an entry
+    /// that the root holds adds nothing.
+    #[test]
+    fn extra_roots_get_maps_and_basedirs_and_bad_ones_are_skipped() {
+        let fs = root_fs()
+            .real("/deps/gt", "/private/deps/gt")
+            .real("/tmp/p/third", "/private/tmp/p/third")
+            .real("/a=b", "/a=b");
+        let value = "/deps/gt:relative:/:/missing:/a=b:/tmp/p/third:/deps/gt";
+        let env = [(EXTRA_ROOTS, value)];
+        let (cmdline, env_vars) = compile(&hook(fs), "-c src/a.c", "/tmp/p", &env);
+        let folders = ["/tmp/p", "/deps/gt", "/private/tmp/p", "/private/deps/gt"];
+        assert_eq!(cmdline[2..], maps(&folders));
+        assert_eq!(var(&env_vars, BASEDIRS), Some(folders.join(":")));
+    }
+
+    /// A source in an extra root with no `.git` (googletest's own sources) has that folder as
+    /// its root, so another path of it is shared too.
+    #[test]
+    fn a_source_in_an_extra_root_is_shared() {
+        let fs = FakeFs::default()
+            .real("/deps/gt", "/deps/gt")
+            .real("/deps/gt/src/all.cc", "/deps/gt/src/all.cc")
+            .real("/b", "/b");
+        let env = [(EXTRA_ROOTS, "/deps/gt")];
+        let (cmdline, env_vars) = compile(&hook(fs), "-c /deps/gt/src/all.cc", "/b", &env);
+        let folders = ["/b", "/b", "/deps/gt", "/deps/gt"];
+        assert_eq!(cmdline[2..], maps(&folders));
+        assert_eq!(var(&env_vars, BASEDIRS), Some(folders.join(":")));
+        assert_eq!(var(&env_vars, BUSTER), None);
+    }
+
     #[test]
     fn a_user_basedir_switches_the_rule_off() {
         // `share_between_folders` keeps the value of the user, here `/tmp/p`.
-        let hook = CppPaths::new(root_fs(), true, None);
+        let hook = new_hook(root_fs(), true, None);
         let (cmdline, env_vars) = compile(&hook, "-c src/a.c", "/tmp/p", &[]);
         assert_eq!(cmdline, line("-c src/a.c"));
         assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some("/tmp/p"));
@@ -778,7 +870,7 @@ mod tests {
             .with("/l/p/.git")
             .real("/l/p", "/r/p")
             .same("/l/p", "/r/p");
-        let hook = CppPaths::new(fs, false, Some("/l/p".into()));
+        let hook = new_hook(fs, false, Some("/l/p".into()));
         let (cmdline, _) = compile(&hook, "-c src/a.c", "/r/p", &[]);
         assert_eq!(cmdline[2..], maps(&["/l/p", "/r/p"]));
     }
@@ -787,7 +879,7 @@ mod tests {
     fn pwd_of_another_folder_or_relative_is_not_used() {
         let fs = || FakeFs::default().with("/r/p/.git").real("/r/p", "/r/p");
         for pwd in ["/other", "l/p"] {
-            let hook = CppPaths::new(fs(), false, Some(pwd.into()));
+            let hook = new_hook(fs(), false, Some(pwd.into()));
             let (cmdline, _) = compile(&hook, "-c src/a.c", "/r/p", &[]);
             assert_eq!(cmdline[2..], maps(&["/r/p", "/r/p"]), "{pwd}");
         }
@@ -929,7 +1021,7 @@ mod tests {
             .real("/p/build", "/scratch")
             .real("/scratch", "/scratch")
             .same("/p/build", "/scratch");
-        let hook = CppPaths::new(fs, false, Some("/p/build".into()));
+        let hook = new_hook(fs, false, Some("/p/build".into()));
         let (cmdline, env_vars) = compile(&hook, "-c /p/src/a.c", "/scratch", &[]);
         assert_eq!(cmdline[2..], maps(&["/p", "/p", "/p/build", "/scratch"]));
         let basedirs = var(&env_vars, BASEDIRS);
@@ -964,7 +1056,7 @@ mod tests {
             .with("/w/p.link/.git")
             .real("/w/p.link", "/w/p")
             .same("/w/p.link", "/w/p");
-        let hook = CppPaths::new(fs, false, Some("/w/p.link".into()));
+        let hook = new_hook(fs, false, Some("/w/p.link".into()));
         let (cmdline, _) = compile(&hook, "-c src/a.c", "/w/p", &[]);
         assert_eq!(cmdline[2..], maps(&["/w/p", "/w/p.link"]));
     }
@@ -1026,5 +1118,105 @@ mod tests {
             assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some(""));
             assert!(var(&env_vars, BUSTER).is_some());
         }
+    }
+
+    /// A project with a `.git` and a fake compiler `gcc` in `bin`. Each run of the compiler
+    /// adds a line to `runs`. It prints `version` for `--version`, and fails on
+    /// `-ffile-prefix-map` when the version is older than 8, as GCC 7 does.
+    struct FakeGcc {
+        dir: tempfile::TempDir,
+    }
+
+    impl FakeGcc {
+        fn new(version: &str) -> FakeGcc {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            std::fs::create_dir_all(root.join("p/.git")).unwrap();
+            std::fs::create_dir_all(root.join("bin")).unwrap();
+            let major = version.split('.').next().unwrap();
+            let fail = if major.parse::<u32>().unwrap() < 8 {
+                "echo \"gcc: error: unrecognized command line option '$a'\" >&2; exit 1"
+            } else {
+                ":"
+            };
+            let script = format!(
+                "#!/bin/sh\necho run >> '{runs}'\n\
+                 if [ \"$1\" = --version ]; then\n\
+                 printf 'gcc (GCC) {version}\\nCopyright (C) 2020 Free Software Foundation, Inc.\\n'\n\
+                 exit 0\nfi\n\
+                 if [ \"$1\" = -dumpversion ]; then echo {major}; exit 0; fi\n\
+                 for a in \"$@\"; do case \"$a\" in -ffile-prefix-map=*) {fail} ;; esac; done\n\
+                 exit 0\n",
+                runs = root.join("runs").display(),
+            );
+            crate::compiler_version::tests::write_program(&root.join("bin/gcc"), &script);
+            FakeGcc { dir }
+        }
+
+        fn root(&self) -> PathBuf {
+            self.dir.path().canonicalize().unwrap()
+        }
+
+        fn runs(&self) -> usize {
+            let runs = std::fs::read_to_string(self.root().join("runs")).unwrap_or_default();
+            runs.lines().count()
+        }
+
+        /// The hook on `gcc -c src/a.c` in the project, with `bin` first in `PATH`. The cache
+        /// of the probes is in the temp folder.
+        fn compile(&self) -> Vec<OsString> {
+            let root = self.root();
+            let hook = CppPaths::new(
+                RealFs,
+                Box::new(crate::compiler_version::ProbedCompilers::new(Some(
+                    root.join("state/compilers"),
+                ))),
+                false,
+                None,
+            );
+            let mut cmdline = line("-c src/a.c -o a.o");
+            let path = format!("{}:/usr/bin:/bin", root.join("bin").display());
+            let mut env_vars = vec![(OsString::from("PATH"), OsString::from(path))];
+            hook.before_compile("gcc".as_ref(), &mut cmdline, &mut env_vars, &root.join("p"));
+            cmdline
+        }
+
+        /// Run the fake compiler with `cmdline`; true when it succeeds.
+        fn runs_ok(&self, cmdline: &[OsString]) -> bool {
+            let status = std::process::Command::new(self.root().join("bin/gcc"))
+                .args(cmdline)
+                .stderr(std::process::Stdio::null())
+                .status();
+            status.unwrap().success()
+        }
+    }
+
+    fn has_map(cmdline: &[OsString]) -> bool {
+        let map = |arg: &OsString| arg.as_encoded_bytes().starts_with(b"-ffile-prefix-map");
+        cmdline.iter().any(map)
+    }
+
+    #[test]
+    fn a_gcc_older_than_8_gets_no_map_and_its_compile_works() {
+        let gcc = FakeGcc::new("7.5.0");
+        let cmdline = gcc.compile();
+        assert!(!has_map(&cmdline), "{cmdline:?}");
+        assert!(gcc.runs_ok(&cmdline));
+        // The fake fails on the map, as GCC 7 does.
+        let mut with_map = cmdline.clone();
+        with_map.push("-ffile-prefix-map=/a=.".into());
+        assert!(!gcc.runs_ok(&with_map));
+    }
+
+    #[test]
+    fn a_new_gcc_gets_the_map_and_is_probed_one_time() {
+        let gcc = FakeGcc::new("13.3.0");
+        let first = gcc.compile();
+        assert!(has_map(&first), "{first:?}");
+        assert!(gcc.runs_ok(&first));
+        // Another compile, as in another client process: the answer comes from the cache.
+        let second = gcc.compile();
+        assert_eq!(first, second);
+        assert_eq!(gcc.runs(), 3, "two runs of the probe and one compile");
     }
 }

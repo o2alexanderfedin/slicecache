@@ -37,6 +37,7 @@ actuals:
   commits: 5
 plan_head_before: 02a6fcf6e78120992bd64395cd16b8ebf93387f9
 plan_head_after: a13d7eeb32409e7a29a2925ab4887cf562509770
+requirements-completed: [CSET-01, CSET-02, CSET-03]
 ---
 
 # Phase 7 Plan 02: Shell profile line and conflict warnings Summary

@@ -33,6 +33,7 @@ actuals:
   commits: 2
 plan_head_before: ce8b00a379110225d72460ef30864f702c7c4799
 plan_head_after: b9cd9fbb7c4b499f887af55b1eb4ade5e941410c
+requirements-completed: [CSET-01, CSET-02]
 ---
 
 # Phase 7 Plan 01: env.sh with the CMake launcher Summary

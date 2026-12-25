@@ -27,22 +27,31 @@
 
 ### Measurement
 
-- [ ] **CMEAS-01**: A script measures a real CMake project (abseil-cpp first): cold, warm, a second folder and a series of 3 or more commits; it reports hit rate, non-cacheable reasons, disk use against plain entries, and time
-- [ ] **CMEAS-02**: The same measurement between two machines reports bytes received from the peer
-- [ ] **CMEAS-03**: The measurement runs on macOS (Apple clang) and on Linux (GCC)
+- [x] **CMEAS-01**: A script measures a real CMake project (abseil-cpp first): cold, warm, a second folder and a series of 3 or more commits; it reports hit rate, non-cacheable reasons, disk use against plain entries, and time
+- [x] **CMEAS-02**: The same measurement between two machines reports bytes received from the peer
+- [x] **CMEAS-03**: The measurement runs on macOS (Apple clang) and on Linux (GCC)
 
 ### ccache storage helper
 
-- [ ] **CCH-01**: A spike with real ccache 4.14 decides the URL form (`crsh:` against a helper binary), what ccache does after an `err` or a timeout, `put` replace semantics, and who hosts the store when only ccache runs; the decision is written down
-- [ ] **CCH-02**: slicecache speaks the ccache storage-helper protocol (greeting, `get`, `put`, `remove`, `stop`, `info`, `exists`), with keys of at most 255 bytes and entry size limits, tested without a ccache binary
-- [ ] **CCH-03**: The helper reaches the store through the process that owns the store lease and never opens the store itself
-- [ ] **CCH-04**: `slicecache setup --ccache` configures ccache to use slicecache with `compression = false`, and the release packages and `install.sh` install what the chosen URL form needs
-- [ ] **CCH-05**: A C/C++ project built with ccache gets hits from a second folder and from a peer, measured with the CMEAS script
+- [x] **CCH-01**: A spike with real ccache 4.14 decides the URL form (`crsh:` against a helper binary), what ccache does after an `err` or a timeout, `put` replace semantics, and who hosts the store when only ccache runs; the decision is written down
+- [x] **CCH-02**: slicecache speaks the ccache storage-helper protocol (greeting, `get`, `put`, `remove`, `stop`, `info`, `exists`), with keys of at most 255 bytes and entry size limits, tested without a ccache binary
+- [x] **CCH-03**: The helper reaches the store through the process that owns the store lease and never opens the store itself
+- [x] **CCH-04**: `slicecache setup --ccache` configures ccache to use slicecache with `compression = false`, and the release packages and `install.sh` install what the chosen URL form needs
+- [x] **CCH-05**: A C/C++ project built with ccache gets hits from a second folder and from a peer, measured with the CMEAS script
+
+### C/C++ path defines
+
+- [x] **CPATH-01**: A `-D` or `-U` value with a basedir does not split the key when the preprocessed text holds no basedir, except with `-g3` or `-fdebug-macro`, a recorded command line, PCH, `-Wp,-D` or `-Xpreprocessor`, module flags, `rewrite_includes_only` mode, or in the preprocessor-cache key
+- [x] **CPATH-02**: A basedir anywhere in the preprocessed text outside line markers (pragma lines included) keeps the `-D` values in the key as written
+- [ ] **CPATH-03**: (dropped by owner decision 2026-12-23: identical binaries must come from identical relative paths, not from objects changed after the compile; the code was removed) Opt-in same-length path swap for listed macros, with three check compiles, a count check, a UTF-16/32 search, a guard on the preprocessed text, and refusal for optimized compiles, LTO, `-g3`, ELF `-gz` and long roots
+- [x] **CPATH-04**: The gain is measured on a real CMake project in two worktrees, as test-compile hits in the second worktree before and after the change
+- [x] **CPATH-05**: The documentation gives the limit and the owner-side CMake pattern (a path at run time, not in a `-D`)
+- [ ] **CPATH-06**: (deferred) Rust: `CARGO_MANIFEST_DIR` gets the `OUT_DIR` scan rule
 
 ### Faults
 
-- [ ] **CFLT-01**: On both paths, a stopped, slow or full slicecache makes the compile a miss, never a build error, and a `get` gives up before ccache's 10 s data timeout
-- [ ] **CFLT-02**: The documentation says how to use the C/C++ launcher and ccache, the debug-path rule, the need for the same toolchain on all peers, and the limits (GUI IDEs, existing build trees)
+- [x] **CFLT-01**: On both paths, a stopped, slow or full slicecache makes the compile a miss, never a build error, and a `get` gives up before ccache's 10 s data timeout
+- [x] **CFLT-02**: The documentation says how to use the C/C++ launcher and ccache, the debug-path rule, the need for the same toolchain on all peers, and the limits (GUI IDEs, existing build trees)
 
 ## Future Requirements
 
@@ -72,22 +81,28 @@
 | CSET-01 | Phase 7 | Complete |
 | CSET-02 | Phase 7 | Complete |
 | CSET-03 | Phase 7 | Complete |
-| CMEAS-01 | Phase 8 | Pending |
-| CMEAS-02 | Phase 8 | Pending |
-| CMEAS-03 | Phase 8 | Pending |
-| CCH-01 | Phase 9 | Pending |
-| CCH-02 | Phase 9 | Pending |
-| CCH-03 | Phase 9 | Pending |
-| CCH-04 | Phase 9 | Pending |
-| CCH-05 | Phase 9 | Pending |
-| CFLT-01 | Phase 10 | Pending |
-| CFLT-02 | Phase 10 | Pending |
+| CMEAS-01 | Phase 8 | Complete |
+| CMEAS-02 | Phase 8 | Complete |
+| CMEAS-03 | Phase 8 | Complete |
+| CPATH-01 | Phase 8.1 | Complete |
+| CPATH-02 | Phase 8.1 | Complete |
+| CPATH-03 | Phase 8.1 | Dropped (owner decision 2026-12-23; removed) |
+| CPATH-04 | Phase 8.1 | Complete |
+| CPATH-05 | Phase 8.1 | Complete |
+| CPATH-06 | Phase 8.1 | Pending (deferred) |
+| CCH-01 | Phase 9 | Complete |
+| CCH-02 | Phase 9 | Complete |
+| CCH-03 | Phase 9 | Complete |
+| CCH-04 | Phase 9 | Complete |
+| CCH-05 | Phase 9 | Complete |
+| CFLT-01 | Phase 10 | Complete |
+| CFLT-02 | Phase 10 | Complete |
 
 **Coverage:**
-- v1.1 requirements: 20 total
-- Mapped to phases: 20
+- v1.1 requirements: 26 total
+- Mapped to phases: 26
 - Unmapped: 0
 
 ---
 *Requirements defined: 2026-12-21*
-*Last updated: 2026-12-21 after roadmap creation (Phases 6 to 10)*
+*Last updated: 2026-12-23: CPATH-03 dropped by owner decision and removed from the code*

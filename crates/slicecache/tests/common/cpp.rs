@@ -2,12 +2,13 @@
 
 use super::Sandbox;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant};
 
 /// The CI variable: a comma list of tools that must be on `PATH`. A test that needs one of them
 /// fails when it is missing, and does not skip.
@@ -110,10 +111,7 @@ impl CppSandbox {
     /// the compile. Then the stats of sccache must name the sandbox store.
     pub fn wait_for(&self, name: &str, wanted: u64) -> Value {
         for _ in 0..200 {
-            let mut c = self.sandbox.store("store").command(&["stats", "--json"]);
-            // There is no answer while the server starts.
-            let stats: Value =
-                serde_json::from_slice(&c.output().unwrap().stdout).unwrap_or_default();
+            let stats = self.stats();
             if stats[name] == wanted {
                 let shown = self.show_stats();
                 let store = format!("slicecache: {}", self.store().display());
@@ -125,18 +123,91 @@ impl CppSandbox {
         panic!("{name} is not {wanted}: {}", self.show_stats());
     }
 
+    /// Wait until the stat `name` of the store is `min` or more. Then the stats of sccache must
+    /// name the sandbox store.
+    pub fn wait_at_least(&self, name: &str, min: u64) -> Value {
+        for _ in 0..200 {
+            let stats = self.stats();
+            if stats[name].as_u64().is_some_and(|n| n >= min) {
+                let shown = self.show_stats();
+                let store = format!("slicecache: {}", self.store().display());
+                assert!(shown.contains(&store), "{shown}");
+                return stats;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{name} is not {min} or more: {}", self.show_stats());
+    }
+
+    /// What `slicecache stats --json` gives for the store, or `Null` while the server starts.
+    pub fn stats(&self) -> Value {
+        let mut c = self.sandbox.store("store").command(&["stats", "--json"]);
+        serde_json::from_slice(&c.output().unwrap().stdout).unwrap_or_default()
+    }
+
     /// What `sccache --show-stats` writes.
     pub fn show_stats(&self) -> String {
         String::from_utf8(self.sccache(&["--show-stats"]).stdout).unwrap()
     }
 
-    /// The socket of the sccache server of this store, made as `server_socket()` in
-    /// `sccache_main.rs` makes it.
+    /// The socket of the sccache server of this store.
     pub fn server_socket(&self) -> PathBuf {
-        let mut hasher = DefaultHasher::new();
-        self.store().hash(&mut hasher);
-        let folder = format!("/tmp/slicecache-{}", rustix::process::getuid().as_raw());
-        Path::new(&folder).join(format!("{:016x}.sock", hasher.finish()))
+        slicecache::sccache_socket(&self.store())
+    }
+
+    /// The CRSH socket of the store owner of this sandbox (see [`crsh_socket`]).
+    pub fn crsh_socket(&self) -> PathBuf {
+        crsh_socket(&self.store())
+    }
+
+    /// True when ccache 4.13 or later is on `PATH`. When it is not, a test that needs it skips
+    /// (it prints why), unless the CI variable [`REQUIRE_TOOLS`] names ccache: then it fails.
+    pub fn ccache_ready(&self) -> bool {
+        if !self.require_tool("ccache") {
+            return false;
+        }
+        let out = self
+            .command("ccache", &self.path(""))
+            .arg("--version")
+            .output();
+        let text = out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+        let text = text.unwrap_or_default();
+        if ccache_new_enough(&text) {
+            return true;
+        }
+        let first = text.lines().next().unwrap_or("no version");
+        if required("ccache") {
+            panic!("ccache is older than 4.13 ({first}), and {REQUIRE_TOOLS} requires it");
+        }
+        eprintln!("skipped: ccache is older than 4.13 ({first})");
+        false
+    }
+
+    /// Point ccache at the store of this sandbox through the helper program `helper`, with the
+    /// three variables that `slicecache setup --ccache` writes. Returns the URL.
+    pub fn use_ccache_helper(&mut self, helper: &Path) -> String {
+        let url = ccache_url(helper, &self.path("config.toml"), &self.store());
+        self.env("CCACHE_REMOTE_STORAGE", &url)
+            .env("CCACHE_REMOTE_ONLY", "1")
+            .env("CCACHE_NOCOMPRESS", "1");
+        url
+    }
+
+    /// Run `ccache <args>` in `cwd` with the variables of the sandbox.
+    pub fn ccache<S: AsRef<OsStr>>(&self, cwd: &Path, args: &[S]) -> Output {
+        self.command("ccache", cwd).args(args).output().unwrap()
+    }
+
+    /// The counters of `ccache --print-stats` of the sandbox.
+    pub fn ccache_stats(&self) -> BTreeMap<String, u64> {
+        let out = self.ccache(&self.path(""), &["--print-stats"]);
+        ccache_stats(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    /// `slicecache stats --json` of the sandbox store. `Null` when no owner answers.
+    pub fn store_stats(&self) -> Value {
+        let mut c = self.sandbox.store("store").command(&["stats", "--json"]);
+        serde_json::from_slice(&c.output().unwrap().stdout).unwrap_or_default()
     }
 
     /// True when the program `name` is on `PATH`. When it is not, a test that needs it skips,
@@ -174,10 +245,9 @@ impl CppSandbox {
         statuses.push(("sccache --stop-server".to_owned(), stopped.status));
         // When the thread panics, the server can be one of other settings, and would hold the
         // lock.
-        if !std::thread::panicking()
-            && let Ok(lock) = File::open(self.path("store/daemon.lock"))
-        {
-            let _ = lock.lock(); // the server has it to its end
+        let lock = self.path("store/daemon.lock");
+        if !std::thread::panicking() && lock.exists() {
+            super::wait_for_unlock(&lock).unwrap(); // the server has it to its end
         }
         statuses
     }
@@ -188,6 +258,218 @@ impl Drop for CppSandbox {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The `-ffile-prefix-map` flags that slicecache adds for a project at `root`, in its order: one
+/// for each spelling of the root (as written, and with no symbolic link), the shorter first.
+pub fn prefix_maps(root: &Path) -> Vec<String> {
+    let written = root.to_str().unwrap().to_owned();
+    let real = std::fs::canonicalize(root).unwrap();
+    let mut spellings = [written, real.to_str().unwrap().to_owned()];
+    spellings.sort_by_key(String::len);
+    spellings
+        .iter()
+        .map(|s| format!("-ffile-prefix-map={s}=."))
+        .collect()
+}
+
+/// The PID of the process that listens on `socket`, or `None`. The socket must be in a sandbox
+/// below `/tmp/slc-`, so that a test never signals a process of the user. It asks `lsof`, and
+/// `ss` of Linux when there is no `lsof`.
+pub fn pid_on(socket: &Path) -> Option<u32> {
+    assert!(
+        socket.starts_with("/tmp") && text(socket).contains("/slc-"),
+        "{socket:?}"
+    );
+    let pid = match Command::new("lsof").arg("-t").arg(socket).output() {
+        Ok(out) => String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()?
+            .trim()
+            .parse()
+            .ok()?,
+        // A line of `ss -xlp`: `... <socket> <inode> * 0 users:(("sccache",pid=<pid>,fd=<fd>))`.
+        Err(_) => {
+            let out = Command::new("ss").arg("-xlpn").output().unwrap();
+            let lines = String::from_utf8_lossy(&out.stdout).into_owned();
+            let line = lines
+                .lines()
+                .find(|l| l.contains(&format!(" {} ", text(socket))))?;
+            let after = &line[line.find("pid=")? + 4..];
+            after[..after.find(',')?].parse().ok()?
+        }
+    };
+    assert_ne!(pid, std::process::id(), "the test itself has {socket:?}");
+    Some(pid)
+}
+
+/// Write a slow compiler, the sh script `cc`, into `dir` and return its path. For a compile
+/// (`-c`), it adds a line to `marker`, sleeps `seconds` and then runs the `cc` of `PATH`. Else it
+/// runs that `cc` at once. Its name is `cc`, because slicecache adds its path maps only for a
+/// compiler with the name of GCC or Clang. `dir` must not be on `PATH`.
+pub fn slow_compiler(dir: &Path, marker: &Path, seconds: u32) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("cc");
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = -c ]; then\n    \
+         echo \"$$\" >> '{}'\n    sleep {seconds}\n    break\n  fi\ndone\nexec cc \"$@\"\n",
+        marker.display()
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    path
+}
+
+/// The lines of the marker file of the slow compiler.
+pub fn lines(marker: &Path) -> usize {
+    std::fs::read_to_string(marker).map_or(0, |t| t.lines().count())
+}
+
+/// Poll `done` every 50 ms for at most `limit`. Panics with `what` at the limit.
+pub fn poll(limit: Duration, what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < limit, "{what} after {limit:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Run `make -j4` in `root` and return its stderr. `during` runs while make runs. The build must
+/// exit with 0 in at most 120 s.
+pub fn make(cache: &CppSandbox, root: &Path, during: impl FnOnce(&mut Child)) -> String {
+    let mut c = cache.command("make", root);
+    let mut child = c
+        .arg("-j4")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A reader thread, so that a full pipe cannot block make.
+    let mut pipe = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = pipe.read_to_string(&mut text);
+        text
+    });
+    during(&mut child);
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(120) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("make takes more than 120 s");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let stderr = reader.join().unwrap();
+    assert!(status.success(), "make failed: {stderr}");
+    stderr
+}
+
+/// A process that `kill -STOP` paused. Drop sends `kill -CONT`. Declare it after the sandboxes
+/// of the test, so that it drops first and the teardown can stop the server.
+pub struct Paused(u32);
+
+impl Paused {
+    pub fn new(pid: u32) -> Paused {
+        let status = Command::new("kill")
+            .args(["-STOP", &pid.to_string()])
+            .status();
+        assert!(status.unwrap().success(), "kill -STOP {pid}");
+        Paused(pid)
+    }
+}
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-CONT", &self.0.to_string()])
+            .status();
+    }
+}
+
+fn text(path: &Path) -> String {
+    path.to_str().unwrap().to_owned()
+}
+
+/// The socket on which the owner of `store` serves ccache frames.
+pub fn crsh_socket(store: &Path) -> PathBuf {
+    slicecache::crsh_socket(store)
+}
+
+/// The helper form of the ccache URL. The sandbox paths have no space, so they need no
+/// percent-encoding.
+pub fn ccache_url(helper: &Path, config: &Path, store: &Path) -> String {
+    format!(
+        "slicecache://local helper={} @config={} @store={}",
+        helper.display(),
+        config.display(),
+        store.display()
+    )
+}
+
+/// True when the first line of `ccache --version` names 4.13 or later.
+pub fn ccache_new_enough(version_text: &str) -> bool {
+    let first = version_text.lines().next().unwrap_or_default();
+    let Some(version) = first.strip_prefix("ccache version ") else {
+        return false;
+    };
+    let mut parts = version.trim().split('.').map(|part| part.parse::<u32>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (4, 13),
+        _ => false,
+    }
+}
+
+/// The `name<TAB>value` lines of `ccache --print-stats`.
+pub fn ccache_stats(print_stats: &str) -> BTreeMap<String, u64> {
+    let pairs = print_stats.lines().filter_map(|line| {
+        let (name, value) = line.split_once('\t')?;
+        Some((name.to_owned(), value.trim().parse().ok()?))
+    });
+    pairs.collect()
+}
+
+/// Run a program once with no variables, so that the next start is fast. macOS checks a new
+/// program file at its first start, and on a loaded machine that took 20 s: longer than the
+/// 10 s that ccache waits for a helper. The program may fail.
+///
+/// On Linux, a start can also fail with "Text file busy" just after a test copies or writes
+/// the program. Tests run in threads of one process: when another test starts a process while
+/// this file is open for writing, the new process keeps a copy of that file handle until its
+/// exec. So try again while the file is busy, and panic if it stays busy. Any other start
+/// error (no such file, no right to run it) panics at once. After a return, the program starts.
+pub fn warm_up(program: &Path) {
+    let limit = Instant::now() + Duration::from_secs(10);
+    loop {
+        match Command::new(program).env_clear().output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                assert!(
+                    Instant::now() < limit,
+                    "{} stays busy: {e}",
+                    program.display()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("{} does not start: {e}", program.display()),
+            Ok(_) => return,
+        }
+    }
+}
+
+/// Wait until `path` exists, at most `limit`. True when it does.
+pub fn wait_for_file(path: &Path, limit: Duration) -> bool {
+    let step = Duration::from_millis(20);
+    for _ in 0..limit.as_millis() / step.as_millis() {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(step);
+    }
+    path.exists()
 }
 
 /// True when the CI variable [`REQUIRE_TOOLS`] names the program `name`.

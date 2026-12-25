@@ -5,11 +5,12 @@
 //!
 //! No fault here may stop a build, and the program never talks to the server of another sccache.
 
+use crate::compiler_version::ProbedCompilers;
 use crate::config;
 use crate::cpp_paths::{CppPaths, RealFs};
 use crate::daemon;
-use crate::http::HttpFrontend;
-use crate::late_cache::LateCache;
+use crate::http::{HttpFrontend, PrivateSocket};
+use crate::late_cache::{Counted, EarlyMisses, LateCache};
 use anyhow::Result;
 use sccache::cache::Storage;
 use sccache::config::Config as Settings;
@@ -17,7 +18,6 @@ use slicecache_api::{Cache, Frontend};
 use slicecache_core::SystemClock;
 use slicecache_sccache::SccacheStorage;
 use slicecache_store_slicefs::{StoreFolder, private_dir};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::runtime::Handle;
@@ -28,14 +28,23 @@ const SWITCHED_ON: [&str; 2] = [
     "SCCACHE_CACHE_LINKED",           // cache test programs and other programs
 ];
 
+/// The socket of a server of an older release, which `--stop-server` stops with a run of this
+/// program that has this variable.
+const OLD_SERVER: &str = "SLICECACHE_OLD_SERVER_SOCKET";
+
 pub fn sccache_main() {
     // Before the environment changes: a basedir of the user switches the C/C++ rule off, and
     // sccache removes PWD from the environment of a compile.
     let user_basedirs = std::env::var_os("SCCACHE_BASEDIRS").is_some();
-    let hook = CppPaths::new(RealFs, user_basedirs, std::env::var_os("PWD"));
-    let socket = server_socket();
-    // When this fails, sccache says that it cannot use the socket, and compiles.
-    let _ = socket.parent().map(private_dir);
+    // The answers of the compiler probes, one file per compiler.
+    let answers = config::state_folder().ok().map(|f| f.join("compilers"));
+    let compilers = Box::new(ProbedCompilers::new(answers));
+    let hook = CppPaths::new(RealFs, compilers, user_basedirs, std::env::var_os("PWD"));
+    let old_server = std::env::var_os(OLD_SERVER).map(PathBuf::from);
+    if old_server.is_none() && std::env::args_os().skip(1).eq(["--stop-server"]) {
+        stop_old_server();
+    }
+    let socket = usable(old_server.unwrap_or_else(server_socket));
     let shares = config::from_environment().is_ok_and(|config| config.network.is_some());
     // SAFETY: the program has only this thread yet.
     unsafe {
@@ -93,15 +102,72 @@ unsafe fn share_between_folders() {
 /// Each store has its own server. The socket is not in the store folder, because that can be
 /// unusable, and its path can be too long for a socket.
 fn server_socket() -> PathBuf {
-    let mut hasher = DefaultHasher::new();
     match config::from_environment() {
-        Ok(config) => config.store.hash(&mut hasher),
+        Ok(config) => config::sccache_socket(&config.store),
         // A server that has no cache and can say why.
-        Err(e) => format!("{e:#}").hash(&mut hasher),
+        Err(e) => {
+            let stem = config::socket_stem(format!("{e:#}").as_bytes());
+            config::sockets_folder().join(format!("{stem}.sock"))
+        }
     }
-    // Not $TMPDIR: it can be long, and can differ between two shells.
-    let folder = format!("/tmp/slicecache-{}", rustix::process::getuid().as_raw());
-    Path::new(&folder).join(format!("{:016x}.sock", hasher.finish()))
+}
+
+/// A socket path on which nobody can listen or connect: a connect fails at once with an error
+/// after which sccache starts no server, and compiles without the cache.
+const NO_SOCKET: &str = "/dev/null/slicecache.sock";
+
+/// `socket`, when this user owns its folder and other users cannot open it. Else another user
+/// could listen there and send back wrong objects, so the compile runs without the cache and
+/// says why, and a server does not listen.
+fn usable(socket: PathBuf) -> PathBuf {
+    let Some(folder) = socket.parent() else {
+        return socket;
+    };
+    match own_private_dir(folder) {
+        Ok(()) => socket,
+        Err(why) => {
+            eprintln!("slicecache: sccache compiles without the cache: {why}");
+            PathBuf::from(NO_SOCKET)
+        }
+    }
+}
+
+/// Make `folder` if it is not there, then refuse it when it is not a folder that this user
+/// owns (a symbolic link is refused too), or when other users can open it.
+fn own_private_dir(folder: &Path) -> Result<(), String> {
+    let made = private_dir(folder);
+    let meta = std::fs::symlink_metadata(folder)
+        .map_err(|e| format!("the folder {}: {e}", folder.display()))?;
+    if !config::own_real_folder(&meta) {
+        return Err(format!(
+            "the socket folder {} is not a folder of this user; that user or root must remove it",
+            folder.display()
+        ));
+    }
+    made.map_err(|e| e.to_string())
+}
+
+/// Up to 0.4.0 the socket had another name. A server of such a release still keeps the lock of
+/// the store after an update, and then the new server has no cache. `slicecache setup` stops
+/// the server with the new program, so this stops the old one too. Best effort.
+fn stop_old_server() {
+    let Ok(config) = config::from_environment() else {
+        return;
+    };
+    let old = config::old_sccache_socket(&config.store);
+    let runs = std::os::unix::net::UnixStream::connect(&old).is_ok();
+    if !runs || old == config::sccache_socket(&config.store) {
+        return;
+    }
+    if let Ok(program) = std::env::current_exe() {
+        let _ = std::process::Command::new(program)
+            .arg("--stop-server")
+            .env(OLD_SERVER, &old)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
 }
 
 fn storage(settings: &Settings, runtime: &Handle) -> Arc<dyn Storage> {
@@ -123,12 +189,16 @@ fn storage(settings: &Settings, runtime: &Handle) -> Arc<dyn Storage> {
     ))
 }
 
-fn open() -> Result<Arc<dyn Cache>> {
+fn open(early_misses: &EarlyMisses) -> Result<Counted> {
     let config = config::from_environment()?;
     let folder = StoreFolder::open(&config.store)?;
     let engine = daemon::engine(&folder, &config, Arc::new(SystemClock::default()))?;
+    let counted = early_misses.add_to(engine);
+    let engine = counted.cache();
     // Storage calls can run until the process ends, so only its end may give the lock back.
     std::mem::forget(folder);
+    // Before the socket of `slicecache stats`: when that answers, ccache helpers find this one.
+    serve_crsh(engine.clone(), &config);
     match HttpFrontend::bind(&config.socket) {
         Ok(frontend) => {
             let cache = engine.clone();
@@ -141,5 +211,25 @@ fn open() -> Result<Arc<dyn Cache>> {
         }
         Err(e) => tracing::warn!("`slicecache stats` does not work with this server: {e}"),
     }
-    Ok(engine)
+    Ok(counted)
+}
+
+/// Serve the frames of ccache storage helpers on the CRSH socket of the store. A fault leaves
+/// the server without it: ccache then gets errors, and compiles.
+fn serve_crsh(cache: Arc<dyn Cache>, config: &config::Config) {
+    let socket = match PrivateSocket::bind(&config::crsh_socket(&config.store)) {
+        Ok(socket) => socket,
+        Err(e) => return tracing::warn!("ccache cannot use this server: {e}"),
+    };
+    let served = daemon::serve_crsh(
+        socket,
+        cache,
+        config.max_entry_bytes,
+        Box::pin(std::future::pending()),
+    );
+    tokio::spawn(async move {
+        if let Err(e) = served.await {
+            tracing::warn!("the ccache socket does not work any more: {e}");
+        }
+    });
 }

@@ -6,22 +6,38 @@
 //! launcher of CMake to the installed `sccache`. It adds one marked line that sources this file
 //! to the shell profile of the user, and prints the line for the shells that are open. It warns
 //! about settings that get in the way of the launcher. `--off` removes the file and the line.
+//!
+//! With `--ccache`, the env file also points ccache 4.13 or later at the cache, through the
+//! storage helper `ccache-storage-slicecache` next to `sccache` (see `setup/ccache.rs`).
 
+mod ccache;
 mod conflicts;
 mod launcher;
 
 use crate::config::{self, ConfigArgs};
 use anyhow::{Context, Result, bail};
 use clap::Args;
+use conflicts::Programs;
 use slicecache_net_libp2p::GroupKey;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 /// The end of each line that setup writes into the file of cargo. `--off` removes these lines.
 const MARK: &str = "# slicecache setup";
+
+/// The programs that setup installs, from the folder of this program.
+const PROGRAMS: [&str; 3] = ["sccache", "slicecache", ccache::HELPER];
+
+/// The time that a call of ccache may take.
+const CCACHE_LIMIT: Duration = Duration::from_secs(5);
+
+/// The time that the first run of a new helper may take (see [`warm`]).
+const WARM_LIMIT: Duration = Duration::from_secs(30);
 
 const INSTALL: &str = "curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh";
 
@@ -33,7 +49,13 @@ pub struct SetupArgs {
     /// Also share the cache with a group that exists. Asks for its group key
     #[arg(long, conflicts_with = "off")]
     join: bool,
-    /// Switch the cache off for cargo and C/C++. The programs and the cache stay
+    /// Also point ccache (4.13 or later) at the cache: its entries go to the same store, with
+    /// ccache compression off. Run it again after a change of --store or --config. With --off,
+    /// switch off only the ccache part
+    #[arg(long)]
+    ccache: bool,
+    /// Switch the cache off for cargo and C/C++. The programs and the cache stay. With
+    /// --ccache, only ccache is switched off
     #[arg(long)]
     off: bool,
 }
@@ -54,6 +76,17 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     let env_old = read(&env_file)?;
     let vars = config::variables();
     let home = config::home()?;
+    let path_programs = conflicts::PathPrograms::new(vars.get("PATH").map(String::as_str));
+    let ccache_program = path_programs.find("ccache");
+    let old_url = ccache::url_in(&env_old);
+    if args.off && args.ccache {
+        return ccache_off(
+            &env_file,
+            &env_old,
+            ccache_program.as_deref(),
+            old_url.as_deref(),
+        );
+    }
     if args.off {
         launcher::check_ours(&env_old)
             .with_context(|| format!("cannot remove {}", env_file.display()))?;
@@ -66,6 +99,10 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
             if text != old {
                 profiles.push((path, text, REMOVE_BY_HAND.to_owned()));
             }
+        }
+        // An old helper would serve until its idle time ends.
+        if let (Some(program), Some(url)) = (&ccache_program, &old_url) {
+            stop_helpers(program, url);
         }
         match std::fs::remove_file(&env_file) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
@@ -100,6 +137,12 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
             "Shells that are open keep the launcher variables. In them, run: \
              unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER"
         );
+        if old_url.is_some() {
+            println!(
+                "Shells that are open keep the ccache variables. In them, run: unset {}",
+                ccache::VARIABLES.join(" ")
+            );
+        }
         println!(
             "A build folder that was configured with the launcher keeps it, and still uses the \
              cache, until you configure it again."
@@ -113,8 +156,21 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     let env_str = env_file.to_str().context("the home folder is not UTF-8")?;
     let new_cargo_text = with_our_lines(&cargo_text, wrapper)
         .with_context(|| format!("cannot change {}", cargo_file.display()))?;
-    let new_env = launcher::env_text(wrapper, &env_old)
+    let helper = programs.join(ccache::HELPER);
+    let helper = helper.to_str().context("the home folder is not UTF-8")?;
+    let ccache_group = match args.ccache {
+        true => Some(ccache_group(
+            ccache_program.as_deref(),
+            helper,
+            config_args,
+        )?),
+        false => None,
+    };
+    let mut new_env = launcher::env_text(wrapper, &env_old)
         .with_context(|| format!("cannot change {}", env_file.display()))?;
+    if let Some(group) = &ccache_group {
+        new_env = launcher::with_group(&new_env, ccache::GROUP, group)?;
+    }
     let source_line = launcher::source_line(env_str)?;
     let mut profile_files = launcher::profile_files(&vars, &home, |path| path.exists());
     let add_by_hand = format!("add this line to it by hand: {source_line}");
@@ -145,7 +201,14 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
         None
     };
 
-    install(&programs)?;
+    let helper_use = if args.ccache {
+        HelperUse::Required
+    } else if ccache::url_in(&new_env).is_some() {
+        HelperUse::Used
+    } else {
+        HelperUse::Unused
+    };
+    install(&programs, helper_use)?;
     if let Some(key) = &key {
         key.save()?;
     }
@@ -162,6 +225,17 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
         !failed
     });
     stop_server(&sccache); // the next build starts the new program with the new settings
+    // The endpoint of a helper does not depend on its path, so an old helper would serve on
+    // until its idle time ends.
+    if let Some(program) = &ccache_program {
+        let new_url = ccache::url_in(&new_env);
+        let urls = new_url
+            .iter()
+            .chain(old_url.iter().filter(|url| Some(*url) != new_url.as_ref()));
+        for url in urls {
+            stop_helpers(program, url);
+        }
+    }
 
     let slicecache = programs.join("slicecache");
     let slicecache = slicecache.display();
@@ -181,6 +255,29 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
              {files}. CMake then uses slicecache in new build folders."
         );
     }
+    if ccache_group.is_some() {
+        println!(
+            "  ccache:   ccache 4.13 or later uses this cache through {helper} (remote_only, \
+             compression off); new shells get it from {}",
+            env_file.display()
+        );
+        println!(
+            "            Hits from another folder need ccache's base_dir set to the project \
+             folder (CCACHE_BASEDIR) and -ffile-prefix-map=<project folder>=. in the compile \
+             flags. Do not set hash_dir = false (CCACHE_NOHASHDIR)."
+        );
+        println!(
+            "            For a CMake project, use the launcher only: ccache in front of the \
+             compiler too sends each compile through two caches."
+        );
+    } else if let Some(url) = &old_url {
+        println!(
+            "  ccache:   still uses this cache, as an earlier setup --ccache set it ({}). To \
+             use the settings of this run, run setup --ccache again. To switch off only \
+             ccache, run setup --ccache --off",
+            url.escape_debug()
+        );
+    }
     let quoted = launcher::quote(wrapper);
     println!(
         "            A build folder that exists keeps its old launcher: delete its \
@@ -198,8 +295,18 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     for name in config::cargo_overrides(wrapper) {
         eprintln!("warning: the variable {name} is set and wins over this switch; unset it");
     }
-    let lookup = conflicts::PathPrograms::new(vars.get("PATH").map(String::as_str));
-    let found = conflicts::conflicts(&vars, &lookup, wrapper);
+    // Also for a group that an earlier `setup --ccache` wrote and this run kept.
+    let new_url = ccache::url_in(&new_env);
+    if new_url.is_some() {
+        let file = conflicts::ccache_config_file(&vars, &home, Path::is_dir);
+        // An absent file, or one that cannot be read, sets nothing.
+        let text = std::fs::read_to_string(&file).ok();
+        let config = text.as_deref().map(|text| (file.as_path(), text));
+        if let Some(off) = conflicts::hash_dir_off(&vars, config) {
+            eprintln!("warning: {off}");
+        }
+    }
+    let found = conflicts::conflicts(&vars, &path_programs, wrapper, new_url.as_deref());
     for conflict in &found {
         eprintln!("warning: {conflict}");
     }
@@ -209,20 +316,86 @@ pub fn run(args: SetupArgs, config_args: &ConfigArgs) -> Result<()> {
     Ok(())
 }
 
-/// Copy this program and the `sccache` next to it. A running program keeps its old file.
-fn install(folder: &Path) -> Result<()> {
-    // Not a link to it, which can have another `sccache` next to it.
+/// `setup --ccache --off`: remove only the ccache group from the env file, and stop its
+/// helpers. The launcher, the cargo switch and the profile line stay.
+fn ccache_off(
+    env_file: &Path,
+    env_old: &str,
+    program: Option<&Path>,
+    old_url: Option<&str>,
+) -> Result<()> {
+    let text = launcher::without_group(env_old, ccache::GROUP)
+        .with_context(|| format!("cannot change {}", env_file.display()))?;
+    let Some(url) = old_url else {
+        println!(
+            "ccache does not use slicecache: {} has no ccache lines.",
+            env_file.display()
+        );
+        return Ok(());
+    };
+    write(env_file, &text, 0o644)?;
+    if let Some(program) = program {
+        stop_helpers(program, url);
+    }
+    println!(
+        "slicecache is off for ccache: setup removed the ccache lines from {}. The cargo \
+         switch and the launcher for CMake stay on.",
+        env_file.display()
+    );
+    println!(
+        "Shells that are open keep the ccache variables. In them, run: unset {}",
+        ccache::VARIABLES.join(" ")
+    );
+    Ok(())
+}
+
+/// The folder of this program. Not a link to it, which can have other programs next to it.
+fn own_folder() -> Result<PathBuf> {
     let own = std::env::current_exe().and_then(|own| own.canonicalize());
     let own = own.context("the path of this program")?;
-    let from = own.parent().context("the folder of this program")?;
+    Ok(own
+        .parent()
+        .context("the folder of this program")?
+        .to_owned())
+}
+
+/// What ccache needs of the helper after this setup.
+#[derive(Clone, Copy, PartialEq)]
+enum HelperUse {
+    /// `--ccache`: a helper that does not run fails setup.
+    Required,
+    /// The env file keeps a ccache group of an earlier setup: a fault is a warning.
+    Used,
+    /// No ccache group: the helper is installed, and nothing is said about it.
+    Unused,
+}
+
+/// Copy the programs of the folder of this program. A running program keeps its old file.
+/// A missing helper is skipped unless ccache uses it. Each new `sccache` and helper runs one
+/// time (see [`warm`]).
+fn install(folder: &Path, helper_use: HelperUse) -> Result<()> {
+    let from = own_folder()?;
     std::fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
-    if from.canonicalize()? == folder.canonicalize()? {
+    let end = Instant::now() + WARM_LIMIT;
+    if from == folder.canonicalize()? {
+        // Nothing to copy, but ccache must be able to start the helper that is there.
+        if helper_use != HelperUse::Unused {
+            check_helper(&folder.join(ccache::HELPER), helper_use, end)?;
+        }
         return Ok(());
     }
-    for (source, name) in [
-        (from.join("sccache"), "sccache"),
-        (own.clone(), "slicecache"),
-    ] {
+    for name in PROGRAMS {
+        let source = from.join(name);
+        if name == ccache::HELPER && helper_use != HelperUse::Required && !source.exists() {
+            if helper_use == HelperUse::Used {
+                eprintln!(
+                    "warning: {} is missing, so the ccache helper is not updated; install \
+                     the programs again",
+                    source.display()
+                );
+            }
+            continue;
+        }
         let part = folder.join(format!(".{name}.{}", std::process::id()));
         let copied =
             std::fs::copy(&source, &part).and_then(|_| std::fs::rename(&part, folder.join(name)));
@@ -230,8 +403,194 @@ fn install(folder: &Path) -> Result<()> {
             let _ = std::fs::remove_file(&part);
             return Err(e).with_context(|| format!("cannot install {}", source.display()));
         }
+        let path = folder.join(name);
+        if name == "sccache" {
+            // It ends at once, and starts no server.
+            let shown = path.display();
+            let fault = match warm(&path, &["--version"], end) {
+                Warm::Ended(status) if status.success() => continue,
+                Warm::Ended(status) => format!("{shown} --version ended with {status}"),
+                Warm::TimedOut => format!(
+                    "a first run of {shown} did not end within {} s; the first compile can \
+                     miss the cache",
+                    WARM_LIMIT.as_secs()
+                ),
+                Warm::CannotStart(e) => format!("{shown} cannot start: {e}"),
+            };
+            eprintln!("warning: {fault}");
+        } else if name == ccache::HELPER {
+            check_helper(&path, helper_use, end)?;
+        }
     }
     Ok(())
+}
+
+/// Run the helper one time (see [`warm`]). A helper that does not run fails `--ccache`, and is
+/// a warning when the env file keeps a ccache group. With no group, nothing is said.
+fn check_helper(path: &Path, helper_use: HelperUse, end: Instant) -> Result<()> {
+    let shown = path.display();
+    // With no `CRSH_IPC_ENDPOINT`, the helper ends at once with the status 2.
+    let fault = match warm(path, &[], end) {
+        Warm::Ended(status) if status.code() == Some(2) => return Ok(()),
+        _ if helper_use == HelperUse::Unused => return Ok(()),
+        Warm::TimedOut => {
+            eprintln!(
+                "warning: a first run of {shown} did not end within {} s; the first ccache \
+                 compile can miss the cache",
+                WARM_LIMIT.as_secs()
+            );
+            return Ok(());
+        }
+        Warm::Ended(status) => format!("{shown} does not run: it ended with {status}"),
+        Warm::CannotStart(e) => format!("{shown} cannot start: {e}"),
+    };
+    if helper_use == HelperUse::Required {
+        bail!("{fault}; ccache cannot use the cache, so setup stops");
+    }
+    eprintln!("warning: {fault}; ccache cannot use the cache");
+    Ok(())
+}
+
+/// How the first run of a new program went.
+#[derive(Debug)]
+enum Warm {
+    Ended(ExitStatus),
+    /// It did not end before the time, and was killed.
+    TimedOut,
+    CannotStart(std::io::Error),
+}
+
+/// Run the new `program` one time with `args`, so that the first start of a new file (on
+/// macOS, a check of the file that can take longer than the 10 s that ccache waits for its
+/// helper) is over before a build starts it. It runs with no variables, so it cannot touch the
+/// state of the user, and is killed at `end`.
+fn warm(program: &Path, args: &[&str], end: Instant) -> Warm {
+    let mut child = loop {
+        let started = Command::new(program)
+            .args(args)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match started {
+            Ok(child) => break child,
+            // Linux: another thread forked while the file was open for the copy.
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Warm::CannotStart(e),
+        }
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Warm::Ended(status),
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Warm::TimedOut;
+            }
+        }
+    }
+}
+
+/// The ccache group for the installed `helper`. It refuses, before any change, when ccache is
+/// not on PATH or older than 4.13, or when the helper is not next to this program.
+fn ccache_group(program: Option<&Path>, helper: &str, config_args: &ConfigArgs) -> Result<String> {
+    let program = program.context("ccache is not on PATH; install ccache 4.13 or later first")?;
+    let mut c = Command::new(program);
+    c.arg("--version");
+    let text =
+        run_for(c, CCACHE_LIMIT, true).map(|(_, out)| String::from_utf8_lossy(&out).into_owned());
+    let found = text.as_deref().and_then(ccache::version);
+    match found {
+        Some(version) if ccache::new_enough(version) => (),
+        Some((major, minor, patch)) => bail!(
+            "{} is ccache {major}.{minor}.{patch}; slicecache needs ccache 4.13 or later, the \
+             first one with storage helpers",
+            program.display()
+        ),
+        None => bail!(
+            "cannot read the version of {}; slicecache needs ccache 4.13 or later",
+            program.display()
+        ),
+    }
+    let source = own_folder()?.join(ccache::HELPER);
+    let runs = std::fs::metadata(&source).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0);
+    if !runs {
+        bail!(
+            "{} is not next to this program, so ccache cannot use the cache; install the \
+             programs again",
+            source.display()
+        );
+    }
+    let (config, store) = config::config_and_store(config_args)?;
+    let config = config
+        .to_str()
+        .context("the path of the config file is not UTF-8")?;
+    let store = store
+        .to_str()
+        .context("the path of the store is not UTF-8")?;
+    ccache::group(helper, &ccache::remote_storage(helper, config, store))
+}
+
+/// Stop the storage helpers of ccache for `url`. Best effort: a fault is ignored.
+fn stop_helpers(program: &Path, url: &str) {
+    let mut c = Command::new(program);
+    c.arg("--stop-storage-helpers")
+        .env("CCACHE_REMOTE_STORAGE", url);
+    // No output: a helper that ccache starts keeps a pipe open, and setup would wait for it.
+    let _ = run_for(c, CCACHE_LIMIT, false);
+}
+
+/// Run `c` with no input, and kill it after `limit`. Its status, and with `output` its stdout
+/// as far as it came before `limit`, or `None` when it did not start or did not end in time. A
+/// program that leaves a process behind that holds stdout does not hold setup.
+fn run_for(mut c: Command, limit: Duration, output: bool) -> Option<(ExitStatus, Vec<u8>)> {
+    let end = Instant::now() + limit;
+    let stdout = if output {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let mut child = c
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let (done_tx, done) = mpsc::channel::<()>();
+    if let Some(mut pipe) = child.stdout.take() {
+        let out = Arc::clone(&out);
+        std::thread::spawn(move || {
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                out.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend_from_slice(&buf[..n]);
+            }
+            drop(done_tx);
+        });
+    } else {
+        drop(done_tx);
+    }
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    // The rest of the output, until the pipe closes or the time ends.
+    let _ = done.recv_timeout(end.saturating_duration_since(Instant::now()));
+    let out = std::mem::take(&mut *out.lock().unwrap_or_else(|e| e.into_inner()));
+    Some((status, out))
 }
 
 /// It fails when no server runs, and then there is nothing to do.
@@ -463,6 +822,102 @@ mod tests {
 
     const OURS: &str = "rustc-wrapper = \"/p/sccache\" # slicecache setup\nincremental = false # slicecache setup\n";
 
+    /// A program `name` in `folder` that runs the shell `script`.
+    fn script(folder: &Path, name: &str, script: &str) -> PathBuf {
+        let path = folder.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn after(limit: Duration) -> Instant {
+        Instant::now() + limit
+    }
+
+    #[test]
+    fn warm_runs_the_helper_one_time_with_no_variables() {
+        let folder = tempfile::tempdir().unwrap();
+        let marker = folder.path().join("ran");
+        let m = marker.display();
+        let helper = script(
+            folder.path(),
+            "helper",
+            &format!("echo \"[$HOME][$CARGO][$CRSH_IPC_ENDPOINT][$*]\" >> '{m}'; exit 2"),
+        );
+        let warmed = warm(&helper, &["--version"], after(Duration::from_secs(30)));
+        assert!(
+            matches!(warmed, Warm::Ended(s) if s.code() == Some(2)),
+            "{warmed:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            "[][][][--version]\n"
+        );
+    }
+
+    #[test]
+    fn warm_stops_waiting_for_a_slow_helper() {
+        let folder = tempfile::tempdir().unwrap();
+        let helper = script(folder.path(), "helper", "exec /bin/sleep 30");
+        let start = std::time::Instant::now();
+        let warmed = warm(&helper, &[], after(Duration::from_millis(300)));
+        assert!(matches!(warmed, Warm::TimedOut), "{warmed:?}");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn warm_tells_a_helper_that_does_not_start_from_a_slow_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let warmed = warm(
+            &folder.path().join("none"),
+            &[],
+            after(Duration::from_secs(1)),
+        );
+        assert!(matches!(warmed, Warm::CannotStart(_)), "{warmed:?}");
+        let not_a_program = folder.path().join("data");
+        std::fs::write(&not_a_program, [0u8, 1, 2, 3]).unwrap();
+        std::fs::set_permissions(&not_a_program, Permissions::from_mode(0o755)).unwrap();
+        // Linux refuses it; macOS gives it to `sh`, which ends with 126.
+        let warmed = warm(&not_a_program, &[], after(Duration::from_secs(5)));
+        let refused = matches!(warmed, Warm::CannotStart(_))
+            || matches!(warmed, Warm::Ended(s) if s.code() == Some(126));
+        assert!(refused, "{warmed:?}");
+    }
+
+    #[test]
+    fn run_for_does_not_wait_for_a_process_that_the_program_leaves() {
+        let folder = tempfile::tempdir().unwrap();
+        let ccache = script(
+            folder.path(),
+            "ccache",
+            "echo 'ccache version 4.14.0'; /bin/sleep 30 & exit 0",
+        );
+        // macOS can hold the first start of a new program for some seconds (it checks the
+        // file), which is longer than the 2 s limit below. Start it once with no limit first.
+        Command::new(&ccache)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        for output in [false, true] {
+            let start = Instant::now();
+            let ran = run_for(Command::new(&ccache), Duration::from_secs(2), output);
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{output}: {:?}",
+                start.elapsed()
+            );
+            let (status, out) = ran.expect("it ended");
+            assert!(status.success());
+            if output {
+                assert_eq!(out, b"ccache version 4.14.0\n");
+            }
+        }
+    }
+
     #[test]
     fn each_kind_of_file_gets_the_lines_one_time_and_loses_them_again() {
         for (before, on) in [
@@ -497,6 +952,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
         let mode = std::fs::metadata(&link).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_profile_that_is_a_link_stays_a_link() {
+        // As a manager of dotfiles links a profile into its own folder.
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("dotfiles");
+        let link = folder.path().join(".profile");
+        std::fs::write(&target, "old\n").unwrap();
+        std::fs::set_permissions(&target, Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        write(&link, "new\n", 0o644).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
     }
 
     #[test]

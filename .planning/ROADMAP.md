@@ -32,9 +32,10 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
 
 - [x] **Phase 6: C/C++ Through the Linked sccache** - Isolated tests; C/C++ compiles get hits, also from a second folder, with paths relative to the project root and correct dependency files (completed 2026-12-21)
 - [x] **Phase 7: C/C++ Launcher Setup** - `slicecache setup` sets the CMake compiler launcher, `--off` removes it, and setup warns about conflicts (completed 2026-12-21)
-- [ ] **Phase 8: Real CMake Project Measurement** - Hit rate, disk use, time and peer bytes on abseil-cpp, on macOS with Apple clang and on Linux with GCC
-- [ ] **Phase 9: ccache Storage Helper** - Spike with real ccache, the protocol, store access through the lease owner, setup and install, hits from a second folder and a peer
-- [ ] **Phase 10: Faults and Documentation** - A stopped, slow or full slicecache is a miss on both paths; the docs tell how to use C/C++ caching and its limits
+- [x] **Phase 8: Real CMake Project Measurement** - Hit rate, disk use, time and peer bytes on abseil-cpp, on macOS with Apple clang and on Linux with GCC (completed 2026-12-23)
+- [x] **Phase 8.1: C/C++ Path Defines Across Folders** (INSERTED) - A `-D` path value that does not reach the compiler output no longer splits the key per folder (rule K); the opt-in swap (P) was built and then removed by owner decision
+- [x] **Phase 9: ccache Storage Helper** - Spike with real ccache, the protocol, store access through the lease owner, setup and install, hits from a second folder and a peer (completed 2026-12-23)
+- [x] **Phase 10: Faults and Documentation** - A stopped, slow or full slicecache is a miss on both paths; the docs tell how to use C/C++ caching and its limits (completed 2026-12-23)
 
 ## Phase Details
 
@@ -69,8 +70,28 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
   1. One script measures abseil-cpp cold, warm, in a second folder and over a series of 3 or more commits, and reports the hit rate, the reasons for non-cacheable compiles, the disk use against plain entries, and the time
   2. The same measurement between two machines reports the bytes that the second machine received from its peer
   3. The script runs on macOS with Apple clang and on Linux with GCC, and the report gives the results of both
-**Plans**: TBD
+**Plans**: 3/3 plans complete
+- [x] 08-01-PLAN.md
+- [x] 08-02-PLAN.md
+- [x] 08-03-PLAN.md
 **Notes**: The result tells how much the ccache path of Phase 9 is worth. If C/C++ entries give little chunk dedup, record this before Phase 9 starts.
+
+### Phase 8.1: C/C++ Path Defines Across Folders (INSERTED)
+**Goal**: A C/C++ compile whose `-D` path value does not reach its output is shared between folders and machines. A compile whose output holds the path stays per folder. No option may give a wrong object.
+**Depends on**: Phase 8 (the two-folder measurement found that path defines split the key)
+**Requirements**: CPATH-01, CPATH-02, CPATH-04, CPATH-05 (CPATH-03 dropped by owner decision 2026-12-23; CPATH-06 deferred)
+**Success Criteria** (what must be TRUE):
+  1. A two-folder test shows that a compile with an unused `-DX="<root>/a"` misses before the change
+  2. With the change, that compile hits in the second clone, and its object is byte-identical to a build without the cache there
+  3. Each wrong-hit case misses in the second clone: the macro used as a string, only in a `#pragma`, as `"-I" ROOT`, as a wide string, as `sizeof(ROOT)`; `-g3`; `-grecord-command-line`; PCH; `-Wp,-D`; `rewrite_includes_only` mode with a used macro; `-fmodule-file`
+  4. A two-worktree build of a real CMake project reports the test-compile hits in the second worktree before and after the change
+  5. `tests/sccache.rs` and `tests/cpp.rs` pass
+**Plans**: 3/3 plans complete
+
+Plans:
+- [x] 08.1-01-PLAN.md - Rule K in the fork with its guards, tests first, measurement and docs
+- [x] 08.1-02-PLAN.md - Opt-in path swap P (padded, with a check compile), tests first, measurement and docs (removed 2026-12-23)
+- [x] 08.1-03-PLAN.md - Make the opt-in path swap safer: guard on the text, `-O0` only, three check spellings, adversarial suite (removed 2026-12-23)
 
 ### Phase 9: ccache Storage Helper
 **Goal**: A user of ccache 4.13 or later points ccache at slicecache with one setup command; ccache entries go to the same store with ccache compression off, and other folders and peers get them from the cache.
@@ -82,7 +103,16 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
   3. The helper reads and writes entries through the process that owns the store lease, and never opens the store itself
   4. After an install from `install.sh` or a release package, `slicecache setup --ccache` configures ccache to use slicecache with `compression = false`
   5. With ccache, a C/C++ project gets hits from a second folder and from a peer, and the CMEAS script reports them
-**Plans**: TBD
+**Plans**: 6/6 plans complete
+
+Plans:
+- [x] 09-01-PLAN.md - Tracer: a ccache compile gets a remote hit through the helper, the owner's CRSH socket and the store (crate `slicecache-crsh`, helper program, CRSH socket in the sccache server and the daemon)
+- [x] 09-02-PLAN.md - The storage helper protocol v1 in full, tests first with no ccache: codec, server, client, all operations and limits
+- [x] 09-03-PLAN.md - Helper policy and life: deadlines below the ccache timeout, fault memory, start of the store owner, bind first, idle exit, stop, info, log
+- [x] 09-04-PLAN.md - `slicecache setup --ccache`: guarded env-file lines, refusals, install of the helper, release package, `--off`
+- [x] 09-05-PLAN.md - Real-ccache regression tests, the ccache 4.13 floor, ccache in CI, `install.sh --ccache` in the release workflow
+- [x] 09-06-PLAN.md - CMEAS ccache arm: second folder and peer hits for abseil, and the report section (waits for 08-02 and 08-03)
+
 **Notes**: The spike (CCH-01) is the first plan. Its written decision comes before the protocol code is committed, because the URL and the fault behavior of ccache change the protocol and the setup text. Open questions for the spike: who starts the store owner when only ccache runs; `crsh:` or `helper=`; `err` or `noop` for a fault; which capabilities the greeting lists.
 
 ### Phase 10: Faults and Documentation
@@ -93,17 +123,23 @@ Audit: [v1.0-MILESTONE-AUDIT.md](milestones/v1.0-MILESTONE-AUDIT.md) (tech_debt:
   1. On the sccache path and on the ccache path, a stopped, slow or full slicecache makes the compile a miss: the build ends with success and gives correct objects
   2. With a slow slicecache, a `get` from ccache gives up before the 10 s data timeout of ccache
   3. The documentation tells how to use the C/C++ launcher and ccache, says that objects and debug info hold paths relative to the project root, says that all peers need the same toolchain, and gives the limits (graphical IDEs that do not read the shell profile, existing build trees)
-**Plans**: TBD
+**Plans**: 3/3 plans complete (10-01 and 10-02 now, in parallel; 10-03 after Phase 9)
+
+Plans:
+- [x] 10-01-PLAN.md - sccache-path fault matrix (stopped, slow, full) for C/C++, tests first
+- [x] 10-02-PLAN.md - docs/cpp.md and README: launcher setup, paths, toolchain, limits, faults
+- [x] 10-03-PLAN.md - after Phase 9: ccache-path fault matrix (get and put before the 10 s timeout), ccache docs, fault texts checked against the tests
 
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 6 → 7 → 8 → 9 → 10
+Phases execute in numeric order: 6 → 7 → 8 → 8.1 → 9 → 10
 
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
 | 6. C/C++ Through the Linked sccache | v1.1 | 3/3 | Complete    | 2026-12-21 |
 | 7. C/C++ Launcher Setup | v1.1 | 2/2 | Complete    | 2026-12-21 |
-| 8. Real CMake Project Measurement | v1.1 | 0/TBD | Not started | - |
-| 9. ccache Storage Helper | v1.1 | 0/TBD | Not started | - |
-| 10. Faults and Documentation | v1.1 | 0/TBD | Not started | - |
+| 8. Real CMake Project Measurement | v1.1 | 3/3 | Complete    | 2026-12-23 |
+| 8.1. C/C++ Path Defines Across Folders | v1.1 | 3/3 | Complete    | 2026-12-23 |
+| 9. ccache Storage Helper | v1.1 | 6/6 | Complete    | 2026-12-23 |
+| 10. Faults and Documentation | v1.1 | 3/3 | Complete    | 2026-12-23 |

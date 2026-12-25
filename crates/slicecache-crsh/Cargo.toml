@@ -1,0 +1,21 @@
+[package]
+name = "slicecache-crsh"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# The protocol of ccache storage helpers. Other projects can use it, so it names no store,
+# index, network, HTTP or sccache crate (scripts/check-architecture.sh checks it).
+[dependencies]
+async-trait    = "0.1"
+bytes          = "1"
+futures-util   = "0.3"
+hex            = "0.4"
+slicecache-api = { path = "../slicecache-api" }
+thiserror      = "2"
+tokio          = { version = "1", features = ["io-util", "macros", "net", "rt", "sync"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio    = { version = "1", features = ["rt-multi-thread"] }

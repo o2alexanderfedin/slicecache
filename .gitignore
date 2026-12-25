@@ -8,3 +8,8 @@ graphify-out/
 .serena/
 
 /target
+
+# Agent worktrees and archived research caches
+.claude/worktrees/
+.planning/milestones/*/.cache/
+.planning/milestones/*/.planning/

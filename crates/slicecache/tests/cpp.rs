@@ -2,9 +2,11 @@
 
 mod common;
 
-use common::cpp::{CppSandbox, copy_tree, holds, required};
+use common::cpp::{CppSandbox, copy_tree, holds, prefix_maps, required, warm_up};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 /// A C file whose function returns its own path.
 const NAMES_ITS_PATH: &str = "const char *w(void) { return __FILE__; }\n";
@@ -114,6 +116,40 @@ fn teardown_leaves_nothing_listening() {
     }
     let lock = std::fs::File::open(cache.store().join("daemon.lock")).unwrap();
     lock.try_lock().unwrap();
+}
+
+/// A process that another test thread starts while the teardown has the lock has a copy of
+/// the lock file until its exec. The lock must be free after the teardown all the same.
+#[test]
+fn the_lock_is_free_after_its_give_back_while_a_child_starts() {
+    use std::os::unix::process::CommandExt;
+    let cache = CppSandbox::new();
+    let path = cache.path("daemon.lock");
+    std::fs::File::create(&path).unwrap();
+    let held = std::fs::File::open(&path).unwrap();
+    held.lock().unwrap();
+    let mut child = Command::new("/bin/sh");
+    // SAFETY: the closure only sleeps, which is safe between fork and exec.
+    unsafe {
+        child.pre_exec(|| {
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(())
+        })
+    };
+    let child = std::thread::spawn(move || child.args(["-c", "exit 0"]).status().unwrap());
+    std::thread::sleep(Duration::from_millis(300)); // the child sleeps before its exec
+    common::give_back(held).unwrap();
+    let free = std::fs::File::open(&path).unwrap().try_lock();
+    assert!(child.join().unwrap().success());
+    free.unwrap();
+}
+
+/// A program that cannot start is the fault of the test, so the warm-up says so at once.
+#[test]
+#[should_panic(expected = "does not start")]
+fn the_warm_up_of_a_missing_program_fails() {
+    let cache = CppSandbox::new();
+    warm_up(&cache.path("no-such-program"));
 }
 
 #[test]
@@ -297,6 +333,58 @@ fn a_tree_without_git_uses_the_override() {
     cache.wait_for("hits", 1);
     assert!(holds(&object, "./src/w.c"));
     names_none_of(&object, &one);
+}
+
+/// A clone `<clone>/proj` (with `.git`) whose `src/u.c` includes a header of a dependency
+/// outside the project, `<clone>/dep/include/dep.h`. The header names its own path.
+fn clone_with_outside_dep(clone: &Path) {
+    let proj = clone.join("proj");
+    std::fs::create_dir_all(proj.join(".git")).unwrap();
+    std::fs::create_dir_all(proj.join("src")).unwrap();
+    std::fs::create_dir_all(clone.join("dep/include")).unwrap();
+    let header = "static inline const char *dep(void) { return __FILE__; }\n";
+    std::fs::write(clone.join("dep/include/dep.h"), header).unwrap();
+    let source = "#include <dep.h>\nconst char *u(void) { return dep(); }\n";
+    std::fs::write(proj.join("src/u.c"), source).unwrap();
+}
+
+/// A dependency outside the project root at another path in each clone (as googletest in
+/// `GTEST_DIR`): without `SLICECACHE_EXTRA_ROOTS` the second clone misses; with it, it hits,
+/// and its object names no path of the first clone.
+#[test]
+fn an_extra_root_shares_a_dependency_at_another_path() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("one"), cache.path("other/two"));
+    clone_with_outside_dep(&one);
+    clone_with_outside_dep(&two);
+    let build = |clone: &Path, extra: bool| {
+        let dep = text(&clone.join("dep"));
+        let include = format!("-I{dep}/include");
+        let args = ["-g", &include, "-c", "src/u.c", "-o", "u.o"];
+        let env: &[(&str, &str)] = match extra {
+            true => &[("SLICECACHE_EXTRA_ROOTS", &dep)],
+            false => &[],
+        };
+        compile_with(&cache, &clone.join("proj"), &args, env);
+        std::fs::read(clone.join("proj/u.o")).unwrap()
+    };
+    build(&one, false);
+    cache.wait_for("puts", 1);
+    build(&two, false);
+    assert_eq!(
+        cache.wait_for("puts", 2)["hits"],
+        0,
+        "no hit without the setting"
+    );
+
+    build(&one, true);
+    cache.wait_for("puts", 3);
+    let object = build(&two, true);
+    assert_eq!(cache.wait_for("hits", 1)["puts"], 3);
+    // The header path is relative to the extra root (clang writes `include/dep.h`).
+    assert!(holds(&object, "include/dep.h"));
+    names_none_of(&object, &one);
+    names_none_of(&object, &two.join("dep"));
 }
 
 #[test]
@@ -589,4 +677,197 @@ fn a_server_that_loses_the_socket_never_opens_the_store() {
         !cache.store().exists(),
         "the server opened the store: {stderr}"
     );
+}
+
+/// Up to 0.4.0 the server socket had another name. A server of such a release keeps the lock
+/// of the store after an update, so `sccache --stop-server` (which setup runs) stops it too.
+#[test]
+fn stop_server_also_stops_a_server_under_the_old_socket_name() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let cache = CppSandbox::new();
+    let old = slicecache::old_sccache_socket(&cache.store());
+    assert_ne!(old, cache.server_socket());
+    let folder = old.parent().unwrap();
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(folder); // it can exist
+    let _ = std::fs::remove_file(&old);
+    let listener = std::os::unix::net::UnixListener::bind(&old).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    // A fake old server: it takes each connection and closes it.
+    let (count, stop) = (
+        std::sync::Arc::new(AtomicUsize::new(0)),
+        std::sync::Arc::new(AtomicBool::new(false)),
+    );
+    let accepts = {
+        let (count, stop) = (count.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok(_) => {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                }
+            }
+        })
+    };
+    let _ = cache.sccache(&["--stop-server"]);
+    stop.store(true, Ordering::SeqCst);
+    accepts.join().unwrap();
+    std::fs::remove_file(&old).unwrap();
+    // One connection checks that it runs, the next asks it to stop.
+    assert!(count.load(Ordering::SeqCst) >= 2, "{count:?}");
+}
+
+/// A C file that does not use the macro `ROOT`.
+const UNUSED_ROOT: &str = "int u(void) { return 1; }\n";
+
+/// `-DROOT="<root>/a"`, a path of the clone in a quoted define, as CMake writes it.
+fn root_define(root: &Path) -> String {
+    format!("-DROOT=\"{}/a\"", text(root))
+}
+
+#[test]
+fn an_unused_path_define_is_shared_and_equals_a_build_without_the_cache() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("one"), cache.path("two"));
+    for root in [&one, &two] {
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/u.c"), UNUSED_ROOT).unwrap();
+    }
+    let args = |root: &Path| {
+        let source = text(&root.join("src/u.c"));
+        vec!["-g".to_owned(), root_define(root), "-c".into(), source]
+    };
+    let compile = |root: &Path| {
+        let mut a = args(root);
+        a.extend(["-o".into(), "u.o".into()]);
+        cache.cc(root, "cc", &a);
+    };
+    compile(&one);
+    cache.wait_for("puts", 1);
+    compile(&two);
+    cache.wait_for("hits", 1);
+    // A build without the cache in clone two, with the maps that slicecache adds.
+    let mut native = args(&two);
+    native.extend(prefix_maps(&two));
+    native.extend(["-o".into(), "native.o".into()]);
+    let out = cache.command("cc", &two).args(&native).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let hit = std::fs::read(two.join("u.o")).unwrap();
+    assert!(hit == std::fs::read(two.join("native.o")).unwrap());
+    names_none_of(&hit, &one);
+}
+
+/// The cases of a path define that reaches the object, as (source name, text, flags). Each must
+/// miss in a second clone.
+const REACHES_THE_OBJECT: &[(&str, &str, &[&str])] = &[
+    ("string.c", "const char *s(void) { return ROOT; }\n", &[]),
+    (
+        "pragma.c",
+        "#pragma message(ROOT)\nint p(void) { return 2; }\n",
+        &[],
+    ),
+    (
+        "include_flag.c",
+        "const char *i(void) { return \"-I\" ROOT; }\n",
+        &[],
+    ),
+    (
+        "wide.c",
+        "const __WCHAR_TYPE__ *w(void) { return L\"\" ROOT; }\n",
+        &[],
+    ),
+    (
+        "size.c",
+        "unsigned long n(void) { return sizeof(ROOT); }\n",
+        &[],
+    ),
+    ("g3.c", UNUSED_ROOT, &["-g3"]),
+    // A pragma that names the path define only through another macro.
+    (
+        "pragma_y.c",
+        "#define Y ROOT\n#pragma message(Y)\nint py(void) { return 3; }\n",
+        &[],
+    ),
+    // gcc and clang both take this spelling of a recorded command line.
+    ("record.c", UNUSED_ROOT, &["-frecord-gcc-switches"]),
+];
+
+#[test]
+fn a_path_define_that_reaches_the_object_stays_per_folder() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("one"), cache.path("two"));
+    for root in [&one, &two] {
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        for (name, source, _) in REACHES_THE_OBJECT {
+            std::fs::write(root.join("src").join(name), source).unwrap();
+        }
+        // The control: the same macro, unused, with no flag that records it.
+        std::fs::write(root.join("src/control.c"), UNUSED_ROOT).unwrap();
+        std::fs::write(root.join("src/wp.c"), UNUSED_ROOT).unwrap();
+        std::fs::write(root.join("src/bare_g3.c"), UNUSED_ROOT).unwrap();
+        std::fs::write(root.join("src/long_g3.c"), UNUSED_ROOT).unwrap();
+        std::fs::write(root.join("src/xclang_g3.c"), UNUSED_ROOT).unwrap();
+    }
+    // Only clang takes `-Xclang`; `cc` is gcc on the Linux runner.
+    let clang = cache
+        .command("cc", &one)
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("clang"));
+    // The cases besides `REACHES_THE_OBJECT` that must miss, as their source names.
+    let mut misses = vec!["wp.c", "bare_g3.c", "long_g3.c"];
+    if clang {
+        misses.push("xclang_g3.c");
+    } else {
+        eprintln!("skipped: the -Xclang case (cc is not clang)");
+    }
+    let build = |root: &Path| {
+        let source = |name: &str| text(&root.join("src").join(name));
+        let define = root_define(root);
+        let compile = |name: &str, flags: &[&str]| {
+            let mut a: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
+            let object = name.replace(".c", ".o");
+            a.extend(["-g".into(), "-c".into(), source(name), "-o".into(), object]);
+            cache.cc(root, "cc", &a);
+        };
+        for (name, _, flags) in REACHES_THE_OBJECT {
+            let mut f = vec![define.as_str()];
+            f.extend_from_slice(flags);
+            compile(name, &f);
+        }
+        compile("control.c", &[&define]);
+        // The define goes to the preprocessor through -Wp.
+        let wp = format!("-Wp,-DROOT=\"{}/a\"", text(root));
+        compile("wp.c", &[&wp, "-g3"]);
+        // An unquoted path define, which the old rule already took out of the key.
+        let bare = format!("-DROOT={}/a", text(root));
+        compile("bare_g3.c", &[&bare, "-g3"]);
+        // The long spelling of -D, which gcc and clang both take.
+        let long = format!("--define-macro=ROOT={}/a", text(root));
+        compile("long_g3.c", &[&long, "-g3"]);
+        // The define goes to clang past the driver.
+        if clang {
+            let xclang = format!("-DROOT={}/a", text(root));
+            compile("xclang_g3.c", &["-Xclang", &xclang, "-g3"]);
+        }
+    };
+    // The control and each case that must miss.
+    let n = (REACHES_THE_OBJECT.len() + 1 + misses.len()) as u64;
+    build(&one);
+    cache.wait_for("puts", n);
+    build(&two);
+    // Only the control is a hit.
+    assert_eq!(cache.wait_for("puts", 2 * n - 1)["hits"], 1);
+    let names = REACHES_THE_OBJECT.iter().map(|(name, _, _)| *name);
+    for name in names.chain(misses) {
+        let object = std::fs::read(two.join(name.replace(".c", ".o"))).unwrap();
+        names_none_of(&object, &one);
+    }
 }

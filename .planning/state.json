@@ -16,23 +16,28 @@
     {
       "number": "8",
       "name": "Real CMake Project Measurement",
-      "status": "pending"
+      "status": "complete"
+    },
+    {
+      "number": "8.1",
+      "name": "C/C++ Path Defines Across Folders",
+      "status": "complete"
     },
     {
       "number": "9",
       "name": "ccache Storage Helper",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "10",
       "name": "Faults and Documentation",
-      "status": "pending"
+      "status": "complete"
     }
   ],
   "next": {
-    "command": "/gsd-progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 3 of 5 · 40% · executing"
+    "command": "/gsd-audit-milestone",
+    "label": "Audit the milestone",
+    "reason": "All 6 phases complete · 100%"
   },
-  "updated_at": "2026-12-22T06:17:40.541Z"
+  "updated_at": "2026-12-24T05:45:00.000Z"
 }

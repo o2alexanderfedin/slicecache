@@ -1,6 +1,8 @@
 //! slicecache: a build cache that stores each piece of data one time.
 
+pub mod ccache_helper;
 mod client;
+mod compiler_version;
 mod config;
 mod cpp_paths;
 mod daemon;
@@ -11,6 +13,10 @@ mod setup;
 mod share_target;
 
 pub use sccache_main::sccache_main;
+
+/// The socket paths of a store, for the tests: they must not make them by hand.
+#[doc(hidden)]
+pub use config::{crsh_socket, old_sccache_socket, sccache_socket};
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};

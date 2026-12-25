@@ -9,7 +9,9 @@ use slicecache_core::SizeLimit;
 use slicecache_net_libp2p::GroupKey;
 use slicecache_store_slicefs::StoreFolder;
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 const MAX_ENTRY_BYTES: u64 = 1 << 30;
@@ -96,6 +98,34 @@ pub struct ConfigArgs {
     mdns: Option<bool>,
 }
 
+/// The settings of the environment that the ccache helper gives to the server that it starts.
+/// They decide how the server shares, so a user who shares only through the environment gets a
+/// server that shares.
+pub const SERVER_SETTINGS: [&str; 5] = [
+    "SLICECACHE_GROUP_KEY",
+    "SLICECACHE_PEERS",
+    "SLICECACHE_PEER_PORT",
+    "SLICECACHE_MDNS",
+    "SLICECACHE_MAX_STORE_BYTES",
+];
+
+/// The settings that the helper does not give to that server: the store and the config come
+/// from the URL of the helper; the socket of one project must not move the server of all
+/// projects; the helper reads its entry limit from the config file only, and the two limits
+/// must agree; the project root and the extra roots are values of one compile; the socket of an old server is for
+/// one run of `sccache --stop-server`. A test checks that each name of the
+/// code is in one of the two lists.
+#[cfg(test)]
+const NOT_FOR_THE_SERVER: [&str; 7] = [
+    "SLICECACHE_OLD_SERVER_SOCKET",
+    "SLICECACHE_STORE",
+    "SLICECACHE_CONFIG",
+    "SLICECACHE_SOCKET",
+    "SLICECACHE_MAX_ENTRY_BYTES",
+    "SLICECACHE_PROJECT_ROOT",
+    "SLICECACHE_EXTRA_ROOTS",
+];
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
@@ -140,6 +170,109 @@ pub fn group_key_in_file(args: &ConfigArgs) -> Result<(PathBuf, Option<String>)>
     };
     let key = read_file(&path)?.and_then(|file| file.group_key);
     Ok((path, key.filter(|key| !key.is_empty())))
+}
+
+/// The folder of the sockets of the store owners of this user. Not $TMPDIR: it can be long, and
+/// can differ between two shells.
+pub fn sockets_folder() -> PathBuf {
+    PathBuf::from(format!(
+        "/tmp/slicecache-{}",
+        rustix::process::getuid().as_raw()
+    ))
+}
+
+/// True when `meta` (from `symlink_metadata`) is a real folder, not a symbolic link, that
+/// this user owns. The sccache front and the ccache helper both check a socket folder so.
+pub fn own_real_folder(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_dir() && meta.uid() == rustix::process::geteuid().as_raw()
+}
+
+/// The socket on which the owner of `store` serves the frames of ccache storage helpers. It
+/// depends only on the store, because the helper knows only the store and the config file. The
+/// path is far below the limit of a socket path.
+pub fn crsh_socket(store: &Path) -> PathBuf {
+    sockets_folder().join(format!(
+        "{}.crsh",
+        socket_stem(store.as_os_str().as_bytes())
+    ))
+}
+
+/// The socket of the sccache server of `store`: each store has its own server.
+pub fn sccache_socket(store: &Path) -> PathBuf {
+    sockets_folder().join(format!(
+        "{}.sock",
+        socket_stem(store.as_os_str().as_bytes())
+    ))
+}
+
+/// The name of a socket for `bytes` (a store path): the first 8 bytes of their BLAKE3 hash, in
+/// hex. The separate programs (`slicecache`, `sccache`, the ccache helper) must find the same
+/// name, also when they come from other builds or toolchains, so the hash is a fixed one.
+pub fn socket_stem(bytes: &[u8]) -> String {
+    hex::encode(&blake3::hash(bytes).as_bytes()[..8])
+}
+
+/// The socket of the sccache server of `store` in releases up to 0.4.0, which named it with
+/// `DefaultHasher`. Only `sccache --stop-server` uses it, to stop such a server after an
+/// update: else it keeps the lock of the store. Remove it a few releases later.
+pub fn old_sccache_socket(store: &Path) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    store.hash(&mut hasher);
+    sockets_folder().join(format!("{:016x}.sock", hasher.finish()))
+}
+
+/// The config file (it may be absent) and the store folder, as a daemon with these settings
+/// finds them: the flag or variable, else the default file; the flag or variable, else the
+/// file, else the default store. A config file that cannot be read is an error, and so is an
+/// absent file that the flag or variable names, as in [`resolve`].
+pub fn config_and_store(args: &ConfigArgs) -> Result<(PathBuf, PathBuf)> {
+    let config = match &args.config {
+        Some(path) => absolute(path)?,
+        None => default_file().context("HOME is not set")?,
+    };
+    let file = match (read_file(&config)?, &args.config) {
+        (Some(file), _) => file,
+        (None, None) => FileConfig::default(),
+        (None, Some(path)) => {
+            bail!("the config file {} does not exist", path.display())
+        }
+    };
+    let store = match &args.store {
+        Some(path) => absolute(path)?,
+        None => file.store.or_else(default_store).context(
+            "there is no folder for the store, because HOME is not set; give one with --store",
+        )?,
+    };
+    Ok((config, store))
+}
+
+/// What the ccache helper needs: the owner socket of its store, the socket of the sccache
+/// server of its store, and the largest value.
+#[derive(Debug)]
+pub struct HelperSettings {
+    pub owner_socket: PathBuf,
+    pub server_socket: PathBuf,
+    pub max_entry_bytes: u64,
+}
+
+/// The settings of the ccache helper, from the config file and the store of its URL. It reads
+/// no variable: the helper gets the environment of the first ccache process, which can be of
+/// another project.
+pub fn helper_settings(config: &Path, store: &Path) -> Result<HelperSettings> {
+    let file = read_file(config)?.unwrap_or_default();
+    Ok(HelperSettings {
+        owner_socket: crsh_socket(store),
+        server_socket: sccache_socket(store),
+        max_entry_bytes: file.max_entry_bytes.unwrap_or(MAX_ENTRY_BYTES),
+    })
+}
+
+/// The folder for the log of the ccache helper: `$XDG_STATE_HOME/slicecache`, else
+/// `~/.local/state/slicecache`.
+pub fn state_folder() -> Result<PathBuf> {
+    let folder = folder("XDG_STATE_HOME").or_else(|| Some(folder("HOME")?.join(".local/state")));
+    Ok(folder.context("HOME is not set")?.join("slicecache"))
 }
 
 /// The home folder of the user.
@@ -339,6 +472,51 @@ mod tests {
     }
 
     #[test]
+    fn socket_names_come_from_a_fixed_hash_of_the_store_path() {
+        let store = Path::new("/home/a/.local/share/slicecache/store");
+        let folder = sockets_folder();
+        assert_eq!(crsh_socket(store), folder.join("aeda8ea9a24d1649.crsh"));
+        assert_eq!(sccache_socket(store), folder.join("aeda8ea9a24d1649.sock"));
+        assert_ne!(old_sccache_socket(store), sccache_socket(store));
+    }
+
+    #[test]
+    fn config_and_store_refuses_an_absent_file_that_is_named() {
+        let folder = tempfile::tempdir().unwrap();
+        let absent = folder.path().join("absent.toml");
+        let text = format!(
+            "{:#}",
+            config_and_store(&args(absent.clone(), None)).unwrap_err()
+        );
+        assert!(text.contains("does not exist"), "{text}");
+        assert!(resolve(args(absent, None)).is_err(), "the same as resolve");
+        let file = folder.path().join("config.toml");
+        std::fs::write(&file, "").unwrap();
+        let (config, store) = config_and_store(&args(file.clone(), None)).unwrap();
+        assert_eq!(config, file);
+        assert_eq!(store, PathBuf::from("/tmp/slicecache-test-store"));
+    }
+
+    #[test]
+    fn the_helper_settings_come_from_the_file_only() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = folder.path().join("store");
+        let absent = folder.path().join("absent.toml");
+        let settings = helper_settings(&absent, &store).unwrap();
+        assert_eq!(settings.max_entry_bytes, 1 << 30);
+        assert_eq!(settings.owner_socket, crsh_socket(&store));
+        assert_eq!(settings.server_socket, sccache_socket(&store));
+        let file = folder.path().join("config.toml");
+        std::fs::write(&file, "max_entry_bytes = 1000\n").unwrap();
+        let settings = helper_settings(&file, &store).unwrap();
+        assert_eq!(settings.max_entry_bytes, 1000);
+        assert_eq!(settings.owner_socket, crsh_socket(&store));
+        std::fs::write(&file, "max_entry_bytes = 1000\nnot toml\n").unwrap();
+        let text = format!("{:#}", helper_settings(&file, &store).unwrap_err());
+        assert!(text.contains("config.toml, line 2"), "{text}");
+    }
+
+    #[test]
     fn with_no_size_limit_set_the_limit_follows_the_free_space() {
         let auto = SizeLimit::FreeShare {
             percent: 25,
@@ -369,5 +547,66 @@ mod tests {
             limit(None, "max_store_bytes = 0\n"),
             SizeLimit::Fixed(u64::MAX)
         );
+    }
+
+    /// Each `SLICECACHE_*` name in the code of this crate: in a string, it starts with a quote.
+    fn names_in_the_code() -> std::collections::BTreeSet<String> {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src];
+        let mut names = std::collections::BTreeSet::new();
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                for entry in std::fs::read_dir(&path).unwrap() {
+                    files.push(entry.unwrap().path());
+                }
+                continue;
+            }
+            names.extend(names_in(&std::fs::read_to_string(&path).unwrap()));
+        }
+        names
+    }
+
+    /// Each quoted `SLICECACHE_*` name in `text`. A name has upper case letters, digits and `_`.
+    fn names_in(text: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for (at, _) in text.match_indices("\"SLICECACHE_") {
+            let rest = &text[at + 1..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+                .unwrap_or(rest.len());
+            if end > "SLICECACHE_".len() {
+                names.push(rest[..end].to_owned());
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn a_name_in_the_code_can_have_digits() {
+        // Not one literal, so that this file has no such name for the test of the lists.
+        let name = format!("{}S3_REGION", "SLICECACHE_");
+        assert_eq!(names_in(&format!("x(\"{name}\")")), [name]);
+    }
+
+    #[test]
+    fn each_setting_is_passed_to_the_server_of_the_helper_or_not_on_purpose() {
+        use clap::CommandFactory;
+        #[derive(Parser)]
+        struct NoFlags {
+            #[command(flatten)]
+            config: ConfigArgs,
+        }
+        let command = NoFlags::command();
+        let mut names: Vec<String> = command
+            .get_arguments()
+            .filter_map(|arg| Some(arg.get_env()?.to_string_lossy().into_owned()))
+            .collect();
+        names.push("SLICECACHE_GROUP_KEY".to_owned());
+        names.extend(names_in_the_code());
+        for name in names {
+            let passed = SERVER_SETTINGS.contains(&name.as_str());
+            let not_passed = NOT_FOR_THE_SERVER.contains(&name.as_str());
+            assert!(passed != not_passed, "{name} must be in one list");
+        }
     }
 }

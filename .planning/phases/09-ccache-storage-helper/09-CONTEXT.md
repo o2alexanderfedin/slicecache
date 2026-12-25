@@ -1,7 +1,7 @@
 # Phase 9: ccache Storage Helper - Context
 
 **Gathered:** 2026-12-21
-**Status:** Ready for planning (2 items are PENDING OWNER; planning uses the recommendation)
+**Status:** Ready for planning (C9-01, C9-02 and C9-15: owner decision 2026-12-22, as recommended)
 
 <domain>
 ## Phase Boundary
@@ -15,9 +15,9 @@ Not in this phase: the C/C++ basedir, root detection and `-ffile-prefix-map` (Ph
 <decisions>
 ## Implementation Decisions
 
-### URL form and who hosts the store (PENDING OWNER)
-- **C9-01:** Setup writes the helper form: `slicecache://local helper=<absolute path of ccache-storage-slicecache> @config=<abs config path> @store=<abs store path>`, all paths percent-encoded (a raw space splits the value, spike X11b). Not `crsh:`. Cost: with the helper form a missing or dangling helper is a build error (X1c, X1d); only `crsh:` makes it a miss. Setup makes it rare (C9-14 guard, C9-16), not impossible: shells already open and IDE or CI settings that copied the variables still fail. — Evidence: X1a, X1b, X7, X11, X12. **Reversibility:** costly — the line goes into user env files and CI images, and the release packages must ship the helper. PENDING OWNER: recommended as written.
-- **C9-02:** The helper never opens the store. It talks to the process that owns the store lease (the linked sccache server or `slicecache daemon`). When no owner answers, the helper starts the linked `<programs>/sccache --start-server` with a clean environment (`SLICECACHE_CONFIG` and `SLICECACHE_STORE` from the attributes, no other `SLICECACHE_*` or `SCCACHE_*` value from the ccache environment, `SCCACHE_IDLE_TIMEOUT=0`), waits within its `get` deadline, and answers `err` if the owner is still not there. — **Reversibility:** costly — it decides whether ccache-only users get a cache after a reboot or an idle exit, and what a fault looks like. PENDING OWNER: recommended as written. Alternatives: `crsh:` served by the owner with no auto-start; helper with no auto-start; a login service for `slicecache daemon`.
+### URL form and who hosts the store (owner decision 2026-12-22)
+- **C9-01:** Setup writes the helper form: `slicecache://local helper=<absolute path of ccache-storage-slicecache> @config=<abs config path> @store=<abs store path>`, all paths percent-encoded (a raw space splits the value, spike X11b). Not `crsh:`. Cost: with the helper form a missing or dangling helper is a build error (X1c, X1d); only `crsh:` makes it a miss. Setup makes it rare (C9-14 guard, C9-16), not impossible: shells already open and IDE or CI settings that copied the variables still fail. — Evidence: X1a, X1b, X7, X11, X12. **Reversibility:** costly — the line goes into user env files and CI images, and the release packages must ship the helper. Owner decision 2026-12-22: as written. A missing helper that fails the build is a documented limit of v1.1 (owner decision D-08 of 2026-12-22, which follows from this one).
+- **C9-02:** The helper never opens the store. It talks to the process that owns the store lease (the linked sccache server or `slicecache daemon`). When no owner answers, the helper starts the linked `<programs>/sccache --start-server` with a clean environment (`SLICECACHE_CONFIG` and `SLICECACHE_STORE` from the attributes, no other `SLICECACHE_*` or `SCCACHE_*` value from the ccache environment, `SCCACHE_IDLE_TIMEOUT=0`), waits within its `get` deadline, and answers `err` if the owner is still not there. — **Reversibility:** costly — it decides whether ccache-only users get a cache after a reboot or an idle exit, and what a fault looks like. Owner decision 2026-12-22: as written (the alternatives were `crsh:` served by the owner with no auto-start, a helper with no auto-start, and a login service for `slicecache daemon`). **Amended 2026-12-23 (quick task 20261223-audit-fixes, audit gap 3):** the server also gets the sharing settings from the ccache environment (`SLICECACHE_GROUP_KEY`, `SLICECACHE_PEERS`, `SLICECACHE_PEER_PORT`, `SLICECACHE_MDNS`, `SLICECACHE_MAX_STORE_BYTES`; the list is `config::SERVER_SETTINGS`). Without them, a user who shares only through the environment got a server that did not share. `SLICECACHE_SOCKET`, `SLICECACHE_MAX_ENTRY_BYTES`, `SLICECACHE_PROJECT_ROOT` and all `SCCACHE_*` and `CRSH_*` values stay out.
 - **C9-03:** The store identity is in the URL (`@config` and `@store`, the values that setup resolved; the store can come from `SLICECACHE_STORE` or the config file), never only in the environment. ccache names the endpoint from the URL and the attributes only, so two stores or two test sandboxes get two helpers; the helper keeps the environment of the first ccache process that spawned it (X7, X10).
 
 ### Protocol answers (from the spike)
@@ -37,8 +37,8 @@ Not in this phase: the C/C++ basedir, root detection and `-ffile-prefix-map` (Ph
 - **C9-13:** ccache spawns one helper per endpoint with a lock (X5c: 12 parallel compiles, 1 helper). The helper must serve many connections at the same time; a slow `put` must not block a `get`.
 
 ### Setup and install
-- **C9-14:** `slicecache setup --ccache` writes its lines into the Phase 7 env file under their own marker comment, all three inside one guard `if [ -x '<helper>' ]; then ... fi`: `CCACHE_REMOTE_STORAGE='<C9-01 URL>'`, `CCACHE_REMOTE_ONLY=1` (PENDING OWNER, C9-15), `CCACHE_NOCOMPRESS=1`. One guard for all three, because `CCACHE_REMOTE_ONLY=1` with no remote storage caches nothing (X12). X11 shows ccache takes all three from the environment with an empty `ccache.conf`. Setup does not edit `ccache.conf`. These names go on the exclusion list of the Phase 7 `CCACHE_*` conflict check.
-- **C9-15:** `remote_only = true` (one copy, in the slicecache store). With `false` a fault still gives local hits (X9), but each entry is stored twice. — **Reversibility:** cheap in code, but it sets what users expect from a fault and changes the CMEAS disk numbers. PENDING OWNER: recommended `true`.
+- **C9-14:** `slicecache setup --ccache` writes its lines into the Phase 7 env file under their own marker comment, all three inside one guard `if [ -x '<helper>' ]; then ... fi`: `CCACHE_REMOTE_STORAGE='<C9-01 URL>'`, `CCACHE_REMOTE_ONLY=1` (C9-15), `CCACHE_NOCOMPRESS=1`. One guard for all three, because `CCACHE_REMOTE_ONLY=1` with no remote storage caches nothing (X12). X11 shows ccache takes all three from the environment with an empty `ccache.conf`. Setup does not edit `ccache.conf`. These names go on the exclusion list of the Phase 7 `CCACHE_*` conflict check.
+- **C9-15:** `remote_only = true` (one copy, in the slicecache store). With `false` a fault still gives local hits (X9), but each entry is stored twice. — **Reversibility:** cheap in code, but it sets what users expect from a fault and changes the CMEAS disk numbers. Owner decision 2026-12-22: `true`.
 - **C9-16:** Before it writes, setup checks: `ccache --version` is 4.13 or later (else refuse with a message), the helper file exists and is executable. A missing or dangling helper is a build error for every spelling (X1c, X1d, X1d3), so `setup --off` removes the ccache lines, and the helper stays on disk next to `sccache` (same rule as Phase 7 for `sccache`).
 - **C9-17:** `install.sh`, the release packages and `setup` install `ccache-storage-slicecache` next to `sccache` in the programs folder, and after they replace it they run `ccache --stop-storage-helpers` (best effort, short timeout, only when ccache is on `PATH`). Reason: the endpoint does not depend on the helper path, so an old helper process keeps serving after an upgrade until its idle exit (X10).
 
@@ -132,3 +132,10 @@ Not in this phase: the C/C++ basedir, root detection and `-ffile-prefix-map` (Ph
 
 *Phase: 09-ccache-storage-helper*
 *Context gathered: 2026-12-21*
+
+## Phase 8 result
+
+- C/C++ store, one build: 0.205 to 0.225 of plain entry bytes (abseil, GCC and Apple clang), 0.185 (clang2rust); Rust 0.19 (Phase 5 fill). Most of it is zstd: against per-file zstd-1, baseline/disk is 0.76 (GCC) and 0.84 (Apple clang) for abseil, 1.12 for clang2rust.
+- Chunk dedup pays across versions: a header change added about half the bytes of the baseline; after 4 commits baseline/disk is 0.89 (GCC), 0.97 (Apple clang), 1.13 (clang2rust).
+- Second folder 439 of 439 (abseil, both platforms); peer: 439 of 439 hits, 0.16 of entry bytes over the network, 0 bad chunks (Rust: 0.17).
+- Recommendation: finish Phase 9 as planned, no larger; its value is the second folder and the peer for ccache users, not disk or speed. 09-06 can use abseil only. Owner decides. Report: [docs/measurements/cmake-front.md](../../../docs/measurements/cmake-front.md#phase-9-verdict).

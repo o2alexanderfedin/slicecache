@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Sandbox, xorshift};
+use slicecache_crsh::{Client, Key};
 use std::fs::{DirBuilder, File};
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -123,7 +124,7 @@ fn a_stale_socket_is_left_to_the_daemon_that_has_the_lock() {
     let text = store.refusal();
     assert!(text.contains(path_text(&socket)), "{text}");
     assert!(socket.exists());
-    drop(lock);
+    common::give_back(lock).unwrap();
     store.start();
 }
 
@@ -166,6 +167,27 @@ fn a_folder_that_others_can_open_is_refused() {
         assert_eq!(std::fs::read_dir(&open).unwrap().count(), 0);
     }
     assert!(!sandbox.path("other").exists());
+}
+
+/// No daemon can listen in a folder that other users can open, so a client names the folder
+/// and the fix, not only "no daemon listens".
+#[test]
+fn a_client_names_a_socket_folder_that_others_can_open() {
+    let sandbox = Sandbox::new();
+    let open = sandbox.path("open");
+    make_dir(&open, 0o755);
+    let client = sandbox.store("store").socket(&open.join("d.sock"));
+    for args in [&["stats"][..], &["get", "6b6579"]] {
+        let out = client.command(args).output().unwrap();
+        let text = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        assert!(text.contains("other users can open the folder"), "{text}");
+        assert!(
+            text.contains(&format!("chmod 700 {}", path_text(&open))),
+            "{text}"
+        );
+    }
+    assert_eq!(mode(&open), 0o755);
 }
 
 #[test]
@@ -337,4 +359,44 @@ fn make_dir(path: &Path, mode: u32) {
     DirBuilder::new().mode(mode).create(path).unwrap();
     // The umask can take bits away from the mode of `create`.
     std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn the_daemon_serves_ccache_frames_and_stays_after_stop() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.store("store");
+    let daemon = store.start();
+    let socket = common::cpp::crsh_socket(&sandbox.path("store"));
+    assert_eq!(mode(&socket), 0o600, "{}", socket.display());
+    assert_eq!(mode(socket.parent().unwrap()), 0o700);
+    // A second daemon stops at the store lock, before it touches a socket.
+    store.refusal();
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let key = Key::new(b"key".to_vec()).unwrap();
+        let mut client = Client::connect(&socket, 1 << 20).await.unwrap();
+        let value = bytes::Bytes::from_static(b"value");
+        assert!(client.put(&key, value, true).await.unwrap());
+        let value = client.get(&key).await.unwrap();
+        assert_eq!(value.as_deref(), Some(&b"value"[..]));
+        client.stop().await.unwrap();
+        // The daemon serves other tools too, so a stop ends only that connection.
+        let mut client = Client::connect(&socket, 1 << 20).await.unwrap();
+        let value = client.get(&key).await.unwrap();
+        assert_eq!(value.as_deref(), Some(&b"value"[..]));
+    });
+    let out = daemon
+        .client
+        .command(&["stats", "--json"])
+        .output()
+        .unwrap();
+    let stats: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (stats["puts"].as_u64(), stats["hits"].as_u64()),
+        (Some(1), Some(2))
+    );
+
+    assert!(daemon.terminate().success());
+    assert!(!socket.exists(), "the daemon removes its ccache socket");
 }

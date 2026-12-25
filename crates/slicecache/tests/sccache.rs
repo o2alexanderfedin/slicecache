@@ -25,8 +25,9 @@ impl Drop for Project {
         if std::thread::panicking() {
             return; // the server can be one of other settings, and would hold the lock
         }
-        if let Ok(lock) = File::open(self.sandbox.path("store/daemon.lock")) {
-            let _ = lock.lock(); // the server has it to its end
+        let lock = self.sandbox.path("store/daemon.lock");
+        if lock.exists() {
+            common::wait_for_unlock(&lock).unwrap(); // the server has it to its end
         }
     }
 }
@@ -564,7 +565,7 @@ fn a_damaged_index_does_not_stop_a_build() {
     let mut bytes = std::fs::read(&index).unwrap();
     bytes[4096..].fill(0xA5); // the header stays
     std::fs::write(&index, bytes).unwrap();
-    drop(lock);
+    common::give_back(lock).unwrap();
     project.clean_build();
 }
 

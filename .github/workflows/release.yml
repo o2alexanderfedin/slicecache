@@ -6,7 +6,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [.github/workflows/release.yml, install.sh]
+    paths: [.github/workflows/release.yml, install.sh, scripts/try-installation.sh]
 
 permissions:
   contents: read
@@ -42,7 +42,7 @@ jobs:
         run: |
           name=slicecache-${{ matrix.target }}
           mkdir "$name"
-          cp target/${{ matrix.target }}/release/{slicecache,sccache} README.md LICENSE "$name"
+          cp target/${{ matrix.target }}/release/{slicecache,sccache,ccache-storage-slicecache} README.md LICENSE "$name"
           cp third_party/sccache/LICENSE "$name/LICENSE-sccache"
           tar -czf "$name.tar.gz" "$name"
       - name: Try the packed programs
@@ -51,30 +51,37 @@ jobs:
           cd "$RUNNER_TEMP/try"
           export SLICECACHE_STORE="$PWD/store"
           ./sccache --version
+          test -f ./ccache-storage-slicecache && test -x ./ccache-storage-slicecache
           ./slicecache daemon & daemon=$!
           for _ in {1..50}; do ./slicecache stats >/dev/null 2>&1 && break; sleep 0.2; done
           ./slicecache put key README.md
           ./slicecache get key --output out
           cmp README.md out
           kill $daemon && wait $daemon
-      - name: Try the installation
+      # ccache 4.13 or later for `setup --ccache`: the official build, pinned by its SHA-256 and
+      # checked before it is unpacked. Not Homebrew: on the Intel runner, its install did not
+      # end in 30 minutes.
+      - name: Install ccache
         run: |
-          RUSTUP_HOME="$(rustup show home)" # before HOME changes
-          export RUSTUP_HOME RUSTUP_TOOLCHAIN=1.100.1 SLICECACHE_DOWNLOAD="file://$PWD"
-          export HOME="$RUNNER_TEMP/home" CARGO_HOME="$RUNNER_TEMP/home/.cargo"
-          mkdir "$HOME"
-          shasum -a 256 *.tar.gz > SHA256SUMS
-          cat install.sh | sh -s -- --share
-          slicecache="$HOME/.local/share/slicecache/bin/slicecache"
-          cargo init --lib --name same "$RUNNER_TEMP/same"
-          cd "$RUNNER_TEMP/same"
-          cargo build
-          rm -rf target
-          cargo build
-          "$slicecache" stats | tee stats
-          grep -Eq '^ +hits +[1-9]' stats
-          "$slicecache" setup --off
-          if grep sccache "$CARGO_HOME/config.toml"; then exit 1; fi
+          case "$RUNNER_OS-$(uname -m)" in
+          macOS-*)
+            file=ccache-4.14.4-darwin.tar.gz # one program for both processors
+            sum=de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72 ;;
+          Linux-x86_64)
+            file=ccache-4.14.4-linux-x86_64-musl-static.tar.xz
+            sum=fd8e69ccb112308b60e4d2af96dab4f862f92118d115a10510bd6bfd8f52285b ;;
+          Linux-aarch64)
+            file=ccache-4.14.4-linux-aarch64-musl-static.tar.xz
+            sum=d8b20d0a43eba8c22b83c6a22ab5f752493f9daf510fc5c1439231ec622b36fb ;;
+          esac
+          mkdir "$RUNNER_TEMP/ccache" && cd "$RUNNER_TEMP/ccache"
+          curl -fsSLO "https://github.com/ccache/ccache/releases/download/v4.14.4/$file"
+          echo "$sum  $file" | shasum -a 256 -c
+          tar -xf "$file" --strip-components 1
+          ./ccache --version | head -1
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Try the installation
+        run: scripts/try-installation.sh --share --ccache
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}

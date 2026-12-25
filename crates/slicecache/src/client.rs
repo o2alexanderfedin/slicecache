@@ -10,6 +10,7 @@ use hyper::header::{CONTENT_LENGTH, HOST};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use slicecache_api::{EntryKey, Stats};
+use slicecache_store_slicefs::check_private;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -127,9 +128,13 @@ where
     let stream = UnixStream::connect(socket).await.map_err(|e| {
         use std::io::ErrorKind::{ConnectionRefused, NotFound};
         match e.kind() {
-            NotFound | ConnectionRefused => {
-                anyhow!("no slicecache daemon listens on {name}; start one with: slicecache daemon")
-            }
+            // A daemon refuses to listen in such a folder, so that is the cause to report.
+            NotFound | ConnectionRefused => match open_folder(socket) {
+                Some(why) => anyhow!("no slicecache daemon can listen on {name}: {why}"),
+                None => anyhow!(
+                    "no slicecache daemon listens on {name}; start one with: slicecache daemon"
+                ),
+            },
             _ => anyhow!("connect to the daemon at {name}: {e}"),
         }
     })?;
@@ -141,6 +146,12 @@ where
         .send_request(request)
         .await
         .context("talk to the daemon")
+}
+
+/// Why the folder of `socket` is not private, if it exists and other users can open it.
+fn open_folder(socket: &Path) -> Option<String> {
+    let folder = socket.parent().filter(|f| f.is_dir())?;
+    check_private(folder).err().map(|e| e.to_string())
 }
 
 /// The text of a refusal as an error.

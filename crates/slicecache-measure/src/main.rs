@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use slicecache_measure::account::{self, MeasureConfig, Mode};
+use slicecache_measure::baseline;
 use slicecache_measure::compare;
 use slicecache_measure::entry::Limits;
 use slicecache_measure::store::{Profile, check_output_path};
@@ -52,6 +53,16 @@ enum Cmd {
         /// Where to write the JSON report.
         #[arg(long)]
         json: PathBuf,
+    },
+    /// Add the object files of a build folder, and the files a compile writes beside them (as
+    /// the dependency file), to a cumulative baseline: whole-file duplicates
+    /// are dropped by BLAKE3, and each new file counts with its zstd level 1 size. Prints JSON.
+    Baseline {
+        /// The state file. It is created when missing.
+        #[arg(long)]
+        state: PathBuf,
+        /// The build folder. It is only read.
+        dir: PathBuf,
     },
 }
 
@@ -129,6 +140,17 @@ fn main() -> Result<()> {
             );
             println!("verdict        {}", report.summary_verdict);
             println!("cause          {}", report.cause);
+            Ok(())
+        }
+        Cmd::Baseline { state, dir } => {
+            if state.starts_with(&dir) {
+                bail!(
+                    "the state file {} lies in the build folder",
+                    state.display()
+                );
+            }
+            let report = baseline::run(&state, &dir)?;
+            println!("{}", serde_json::to_string(&report)?);
             Ok(())
         }
     }

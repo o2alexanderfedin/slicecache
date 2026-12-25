@@ -1,15 +1,17 @@
 //! The one composition root: it makes each part and injects it. The daemon and the sccache server
 //! use the same [`engine`].
 
-use crate::config::{Config, Network};
-use crate::http::HttpFrontend;
+use crate::config::{self, Config, Network};
+use crate::http::{HttpFrontend, PrivateSocket};
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
+use futures_util::future::BoxFuture;
 use rustix::process::{Resource, getrlimit, setrlimit};
-use slicecache_api::{Clock, Discovery, Frontend, PeerService, Transport};
+use slicecache_api::{Cache, Clock, Discovery, Frontend, PeerService, Transport};
 use slicecache_core::{
     AskAllPeers, Chunkers, Engine, Limits, LruLimit, MemTransport, Parts, SystemClock,
 };
+use slicecache_crsh::{CacheBackend, Server, StopMode};
 use slicecache_index_redb::RedbIndex;
 use slicecache_net_libp2p::{FixedList, Mdns, Node, identity};
 use slicecache_store_slicefs::{FastCdcChunker, SliceStore, StoreFolder};
@@ -165,6 +167,9 @@ async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
     let engine = engine(folder, config, clock.clone())?;
 
     let frontend = HttpFrontend::bind(&config.socket)?;
+    let crsh_path = config::crsh_socket(&config.store);
+    let crsh = PrivateSocket::bind(&crsh_path)
+        .with_context(|| format!("the socket for ccache {}", crsh_path.display()))?;
     // Before the ready line, so that a signal right after it ends the daemon in order.
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
@@ -184,6 +189,17 @@ async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
     let mut stdout = std::io::stdout();
     writeln!(stdout, "ready {}", config.socket.display())?;
     stdout.flush()?;
+    let ccache = serve_crsh(
+        crsh,
+        engine.clone(),
+        config.max_entry_bytes,
+        shutdown.clone().boxed(),
+    );
+    let ccache = tokio::spawn(async move {
+        if let Err(e) = ccache.await {
+            tracing::warn!("the ccache socket does not work any more: {e}");
+        }
+    });
     let served = tokio::select! {
         served = frontend.serve(engine.clone(), shutdown.boxed()) => served,
         () = too_late => {
@@ -191,6 +207,24 @@ async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
             Ok(())
         }
     };
+    // It removes the socket when it ends.
+    ccache.abort();
+    let _ = ccache.await;
     engine.stop().await;
     Ok(served?)
+}
+
+/// Serve the frames of ccache storage helpers on `socket` until `shutdown` ends. A `stop` of a
+/// client closes only its connection: this process serves other tools too. Drop of `socket`
+/// at the end removes the socket file.
+pub async fn serve_crsh(
+    socket: PrivateSocket,
+    cache: Arc<dyn Cache>,
+    max_entry_bytes: u64,
+    shutdown: BoxFuture<'static, ()>,
+) -> std::io::Result<()> {
+    let backend = Arc::new(CacheBackend::new(cache));
+    let server = Server::new(backend, max_entry_bytes, StopMode::CloseConnection);
+    server.serve(socket.tokio_listener()?, shutdown).await?;
+    Ok(())
 }

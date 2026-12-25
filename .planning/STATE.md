@@ -2,20 +2,20 @@
 gsd_state_version: "1.0"
 milestone: v1.1
 milestone_name: C/C++ Support
-current_phase: 08
-current_phase_name: Real CMake Project Measurement
-status: executing
-stopped_at: Phase 7 complete, ready to execute Phase 08
-last_updated: "2026-12-22T06:17:40.494Z"
-last_activity: 2026-12-21
-last_activity_desc: Phase 7 complete, transitioned to Phase 08
-state_head: 415078782b304c8c419e8a9f2768906193c06e16
+current_phase: 10
+current_phase_name: Faults and Documentation
+status: completed
+stopped_at: Phase 10 complete — all phases complete
+last_updated: "2026-12-25T02:16:14.866Z"
+last_activity: 2026-12-24
+last_activity_desc: Phase 10 complete
+state_head: ef50217c68f743d4c8aa3908b4b966c67282705e
 progress:
-  total_phases: 5
-  completed_phases: 2
-  total_plans: 8
-  completed_plans: 5
-  percent: 40
+  total_phases: 6
+  completed_phases: 6
+  total_plans: 20
+  completed_plans: 20
+  percent: 100
 ---
 
 # Project State
@@ -29,17 +29,17 @@ See: .planning/PROJECT.md (updated 2026-12-21)
 
 ## Current Position
 
-Phase: 08 of 10 (Real CMake Project Measurement)
+Phase: 10 of 10 (all v1.1 phases complete)
 Plan: Not started
-Status: Ready to execute
-Last activity: 2026-12-21 — Phase 7 complete, transitioned to Phase 08
+Status: All phases complete
+Last activity: 2026-12-24 — Phase 10 complete
 
-Progress: [████░░░░░░] 40%
+Progress: [██████████] 100%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 15
+- Total plans completed: 30
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -52,6 +52,10 @@ Progress: [████░░░░░░] 40%
 | 02.1 | 1 | - | - |
 | 6 | 3 | - | - |
 | 7 | 2 | - | - |
+| 08.1 | 3 | - | - |
+| 10 | 3 | - | - |
+| 8 | 3 | - | - |
+| 9 | 6 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -73,6 +77,16 @@ Progress: [████░░░░░░] 40%
 | Phase 02 P04 | 12 min | 3 tasks | 22 files |
 | Phase 03.3 P01 | 35min | 2 tasks | 7 files |
 | Phase 03.3 P02 | 3h | 3 tasks | 10 files |
+| Phase 09 P01 | 50min | 2 tasks | 16 files |
+| Phase 09 P02 | 35min | 3 tasks | 8 files |
+| Phase 09 P04 | 45min | 3 tasks | 11 files |
+| Phase 09 P03 | 70min | 3 tasks | 7 files |
+| Phase 09 P05 | 40min | 3 tasks | 5 files |
+| Phase 10 P01 | 55 min | 3 tasks | 3 files |
+| Phase 10 P02 | 25 min | 2 tasks | 2 files |
+| Phase 10 P03 | 45min | 3 tasks | 6 files |
+| Phase 08 P03 | 73min | 4 tasks | 8 files |
+| Phase 09 P06 | 50min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -119,6 +133,15 @@ From v1.0:
 - [Phase 03.3]: D-09: a worktree is another machine. slicecache sets SCCACHE_BASEDIRS to the cwd and keeps every env! value in the key except OUT_DIR (upstream strips that one). The remap, oso prefix and store guard of plans 03.3-01/02 are dropped (tag attempt/remap-folders)
 - [Phase 03.3]: Link records name a path by role (the longest basedir that holds the cwd, or the build root), whichever is longest; a record path left absolute in another basedir counts as changed
 - [Phase 03.3]: D-10: proc-macro compiles get --remap-path-prefix when basedirs are set (their keys do not change)
+- [Phase 09]: CRSH socket of a store owner: /tmp/slicecache-<uid>/<store hash>.crsh, from the store path only
+- [Phase 10]: 10-01: all 8 sccache-path fault tests green at HEAD; no product fix needed
+- [Phase 10]: ccache fault tests check ccache's own remote_storage_timeout counter (must stay 0) for the 10 s data-timeout; wall-clock limits get 5 s for a loaded machine
+- [Phase 10]: ccache test references compile the same line through ccache with no remote storage (GCC records ccache's -fdiagnostics-urls flag)
+- [Phase 10]: ccache test sandboxes set XDG_RUNTIME_DIR so the helper endpoint is in the sandbox
+- [Phase 08]: Phase 8 verdict: finish Phase 9 as planned, no larger; C/C++ chunk dedup pays only across versions, second folder and peer work (peer 0.16 of entry bytes)
+- [Phase 08]: clang2rust on Linux (D-28) not measured, by the time rule of the 08-03 run; Linux stays abseil only
+- [Phase 09]: 09-06: the ccache arm follows docs/cpp.md (base_dir plus -ffile-prefix-map, hash_dir at its default), not CCACHE_NOHASHDIR
+- [Phase 09]: 09-06: ccache-cold/-warm/-folder run ccache with slicecache storage; the stock ccache single steps are ccache-ref-cold/-warm/-folder
 
 ### Pending Todos
 
@@ -147,8 +170,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-21
-Stopped at: Phase 7 complete, ready to execute Phase 08
+Last session: 2026-12-24T04:54:27.432Z
+Stopped at: Phase 10 complete — all phases complete
 Resume file: None
 
 ### Quick Tasks Completed
@@ -158,6 +181,8 @@ Resume file: None
 | 261221-fcy | Do not share a crate that keeps its OUT_DIR as data | 2026-12-21 | [261221-fcy](./quick/261221-fcy-do-not-share-a-crate-that-keeps-its-out-/) |
 | 261221-lto | Check bitcode for OUT_DIR, keep recache per checkout | 2026-12-21 | [261221-lto](./quick/261221-lto-check-bitcode-for-out-dir-keep-recache-per-checkout/) |
 | 20261222 | Default size limit follows the free disk space | 2026-12-22 | [20261222](./quick/20261222-size-limit-by-free-space/) |
+| 20261223 | Two v1.1 audit findings: ccache setup text, helper server settings | 2026-12-23 | [20261223](./quick/20261223-audit-fixes/) |
+| 20261224 | README tables from the apples-to-apples matrix | 2026-12-24 | [20261224](./quick/20261224-apples-to-apples/) |
 
 ## Operator Next Steps
 
