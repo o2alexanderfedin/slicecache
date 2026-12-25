@@ -729,6 +729,20 @@ fn a_path_define_that_reaches_the_object_stays_per_folder() {
         std::fs::write(root.join("src/wp.c"), UNUSED_ROOT).unwrap();
         std::fs::write(root.join("src/bare_g3.c"), UNUSED_ROOT).unwrap();
         std::fs::write(root.join("src/long_g3.c"), UNUSED_ROOT).unwrap();
+        std::fs::write(root.join("src/xclang_g3.c"), UNUSED_ROOT).unwrap();
+    }
+    // Only clang takes `-Xclang`; `cc` is gcc on the Linux runner.
+    let clang = cache
+        .command("cc", &one)
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("clang"));
+    // The cases besides `REACHES_THE_OBJECT` that must miss, as their source names.
+    let mut misses = vec!["wp.c", "bare_g3.c", "long_g3.c"];
+    if clang {
+        misses.push("xclang_g3.c");
+    } else {
+        eprintln!("skipped: the -Xclang case (cc is not clang)");
     }
     let build = |root: &Path| {
         let source = |name: &str| text(&root.join("src").join(name));
@@ -754,14 +768,21 @@ fn a_path_define_that_reaches_the_object_stays_per_folder() {
         // The long spelling of -D, which gcc and clang both take.
         let long = format!("--define-macro=ROOT={}/a", text(root));
         compile("long_g3.c", &[&long, "-g3"]);
+        // The define goes to clang past the driver.
+        if clang {
+            let xclang = format!("-DROOT={}/a", text(root));
+            compile("xclang_g3.c", &["-Xclang", &xclang, "-g3"]);
+        }
     };
-    let n = REACHES_THE_OBJECT.len() as u64 + 4;
+    // The control and each case that must miss.
+    let n = (REACHES_THE_OBJECT.len() + 1 + misses.len()) as u64;
     build(&one);
     cache.wait_for("puts", n);
     build(&two);
     // Only the control is a hit.
     assert_eq!(cache.wait_for("puts", 2 * n - 1)["hits"], 1);
-    for (name, _, _) in REACHES_THE_OBJECT {
+    let names = REACHES_THE_OBJECT.iter().map(|(name, _, _)| *name);
+    for name in names.chain(misses) {
         let object = std::fs::read(two.join(name.replace(".c", ".o"))).unwrap();
         names_none_of(&object, &one);
     }
