@@ -109,7 +109,7 @@ The rules for the toolchain, IDEs and systems apply to ccache too: see [Share wi
 
 ## Paths in objects and debug info
 
-slicecache adds `-ffile-prefix-map=<root>=.` to each compile, one time for each spelling of the project root: as written, and with no symbolic link. Thus objects, `__FILE__` and the debug info hold paths relative to the project root, for example `./src/main.c`. A clone in another folder then gets the same object, and can use the entry of the first clone.
+slicecache adds `-ffile-prefix-map=<root>=.` to each compile of a compiler that is new enough for it (GCC 8, Clang 10 or Apple clang 13 or later, see [Limits](#limits)), one time for each spelling of the project root: as written, and with no symbolic link. Thus objects, `__FILE__` and the debug info hold paths relative to the project root, for example `./src/main.c`. A clone in another folder then gets the same object, and can use the entry of the first clone.
 
 slicecache finds the project root of a compile in this order:
 
@@ -139,7 +139,7 @@ To share the cache, give the machines the same group key: see [Share the cache b
 
 ## Limits
 
-- **Compiler.** The map needs GCC 8, Clang 10 or Apple clang 13 or later. slicecache asks each compiler for its version one time (`--version`, and `-dumpversion` for GCC) and keeps the answer in `~/.local/state/slicecache/compilers`. An older compiler, or one whose version is not known, gets no map: its compile works, but its key is per folder, as for other compilers.
+- **Compiler.** The map needs GCC 8, Clang 10 or Apple clang 13 or later. slicecache asks each compiler for its version one time (`--version`, and `-dumpversion` for GCC) and keeps the answer in `$XDG_STATE_HOME/slicecache/compilers`, or in `~/.local/state/slicecache/compilers` when `XDG_STATE_HOME` is not set. An older compiler, or one whose version is not known, gets no map: its compile works, but its key is per folder, as for other compilers.
 - **CMake.** CMake 3.17 or later reads the launcher variables from the environment.
 - **An IDE.** An IDE that you start from the Dock, a start menu or a desktop file does not read your shell profile, so it gets no launcher. Start it from a shell, or put the two flags `-DCMAKE_C_COMPILER_LAUNCHER=<sccache>` and `-DCMAKE_CXX_COMPILER_LAUNCHER=<sccache>` into its CMake settings, with the full path of the installed `sccache`.
 - **Build folders.** A build folder keeps the launcher of its first configure, also after `slicecache setup --off`.
@@ -148,6 +148,7 @@ To share the cache, give the machines the same group key: see [Share the cache b
 - **The preprocessor.** Each hit still runs the preprocessor, because slicecache has no direct mode. Thus a hit is not free.
 - **Systems.** No MSVC, no Windows and no CUDA.
 - **A hung server.** A server that hangs (it does not end, and does not answer) holds its compiles. Stock sccache is the same: the client has no time limit for the answer of its server, because a long compile also takes a long time. To continue, stop the server process.
+- **The socket folder.** The socket of the sccache server is in `/tmp/slicecache-<uid>`. This must be a real folder (not a symbolic link) that you own, with no access for group and other users (mode 700). Else another user could listen on the socket and send back wrong objects. So when the folder is not like this, each compile runs without the cache, and stderr names the folder and the fix: `chmod 700 <folder>`, or, when another user owns the folder, that user or root must remove it. The ccache helper does the same check on this folder, where the socket of the store owner is: it does not use a socket in a bad folder, and ccache compiles without the remote cache.
 - **ccache: a missing helper.** When `CCACHE_REMOTE_STORAGE` names a helper program that is not there, ccache fails each compile. A new shell is safe, because `env.sh` sets the variables only when the helper is there. So run `slicecache setup --off` before you delete the programs. Shells that are open, and IDE and CI settings that copied the ccache variables, still fail after that: unset the variables there.
 - **ccache: a helper that does not start.** When the helper does not start, ccache waits 10 seconds for it, then compiles without the cache and counts `remote_storage_timeout`.
 

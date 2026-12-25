@@ -83,6 +83,24 @@ jobs:
         env:
           SLICECACHE_TEST_CLONES: 1
 
+  # The sccache fork is not in the workspace, so the jobs above do not run its unit tests.
+  fork:
+    name: sccache fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: true
+      - name: Install the pinned toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: third_party/sccache
+      - name: Unit tests of the fork
+        working-directory: third_party/sccache
+        run: cargo test --lib --locked
+
   # Only the linker of macOS reports its inputs, so programs are cached only there.
   macos:
     name: macos
