@@ -16,9 +16,19 @@ v1.0 supports this value. On an aged sccache cache the store needs 30% of the sp
 
 v1.1 C/C++ Support shipped on 2026-12-25 as release 0.5.0 (archive: `milestones/v1.1-ROADMAP.md`, audit passed). C and C++ builds use slicecache through the linked sccache as the CMake compiler launcher, or through ccache with the `ccache-storage-slicecache` helper. abseil in a second worktree got 439 of 439 hits with no settings (stock sccache 6, stock ccache 2).
 
-## Next Milestone Goals
+## Current Milestone: v1.2 Speed
 
-Not chosen yet. Candidates: the preprocessor cache (direct mode) for C/C++ hits (#92, the warm-build speed gap to ccache), Rust `CARGO_MANIFEST_DIR` sharing (CPATH-06, #67), and the next build tool from the Active list below.
+**Goal:** Make slicecache much faster on cache hits and on misses, for C/C++ and Rust. To find how, study what ccache and sccache do and where slicecache spends its time.
+
+**Target features (scope set after research):**
+- A C/C++ hit that does not run the preprocessor (direct mode, as in ccache and sccache), and keeps sharing across folders and peers (CPP-06, #92)
+- Lower cost on each hit and miss: fewer round trips to the daemon, and less cost for hashing, compression and chunking
+- ~~Faster ways to write the output files (clone or hard link)~~: deferred (owner, 2026-12-25), see REQUIREMENTS OUT-01
+- Less cost on a cold build: what slicecache adds to a compile that is not in the cache
+- Faster fetches from peers
+- A repeatable speed matrix (CPU and wall time) against stock ccache and sccache, at default settings
+
+**Baseline:** abseil with a full cache uses 273 s of CPU in slicecache, 135 s in sccache and 133 s in ccache (144 s of the slicecache total is the preprocessor). On the clang2rust warm build, slicecache took 793 s and ccache 691 s. Rust (SliceFS) is already faster than sccache: 233 s against 1,214 s.
 
 ## Requirements
 
@@ -55,7 +65,7 @@ Next milestone candidates (v2 requirements in the archived `milestones/v1.0-REQU
 - [ ] Peers on other networks: rendezvous, Kademlia DHT, and NAT traversal or a relay (NET-03, NET-04, RES-03). Today the transport is IPv4 only
 - [ ] Optional backend: S3-compatible object store as an always-on copy, asked after peers, only after trust ships; then Azure Blob Storage and Google Cloud Storage (BACK-01, BACK-02)
 - [ ] C/C++ preprocessor cache (direct mode) on the slicecache store, so a hit skips the preprocessor as with ccache (CPP-06, issue #92). On the clang2rust warm build slicecache took 793 s against 691 s for ccache
-- [ ] Rust: share crates that use `env!("CARGO_MANIFEST_DIR")` only as a file path (CPATH-06, issue #67)
+- [ ] Rust: share crates that use `env!("CARGO_MANIFEST_DIR")` only as a file path (CPATH-06, issue #67; GitHub milestone v1.3)
 - [ ] CUDA through nvcc (CUDA-01, deferred from v1.1 by decision of 2026-12-21; issue #33 stays open for it)
 - [ ] Front ends through native cache hooks: Go GOCACHEPROG, Gradle and Maven build caches, Turborepo/Nx remote cache, BuildKit cache for Docker builds (FRONT-02 to FRONT-04, FRONT-06; issues #34 to #36, #38)
 - [ ] Front end: Remote Execution API cache (CAS and action cache) for Bazel, Buck2, Pants and other clients (FRONT-05)
@@ -164,4 +174,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-25 after v1.1 milestone*
+*Last updated: 2026-12-25 after start of milestone v1.2*

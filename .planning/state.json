@@ -1,43 +1,12 @@
 {
   "contract": "1.0.0",
   "flavor": "core",
-  "milestone": "v1.1 — C/C++ Support",
-  "phases": [
-    {
-      "number": "6",
-      "name": "C/C++ Through the Linked sccache",
-      "status": "complete"
-    },
-    {
-      "number": "7",
-      "name": "C/C++ Launcher Setup",
-      "status": "complete"
-    },
-    {
-      "number": "8",
-      "name": "Real CMake Project Measurement",
-      "status": "complete"
-    },
-    {
-      "number": "8.1",
-      "name": "C/C++ Path Defines Across Folders",
-      "status": "complete"
-    },
-    {
-      "number": "9",
-      "name": "ccache Storage Helper",
-      "status": "complete"
-    },
-    {
-      "number": "10",
-      "name": "Faults and Documentation",
-      "status": "complete"
-    }
-  ],
+  "milestone": "v1.2",
+  "phases": [],
   "next": {
-    "command": "/gsd-progress",
-    "label": "Show progress",
-    "reason": "Unsure of state — showing progress"
+    "command": "/gsd-discuss-phase",
+    "label": "Discuss the first phase",
+    "reason": "Project initialized — plan your first phase"
   },
-  "updated_at": "2026-12-25T20:34:23.209Z"
+  "updated_at": "2026-12-25T20:54:22.300Z"
 }
