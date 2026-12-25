@@ -1,9 +1,9 @@
 ---
 phase: 10-faults-and-documentation
-verified: 2026-12-23T09:40:24Z
+verified: 2026-12-24T12:00:00Z
 status: passed
 score: 16/16 must-haves verified (the option P must-have dropped by owner decision)
-verified_head: 99e68e5d55ed31718ef33ad5679160cdcb454820
+verified_head: 26b3cc32821803dfeca71ccd8ffd3076fbe05e51
 covered_files:
   - .planning/phases/10-faults-and-documentation/10-01-PLAN.md
   - .planning/phases/10-faults-and-documentation/10-01-SUMMARY.md
@@ -17,96 +17,100 @@ covered_files:
   - crates/slicecache/tests/common/cpp.rs
   - crates/slicecache/tests/cpp_faults.rs
   - docs/cpp.md
-covered_digest: "v4:sha256:fb1712432441e0751938bedf63a353bae6f55f60520098e9a57bab7411fade45"
+covered_digest: "v4:sha256:74b3d81b2c46162da5fa7f89d222858d6ec26becab361fb8e76a240801c5c28b"
 behavior_unverified: 0
 overrides_applied: 0
+re_verification:
+  previous_status: passed
+  previous_score: 16/16
+  gaps_closed: []
+  gaps_remaining: []
+  regressions: []
 dropped:
   - must_have: "10-01: with SLICECACHE_CPP_PATH_SWAP=all and no server able to start, a program built from a path define runs and prints a path that names the same folder as the define"
     requirement: CPATH-03
     by: owner decision 2026-12-23 (REQUIREMENTS.md lines 46 and 89; PR #72, merged 2026-12-23T08:53:29Z)
-    reason: "Option P was removed from the code (commit ccc15ab), and its fault test went with it. The verifier did not accept this; it follows the recorded owner decision, as 08.1-VERIFICATION.md did. The owner may review it."
+    reason: "Option P was removed from the code (commit ccc15ab), and its fault test went with it. The verifier did not accept this; it follows the recorded owner decision, as 08.1-VERIFICATION.md did. The owner may review it. This still holds: REQUIREMENTS.md line 46 and line 89 still record CPATH-03 as dropped."
 ---
 
 # Phase 10: Faults and Documentation Verification Report
 
 **Phase Goal:** On both C/C++ paths, a slicecache fault never breaks a build, and a user can read how to set up C/C++ caching and what its limits are.
-**Verified:** 2026-12-23T09:40:24Z, at commit 99e68e5 (head of PR #73, branch `feature/v1.1-phase-10-w2`)
+**Verified:** 2026-12-24, at commit 26b3cc3 (branch `bugfix/reverify-v1.1-phases`)
 **Status:** passed
-**Re-verification:** No (initial verification)
+**Re-verification:** Yes. The prior report (head 99e68e5) was a pass. Covered files changed after it, so each truth was checked again against the files at this head.
+
+## What changed since the prior verdict
+
+`git diff 99e68e5 HEAD` touches these files that bear on the phase:
+
+- `docs/cpp.md` (+20/-3): the ccache section now says which settings the helper's server gets (`SERVER_SETTINGS`), that `CCACHE_BASEDIR` needs a prefix map, that `CCACHE_NOHASHDIR` is not advised, and that the two-caches warning also runs with `--ccache`.
+- `README.md`: a Performance section and tables, and a logo (no fault or setup text lost; the links to `docs/cpp.md` are still at lines 5, 53, 57, 58, 97, 261).
+- `crates/slicecache/tests/ccache_helper.rs`, `tests/common/cpp.rs`: a new test `a_failed_start_waits_for_a_server_that_binds_late`, and a `warm_up` helper.
+- Source (not covered files, but they carry the behavior): `ccache_helper/owner.rs` (a failed start now waits for a server that runs and has not yet bound the owner socket, bounded by the request deadline), `ccache_helper/start.rs` (the sharing settings pass to the server), `late_cache.rs`/`sccache_main.rs` (a get before the store opens counts as a miss), `client.rs` (a clearer error), `setup.rs`/`setup/conflicts.rs`.
+- `tests/ccache_faults.rs` and `tests/cpp_faults.rs` are unchanged since 99e68e5.
+
+None of these changes weakens a fault path. The owner change keeps the helper's deadlines: `GET_DEADLINE` 5 s, `PUT_DEADLINE` 8 s and `FAULT_MEMORY` 2 s are unchanged (`owner.rs:18-23`), and the late wait ends at the request deadline.
 
 ## Goal Achievement
 
 ### Observable Truths
 
-Roadmap success criteria first (the contract), then the plan truths that add detail.
-
 | # | Truth | Status | Evidence |
 |---|-------|--------|----------|
-| SC1 | On the sccache path and on the ccache path, a stopped, slow or full slicecache makes the compile a miss: the build ends with success and gives correct objects | ✓ VERIFIED | `cpp_faults.rs` 7/7 and `ccache_faults.rs` 7/7 pass in the local gate run (macOS, ccache 4.14.3, `SLICECACHE_TEST_REQUIRE_TOOLS=ninja,ccache`, so no ccache test can skip). CI at 99e68e5 also passes all 14 on Linux (`rust` job, ubuntu-latest, pinned ccache 4.14.4, tools required) and on macOS. Each test asserts exit 0, byte-equal objects, and a sign of the fault (rows 1 to 12 below) |
-| SC2 | With a slow slicecache, a `get` from ccache gives up before the 10 s data timeout of ccache | ✓ VERIFIED | `a_paused_owner_ends_a_get_before_the_data_timeout`, run alone: "the compile took 5.155606683s"; it asserts that `remote_storage_timeout` does not change (ccache's own 10 s counter), that `remote_storage_error` goes up, and that the helper log has `did not answer in 5 s`. `GET_DEADLINE` = 5 s, `PUT_DEADLINE` = 8 s in `ccache_helper/owner.rs`. The put test, run alone: "8.000001277s after the compile", timeout counter unchanged |
-| SC3 | The documentation tells how to use the C/C++ launcher and ccache, says that objects and debug info hold paths relative to the project root, says that all peers need the same toolchain, and gives the limits (GUI IDEs, existing build trees) | ✓ VERIFIED | `docs/cpp.md`: "Switch it on/off", "Make and other build tools", "ccache", "Paths in objects and debug info" (line 98), "Share with other machines" (lines 116 to 122), "Limits" (IDE line 130, build folders line 131, D-06 line 136, D-08 line 137). Each text and time was compared with the code (see "Docs against code" below). README links the page from the status line, install text, install table, What to know and Tools |
-| 1 | 10-01: server killed by `kill -9` during `make -j4` of 16 files: make exits 0, objects byte-equal to plain `cc` plus the two path maps, `compiling locally` on stderr | ✓ VERIFIED | `a_server_killed_during_a_parallel_build_does_not_stop_it` passes; it also proves that the next server gets hits |
-| 2 | 10-01: store held by `slicecache daemon`, store folder mode 0755, no server can start: exit 0, byte-equal object, `slicecache: none, because` or `compiling locally` | ✓ VERIFIED | `a_store_that_slicecache_daemon_has_does_not_stop_a_compile`, `a_store_folder_that_others_can_open_does_not_stop_a_compile`, `a_compile_runs_locally_when_no_server_can_start` pass |
-| 3 | 10-01: with `SLICECACHE_CPP_PATH_SWAP=all` and no server, a program from a path define finds its data | DROPPED (owner decision) | Option P (CPATH-03) was dropped by the owner on 2026-12-23 and removed from the code (PR #72). The test went with the feature. Not counted in the score. See `dropped:` in the frontmatter |
-| 4 | 10-01: `SLICECACHE_MAX_STORE_BYTES=1`: exit 0, `refused` >= 1, `entries` 0, the same compile again is no hit, both objects byte-equal | ✓ VERIFIED | `a_full_store_does_not_stop_a_compile_and_stores_nothing` (cpp_faults.rs) passes |
-| 5 | 10-01: store lock held by the test: compile < 15 s, byte-equal, `--show-stats` names the busy store; after release the store opens again and a new compile is stored | ✓ VERIFIED | `a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time` passes; the late_cache unit test `a_store_that_stays_busy_is_a_miss_after_a_limit_and_is_used_when_it_is_free` passes |
-| 6 | 10-01: peer server paused with SIGSTOP: compile in the other sandbox < 10 s, no new hit, no new received bytes, byte-equal; `SIGCONT` before teardown | ✓ VERIFIED | `a_paused_peer_holds_a_compile_for_a_short_time` passes. The test first proves a peer hit (`bytes_served_peers` > 0), then checks that the paused compile leaves `hits` at 1 and `bytes_received` unchanged (stronger than the plan's "0 received bytes", which the plan got wrong: peers exchange bytes before the pause). `Paused` sends `-CONT` on drop and is declared after the sandboxes |
-| 7 | 10-01: `tests/cpp.rs` and `tests/sccache.rs` still pass; no server or paused process stays | ✓ VERIFIED | cpp 19/19, sccache 34/34 in the gate run. After all runs, `ps` shows no process from this worktree's target and none with a `/tmp/slc-` path |
-| 8 | 10-03: owner paused during a get: exit 0 in < 10 s, `remote_storage_timeout` unchanged, `remote_storage_error` up, object byte-equal | ✓ VERIFIED | See SC2. Wall assert is 10 s + 5 s `LOADED` margin; the exact 10 s check is ccache's own counter |
-| 9 | 10-03: owner paused after the get and before the put: exit 0, put part < 10 s, timeout counter unchanged, object byte-equal | ✓ VERIFIED | `a_paused_owner_ends_a_put_before_the_data_timeout`: put part 8.0 s; log has `did not answer in 8 s` |
-| 10 | 10-03: `max_store_bytes = 1` in the `@config` file: exit 0, `refused` >= 1, no remote hit on the next compile, objects byte-equal | ✓ VERIFIED | `a_full_store_does_not_stop_a_compile_and_stores_nothing` (ccache_faults.rs) passes; it also checks `remote_storage_error` = 0 (a full store is not a fault for ccache) |
-| 11 | 10-03: owner killed and helper killed during a parallel ccache build: make exits 0, all objects byte-equal | ✓ VERIFIED | `an_owner_killed_during_a_parallel_build_does_not_stop_it` (new owner PID, 0 timeouts, path works again) and `a_helper_killed_during_a_parallel_build_does_not_stop_it` (a second helper start line, path works again) pass |
-| 12 | 10-03: owner cannot open the store (mode 0755): exit 0 in < 10 s, `remote_storage_error` >= 1, byte-equal | ✓ VERIFIED | `an_owner_that_cannot_open_the_store_costs_a_compile_one_wait` passes; it asserts `remote_storage_timeout` = 0 |
-| 13 | 10-03: docs/cpp.md ccache part: `setup --ccache`, what it writes, compression off, `remote_only`, ccache 4.13+, missing-helper limit, fault cost, old helpers after an upgrade, not two caches in one build | ✓ VERIFIED | docs/cpp.md lines 58 to 94 and 137 to 138, compared with `setup.rs` and `setup/ccache.rs` (below) |
-| 14 | 10-03: each fault sentence of docs/cpp.md and README.md agrees with what the tests proved | ✓ VERIFIED | Each sentence of "When slicecache fails" maps to a passing test or a constant (table below) |
+| SC1 | On the sccache path and on the ccache path, a stopped, slow or full slicecache makes the compile a miss: the build ends with success and gives correct objects | ✓ VERIFIED | Gate run at this HEAD (orchestrator, `cargo test --workspace --locked --no-fail-fast`, 469 passed, 0 failed, log `/Users/alexanderfedin/.claude/jobs/107ba55a/tmp/test2.log`): `tests/cpp_faults.rs` 7 passed, `tests/ccache_faults.rs` 7 passed. The test files are unchanged since the prior verification, where each test was read: each asserts exit 0, byte-equal objects, and a sign that the fault fired |
+| SC2 | With a slow slicecache, a `get` from ccache gives up before the 10 s data timeout of ccache | ✓ VERIFIED | `a_paused_owner_ends_a_get_before_the_data_timeout` passes in the gate run. `GET_DEADLINE` = 5 s and `PUT_DEADLINE` = 8 s still in `ccache_helper/owner.rs:18-20`, both below 10 s. The test asserts that ccache's own `remote_storage_timeout` counter does not change. The new late-server wait in `owner.rs` is inside the same request deadline (the loop after `start_once` runs until the deadline), so it does not extend a get past 5 s |
+| SC3 | The documentation tells how to use the C/C++ launcher and ccache, says that objects and debug info hold paths relative to the project root, says that all peers need the same toolchain, and gives the limits (GUI IDEs, existing build trees) | ✓ VERIFIED | `docs/cpp.md` sections: Switch it on (l.5), Switch it off (37), Make and other build tools (47), ccache (58), Paths in objects and debug info (110), Share with other machines (128: same compiler, same headers and SDK, same flags), Limits (140: IDE, build folders, copied CMake cache, hung server D-06, missing helper D-08), When slicecache fails (154). README links the page from the status line and four more places |
+| 1 | 10-01: server killed by `kill -9` during `make -j4`: make exits 0, objects byte-equal, `compiling locally` | ✓ VERIFIED | `a_server_killed_during_a_parallel_build_does_not_stop_it` in `cpp_faults.rs`, gate run: 7/7 pass |
+| 2 | 10-01: store held by `slicecache daemon`, store folder mode 0755, no server can start: exit 0, byte-equal | ✓ VERIFIED | `a_store_that_slicecache_daemon_has_does_not_stop_a_compile`, `a_store_folder_that_others_can_open_does_not_stop_a_compile`, `a_compile_runs_locally_when_no_server_can_start` (each present, 7/7 pass) |
+| 3 | 10-01: option P (`SLICECACHE_CPP_PATH_SWAP=all`) with no server | DROPPED (owner decision) | CPATH-03 is dropped by the owner on 2026-12-23: `REQUIREMENTS.md` line 46 (`[ ] ... dropped by owner decision`) and line 89 (`Dropped (owner decision 2026-12-23; removed)`). The code and its test were removed. This verdict follows the decision; the owner may review it. Not counted in the score |
+| 4 | 10-01: `SLICECACHE_MAX_STORE_BYTES=1`: exit 0, `refused` >= 1, no stored entry, byte-equal | ✓ VERIFIED | `a_full_store_does_not_stop_a_compile_and_stores_nothing` in `cpp_faults.rs` |
+| 5 | 10-01: store lock held: compile < 15 s, byte-equal, busy store named in `--show-stats`; after release a new compile is stored | ✓ VERIFIED | `a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time` (cpp_faults.rs); `late_cache.rs` constants unchanged (`PATIENCE` 5 s, `LATER_RETRIES` 10 s, lines 14-16). The change "count a get before the store opens as a miss" (`EarlyMisses`) makes the stats more exact; the 7/7 run still passes |
+| 6 | 10-01: peer server paused with SIGSTOP: compile < 10 s, no new hit, byte-equal; `SIGCONT` at teardown | ✓ VERIFIED | `a_paused_peer_holds_a_compile_for_a_short_time`; `FIND_WAIT` 1 s, `COPY_WAIT` 30 s, `REST` 30 s unchanged in `slicecache-core/src/fetch.rs:16-24` |
+| 7 | 10-01: `tests/cpp.rs` and `tests/sccache.rs` still pass | ✓ VERIFIED | Gate run: the cpp binary 19 passed and the sccache binary 34 passed; no failure anywhere in the 469 |
+| 8 | 10-03: owner paused during a get: exit 0 in < 10 s, timeout counter unchanged, `remote_storage_error` up | ✓ VERIFIED | See SC2 |
+| 9 | 10-03: owner paused between get and put: put part < 10 s, timeout counter unchanged | ✓ VERIFIED | `a_paused_owner_ends_a_put_before_the_data_timeout` present, passes; `PUT_DEADLINE` 8 s |
+| 10 | 10-03: `max_store_bytes = 1` in the `@config` file: exit 0, `refused` >= 1, no remote hit next time | ✓ VERIFIED | `a_full_store_does_not_stop_a_compile_and_stores_nothing` in `ccache_faults.rs` |
+| 11 | 10-03: owner killed and helper killed during a parallel ccache build: make exits 0, objects byte-equal | ✓ VERIFIED | `an_owner_killed_during_a_parallel_build_does_not_stop_it`, `a_helper_killed_during_a_parallel_build_does_not_stop_it` present, 7/7 pass |
+| 12 | 10-03: owner cannot open the store (mode 0755): exit 0, `remote_storage_error` >= 1 | ✓ VERIFIED | `an_owner_that_cannot_open_the_store_costs_a_compile_one_wait` present, passes |
+| 13 | 10-03: docs/cpp.md ccache part: `setup --ccache`, what it writes, compression off, `remote_only`, 4.13+, missing helper limit, fault cost, old helpers after an upgrade, not two caches | ✓ VERIFIED | `docs/cpp.md` ccache section (l.58 to 108) and Limits (l.151, 152). Checked again below against code |
+| 14 | 10-03: each fault sentence of docs/cpp.md and README.md agrees with what the tests proved | ✓ VERIFIED | "When slicecache fails" (l.154 onward) names `cpp_faults.rs` and `ccache_faults.rs` and their fault kinds; both files have those tests. The D-06 and D-08 limits are stated as limits, with the unchanged `late_cache` and `owner` constants behind the time texts |
 
-Plan 10-02 truths (README link, on/off texts, paths, toolchain, limits, faults with time limits, links resolve) are covered by SC3, rows 13 and 14, and the link check below.
+Plan 10-02 truths (README link, on/off texts, paths, toolchain, limits, links resolve) are covered by SC3, rows 13 and 14, and the link check below.
 
-**Score:** 16/16 truths verified (the 17 rows above less the dropped row 3; 0 present, behavior-unverified). Rows 8, 13 and 14 overlap SC2 and SC3 and are counted as separate rows.
+**Score:** 16/16 truths verified (17 rows less the dropped row 3). 0 present, behavior-unverified. SC2, rows 8, 13 and 14 overlap SC2 and SC3 and count as separate rows, as in the prior report.
 
-**Plan wording deviation (not a gap).** The truths of plan 10-03 say "byte-equal to a plain compile". The tests compare with the same line through ccache with no remote storage, an own empty cache folder and `CCACHE_RECACHE=1`, because ccache adds `-fdiagnostics-urls=always` for GCC and GCC writes it into `DW_AT_producer` (stock ccache does the same). The reference runs the real compiler with no cache lookup, so it is the correct object; SC1 asks for "correct objects", and that holds.
+### Docs against code (re-checked at this head)
 
-### Docs against code
-
-| Doc text (docs/cpp.md) | Code | Match |
+| Doc text | Code | Match |
 |---|---|---|
-| Store busy at start holds a compile "about 5 seconds"; server tries again "every 10 seconds" | `PATIENCE` 5 s, `FIRST_RETRIES` 50 ms, `LATER_RETRIES` 10 s (`late_cache.rs:13-15`) | yes |
-| Peer: at most 1 s for a find, 30 s for a copy, then not asked for 30 s | `FIND_WAIT` 1 s, `COPY_WAIT` 30 s, `REST` 30 s (`slicecache-core/src/fetch.rs:16-24`) | yes |
-| sccache waits at most 60 s for a cache read | `DEFAULT_CACHE_READ_TIMEOUT` 60 s (`third_party/sccache/src/compiler/compiler.rs:253`, unit test at line 2210; the fork is not a workspace member, so this is code evidence) | yes |
-| ccache helper: get 5 s, put 8 s, then errors at once for 2 s | `GET_DEADLINE` 5 s, `PUT_DEADLINE` 8 s, `FAULT_MEMORY` 2 s (`ccache_helper/owner.rs:18-23`); unit tests `a_get_ends_at_its_deadline_and_a_put_at_its_own`, `after_a_timeout_requests_answer_err_at_once_for_a_while` pass | yes |
-| D-06 hung server: client has no time limit for the server's answer | `do_compile` in `third_party/sccache/src/commands.rs:740-755`: local compile only on an I/O error of `request_compile`, no deadline | yes |
-| D-08 missing helper fails each compile; a new shell is safe because `env.sh` is guarded | `if [ -x <helper> ]` group (`setup/ccache.rs:74`); tests `a_missing_helper_path_is_a_build_error` (ccache.rs) and `a_new_shell_builds_with_plain_ccache_when_the_helper_is_gone` pass | yes |
-| A helper that does not start costs 10 s and `remote_storage_timeout` | `a_helper_that_exits_at_start_costs_one_wait` passes | yes |
-| Toolchain rule: same compiler, headers/SDK, flags, else no hits, never wrong ones | the C key is `HashKeyParams::new(&self.executable_digest, language, &common_and_arch_args, &preprocessor_output)` (`third_party/sccache/src/compiler/c.rs:712-716`): the compiler file digest, the flags and the text after the preprocessor (which holds the system headers) | yes |
-| Relative paths: `-ffile-prefix-map=<root>=.` for both spellings; root order `SLICECACHE_PROJECT_ROOT` (absolute, holds the source), nearest `.git`, then the cwd; `SCCACHE_BASEDIRS` off switch; five user maps stop the rule | `cpp_paths.rs` module comment lines 1-26, `PROJECT_ROOT` check with `is_absolute()` (line 337), `USER_MAPS` (5 flags) | yes |
-| Path maps only for cc, c++, gcc, g++, clang, clang++, with a target prefix or a version suffix | `MAP_COMPILERS` and `takes_prefix_map` (`cpp_paths.rs:141-160`) | yes |
-| Profile files per shell (zsh `.zshenv` and `$ZDOTDIR/.zshenv`; bash `.bashrc` plus first login file; sh/dash/ksh `.profile`) | `setup/launcher.rs:100-114` | yes |
-| Printed texts: `C/C++:` line, reconfigure text with `-DCMAKE_C_COMPILER_LAUNCHER=`, `unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER`, `unset` of the three ccache variables | `setup.rs:123-129, 223, 250-253` | yes |
-| `setup --ccache` refuses with no ccache or ccache < 4.13; URL `slicecache://local helper=... @config=... @store=...`; `CCACHE_REMOTE_ONLY=1`, `CCACHE_NOCOMPRESS=1`; a later setup keeps the group; each setup stops old helpers with `ccache --stop-storage-helpers` | `setup.rs:313-358`, `setup/ccache.rs:24,61,74`, `launcher::with_group` keeps other groups, `stop_helpers` loop at `setup.rs:205-214` | yes |
-| The helper's server does not stop after 10 minutes idle | `ccache_helper/start.rs:35` sets `SCCACHE_IDLE_TIMEOUT=0` | yes |
-| `CCACHE_*` warning does not fire for slicecache's own three variables | `setup/conflicts.rs:171` excludes `ccache::VARIABLES` | yes |
+| Helper's server gets `SLICECACHE_GROUP_KEY`, `_PEERS`, `_PEER_PORT`, `_MDNS`, `_MAX_STORE_BYTES` | `config::SERVER_SETTINGS` (`config.rs:103-109`, exactly these five); `start.rs` keeps them and still drops other `SLICECACHE_`, `SCCACHE_`, `CRSH_` | yes |
+| The server does not stop after 10 minutes idle | `start.rs:38` pushes `SCCACHE_IDLE_TIMEOUT=0` | yes |
+| Store busy at start: "about 5 seconds", retry "every 10 seconds" | `late_cache.rs:14-16` | yes |
+| Peer: 1 s find, 30 s copy, then not asked for 30 s | `fetch.rs:16-24` | yes |
+| ccache helper: get 5 s, put 8 s, errors at once for 2 s | `owner.rs:18-23` | yes |
+| `ccache --stop-storage-helpers` after each setup | `setup.rs` (checked by the review at l.93, 212, 411). The text "each run" holds when `ccache` is on `PATH` (see IN-03) | yes, with a small caveat |
+| D-08 missing helper fails each compile; new shell safe | the `env.sh` group is guarded by `if [ -x '<helper>' ]` (`setup/ccache.rs`); tests `a_missing_helper_path_is_a_build_error` and `a_new_shell_builds_with_plain_ccache_when_the_helper_is_gone` pass in the gate run (ccache binary 9 passed) | yes |
 
 ### Required Artifacts
 
 | Artifact | Expected | Status | Details |
 |----------|----------|--------|---------|
-| `crates/slicecache/tests/cpp_faults.rs` | launcher-path fault matrix | ✓ VERIFIED | 262 lines, 7 tests (stopped 4 with option P gone: killed, daemon, mode, no server; slow 2; full 1), contains `compiling locally` |
-| `crates/slicecache/tests/common/cpp.rs` | `prefix_maps`, `Paused` (`-CONT` on drop), `pid_on`, `slow_compiler`, `wait_at_least`, `poll`, `lines`, `make` | ✓ VERIFIED | used by both fault files |
-| `crates/slicecache/tests/ccache_faults.rs` | ccache-path fault matrix | ✓ VERIFIED | 481 lines, 7 tests, contains `remote_storage_timeout` |
-| `docs/cpp.md` | the C and C++ page | ✓ VERIFIED | 159 lines; contains `cpp-relocatable-paths.md` and `setup --ccache` |
-| `README.md` | status line, install table, tools; links to docs/cpp.md | ✓ VERIFIED | lines 5, 17, 21, 22, 61, 225 |
+| `crates/slicecache/tests/cpp_faults.rs` | launcher-path fault matrix, 7 tests | ✓ VERIFIED | unchanged since 99e68e5; 7 passed |
+| `crates/slicecache/tests/ccache_faults.rs` | ccache-path fault matrix, 7 tests | ✓ VERIFIED | unchanged since 99e68e5; 7 passed |
+| `crates/slicecache/tests/common/cpp.rs` | shared helpers (`Paused`, `pid_on`, `slow_compiler`, `warm_up`, ...) | ✓ VERIFIED | wired from both fault files |
+| `crates/slicecache/tests/ccache_helper.rs` | helper tests, including the late-bind test | ✓ VERIFIED | 8 passed |
+| `docs/cpp.md` | the C and C++ page | ✓ VERIFIED | all sections present (list above) |
+| `README.md` | links to `docs/cpp.md` | ✓ VERIFIED | lines 5, 53, 57, 58, 97, 261 |
 
 ### Key Link Verification
 
 | From | To | Via | Status | Details |
 |------|----|-----|--------|---------|
-| cpp_faults.rs | common/cpp.rs | `CppSandbox::new`, `prefix_maps`, `Paused`, `pid_on` | WIRED | `use common::cpp::{...}` line 8 |
-| cpp_faults.rs | sccache_main.rs (linked sccache) | `CARGO_BIN_EXE_sccache`, `compiling locally` | WIRED | lines 33, 88, 152 |
-| cpp_faults.rs | late_cache.rs | busy-store test, `another slicecache daemon` | WIRED | lines 199-217 |
-| ccache_faults.rs | common/cpp.rs | `with_ccache`, `Paused`, `pid_on`, `slow_compiler` | WIRED | lines 9-11, 34 |
-| ccache_faults.rs | ccache-storage-slicecache | `CARGO_BIN_EXE_ccache-storage-slicecache`, `use_ccache_helper` sets `CCACHE_REMOTE_STORAGE` | WIRED | lines 16, 46 |
-| README.md | docs/cpp.md | links | WIRED | all relative links of both files resolve (checked) |
-| docs/cpp.md | cpp-relocatable-paths.md, measurements/path-defines.md, measurements/cmake-front.md | links | WIRED | resolve |
+| README.md | docs/cpp.md | relative links and `#ccache` anchor | WIRED | `## ccache` heading exists at l.58 of docs/cpp.md |
+| docs/cpp.md | README `#share-the-cache-between-machines` | link at l.139 | WIRED | the README keeps that section |
+| ccache_faults.rs / cpp_faults.rs | common/cpp.rs | `use common::cpp::{...}` | WIRED | unchanged |
+| OwnerBackend | sccache server socket | `server: Option<PathBuf>`, `server_answers()` | WIRED | new in `owner.rs`; unit test `a_failed_start_waits_for_a_server_that_runs_and_binds_late` and the integration test pass |
 
 ### Data-Flow Trace (Level 4)
 
@@ -114,19 +118,12 @@ Not applicable: tests and documentation, no rendered dynamic data.
 
 ### Behavioral Spot-Checks
 
+The orchestrator ran the gate on this exact HEAD. This verification did not run cargo, as the task rules require.
+
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| Build | `cargo build --workspace --all-targets --locked -j 4` | last line "Finished `dev` profile ... in 3m 36s" (warnings only in the fork lib, which has its own lint rules) | ✓ PASS |
-| Workspace gate | `SLICECACHE_TEST_REQUIRE_TOOLS=ninja,ccache nice -n 15 cargo test --workspace --locked -j 4 -- --test-threads=4` | exit 0; cpp_faults 7, ccache_faults 7, ccache 9, ccache_helper 8, cpp 19, sccache 34, stats 4, lib 81, core engine 48 passed | ✓ PASS |
-| Paused get (SC2) | `cargo test -p slicecache --test ccache_faults -- --exact a_paused_owner_ends_a_get_before_the_data_timeout --nocapture` | 5.16 s, passed | ✓ PASS |
-| Paused put | same, `a_paused_owner_ends_a_put_before_the_data_timeout` | put part 8.0 s, passed | ✓ PASS |
-| Clippy | `cargo clippy --workspace --all-targets --locked -j 4 -- -D warnings` | last line "Finished `dev` profile ... in 1m 42s", no warning or error lines (the exit code was not captured in zsh; with `-D warnings` a warning would stop before "Finished") | ✓ PASS |
-| Format | `cargo fmt --all --check` | exit 0 | ✓ PASS |
-| Architecture | `scripts/check-architecture.sh` | "architecture rules hold" | ✓ PASS |
-| Linux | CI `rust` job (ubuntu-latest, ccache 4.14.4, `SLICECACHE_TEST_REQUIRE_TOOLS=ninja,ccache`) at 99e68e5 | pass; log shows all 14 fault tests `ok` | ✓ PASS |
-| Leftover processes | `ps -axo pid,stat,command` filtered on this worktree and `/tmp/slc-` | none | ✓ PASS |
-
-Load average was about 30 to 36 during the runs. The Linux result comes from CI on the same commit; the OrbStack VM was not used in this verification.
+| Workspace gate | `cargo test --workspace --locked --no-fail-fast` (orchestrator) | 469 passed, 0 failed; `cpp_faults` 7, `ccache_faults` 7, `ccache_helper` 8, `ccache` 9, `cpp` 19, `sccache` 34 (grep of the log) | ✓ PASS |
+| Port-bound test | `a_compile_never_reaches_another_sccache` | skipped locally only (port 4226 is reserved on this machine); it runs in CI | ? SKIP (not a Phase 10 must-have; it belongs to the harness of Phase 6) |
 
 ### Probe Execution
 
@@ -139,14 +136,24 @@ No probes declared; none apply.
 | CFLT-01 | 10-01, 10-03 | On both paths, a stopped, slow or full slicecache makes the compile a miss, never a build error, and a `get` gives up before ccache's 10 s data timeout | ✓ SATISFIED | SC1, SC2, rows 1 to 12. The one build error (a missing ccache helper with the helper URL form) is owner decision D-08, documented as a limit |
 | CFLT-02 | 10-02, 10-03 | Docs: launcher and ccache use, debug-path rule, same toolchain, limits (GUI IDEs, existing build trees) | ✓ SATISFIED | SC3, rows 13, 14 |
 
-No orphaned requirements: REQUIREMENTS.md maps only CFLT-01 and CFLT-02 to Phase 10.
+Plan frontmatter: 10-01 `[CFLT-01]`, 10-02 `[CFLT-02]`, 10-03 `[CFLT-01, CFLT-02]`. Both IDs are accounted for, and `REQUIREMENTS.md` lines 53, 54, 98 and 99 map them to Phase 10 as Complete. No orphaned requirements.
 
 ### Anti-Patterns Found
 
 | File | Line | Pattern | Severity | Impact |
 |------|------|---------|----------|--------|
-| (none) | | `TBD`, `FIXME`, `XXX`, `TODO`, `HACK`, `PLACEHOLDER` | | no match in the six changed files |
-| docs/cpp.md | 157 | "No store ... the helper answers with an error in at most 5 seconds" names the get deadline only; a put would wait 8 s | ℹ️ Info | ccache sends the get first and stops using the remote storage for that compile after an error, so a compile sees the 5 s; no change needed |
+| (none) | | `TBD`, `FIXME`, `XXX` | | no match in README.md, docs/cpp.md or the four test files |
+
+### Code review (advisory, `10-REVIEW.md`)
+
+One warning, three info, no critical. None touches a must-have:
+
+- WR-01 (`warm_up` doc says more than it does) is a test-helper doc issue. The fault tests do not depend on it.
+- IN-01 (late owner thread never joined) is test hygiene.
+- IN-02 (README has two numbers for the same measurement) is a documentation consistency point, outside CFLT-02.
+- IN-03 (`docs/cpp.md` says setup stops old helpers without "when ccache is on PATH", and the URL is shown unencoded) is a small precision gap in a doc sentence. The doc still tells the user how to set up ccache and what the limits are, so CFLT-02 holds. It is worth a one-line fix.
+
+The disposition file lists all four as `open`.
 
 ### Human Verification Required
 
@@ -154,9 +161,9 @@ None.
 
 ### Gaps Summary
 
-No gaps. Both C/C++ paths have a full fault matrix with tests that run real tools (sccache fork, ccache 4.14, make) and pass on macOS and Linux. Each fault gives exit 0 and the correct object, and each test checks a sign that the fault fired. The ccache get and put end before ccache's 10 s timeout, checked by ccache's own `remote_storage_timeout` counter. `docs/cpp.md` matches the code for every time limit, printed text and rule, and states D-06 and D-08 as limits by owner decision. One plan truth (the option P fault test) is dropped, not verified, because the owner removed option P on 2026-12-23; the owner may review this.
+No gaps. Both C/C++ paths still have a full fault matrix; the tests are unchanged since the prior pass and pass at this head (14 of 14, in a 469-test gate with 0 failures). The changes since 99e68e5 keep the helper's time limits (5 s get, 8 s put) below the 10 s ccache timeout, and `docs/cpp.md` matches the code for the settings list, the time limits and the limits. One plan truth (the option P fault test) stays dropped by owner decision, recorded in `REQUIREMENTS.md`; the owner may review it.
 
 ---
 
-_Verified: 2026-12-23T09:40:24Z_
+_Verified: 2026-12-24_
 _Verifier: Claude (gsd-verifier)_
