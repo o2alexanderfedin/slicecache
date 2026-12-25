@@ -876,3 +876,216 @@ fn a_plain_setup_installs_the_helper_too() {
     }
     assert!(!machine.read(ENV).contains(CCACHE_GROUP));
 }
+
+/// A folder with a fake ccache 4.14 in the sandbox, and a `PATH` with it first. The fake
+/// answers each call with its version, so the tests run on each machine.
+fn fake_ccache(machine: &Machine) -> String {
+    let fake = machine.0.path("fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    let script = "#!/bin/sh\necho 'ccache version 4.14.0'\n";
+    std::fs::write(fake.join("ccache"), script).unwrap();
+    std::fs::set_permissions(fake.join("ccache"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Setup waits 5 s for the version; the first start of a new program can take longer.
+    let start = std::time::Instant::now();
+    while Command::new(fake.join("ccache")).output().is_err() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the fake ccache does not run"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    format!("{}:/usr/bin:/bin", fake.display())
+}
+
+fn stderr_lines(out: &Output) -> Vec<String> {
+    let text = String::from_utf8_lossy(&out.stderr);
+    text.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn setup_ccache_off_removes_only_the_ccache_group() {
+    let machine = Machine::new();
+    let path = fake_ccache(&machine);
+    let on = machine.setup_with(&["--ccache"], "", &[("PATH", &path)]);
+    assert!(on.status.success(), "{on:?}");
+    let env = machine.read(ENV);
+    assert!(env.contains(CCACHE_GROUP), "{env}");
+    let cargo = machine.read(".cargo/config.toml");
+
+    // A plain setup keeps the group, and says how to change it.
+    let plain = machine.setup_with(&[], "", &[("PATH", &path)]);
+    assert!(plain.status.success(), "{plain:?}");
+    let said = String::from_utf8(plain.stdout).unwrap();
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(said.contains("ccache: still uses this cache"), "{said}");
+    assert!(said.contains("run setup --ccache --off"), "{said}");
+    assert_eq!(machine.read(ENV), env);
+
+    let off = machine.setup_with(&["--ccache", "--off"], "", &[("PATH", &path)]);
+    assert!(off.status.success(), "{off:?}");
+    let said = String::from_utf8(off.stdout).unwrap();
+    assert!(said.contains("slicecache is off for ccache"), "{said}");
+    assert!(
+        said.contains("unset CCACHE_REMOTE_STORAGE CCACHE_REMOTE_ONLY CCACHE_NOCOMPRESS"),
+        "{said}"
+    );
+    let left = machine.read(ENV);
+    assert!(!left.contains(CCACHE_GROUP), "{left}");
+    assert!(!left.contains("CCACHE_"), "{left}");
+    assert!(
+        left.contains("CMAKE_C_COMPILER_LAUNCHER"),
+        "the launcher stays: {left}"
+    );
+    assert_eq!(machine.read(".cargo/config.toml"), cargo, "cargo stays");
+
+    // Again, and with no ccache on PATH: nothing to do.
+    let none = format!("{}:/usr/bin:/bin", machine.0.path("empty").display());
+    let again = machine.setup_with(&["--ccache", "--off"], "", &[("PATH", &none)]);
+    assert!(again.status.success(), "{again:?}");
+    let said = String::from_utf8(again.stdout).unwrap();
+    assert!(said.contains("has no ccache lines"), "{said}");
+    assert_eq!(machine.read(ENV), left);
+
+    // The variables that open shells keep are a warning now, because no group sets them.
+    let url = ccache_url(&env);
+    let kept = [
+        ("PATH", path.as_str()),
+        ("CCACHE_REMOTE_STORAGE", url.as_str()),
+        ("CCACHE_REMOTE_ONLY", "1"),
+        ("CCACHE_NOCOMPRESS", "1"),
+    ];
+    let plain = machine.setup_with(&[], "", &kept);
+    assert!(plain.status.success(), "{plain:?}");
+    let wanted = "warning: the variables CCACHE_NOCOMPRESS, CCACHE_REMOTE_ONLY, \
+                  CCACHE_REMOTE_STORAGE of ccache are set; if ccache also wraps your compiler, \
+                  each compile goes through two caches";
+    let lines = stderr_lines(&plain);
+    assert!(lines.iter().any(|line| line == wanted), "{lines:?}");
+}
+
+#[test]
+fn another_remote_storage_of_ccache_is_a_warning() {
+    let machine = Machine::new();
+    let path = fake_ccache(&machine);
+    let env = [
+        ("PATH", path.as_str()),
+        ("CCACHE_REMOTE_STORAGE", "redis://other"),
+    ];
+    let out = machine.setup_with(&["--ccache"], "", &env);
+    assert!(out.status.success(), "{out:?}");
+    let wanted = "warning: the variable CCACHE_REMOTE_STORAGE of ccache is set; if ccache also \
+                  wraps your compiler, each compile goes through two caches";
+    let lines = stderr_lines(&out);
+    assert!(lines.iter().any(|line| line == wanted), "{lines:?}");
+    // The values of the group are no warning.
+    let url = ccache_url(&machine.read(ENV));
+    let env = [
+        ("PATH", path.as_str()),
+        ("CCACHE_REMOTE_STORAGE", url.as_str()),
+        ("CCACHE_REMOTE_ONLY", "1"),
+        ("CCACHE_NOCOMPRESS", "1"),
+    ];
+    let out = machine.setup_with(&[], "", &env);
+    assert!(out.status.success(), "{out:?}");
+    let lines = stderr_lines(&out);
+    assert!(
+        !lines.iter().any(|line| line.contains("CCACHE_")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn hash_dir_false_in_the_config_file_of_ccache_is_a_warning() {
+    let machine = Machine::new();
+    let path = fake_ccache(&machine);
+    let default = if cfg!(target_os = "macos") {
+        "Library/Preferences/ccache/ccache.conf"
+    } else {
+        ".config/ccache/ccache.conf"
+    };
+    let default = machine.home().join(default);
+    std::fs::create_dir_all(default.parent().unwrap()).unwrap();
+    std::fs::write(&default, "max_size = 1G\nhash_dir = false\n").unwrap();
+    let other = machine.0.path("other.conf");
+    std::fs::write(&other, "hash_dir = false\n").unwrap();
+    let warning = |file: &Path| {
+        format!(
+            "warning: {} sets hash_dir = false; a ccache hit from another folder can then hold \
+             the paths of that folder; remove this line, and add -ffile-prefix-map=<project \
+             folder>=. to the compile flags",
+            file.display()
+        )
+    };
+    let out = machine.setup_with(&["--ccache"], "", &[("PATH", &path)]);
+    assert!(out.status.success(), "{out:?}");
+    let lines = stderr_lines(&out);
+    assert!(lines.contains(&warning(&default)), "{lines:?}");
+    let other_str = other.to_str().unwrap();
+    let env = [("PATH", path.as_str()), ("CCACHE_CONFIGPATH", other_str)];
+    let out = machine.setup_with(&[], "", &env);
+    let lines = stderr_lines(&out);
+    assert!(lines.contains(&warning(&other)), "{lines:?}");
+    // A variable wins over the file.
+    let env = [("PATH", path.as_str()), ("CCACHE_HASHDIR", "1")];
+    let out = machine.setup_with(&[], "", &env);
+    let lines = stderr_lines(&out);
+    assert!(
+        !lines.iter().any(|line| line.contains("hash_dir")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn setup_ccache_refuses_a_config_file_that_is_not_there() {
+    let machine = Machine::new();
+    let path = fake_ccache(&machine);
+    let absent = machine.0.path("typo/config.toml");
+    let out = machine.setup_with(
+        &["--ccache", "--config", absent.to_str().unwrap()],
+        "",
+        &[("PATH", &path)],
+    );
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("does not exist"), "{stderr}");
+    assert!(!machine.home().join(ENV).exists());
+    assert!(!machine.home().join(".cargo/config.toml").exists());
+}
+
+#[test]
+fn setup_ccache_stops_when_the_helper_cannot_start() {
+    let machine = Machine::new();
+    let path = fake_ccache(&machine);
+    // The programs to install, with a helper that is no program.
+    let alone = machine.0.path("alone");
+    std::fs::create_dir_all(&alone).unwrap();
+    for name in ["slicecache", "sccache"] {
+        let built = Path::new(env!("CARGO_BIN_EXE_slicecache")).with_file_name(name);
+        std::fs::copy(built, alone.join(name)).unwrap();
+        warm_up(&alone.join(name));
+    }
+    std::fs::write(alone.join(HELPER), [0u8, 1, 2, 3]).unwrap();
+    std::fs::set_permissions(alone.join(HELPER), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let setup = |flags: &[&str]| {
+        let mut c = machine.command(&alone.join("slicecache"));
+        c.arg("setup").args(flags).env("PATH", &path);
+        c.stdin(Stdio::null()).output().unwrap()
+    };
+    let out = setup(&["--ccache"]);
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // Linux cannot start it; macOS gives it to `sh`, which ends with 126.
+    assert!(
+        stderr.contains("cannot start") || stderr.contains("does not run"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("ccache cannot use the cache"), "{stderr}");
+    assert!(!stderr.contains("did not end"), "{stderr}");
+    assert!(!machine.home().join(ENV).exists());
+    assert!(!machine.home().join(".cargo/config.toml").exists());
+    // A plain setup does not need the helper, and says nothing about it.
+    let out = setup(&[]);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains(HELPER), "{stderr}");
+}
