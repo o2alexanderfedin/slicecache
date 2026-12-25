@@ -180,6 +180,13 @@ pub fn sockets_folder() -> PathBuf {
     ))
 }
 
+/// True when `meta` (from `symlink_metadata`) is a real folder, not a symbolic link, that
+/// this user owns. The sccache front and the ccache helper both check a socket folder so.
+pub fn own_real_folder(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_dir() && meta.uid() == rustix::process::geteuid().as_raw()
+}
+
 /// The socket on which the owner of `store` serves the frames of ccache storage helpers. It
 /// depends only on the store, because the helper knows only the store and the config file. The
 /// path is far below the limit of a socket path.

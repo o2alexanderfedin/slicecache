@@ -381,17 +381,24 @@ impl Backend for OwnerBackend {
 
 /// Why the folder of the owner socket is not safe to use, if it exists: it must be ours and
 /// closed to other users. Another user can make the folder in `/tmp` first and listen there;
-/// the owner refuses such a folder, and the helper must not talk to the socket in it.
+/// the owner refuses such a folder, and the helper must not talk to the socket in it. A
+/// symbolic link is refused too, as the sccache front does: its target can change.
 fn open_folder(owner: &Path) -> Option<String> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let folder = owner.parent()?;
-    let meta = match std::fs::metadata(folder) {
+    let meta = match std::fs::symlink_metadata(folder) {
         Ok(meta) => meta,
         Err(e) if e.kind() == ErrorKind::NotFound => return None,
         Err(e) => return Some(format!("the folder {}: {e}", folder.display())),
     };
-    let ours = meta.uid() == rustix::process::geteuid().as_raw();
-    match ours && meta.permissions().mode() & 0o077 == 0 {
+    if meta.is_symlink() {
+        return Some(format!(
+            "the folder {} of the store owner socket is a symbolic link; \
+             the helper does not use it",
+            folder.display()
+        ));
+    }
+    match crate::config::own_real_folder(&meta) && meta.permissions().mode() & 0o077 == 0 {
         true => None,
         false => Some(format!(
             "other users own or can open the folder {} of the store owner socket; \
@@ -601,6 +608,22 @@ mod tests {
             0,
             "no start for a folder that is not private"
         );
+    }
+
+    /// A symbolic link as the socket folder is refused, even when its target is a private
+    /// folder of this user: the link can be made to point to another folder later.
+    #[test]
+    fn a_socket_folder_that_is_a_symbolic_link_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let top = tempfile::tempdir().unwrap();
+        let real = top.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = top.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(open_folder(&real.join("owner.crsh")), None);
+        let why = open_folder(&link.join("owner.crsh")).expect("a link is refused");
+        assert!(why.contains("symbolic link"), "{why}");
     }
 
     #[tokio::test]

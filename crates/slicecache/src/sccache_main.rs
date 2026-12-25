@@ -135,11 +135,10 @@ fn usable(socket: PathBuf) -> PathBuf {
 /// Make `folder` if it is not there, then refuse it when it is not a folder that this user
 /// owns (a symbolic link is refused too), or when other users can open it.
 fn own_private_dir(folder: &Path) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
     let made = private_dir(folder);
     let meta = std::fs::symlink_metadata(folder)
         .map_err(|e| format!("the folder {}: {e}", folder.display()))?;
-    if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
+    if !config::own_real_folder(&meta) {
         return Err(format!(
             "the socket folder {} is not a folder of this user; that user or root must remove it",
             folder.display()
