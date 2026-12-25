@@ -465,12 +465,35 @@ count_n() { # builddir -> N
     cat "$1/.compiles"
     return 0
   fi
+  # Only entries that the default build compiles: compile_commands.json also lists targets with
+  # EXCLUDE_FROM_ALL, which `ninja` does not build (in clang2rust with the tests, 1 of 1,142).
+  ninja -C "$1" -t commands >"$T/default-commands" 2>/dev/null || : >"$T/default-commands"
   python3 -I -c '
-import json, os, sys
+import json, os, re, sys
 c = json.load(open(sys.argv[1]))
+build = os.path.dirname(os.path.abspath(sys.argv[1]))
 ext = {".c", ".cc", ".cpp", ".cxx", ".c++", ".C", ".m", ".mm"}
-print(sum(1 for e in c if os.path.splitext(e["file"])[1] in ext))
-' "$1/compile_commands.json"
+def rel(o):
+    o = os.path.normpath(os.path.join(e.get("directory", build), o))
+    return os.path.relpath(o, build)
+outs = set()
+for line in open(sys.argv[2]):
+    m = re.search(r" -o (\S+)", line)
+    if m:
+        outs.add(os.path.normpath(m.group(1)))
+n = 0
+for e in c:
+    if os.path.splitext(e["file"])[1] not in ext:
+        continue
+    o = e.get("output")
+    if o is None:
+        m = re.search(r" -o (\S+)", e.get("command") or " ".join(e.get("arguments", [])))
+        o = m.group(1) if m else None
+    # With no ninja command list (or no output name), count the entry as before.
+    if not outs or o is None or rel(o) in outs:
+        n += 1
+print(n)
+' "$1/compile_commands.json" "$T/default-commands"
 }
 
 # build BUILDDIR NAME: timed build step; writes $T/time and the log

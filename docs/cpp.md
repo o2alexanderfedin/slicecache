@@ -132,7 +132,7 @@ cmake --build build
 - Set it before the build, in the shell (or CI job) that runs the build; it is read for each compile.
 - Paths in the objects are relative to the folder: a header `<folder>/include/x.h` is written as `include/x.h`, as a file of the project root is.
 - The maps are part of the key: all machines and clones that share must set the same number of extra folders.
-- A source in such a folder with no `.git` above it (googletest's own sources) has that folder as its root.
+- A source in such a folder with no `.git` above it (googletest's own sources) has that folder as its root, unless the working folder of the compile holds the source: then the working folder is the root.
 - A folder in the project root adds nothing. An entry that is not absolute, is `/`, does not exist, or holds `:` or `=` is skipped.
 - This is for the launcher (the sccache path). The ccache path does not use it, because ccache has only one `base_dir`. With ccache, put the dependency at the same path on all machines.
 
@@ -173,7 +173,7 @@ To share the cache, give the machines the same group key: see [Share the cache b
 
 A fault of slicecache does not stop a build. The compile is a miss, and the object is the same as the object of a compile with no fault. The one exception is a missing ccache helper (see [Limits](#limits)). Tests check this on C builds:
 
-- `crates/slicecache/tests/cpp_faults.rs`, with the launcher: a stopped server, a store that cannot be used, a busy store, a paused peer and a full store. Each object is compared with a plain compile that has the two path flags of slicecache.
+- `crates/slicecache/tests/cpp_faults.rs`, with the launcher: a stopped server, a store that cannot be used, a busy store, a paused peer and a full store. Each object is compared with a plain compile that has the two path flags of slicecache. Two more tests there give the launcher a socket folder that other users can open: the compile runs without the cache, and stderr says why (see [Limits](#limits)).
 - `crates/slicecache/tests/ccache_faults.rs`, with ccache: a server or a helper that stops in the middle of a build, a store that cannot be used, a paused server and a full store. Each object is compared with a compile through ccache with no remote storage, because ccache adds flags of its own to the compile.
 
 With the launcher:
