@@ -25,8 +25,10 @@ const CLANG_FLOOR: u32 = 10;
 /// LLVM 10, but that the Apple branch has the flag was not checked here, so the floor is the
 /// next major: Apple clang 13 (Xcode 13, LLVM 12).
 const APPLE_CLANG_FLOOR: u32 = 13;
-/// The longest time that one probe may take.
-const PROBE_TIME: Duration = Duration::from_secs(2);
+/// The longest time that one probe may take. The first run of an Xcode shim on a busy machine
+/// can take some seconds, and a probe that times out gives a key per folder (a miss) until a
+/// later probe answers, so the bound is not short. A good answer is kept, so this is paid once.
+const PROBE_TIME: Duration = Duration::from_secs(10);
 /// The version of the format of the kept answers; a new format gives new file names.
 const FORMAT: &str = "1";
 

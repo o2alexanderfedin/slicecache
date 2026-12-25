@@ -139,7 +139,8 @@ fn exe_name(exe: &OsStr) -> &str {
     name.unwrap_or_default()
 }
 
-/// Compilers that take `-ffile-prefix-map` (GCC 8 and Clang 10 or newer).
+/// Names of GCC and Clang. Only these can get `-ffile-prefix-map`, and only when they are new
+/// enough (see [`crate::compiler_version`]).
 const MAP_COMPILERS: [&str; 6] = ["cc", "c++", "gcc", "g++", "clang", "clang++"];
 
 /// True when the compiler is GCC or Clang by its name: one of [`MAP_COMPILERS`], also after a
