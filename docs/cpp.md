@@ -1,6 +1,6 @@
 # C and C++ builds
 
-slicecache caches C and C++ compiles in two ways. CMake uses the linked `sccache` of slicecache as the compiler launcher. ccache 4.13 or later can use slicecache as its remote storage ([ccache](#ccache)). Worktrees, clones and machines share the compiles. In a CMake project, a build with a full cache used about 4.5 times less CPU than a build with no cache ([measurement](measurements/cmake-front.md)).
+slicecache caches C and C++ compiles in two ways. CMake uses the linked `sccache` of slicecache as the compiler launcher. ccache 4.13 or later can use slicecache as its remote storage ([ccache](#ccache)). Worktrees, clones and machines share the compiles. In a CMake project, a build with a full cache used about 5 to 6 times less CPU than a build with no cache ([measurement](measurements/cmake-front.md)).
 
 ## Switch it on
 

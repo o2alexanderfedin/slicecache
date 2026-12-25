@@ -31,6 +31,7 @@ actuals:
   commits: 3
 plan_head_before: b2afcca
 plan_head_after: 2e8a463
+requirements-completed: [CPP-02]  # CPP-03 and CPP-04 finished in 06-03 (holds_basedir)
 ---
 
 # Phase 6 Plan 02: The full C/C++ root and map rule Summary

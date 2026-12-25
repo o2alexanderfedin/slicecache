@@ -31,6 +31,7 @@ actuals:
   commits: 2
 plan_head_before: cd850f3eb44193ee109957cb3aa9dcead7b617e4
 plan_head_after: b5e8e51b6791e9653fd1315678e78c21b7b002e9
+requirements-completed: []  # CFLT-02 without the ccache part; 10-03 finished it
 ---
 
 # Phase 10 Plan 02: C and C++ Docs of the Launcher Path Summary

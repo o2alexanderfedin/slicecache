@@ -36,6 +36,7 @@ actuals:
   commits: 5
 plan_head_before: 590e9bc49c1ff5f1118ccdd8d69adaaf50a4c505
 plan_head_after: 2751f758032f3af8db99131ecc64c3ab2171b819
+requirements-completed: [CCH-05]
 ---
 
 # Phase 9 Plan 06: ccache measurement Summary

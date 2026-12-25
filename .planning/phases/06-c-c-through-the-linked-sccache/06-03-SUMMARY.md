@@ -29,6 +29,7 @@ actuals:
   commits: 4
 plan_head_before: 53cb261b9aa8335dbef0f1b7f85315dd2d090cc6
 plan_head_after: d1258b4
+requirements-completed: [CPP-03, CPP-04, CPP-05]
 ---
 
 # Phase 6 Plan 03: Path text, dependency files and the phase gate Summary

@@ -37,6 +37,7 @@ actuals:
   commits: 5
 plan_head_before: f97ad5f909915ac3d43d0e9ae8551c62973893d7
 plan_head_after: 01cf8ec07fad2fed5b911ace068857e5cccd439a
+requirements-completed: [CFLT-01, CFLT-02]
 ---
 
 # Phase 10 Plan 03: C/C++ Faults on the ccache Path, and Docs Summary

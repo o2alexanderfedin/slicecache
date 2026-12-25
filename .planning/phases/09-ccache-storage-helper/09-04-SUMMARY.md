@@ -38,6 +38,7 @@ actuals:
   commits: 5
 plan_head_before: 5766536e6f1151fde21bdb6b98213dc83a371659
 plan_head_after: 27201831b1a3213310f5bf9a386bce96521c6bcc
+requirements-completed: [CCH-04]
 ---
 
 # Phase 9 Plan 04: slicecache setup --ccache Summary

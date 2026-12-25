@@ -34,6 +34,7 @@ actuals:
   commits: 3
 plan_head_before: 5c139f764e73dcff2ea546d0355d7be73f2d029f
 plan_head_after: 70d779f837a106799e7a5243d939da58ae8a888d
+requirements-completed: [CCH-02, CCH-03, CCH-04]
 ---
 
 # Phase 9 Plan 05: Real ccache, the 4.13 floor, CI and install Summary
