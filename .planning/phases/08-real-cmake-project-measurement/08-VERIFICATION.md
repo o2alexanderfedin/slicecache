@@ -1,7 +1,7 @@
 ---
 phase: 08-real-cmake-project-measurement
-verified: 2026-12-25T15:41:19Z
-verified_head: 97a8722
+verified: 2026-12-25T15:43:27Z
+verified_head: 23844ea
 status: passed
 score: 21/21 must-haves verified
 covered_files:
@@ -25,7 +25,7 @@ covered_files:
   - "scripts/measure/cmake-front.sh"
   - "scripts/measure/cmake-peer.sh"
   - "scripts/measure/cmake-report.py"
-covered_digest: "v4:sha256:d4e084b9708da2ed5a6a3a53b30609b156b0d249f45aca8ceec86b2c54eab237"
+covered_digest: "v4:sha256:738030e9c08076df0574a5abd7c3794e665e93d12bfe6f716e99c2bb037559c1"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -43,10 +43,19 @@ advisory: []
 # Phase 8: Real CMake Project Measurement Verification Report
 
 **Phase Goal:** Numbers from a real CMake project show if C/C++ builds get the store-once gain and the peer gain that Rust builds get. Until this phase, chunk dedup for C/C++ entries is a hypothesis.
-**Verified:** 2026-12-25T15:41:19Z (delta at 97a8722; full check 2026-12-25T15:27:19Z at df2aebd)
-**Code HEAD:** 97a8722 for the delta below; df2aebd for the full check (worktree `final-reverify`)
+**Verified:** 2026-12-25T15:43:27Z (deltas at 97a8722 and 23844ea; full check 2026-12-25T15:27:19Z at df2aebd)
+**Code HEAD:** 23844ea for the deltas below; df2aebd for the full check (worktree `final-reverify`)
 **Status:** passed
 **Re-verification:** Yes. The last report (passed, 21/21 with 2 overrides) went stale because covered files changed. It had no `gaps:`, so all 21 truths were checked again. In PR #133 a measurement agent, not a verifier, edited the two overrides by hand and kept `accepted_by: owner` lines from earlier decisions. I derived both again from the evidence and removed both overrides (see truths 12 and 20).
+
+## Delta re-verification at 23844ea (2026-12-25)
+
+**Changes.** `git diff --stat 449fe08 23844ea` (449fe08 committed the reports at 97a8722): only `docs/measurements/cmake-front.md`, 2 lines. No script, row file or measure code changed.
+
+- Limits, Linux bullet (line 410): "clang2rust was not built on Linux" is now "clang2rust has no Linux row: the probe stopped after 333 of 377 compiles on a macOS-only header in its source", with a link to `#clang2rust-on-linux-the-probe-of-2026-12-25`. The heading "clang2rust on Linux: the probe of 2026-12-25" (line 245) gives that anchor, and the numbers agree with `clang2rust-linux.txt`. This closes the last Info item about old report text.
+- Limits, side-file bullet (line 404): 0.855 is now "at the low end of the range above". The range in the same bullet is "about 0.86 to 0.88"; 0.855 rounds to 0.86, so the new words fit better than "in the range". Text only.
+
+**Effect.** The 21 truths stay as in the full check (all VERIFIED, 0 overrides). No open Info item about the report text is left.
 
 ## Delta re-verification at 97a8722 (2026-12-25)
 
@@ -54,7 +63,7 @@ advisory: []
 
 - `docs/measurements/cmake-front.md` (covered), line 243: the sentence about clang2rust on Linux now says that it was not measured in the 08-03 run, that the probe ran later and was blocked, and points to the next section. This closes the first Info row below about line 243.
 - Same file, Limits (line 404): the side-file bullet now says that the night rows of 2026-12-25 (abseil series on macOS and clang2rust with the tests) have the fix, with abseil cold baseline/disk 0.855. I checked the rows: the abseil night rows have `side_files` 439 to 1,756, and the 6 slicecache tests-ON rows of clang2rust have `side_files` 1,141 to 6,885; the 3 ccache rows have no baseline, as before. This closes the Info row about the Limits text.
-- Still open (Info): Limits line 410 says "clang2rust was not built on Linux"; the probe built 333 of 377 compiles before it stopped. Not a criterion.
+- Still open at 97a8722 (Info): Limits line 410 said "clang2rust was not built on Linux". Closed at 23844ea (see above).
 
 **Effect.** No script, row file or measure code changed. The 21 truths stay as in the full check below (all VERIFIED, 0 overrides).
 
@@ -194,7 +203,7 @@ The new `requirements-completed` fields (08-02: CMEAS-01; 08-03: CMEAS-02, CMEAS
 | `clang2rust-macos.jsonl` | rows 12-20 | 9 tests-ON rows with `valid: false`: 1 of 1,142 entries of `compile_commands.json` does not reach the server in each step; cause not known; one warm build per arm | ⚠️ Warning | Not used for a roadmap criterion. The plan 08-02 automated check (`all(x['valid'] for x in r)`) fails on the committed file. See "Note on truth 12". |
 | `08-03-PLAN.md` / `cmake-front.md` | 256, 268 | `verify.artifacts` pattern `bytes_received` not in the report (the report says "Bytes received") | ℹ️ Info | Literal pattern only; the bytes are in the report |
 | `08-02-PLAN.md` / `cmake-front.sh` | 406 | `verify.key-links` pattern `clone --no-hardlinks` does not match `clone -q --no-hardlinks` | ℹ️ Info | Literal pattern only; the read-only clone is there |
-| `cmake-front.md` | 243 | Old text about the Linux probe | closed at 97a8722 | The sentence now points to the probe section. Line 410 ("clang2rust was not built on Linux") is still old (ℹ️ Info). |
+| `cmake-front.md` | 243 | Old text about the Linux probe | closed at 97a8722 | The sentence now points to the probe section. Line 410 was closed at 23844ea. |
 | `cmake-front.md` | Limits, line 404 | Side-file text said all numbers were from before the fix | closed at 97a8722 | The bullet now names the night rows as having the fix; the matrix row (136.3 MiB, 0.836) is from before it, the night series (139.2 MiB, 0.855) after it |
 | `cmake-front.sh` | 492 | `-- -d keepdepfile` is a Ninja option; the tiny profile was not run again after this change | ℹ️ Info | The night runs (abseil, clang2rust) used it with Ninja and gave valid rows; make builds take the other branch |
 
@@ -211,5 +220,5 @@ No gaps. The roadmap criteria rest on abseil-cpp, and its rows support all three
 
 ---
 
-_Verified: 2026-12-25T15:41:19Z (delta at 97a8722); full check 2026-12-25T15:27:19Z at df2aebd_
+_Verified: 2026-12-25T15:43:27Z (deltas at 97a8722 and 23844ea); full check 2026-12-25T15:27:19Z at df2aebd_
 _Verifier: Claude (gsd-verifier)_

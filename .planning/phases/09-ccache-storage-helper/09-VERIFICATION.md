@@ -1,7 +1,7 @@
 ---
 phase: 09-ccache-storage-helper
-verified: 2026-12-25T15:41:45Z
-verified_head: 97a8722
+verified: 2026-12-25T15:43:34Z
+verified_head: 23844ea
 status: passed
 score: 5/5 must-haves verified
 covered_files:
@@ -55,7 +55,7 @@ covered_files:
   - "scripts/measure/cmake-peer.sh"
   - "scripts/measure/cmake-report.py"
   - "scripts/try-installation.sh"
-covered_digest: "v4:sha256:9a602dd7479bbd00f89bf7cfd73e2f444a9810b1031df3b78ea29c3625438aae"
+covered_digest: "v4:sha256:350f714e8cbf1d95a3ca7ffe42ab03a1c8f6b265aea6636cff770998056610e5"
 behavior_unverified: 0
 overrides_applied: 1
 overrides:
@@ -66,7 +66,7 @@ overrides:
 re_verification:
   previous_status: passed
   previous_score: 5/5
-  previous_head: df2aebd (and edb1b19 before it)
+  previous_head: 97a8722 (df2aebd and edb1b19 before it)
   gaps_closed: []
   gaps_remaining: []
   regressions: []
@@ -75,9 +75,27 @@ re_verification:
 # Phase 9: ccache Storage Helper Verification Report
 
 **Phase Goal:** A user of ccache 4.13 or later points ccache at slicecache with one setup command; ccache entries go to the same store with ccache compression off, and other folders and peers get them from the cache.
-**Verified:** 2026-12-25T15:41:45Z, delta at HEAD `97a8722` (branch `bugfix/final-reverify`). The full check before it was at `df2aebd` (2026-12-25T15:28:03Z).
+**Verified:** 2026-12-25T15:43:34Z, delta at HEAD `23844ea`; before it, a delta at `97a8722` (2026-12-25T15:41:45Z) (branch `bugfix/final-reverify`). The full check before it was at `df2aebd` (2026-12-25T15:28:03Z).
 **Status:** passed
 **Re-verification:** Yes. The previous report (passed, 5/5, at `edb1b19`) had no gaps. It became stale because covered files changed in PRs #126 to #133.
+
+## Delta re-verification at `23844ea` (2026-12-25T15:43:34Z)
+
+`git diff --stat 97a8722 23844ea` outside `.planning`: only `docs/measurements/cmake-front.md`,
+2 lines. No code, test, script or measurement row changed.
+
+- **l.404 (side-file bullet)**: 0.855 is now "at the low end of the range above" (the range is
+  "about 0.86 to 0.88"). Exact: 0.8547 is below 0.86 but rounds to it. The value was checked at
+  `97a8722` against the `night-mac` cold row of `abseil-macos.jsonl`.
+- **l.410 (Linux limit)**: "the probe stopped after 333 of 377 compiles on a macOS-only header in
+  its source", with a link to `#clang2rust-on-linux-the-probe-of-2026-12-25`. This agrees with the
+  probe section (heading l.245; l.249: "The cold build stopped after 333 of 377 compiles", and the
+  source includes macOS-only system headers), and the link matches that heading.
+- Neither line is about the ccache path. The section "ccache through slicecache" (l.277-296), the
+  settings that the override names (l.284-286) and both `abseil-ccache-*.jsonl` files did not
+  change.
+
+No cargo test was needed. Result: passed, 5/5.
 
 ## Delta re-verification at `97a8722` (2026-12-25T15:41:45Z)
 
@@ -195,5 +213,5 @@ No gaps. At `df2aebd`, `slicecache setup --ccache` still writes the remote stora
 
 ---
 
-_Verified: 2026-12-25T15:41:45Z (delta at 97a8722); 2026-12-25T15:28:03Z (full, at df2aebd)_
+_Verified: 2026-12-25T15:43:34Z (delta at 23844ea); 2026-12-25T15:41:45Z (delta at 97a8722); 2026-12-25T15:28:03Z (full, at df2aebd)_
 _Verifier: Claude (gsd-verifier)_
