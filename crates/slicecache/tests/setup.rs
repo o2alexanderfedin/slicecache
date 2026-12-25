@@ -591,7 +591,15 @@ fn cmake_uses_the_launcher_and_a_rebuild_gets_hits() {
     machine.stop_server();
     std::fs::remove_dir_all(proj.join("build")).unwrap();
     ok(machine.sh(&configure, &[&proj]));
-    let before = machine.stats();
+    // The store must be open before the build. On a loaded machine the open can take longer
+    // than the patience of a get, and such a get is a miss (PR #97 counts it). `stats` answers
+    // only after the open. The configure can have started the server, so the status of this
+    // start does not count.
+    let _ = machine
+        .command(sccache.as_ref())
+        .arg("--start-server")
+        .output();
+    let before = machine.wait_until("the store open", |s| s.get("uptime_seconds").is_some());
     let (h0, m0) = (number(&before, "hits"), number(&before, "misses"));
     ok(machine.sh(&build, &[&proj]));
     let after = machine.wait_until("2 more hits", |s| number(s, "hits") >= h0 + 2);
