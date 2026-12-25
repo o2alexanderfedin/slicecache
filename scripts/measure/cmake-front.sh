@@ -54,6 +54,8 @@
 # machine in each row, TOOLCHAIN_PEER the toolchain line of the other machine (a row with
 # another toolchain is invalid). HOST_LOAD=orb also records the load of the Mac (OrbStack `mac`).
 # GTEST_DIR (abseil) puts googletest at a fixed path, outside the source tree.
+# EXTRA_ROOTS becomes SLICECACHE_EXTRA_ROOTS of the builds (docs/cpp.md, a dependency outside the
+# project), for example the GTEST_DIR folder; each row records the number of its entries.
 set -euo pipefail
 JOBS=${JOBS:-4}
 NICE=${NICE:-15}
@@ -138,6 +140,7 @@ SLICECACHE_VERSION=$("$SLICECACHE" --version 2>/dev/null || echo unknown)
 # ---------------------------------------------------------------- isolation (D-08 to D-11)
 CCACHE_GIVEN=${CCACHE_BIN:-} # the ccache of the ccache arm; read before the CCACHE_* names go
 max_store=${SLICECACHE_MAX_STORE_BYTES:-214748364800} # 200 GiB; the default 10 GiB evicts
+EXTRA_ROOTS=${EXTRA_ROOTS:-} # given here, not as SLICECACHE_EXTRA_ROOTS of the owner
 for v in $(env | sed -n 's/^\(SCCACHE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CCACHE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(SLICECACHE_[A-Za-z0-9_]*\)=.*/\1/p'); do
   unset "$v"
 done
@@ -150,6 +153,7 @@ chmod 700 "$WORK/private"
 export SLICECACHE_STORE=$WORK/store SLICECACHE_SOCKET=$WORK/daemon.sock
 export SLICECACHE_CONFIG=$WORK/config.toml SLICECACHE_MDNS=false
 export SLICECACHE_MAX_STORE_BYTES=$max_store
+[ -z "$EXTRA_ROOTS" ] || export SLICECACHE_EXTRA_ROOTS=$EXTRA_ROOTS
 export SCCACHE_CONF=$WORK/none.toml SCCACHE_DIR=$WORK/plain SCCACHE_IDLE_TIMEOUT=0
 export RUSTC_WRAPPER= CARGO_INCREMENTAL=0
 if [ -n "${PEER_KEY_FILE:-}" ]; then
@@ -314,7 +318,8 @@ EOF
     WARM_RUNS=${WARM_RUNS:-3}
     GTEST_TAG=${GTEST_TAG:-v1.18.0} # abseil CI uses 1.18.0; 1.15.2 fails on absl::optional_ref tests
     # The headers of googletest are outside the root of abseil, so their path is in the key of each
-    # test compile. Two machines need the same GTEST_DIR (the abseil folders can differ).
+    # test compile. Two machines need the same GTEST_DIR (the abseil folders can differ), or
+    # EXTRA_ROOTS set to the GTEST_DIR of each machine.
     GTEST=${GTEST_DIR:-$WORK/googletest}
     src_prepare() {
       [ -d "$SRC/.git" ] && [ -s "$WORK/commits.txt" ] && [ -d "$GTEST/.git" ] && return 0
@@ -589,7 +594,7 @@ row() {
     "kind=$kind" "slicecache_sha=$SLICECACHE_SHA" "slicecache_version=$SLICECACHE_VERSION" \
     "time_utc=$(now_iso)" "jobs=$JOBS" "nice=$(ps -o nice= -p $$ | tr -d ' ')" "public=$PUBLIC" \
     "home=$HOME" "machine=${MACHINE:-}" "toolchain=$(toolchain_text)" \
-    "toolchain_peer=${TOOLCHAIN_PEER:-}" "build_sys=$BUILD_SYS" "$@" <<'PY'
+    "toolchain_peer=${TOOLCHAIN_PEER:-}" "build_sys=$BUILD_SYS" "extra_roots=$EXTRA_ROOTS" "$@" <<'PY'
 import json, os, sys
 rows, tmp, work = sys.argv[1:4]
 kv = dict(a.split("=", 1) for a in sys.argv[4:])
@@ -641,6 +646,8 @@ for key, name in (("host_load", "host-load"), ("host_load_before", "host-load-be
         r[key] = float(v[0])
 if kv.get("machine"):
     r["machine"] = kv["machine"]
+if kv.get("extra_roots"):
+    r["extra_roots"] = len([e for e in kv["extra_roots"].split(":") if e])
 r["toolchain"] = kv["toolchain"]
 if kv.get("toolchain_peer"):
     r["toolchain_peer"] = kv["toolchain_peer"]
