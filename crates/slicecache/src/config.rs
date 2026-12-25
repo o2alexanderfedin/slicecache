@@ -216,13 +216,20 @@ pub fn old_sccache_socket(store: &Path) -> PathBuf {
 
 /// The config file (it may be absent) and the store folder, as a daemon with these settings
 /// finds them: the flag or variable, else the default file; the flag or variable, else the
-/// file, else the default store. A config file that cannot be read is an error.
+/// file, else the default store. A config file that cannot be read is an error, and so is an
+/// absent file that the flag or variable names, as in [`resolve`].
 pub fn config_and_store(args: &ConfigArgs) -> Result<(PathBuf, PathBuf)> {
     let config = match &args.config {
         Some(path) => absolute(path)?,
         None => default_file().context("HOME is not set")?,
     };
-    let file = read_file(&config)?.unwrap_or_default();
+    let file = match (read_file(&config)?, &args.config) {
+        (Some(file), _) => file,
+        (None, None) => FileConfig::default(),
+        (None, Some(path)) => {
+            bail!("the config file {} does not exist", path.display())
+        }
+    };
     let store = match &args.store {
         Some(path) => absolute(path)?,
         None => file.store.or_else(default_store).context(
@@ -463,6 +470,23 @@ mod tests {
         assert_eq!(crsh_socket(store), folder.join("aeda8ea9a24d1649.crsh"));
         assert_eq!(sccache_socket(store), folder.join("aeda8ea9a24d1649.sock"));
         assert_ne!(old_sccache_socket(store), sccache_socket(store));
+    }
+
+    #[test]
+    fn config_and_store_refuses_an_absent_file_that_is_named() {
+        let folder = tempfile::tempdir().unwrap();
+        let absent = folder.path().join("absent.toml");
+        let text = format!(
+            "{:#}",
+            config_and_store(&args(absent.clone(), None)).unwrap_err()
+        );
+        assert!(text.contains("does not exist"), "{text}");
+        assert!(resolve(args(absent, None)).is_err(), "the same as resolve");
+        let file = folder.path().join("config.toml");
+        std::fs::write(&file, "").unwrap();
+        let (config, store) = config_and_store(&args(file.clone(), None)).unwrap();
+        assert_eq!(config, file);
+        assert_eq!(store, PathBuf::from("/tmp/slicecache-test-store"));
     }
 
     #[test]

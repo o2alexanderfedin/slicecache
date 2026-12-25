@@ -29,7 +29,7 @@ Setup also warns about settings that send each compile through two caches. Two c
 
 - `CC` or `CXX` names a compiler cache (`ccache`, `sccache`, `distcc`, `icecc` or `buildcache`). Set it to the compiler only.
 - A compiler on `PATH` (`cc`, `gcc`, `clang` and the others) is a compiler cache, for example a folder of ccache in front of `PATH`. Remove that folder from `PATH`.
-- `CCACHE_*` variables are set. They matter only if ccache also wraps your compiler. `CCACHE_BASEDIR` is not in this warning, because the ccache path needs it (see [ccache](#ccache)). `CCACHE_NOHASHDIR` gets its own warning when the ccache path is on.
+- `CCACHE_*` variables are set. They matter only if ccache also wraps your compiler. `CCACHE_BASEDIR` is not in this warning, because the ccache path needs it (see [ccache](#ccache)). `CCACHE_NOHASHDIR` gets its own warning when the ccache path is on. The three variables of the ccache group (see [ccache](#ccache)) are in this warning only when `env.sh` has no ccache group or sets other values, for example in a shell that kept them after `--off`, or with another remote storage.
 - `CMAKE_C_COMPILER_LAUNCHER` or `CMAKE_CXX_COMPILER_LAUNCHER` has another value. The value that is set last wins.
 
 After you fix one of these, configure the build folders again: a build folder keeps the launcher of its first configure.
@@ -59,7 +59,7 @@ slicecache changes the paths only for a compiler with the name of GCC or Clang: 
 
 slicecache can also keep the entries of ccache. ccache 4.13 or later starts the helper program `ccache-storage-slicecache`. The helper sends each request of ccache to the slicecache server of the store.
 
-To switch it on, run `slicecache setup --ccache`, or add `-s -- --ccache` to the install command. Setup refuses, and changes nothing, when ccache is not on `PATH` or is older than 4.13.
+To switch it on, run `slicecache setup --ccache`, or add `-s -- --ccache` to the install command. Setup refuses, and changes nothing, when ccache is not on `PATH` or is older than 4.13, or when the config file of `--config` is not there. It also stops when the helper program cannot start.
 
 Setup adds a group of lines to `env.sh`. The group starts with `if [ -x '<helper>' ]`, so it sets the variables only when the helper program is there:
 
@@ -69,7 +69,7 @@ Setup adds a group of lines to `env.sh`. The group starts with `if [ -x '<helper
 | `CCACHE_REMOTE_ONLY` | `1` | ccache keeps one copy only, in the slicecache store (`remote_only`). It keeps no copy in its own folder |
 | `CCACHE_NOCOMPRESS` | `1` | ccache does not compress its entries (compression off), so the same parts of two entries are kept one time |
 
-Shells that are open do not get the variables: run the `C/C++:` line of setup in them. A later `slicecache setup` keeps the group.
+Shells that are open do not get the variables: run the `C/C++:` line of setup in them. A later `slicecache setup` keeps the group as it is, also when `--store` or `--config` changed. To use the new settings, run `slicecache setup --ccache` again.
 
 ccache is only used where a build calls it, for example `CC = ccache cc` in a Makefile. Setup does not put ccache in front of a compiler.
 
@@ -89,11 +89,11 @@ To get hits from another folder, a ccache build needs two settings. Setup does n
 - `base_dir` (`CCACHE_BASEDIR`) set to the project folder. ccache then keys the paths in the folder as relative paths.
 - `-ffile-prefix-map=<project folder>=.` in the compile flags, for example in `CMAKE_C_FLAGS`. The object then holds relative paths only. The ccache path does not add this flag: ccache runs the compiler, and slicecache only keeps the entries.
 
-Do not set `hash_dir = false` (`CCACHE_NOHASHDIR`). With the prefix map, ccache gets hits from another folder without it. Without the prefix map, it gives the second folder the object of the first folder, with the paths of the first folder in its debug info. Setup warns when `CCACHE_NOHASHDIR` is set and the ccache path is on.
+Do not set `hash_dir = false` (`CCACHE_NOHASHDIR`). With the prefix map, ccache gets hits from another folder without it. Without the prefix map, it gives the second folder the object of the first folder, with the paths of the first folder in its debug info. Setup warns when the ccache path is on and `CCACHE_NOHASHDIR` is set, or the config file of ccache has `hash_dir = false` (and `CCACHE_HASHDIR` is not set). Setup looks for this file as ccache does: `CCACHE_CONFIGPATH`, `$CCACHE_DIR/ccache.conf`, `~/.ccache/ccache.conf`, `$XDG_CONFIG_HOME/ccache/ccache.conf`, then `~/Library/Preferences/ccache/ccache.conf` (macOS) or `~/.config/ccache/ccache.conf`. It does not read the system-wide config file of ccache.
 
 **One copy.** With `remote_only`, ccache has no local copy of an entry. When slicecache has a fault, each compile is a miss, also for a file that you compiled a short time before.
 
-**Switch it off.** `slicecache setup --off` removes `env.sh` with the ccache lines. For shells that are open, setup prints the command:
+**Switch it off.** `slicecache setup --ccache --off` removes only the ccache lines from `env.sh`. The launcher for CMake and the cargo switch stay on. `slicecache setup --off` switches off all: it removes `env.sh` with the ccache lines. For shells that are open, setup prints the command:
 
 ```sh
 unset CCACHE_REMOTE_STORAGE CCACHE_REMOTE_ONLY CCACHE_NOCOMPRESS

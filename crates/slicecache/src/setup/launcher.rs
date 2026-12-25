@@ -76,6 +76,23 @@ pub fn with_group(old: &str, header: &str, group: &str) -> Result<String> {
     Ok(text)
 }
 
+/// The text with no group whose first line is `header`. The other groups stay as they are.
+pub fn without_group(old: &str, header: &str) -> Result<String> {
+    check_ours(old)?;
+    let mut text = String::new();
+    let mut in_group = false;
+    for line in old.split_inclusive('\n') {
+        let bare = line.trim_end_matches(['\n', '\r']);
+        if bare.starts_with(GROUP_START) {
+            in_group = bare == header;
+        }
+        if !in_group {
+            text += line;
+        }
+    }
+    Ok(text)
+}
+
 /// The line that sources the file. It does nothing, and exits 0, when the file is not there:
 /// as the last line of a profile, it gives the status of `. <profile>` in a `set -e` script.
 pub fn source_line(env_file: &str) -> Result<String> {
@@ -242,6 +259,14 @@ mod tests {
         let again = with_group(&launcher, "# slicecache: mine", changed).unwrap();
         assert_eq!(again, launcher);
         assert!(with_group("export X=1\n", "# slicecache: mine", mine).is_err());
+        let gone = without_group(&launcher, "# slicecache: mine").unwrap();
+        assert_eq!(
+            gone,
+            env_text("/p/sccache", &format!("{MARKER}\n{other}")).unwrap()
+        );
+        assert_eq!(without_group(&gone, "# slicecache: mine").unwrap(), gone);
+        assert_eq!(without_group("", "# slicecache: mine").unwrap(), "");
+        assert!(without_group("export X=1\n", "# slicecache: mine").is_err());
         assert_eq!(
             with_group("", "# slicecache: mine", mine).unwrap(),
             format!("{MARKER}\n{mine}")

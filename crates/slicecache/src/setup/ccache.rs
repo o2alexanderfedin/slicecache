@@ -23,16 +23,20 @@ pub const HELPER: &str = "ccache-storage-slicecache";
 /// The first ccache with storage helpers.
 pub const MIN_VERSION: (u32, u32, u32) = (4, 13, 0);
 
-/// The version in the first line of `ccache --version`: `ccache version X.Y[.Z]`.
+/// The version in the first line of `ccache --version`: `ccache version X.Y[.Z]`. Each part is
+/// its leading digits, so `4.13-dev` is 4.13.0 and `4.14.0~rc1` is 4.14.0.
 pub fn version(text: &str) -> Option<(u32, u32, u32)> {
     let first = text.lines().next()?;
     let mut parts = first.strip_prefix("ccache version ")?.trim().split('.');
-    let mut part = || parts.next().map(str::parse::<u32>);
-    match (part(), part(), part()) {
-        (Some(Ok(major)), Some(Ok(minor)), None) => Some((major, minor, 0)),
-        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch))) => Some((major, minor, patch)),
-        _ => None,
-    }
+    let mut part = || {
+        let part = parts.next()?;
+        let end = part
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(part.len());
+        part[..end].parse::<u32>().ok()
+    };
+    let (major, minor) = (part()?, part()?);
+    Some((major, minor, part().unwrap_or(0)))
 }
 
 pub fn new_enough(version: (u32, u32, u32)) -> bool {
@@ -109,11 +113,16 @@ mod tests {
             Some((4, 14, 3))
         );
         assert_eq!(version("ccache version 4.13\n"), Some((4, 13, 0)));
+        assert_eq!(version("ccache version 4.13-dev\n"), Some((4, 13, 0)));
+        assert_eq!(version("ccache version 4.14.0~rc1\n"), Some((4, 14, 0)));
+        assert_eq!(version("ccache version 4.15.1+git\n"), Some((4, 15, 1)));
         for text in [
             "",
             "ccache 4.14\n",
             "version 4.14.3",
             "ccache version x.y\n",
+            "ccache version 4\n",
+            "ccache version 4.x\n",
         ] {
             assert_eq!(version(text), None, "{text}");
         }
