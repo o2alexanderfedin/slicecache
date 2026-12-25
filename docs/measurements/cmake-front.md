@@ -1,6 +1,6 @@
 # C/C++ through slicecache: real CMake projects
 
-abseil-cpp with Apple clang on macOS: every warm build and the build in a second folder got all 439 compiles from the cache, and used 5.8 times (warm) and 4.9 times (second folder) less CPU than a build with no cache (4 jobs, nice 15). The store keeps the plain entries in 0.23 of their size, but for one build a cache that keeps each object file once with zstd level 1 is about 16% smaller; chunk dedup only pays across versions (after 4 commits: 0.97).
+abseil-cpp with Apple clang on macOS: the warm build and the build in a second folder got all 439 compiles from the cache, and used 5.8 times (warm) and 4.9 times (second folder) less CPU than a build with no cache (4 jobs, nice 15). The store keeps the plain entries in 0.23 of their size, but for one build a cache that keeps each object file once with zstd level 1 is about 16% smaller; chunk dedup only pays across versions (after 4 commits: 0.97).
 
 abseil-cpp with GCC 13.3 on Linux (an OrbStack machine): the same hits as on macOS in every step (439 of 439 warm and in a second folder, 0 not cacheable), and warm builds used 11 to 14 times less CPU than a build with no cache. The store is 0.205 of the plain entries, but 32% larger than a per-file zstd cache for one build (0.76), and the gap closes to 0.89 after 4 commits.
 
@@ -174,7 +174,7 @@ abseil-cpp with GCC 13.3 (Ubuntu 24.04) on `slicecache-a`, an OrbStack machine o
 
 Before any Linux number, the C/C++ tests of slicecache ran on this machine with GCC as `cc`: `SLICECACHE_TEST_REQUIRE_TOOLS=ninja cargo test -p slicecache --test cpp` passed (19 of 19). This closes the open item of Phase 6 (GCC never executed).
 
-**Timings:** each build ran with 4 jobs (`cmake --build -j 4`) at nice 15 in the machine. The machine shares the processor of the Mac, and other work ran on the Mac (load average of the Mac 21 to 38 during these builds; the rows record it). So the times compare the builds of this table with each other; they are not absolute figures, and they cannot be compared with the macOS times (other compiler, other processor).
+**Timings:** each build ran with 4 jobs (`cmake --build -j 4`) at nice 15 in the machine. The machine shares the processor of the Mac, and other work ran on the Mac (load average of the Mac 21 to 38 during these builds; the rows record it). So the times compare the builds of this table with each other; they are not absolute figures, and they cannot be compared with the macOS times (other compiler, and a virtual machine with 8 cores).
 
 ### macOS and Linux side by side
 
@@ -184,7 +184,7 @@ Before any Linux number, the C/C++ tests of slicecache ran on this machine with 
 | Not cacheable | 0 | 0 |
 | Warm hits | 439 (one run) | 439, 439, 439 |
 | Second folder (git worktree) | 439 (100%) | 439 (100%) |
-| Series hits c2, c3, c4 | 438, 377, 439 | 438, 377, 439 |
+| Series hits c2, c3, c4 | 438, 377, 439 (08-01) | 438, 377, 439 |
 | Plain entry bytes, one build | 719.0 MiB | 1,002.3 MiB |
 | Store disk bytes, one build | 162.9 MiB | 205.1 MiB |
 | disk/entry: one build, after the series | 0.227, 0.177 (08-01) | 0.205, 0.160 |
@@ -309,7 +309,7 @@ All builds ran with 4 jobs at nice 15 on a shared machine (the Mac also ran a lo
 | Peer, B: received / entry bytes | 0.165 | 0.161 |
 | Store on disk, one build (MiB) | 179 (macOS), 213 (Linux) | 163 (macOS), 205 (Linux) |
 
-(*) The macOS rows of the sccache path are from the matrix of 2026-12-24 (`matrix/cpp-abseil.jsonl`, `time_utc` 07:47:54Z warm and 07:56:09Z folder), with 4 jobs at nice 15, as the ccache rows of this section. They ran on another day, at a load of 28 to 38 against 13 to 20, so compare the CPU times only roughly. The Linux rows of both paths were taken in the same way (4 jobs, nice 15, the same two machines).
+(*) The macOS rows of the sccache path are from the matrix of 2026-12-24 (`matrix/cpp-abseil.jsonl`, `time_utc` 07:47:54Z warm and 07:56:09Z folder), with 4 jobs at nice 15, as the ccache rows of this section. They ran in another run (the ccache rows: 04:29:56Z to 04:38:35Z, slicecache `560358d`; these rows: slicecache `61ea9d2`), at a load of 28 to 38 against 13 to 20, so compare the CPU times only roughly. The Linux rows of both paths were taken in the same way (4 jobs, nice 15, the same two machines).
 
 - **A hit costs less CPU with ccache:** all 439 hits were direct hits, so ccache did not run the preprocessor. The sccache path runs the preprocessor for each hit. From the peer, B used about half the CPU of the sccache path. On clang2rust this gain is not there, because the clang headers turn ccache's direct mode off (see [clang2rust](#clang2rust-on-macos)).
 - **A miss costs the same:** the cold build on machine A used 1,706 s of CPU with ccache and 1,730 s with the sccache path.
