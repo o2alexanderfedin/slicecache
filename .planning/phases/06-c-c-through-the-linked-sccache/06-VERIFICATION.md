@@ -1,6 +1,6 @@
 ---
 phase: 06-c-c-through-the-linked-sccache
-verified: 2026-12-25T05:26:32Z
+verified: 2026-12-25T06:15:54Z
 status: passed
 score: 11/11 must-haves verified
 covered_files:
@@ -30,7 +30,7 @@ covered_files:
   - "third_party/sccache/src/compiler/path_defines.rs"
   - "third_party/sccache/src/lib.rs"
   - "third_party/sccache/src/server.rs"
-covered_digest: "v4:sha256:eb6432c940d2685f200d77ec384669549794ca50f052bcc2e40d1a6aaf4026cf"
+covered_digest: "v4:sha256:de5dc1ce7af2b611979eb9390446e3a4301785f77e43f3b60b7eb549302a391f"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -44,10 +44,27 @@ re_verification:
 # Phase 6: C/C++ Through the Linked sccache Verification Report
 
 **Phase Goal:** A C or C++ compile through the linked sccache is stored in slicecache, and a second clone in another folder gets it from the cache, with objects that hold no path of the first clone and with correct dependency files. Each test for this work uses its own store, config, socket and sccache folder.
-**Verified:** 2026-12-25T05:26:32Z
-**Code HEAD:** develop 90a535b (worktree 018265f = 90a535b plus planning-only commits). Fork submodule `third_party/sccache` at 2c5d2d4d.
+**Verified:** 2026-12-25T06:15:54Z (delta re-verification at develop edb1b19). Full check before that: 2026-12-25T05:26:32Z at develop 90a535b.
+**Code HEAD:** develop edb1b19 for this delta. Full check: develop 90a535b (worktree 018265f = 90a535b plus planning-only commits). Fork submodule `third_party/sccache` at 2c5d2d4d.
 **Status:** passed
 **Re-verification:** Yes. The last report (passed, 11/11, HEAD 0a95b15, fork 8331af9d) went stale because covered files changed. It had no `gaps:`, so I checked all 11 truths again in full on this HEAD.
+
+## Delta re-verification at edb1b19 (2026-12-25)
+
+**Why the report showed stale.** The stored digest changed only because `.github/workflows/rust.yml` changed (PR #123 adds the `fork` job). Proof: with `rust.yml` put back to its 90a535b bytes for a moment, `verification.fingerprint` over the same 20 files gives the stored digest `eb6432c9...` again. So the other 25 covered files, and all eight fork files at 2c5d2d4d, have the same bytes as at the full check. The fork files were also named in the stale message, but that name list is an advisory time check, not the digest. The superproject `git log` gives no commit time for a path in a submodule (`git log -- third_party/sccache/src/lib.rs` prints nothing). So the tool used the mtime of each fork file, which is the checkout time of this worktree (06:11:37Z). That is later than the commit time of the report (05:32:27Z). The fork content did not change: `git diff 90a535b edb1b19 -- third_party/sccache` is empty, and `git submodule status` shows 2c5d2d4d with no `+` or `-`.
+
+**Changes since 90a535b.** `git diff --stat 90a535b edb1b19`:
+
+- `.github/workflows/rust.yml` (covered): adds the job `fork` only. It checks out the submodule and runs `cargo test --lib --locked` in `third_party/sccache`. The `rust` and `macos` jobs did not change.
+- `crates/slicecache/tests/setup.rs`: one new phase 7 test (guarded CMake project in two worktrees). Not a phase 6 file. No product code changed.
+- `docs/cpp.md`, `docs/measurements/path-defines.md`: text only.
+- `.planning` files.
+
+No file in `crates/slicecache/src`, `tests/cpp.rs`, `tests/cpp_faults.rs`, `tests/sccache.rs`, `tests/common` or the fork changed. Thus no truth below changed in behavior, and all 11 stay VERIFIED on the evidence of the full check.
+
+**New evidence.** CI run 51737432788 on develop at edb1b19, job `sccache fork`: success. The log shows `Submodule path 'third_party/sccache': checked out '2c5d2d4d...'`, then `test result: ok. 789 passed; 0 failed`. The four cases of `direct_mode_does_not_share_a_path_define_that_reaches_the_object` are `ok`. This replaces these older statements in the body below: Evidence scope item 4, the "fork test not run here" part of Truth 10, the "Fork unit tests ... SKIP" row in Behavioral Spot-Checks, and the "fork unit tests" Info row in Anti-Patterns. The `rust.yml` row in Required Artifacts now also adds the `fork` job. The `rust` and `macos` jobs of this run were still running when I wrote this note, so I do not cite them. The PR runs of the two parent branches ended with success (#123 at 66d6f0d, #124 at 3512aa4).
+
+**Not run by me:** no cargo, no measurements, no VMs.
 
 ## What changed since the last report (0a95b15..90a535b)
 
@@ -176,5 +193,5 @@ No gaps. Since the last report, PR #120 (compiler version floor), PR #121 (socke
 
 ---
 
-_Verified: 2026-12-25T05:26:32Z_
+_Verified: 2026-12-25T06:15:54Z (delta at edb1b19); full check 2026-12-25T05:26:32Z at 90a535b_
 _Verifier: Claude (gsd-verifier)_
