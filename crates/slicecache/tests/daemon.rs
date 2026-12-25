@@ -124,7 +124,7 @@ fn a_stale_socket_is_left_to_the_daemon_that_has_the_lock() {
     let text = store.refusal();
     assert!(text.contains(path_text(&socket)), "{text}");
     assert!(socket.exists());
-    drop(lock);
+    common::give_back(lock).unwrap();
     store.start();
 }
 
