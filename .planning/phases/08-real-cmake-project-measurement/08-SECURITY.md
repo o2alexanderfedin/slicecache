@@ -57,8 +57,8 @@ created: "2026-12-24"
 
 | Risk ID | Threat Ref | Rationale | Accepted By | Date |
 |---------|------------|-----------|-------------|------|
-| AR-08-01 | T-08-03 | abseil and googletest are pinned to recorded commits and their CMake code runs as the user, as in any build of them. Only in WORK | plan 08-01 (owner) | 2026-12-21 |
-| AR-08-02 | T-08-09 | apt.llvm.org is the official LLVM source with its signing key, used only in the two measurement machines and only under D-28. D-28 was not run, so nothing was installed from it | plan 08-03 (owner) | 2026-12-23 |
+| AR-08-01 | T-08-03 | abseil and googletest are pinned to recorded commits and their CMake code runs as the user, as in any build of them. Only in WORK | `accept` disposition in the 08-01 plan threat model; recorded by this audit | 2026-12-24 |
+| AR-08-02 | T-08-09 | apt.llvm.org is the official LLVM source with its signing key, used only in the two measurement machines and only under D-28. D-28 was not run, so nothing was installed from it | `accept` disposition in the 08-03 plan threat model; recorded by this audit | 2026-12-24 |
 
 ---
 
