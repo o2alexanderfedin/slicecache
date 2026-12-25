@@ -949,6 +949,22 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_that_is_a_link_stays_a_link() {
+        // As a manager of dotfiles links a profile into its own folder.
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("dotfiles");
+        let link = folder.path().join(".profile");
+        std::fs::write(&target, "old\n").unwrap();
+        std::fs::set_permissions(&target, Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        write(&link, "new\n", 0o644).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+    }
+
+    #[test]
     fn settings_of_the_user_are_not_changed() {
         for text in [
             "[build]\nrustc-wrapper = \"other\"\n",
