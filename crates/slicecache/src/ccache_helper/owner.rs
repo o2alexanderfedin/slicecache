@@ -255,6 +255,10 @@ impl OwnerBackend {
 
     /// `None` when no owner runs: no socket file, or nobody listens on it.
     async fn try_connect(&self, owner: &Path) -> Option<Result<Client, Fault>> {
+        if let Some(why) = open_folder(owner) {
+            self.state.lock().unwrap().owner = Err(why.clone());
+            return Some(Err(Fault(why)));
+        }
         let found = Client::connect(owner, self.max_value).await;
         let mut state = self.state.lock().unwrap();
         match found {
@@ -367,6 +371,28 @@ impl Backend for OwnerBackend {
             identity: format!("slicecache {}", env!("CARGO_PKG_VERSION")),
             diagnostics: vec![owner, format!("config: {}", self.config.display())],
         }
+    }
+}
+
+/// Why the folder of the owner socket is not safe to use, if it exists: it must be ours and
+/// closed to other users. Another user can make the folder in `/tmp` first and listen there;
+/// the owner refuses such a folder, and the helper must not talk to the socket in it.
+fn open_folder(owner: &Path) -> Option<String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let folder = owner.parent()?;
+    let meta = match std::fs::metadata(folder) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        Err(e) => return Some(format!("the folder {}: {e}", folder.display())),
+    };
+    let ours = meta.uid() == rustix::process::geteuid().as_raw();
+    match ours && meta.permissions().mode() & 0o077 == 0 {
+        true => None,
+        false => Some(format!(
+            "other users own or can open the folder {} of the store owner socket; \
+             the helper does not use it",
+            folder.display()
+        )),
     }
 }
 
@@ -500,6 +526,12 @@ mod tests {
     /// A backend for the owner socket of a temp folder. `owner` is what a start binds.
     fn test(owner: Option<Arc<FakeOwner>>) -> Test {
         let folder = tempfile::tempdir().unwrap();
+        // As the folder of a real owner socket: closed to other users.
+        std::fs::set_permissions(
+            folder.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
         let path = folder.path().join("owner.crsh");
         let server = folder.path().join("server.sock");
         let clock = VirtualClock::new();
@@ -544,6 +576,26 @@ mod tests {
 
     fn pool(backend: &OwnerBackend) -> usize {
         backend.state.lock().unwrap().pool.len()
+    }
+
+    /// Another user can make the socket folder in `/tmp` first and listen there. Then the
+    /// helper must not send entries to that socket or take objects from it.
+    #[tokio::test]
+    async fn an_owner_socket_in_a_folder_that_others_can_open_gets_no_request() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = test(None);
+        let owner = Arc::new(FakeOwner::default());
+        serve(&t.path, owner.clone());
+        let folder = t.path.parent().unwrap();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fault = t.backend.get(b"k").await.unwrap_err();
+        assert!(fault.0.contains("other users"), "{fault:?}");
+        assert_eq!(owner.requests(), 0);
+        assert_eq!(
+            t.starter.calls(),
+            0,
+            "no start for a folder that is not private"
+        );
     }
 
     #[tokio::test]
