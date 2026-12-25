@@ -228,6 +228,13 @@ Full table (raw rows: `cmake-front/abseil-linux.jsonl`; the load is of the machi
 
 clang2rust on Linux was not measured (D-28): the time rule of this run allowed only the builds that the success criteria need, and the probe adds the install of LLVM 22 and a Rust nightly on both machines, a cold build on A (47 minutes at 4 jobs on the Mac) and the peer builds on B. Linux stays abseil only (`cmake-front/clang2rust-linux.txt`).
 
+### clang2rust on Linux: the probe of 2026-12-25
+
+A later probe on `slicecache-a` (LLVM 22.1.8, slicecache `a6ec89a`, the src part without the tests, 8 jobs at nice 15) tried cold, warm and the second folder once each. It gave no row:
+
+- **The blocker:** the C++ source of clang2rust does not compile on Linux. One source file includes macOS-only system headers (the Mach kernel interface) with no platform guard. The cold build stopped after 333 of 377 compiles. A fix in clang2rust is necessary before a Linux number is possible; this measurement does not change the project.
+- **The toolchain worked** after these additions to the machine: CMake 4.4.4 (CMake 3.28 does not know `cxx_std_26`), `libc++-22-dev` and `libc++abi-22-dev` (the configure check for header units uses `-stdlib=libc++`), `libstdc++-14-dev` (the header `<print>`; GCC 13 does not have it), and the Rust toolchain `nightly-2026-02-11` (with `rustc-dev`, `llvm-tools`, `rust-src`). CMake 4.4.4 was in a temporary folder and is removed; the packages and the Rust toolchain stay on the machine.
+
 ## Two machines
 
 `scripts/measure/cmake-peer.sh peer abseil` on `slicecache-a` (A) and `slicecache-b` (B), with GCC 13.3 on both. A builds abseil cold with peering on (the fill) and then serves its store. B, with the same group key and an empty store, builds the same commit 3 times; its store is deleted before each run. Then B builds once with no cache and once from its own full store (the store of the third peer run). B's folder has another length than A's (`~/cmeas/abseil-peer-machine-b/src` against `~/cmeas/abseil-peer-a/src`), so the root rule of Phase 6 works across machines. googletest is at the same path on both machines (see Limits). Both machines had the same compiler, cmake and package versions (each row checks this).
