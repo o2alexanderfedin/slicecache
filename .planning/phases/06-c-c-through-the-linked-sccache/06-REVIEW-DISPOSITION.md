@@ -29,9 +29,9 @@ findings:
     title: "The new integration case does not check the object bytes"
   - id: IN-01
     severity: info
-    disposition: open
+    disposition: fixed
     title: "A `-D` after `-Xclang` is invisible to rule K, so `-Xclang -DX=<root>/a` with a debug-macro flag still shares the key"
-open: 7
+open: 6
 total: 7
 recorded: 2026-12-25T02:02:32.161Z
 ---
@@ -46,7 +46,7 @@ recorded: 2026-12-25T02:02:32.161Z
 | IN-03 | info | open | - |
 | IN-04 | info | open | - |
 | IN-05 | info | open | - |
-| IN-01 | info | open | - (not in the current review) |
+| IN-01 | info | fixed | PR #103 (listed as resolved in 06-REVIEW.md) |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
