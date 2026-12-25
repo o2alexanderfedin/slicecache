@@ -12,7 +12,7 @@ clang2rust (the owner's project, LLVM 22 clang) on macOS: warm builds and a work
 
 ## abseil-cpp on macOS (Apple clang)
 
-These rows come from the C/C++ matrix of 2026-12-24, which ran each build with 4 jobs at nice 15: the Darwin rows of the arms `none` and `slicecache` in [matrix/cpp-abseil.jsonl](matrix/cpp-abseil.jsonl), `time_utc` 2026-12-24T07:33:01Z (no cache) to 07:56:09Z (second folder), slicecache at `61ea9d2`. The setup of the matrix is in [matrix/c-cpp.md](matrix/c-cpp.md). The series c2 to c4 ran only in plan 08-01 (see [Series](#series-plan-08-01)).
+These rows come from the C/C++ matrix of 2026-12-24, which ran each build with 4 jobs at nice 15: the Darwin rows of the arms `none` and `slicecache` in [matrix/cpp-abseil.jsonl](matrix/cpp-abseil.jsonl), `time_utc` 2026-12-24T07:33:01Z (no cache) to 07:56:09Z (second folder), slicecache at `61ea9d2`. The setup of the matrix is in [matrix/c-cpp.md](matrix/c-cpp.md). The series c2 to c4 ran on the night of 2026-12-25 (see [Series](#series-night-of-2026-12-25)).
 
 | Build | C/C++ hits of 439 | CPU (s) | Wall (s) |
 |---|---|---|---|
@@ -21,7 +21,7 @@ These rows come from the C/C++ matrix of 2026-12-24, which ran each build with 4
 | Warm | 439 | 273 | 57 |
 | Second folder (git worktree) | 439 | 321 | 73 |
 
-Superseded: the plan 08-01 rows of 2026-12-22 (`cmake-front/abseil-macos.jsonl`) ran before the rule of 4 jobs (ninja's default number of jobs, load 41 to 168); only their series rows are used below.
+Superseded: the plan 08-01 rows of 2026-12-22 (`cmake-front/abseil-macos.jsonl`) ran before the rule of 4 jobs (ninja's default number of jobs, load 41 to 168), and are not used.
 
 The v1.0 figures for Rust (SliceFS through the same `sccache`), for comparison:
 
@@ -47,7 +47,7 @@ Full table from `scripts/measure/cmake-report.py` (the four rows above, from `ma
 
 - N is the number of C and C++ entries in `compile_commands.json`: 439 (abseil with its tests, and googletest).
 - **Non-cacheable compiles: 0** in every build. sccache's `not_cached` map was empty in all rows.
-- Cold: 2 hits (the 08-01 run: 1). A few compiles in abseil have the same key (the same source and flags in two targets), so the store has 435 entries for 439 compiles.
+- Cold: 2 hits (the 08-01 run: 1; the night series: 2). A few compiles in abseil have the same key (the same source and flags in two targets), so the store has 435 entries for 439 compiles.
 - Warm: 439 of 439.
 - Second folder: 439 of 439. The second folder is a git worktree of the same commit at another path. The path gate found no object of the second folder with a path of the first folder, and a second `ninja -n` had no compile step. abseil has no path of the build folder in a `-D` string, so no compile stays per folder (the `tiny` self-test covers that case: there exactly that one compile misses).
 - ctest on the builds from the cache: 359 of 359 tests passed on the warm build and on the second folder, the same as on the build with no cache (359 of 359).
@@ -63,20 +63,23 @@ slicecache stores sccache entries as plain bytes, so `entry_bytes` is the size o
 - One build: the store uses 0.227 of the plain entry bytes. The baseline is smaller still: 136.3 MiB against 162.9 MiB. In one build the objects have few equal chunks, and zstd over a whole file packs better than zstd over chunks of about 8 KiB. **Within one build, chunk dedup gives nothing against per-file zstd; the store is about 20% larger** (the baseline counts only the object files; see Limits).
 - No eviction and no refusal in any row.
 
-### Series (plan 08-01)
+### Series (night of 2026-12-25)
 
-The matrix of 2026-12-24 has no series. These rows are from plan 08-01 (2026-12-22, `cmake-front/abseil-macos.jsonl`), with its own store, before the rule of 4 jobs. Hits and bytes do not depend on the load; the times do, so compare them only roughly.
+These rows replace the series of plan 08-01. They ran on 2026-12-25 (`time_utc` 09:49:49Z to 09:56:09Z) with their own store, with 4 jobs at nice 15, slicecache at `2671d71`, the same abseil commits c1 to c4 as the matrix (pin `c74b5eef`). The load of the Mac was 9.4 to 23.4. Rows: the 4 rows with `"run": "night-mac"` in `cmake-front/abseil-macos.jsonl`. A first run of the same night took the newest abseil master by mistake (no pin) and is not used.
 
-| Build | C/C++ hits of 439 | Entries | Plain entry bytes (MiB) | Store disk bytes (MiB) | disk/entry | Baseline: distinct files | Baseline zstd-1 (MiB) | baseline/disk | CPU (s) |
-|---|---|---|---|---|---|---|---|---|---|
-| Cold c1 (start of the series) | 1 | 435 | 719.2 | 162.1 | 0.225 | 435 | 136.3 | 0.841 | 1726 |
-| c2 (an import of CCTZ: 2 files, 1 of them in the build) | 438 | 436 | 720.1 | 162.3 | 0.225 | 436 | 136.5 | 0.841 | 350 |
-| c3 (a change in `absl/strings/cord.h`) | 377 | 498 | 1,037.7 | 183.9 | 0.177 | 472 | 179.2 | 0.974 | 804 |
-| c4 (comments in `str_split.h`) | 439 | 498 | 1,037.7 | 183.9 | 0.177 | 472 | 179.2 | 0.974 | 361 |
+| Build | C/C++ hits of 439 | Entries | Plain entry bytes (MiB) | Store disk bytes (MiB) | disk/entry | Baseline: distinct files | Baseline zstd-1 (MiB) | baseline/disk | Wall (s) | CPU (s) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Cold c1 (start of the series) | 2 | 435 | 719.3 | 162.9 | 0.226 | 435 | 139.2 | 0.855 | 300.5 | 1,186 |
+| c2 (an import of CCTZ: 2 files, 1 of them in the build) | 438 | 436 | 720.2 | 163.1 | 0.226 | 436 | 139.5 | 0.855 | 51.0 | 241 |
+| c3 (a change in `absl/strings/cord.h`) | 377 | 498 | 1,037.9 | 184.8 | 0.178 | 472 | 182.1 | 0.986 | 226.3 | 503 |
+| c4 (comments in `str_split.h`) | 439 | 498 | 1,037.9 | 184.8 | 0.178 | 472 | 182.1 | 0.986 | 38.4 | 202 |
 
-- c2 imports CCTZ (only `time_zone_info.cc` is in this build: 1 miss), c3 changes `absl/strings/cord.h`, which many sources include (62 misses), and c4 changes only comments, which the preprocessor removes (439 hits).
-- A new version: c3 recompiled 62 objects (62 new entries), but only 36 of them were new files; the other 26 had the bytes of an object that the baseline already had (a new key, the same object). The store added 21.6 MiB; the baseline added 42.7 MiB. **For a commit that changes a header, chunk dedup halved the bytes that the commit added.** The gap closes from 0.84 to 0.97 after 4 commits.
+- c2 imports CCTZ (only `time_zone_info.cc` is in this build: 1 miss), c3 changes `absl/strings/cord.h`, which many sources include (62 misses), and c4 changes only comments, which the preprocessor removes (439 hits). The hits are the same as in plan 08-01.
+- A new version: c3 recompiled 62 objects (62 new entries), but only 36 of them were new files; the other 26 had the bytes of an object that the baseline already had (a new key, the same object). The store added 21.7 MiB; the baseline added 42.6 MiB. **For a commit that changes a header, chunk dedup halved the bytes that the commit added.** The gap closes from 0.86 to 0.99 after 4 commits.
+- CPU: c2 and c4 cost 241 s and 202 s, about 5 to 6 times less than the cold build; c3, with 62 misses, cost 503 s.
 - No eviction and no refusal in any row (`SLICECACHE_MAX_STORE_BYTES` was 200 GiB).
+
+Superseded: the series of plan 08-01 (2026-12-22, the rows with no `run` field in `cmake-front/abseil-macos.jsonl`; ninja's default jobs, load 41 to 168) had the same hits, and 0.84 to 0.97 for baseline/disk.
 
 ### Time
 
@@ -85,11 +88,11 @@ CPU time is the main figure: another agent ran the Rust matrix on the Mac at the
 - A cold build costs 13% more CPU than a build with no cache (1790 s against 1584 s): the preprocessor runs once more for each key, and the store writes each entry.
 - A warm build costs 273 s of CPU, 5.8 times less than no cache. 144 s of it is in the server: each hit still runs the preprocessor (sccache has no direct mode on this path), and reads the entry from the store. The rest is the build command: 439 sccache client calls and the links of the test programs, which are not cached.
 - The second folder costs 321 s of CPU (181 s in the server), 4.9 times less than no cache.
-- c3 of the series, with 62 misses, cost 804 s in the 08-01 run (c2: 350 s).
+- c3 of the series, with 62 misses, cost 503 s (c2: 241 s).
 
 ### What this says for Phase 9 (the ccache path)
 
-For C/C++ objects, chunk dedup does not make the store smaller than a plain per-file zstd cache for one build (0.84). It pays only across versions: a commit that changes a header added half the bytes, and the gap closed to 0.97 after 4 commits. The Rust figure is similar in kind (one build: 0.19 of plain entry bytes). So for abseil, the case for Phase 9 rests on sharing (peers, no cache service) and on long series of versions, not on the disk use of one build.
+For C/C++ objects, chunk dedup does not make the store smaller than a plain per-file zstd cache for one build (0.84). It pays only across versions: a commit that changes a header added half the bytes, and the gap closed to 0.99 after 4 commits. The Rust figure is similar in kind (one build: 0.19 of plain entry bytes). So for abseil, the case for Phase 9 rests on sharing (peers, no cache service) and on long series of versions, not on the disk use of one build.
 
 clang2rust changes this: its objects are large (about 25 MiB of plain entry for each compile) and have many equal chunks, so the store is 11% smaller than a per-file zstd cache, and than ccache, for one build (baseline/disk 1.12), and the gap grows over the series (1.13). Its warm builds also show that ccache's direct mode gives no gain on a project that includes the clang headers. So on the owner's main project, the sccache path of slicecache is as fast as ccache on a hit, and uses less disk. For this project, the ccache path (Phase 9) gives no more speed on a hit than the sccache path, because ccache's direct mode is off; its value is for builds that already call ccache.
 
@@ -151,18 +154,29 @@ The store limit counts the disk bytes of the store, not the plain entry bytes. I
 
 ### With the tests
 
-With the tests, N is 1,141 compiles. Only the slicecache arm was measured, with a cold build and two warm builds. The other steps were stopped by owner decision (2026-12-23): at 4 jobs on the shared Mac they needed about 5 more hours, and they would only repeat the results of the src part.
+The full matrix with the tests (`C2R_TESTS=ON`) ran on the night of 2026-12-25 (`time_utc` 11:02:01Z to 15:02:49Z), each step once: the slicecache arm cold, warm, second folder and series c2 to c4, then stock ccache 4.14.3 cold, warm and second folder. Each build used 8 jobs at nice 15, slicecache at `2671d71`, LLVM 22.1.4. The load of the Mac before the builds was 11 to 39 (32 threads). Rows: the 9 rows with `"run": "night-mac"` in `cmake-front/clang2rust-macos.jsonl`. The commits c1 to c4 are the 4 newest commits of develop that change `cpp/src` on that night, so they are not the commits of the src part above.
 
-| Arm | Step | Rep | N | Hits | Misses | Cache on disk (MiB) | Entry bytes (MiB) | Wall (s) | CPU (s) | of it server (s) |
-|---|---|---|---|---|---|---|---|---|---|---|
-| slicecache | cold | 1 | 1,141 | 0 | 1,140 | 3,254 | 17,958 | 6,275 | 22,183 | 18,688 |
-| slicecache | warm | 1 | 1,141 | 1,140 | 0 | 3,254 | 17,958 | 1,439 | 4,426 | 1,560 |
-| slicecache | warm | 2 | 1,141 | 1,140 | 0 | 3,254 | 17,958 | 1,296 | 4,217 | 1,138 |
+| Arm | Step | N | Hits | Misses | Cache on disk (MiB) | Disk added (MiB) | Wall (s) | CPU (s) | of it server (s) |
+|---|---|---|---|---|---|---|---|---|---|
+| slicecache | cold c1 | 1,142 | 0 | 1,141 | 3,257 | - | 3,827 | 24,793 | 21,785 |
+| slicecache | warm c1 | 1,142 | 1,141 | 0 | 3,257 | - | 793 | 4,886 | 1,405 |
+| slicecache | folder c1 | 1,142 | 462 | 679 | 3,866 | 610 | 2,110 | 14,175 | 11,368 |
+| slicecache | series c2 | 1,142 | 1,139 | 2 | 3,875 | 8.9 | 671 | 3,981 | 1,288 |
+| slicecache | series c3 | 1,141 | 1,136 | 4 | 3,879 | 3.2 | 678 | 3,970 | 1,299 |
+| slicecache | series c4 | 1,178 | 0 | 1,177 | 6,228 | 2,349 | 3,481 | 22,387 | 19,836 |
+| ccache | cold c1 | 1,142 | 14 | 1,127 | 3,745 | - | 3,313 | 23,600 | - |
+| ccache | warm c1 | 1,142 | 1,141 (306 direct) | 0 | 3,745 | - | 691 | 3,886 | - |
+| ccache | folder c1 | 1,142 | 462 (35 direct) | 679 | 5,488 | 1,744 | 2,059 | 14,943 | - |
 
-- The rows are marked not valid because one of the 1,141 compiles was neither a hit nor a miss in the server stats. No build failed, and the cache had no error.
-- A warm build with all hits still took 22 to 24 minutes. Most of this time is outside the server (2,866 and 3,079 s of CPU): it links several hundred test programs. A compiler cache does not make links faster.
-- The store keeps the 1,140 entries (17,958 MiB plain) in 3,254 MiB on disk (0.181). The per-file zstd-1 baseline needs 3,711 MiB, so the store is 12% smaller.
-- In another folder, the test compiles get a `-D` value with an absolute path of the source folder. Without the project change in [cpp-relocatable-paths.md](../cpp-relocatable-paths.md) they miss there. With that change, an earlier measurement shared 762 of 763 of them.
+- **"Valid: no" in every row:** N counts 1,142 entries of `compile_commands.json`, but 1 of them is not compiled through the launcher in this build, so hits + misses = 1,141 (1,140 at c3, 1,177 at c4). This is not a cache error: the server stats of each row have 0 errors, and no compile failed.
+- **Warm:** all 1,141 compiles came from the cache in both arms. A warm build still took 12 to 13 minutes: most of the CPU (3,481 s of 4,886 s with slicecache) is outside the server, in the links of several hundred test programs, which a compiler cache does not make faster. ccache used 20% less CPU on the warm build (3,886 s against 4,886 s); 306 of its 1,141 hits were direct hits.
+- **Second folder (462 of 1,141 hits, the same in both arms):** 783 of 1,178 compile units have a `-D` define whose value is an absolute path inside the build tree (test scratch, fixture and tmp folders). By rule K these stay in the key per folder, because the code uses the path. In this build 767 compiles have such a value: 679 stay per folder (all 679 misses), and rule K shares 87 whose code does not use the value. This is the known case in [cpp-relocatable-paths.md](../cpp-relocatable-paths.md) ("a `-D` value with an absolute path of the project, used by the code"), and the fix belongs in the project, not in slicecache. ccache has the same misses for the same reason.
+- **Series c4 (0 of 1,177 hits):** between c3 and c4 there are 605 commits, and the top CMake file adds one compile option for all targets. So the command line of every compile unit changes, and every key is new. This is a correct miss, not a cache fault. The tests-off series above covered another range of commits, so it does not show this. c2 and c3 had 2 and 4 misses.
+- **Disk:** after the cold build the store keeps 17,974 MiB of plain entries in 3,257 MiB (0.181). The per-file zstd-1 baseline needs 3,727 MiB and ccache 3,745 MiB, so the store is 13% smaller than both. The second folder added 610 MiB to the store and 1,744 MiB to ccache: the objects of the 679 per-folder compiles differ from the first folder only in a few bytes, and chunk dedup keeps the rest once. After c4 the store is 6,228 MiB against 8,694 MiB for the baseline (baseline/disk 1.40).
+- **Cold:** slicecache used 5% more CPU than ccache (24,793 s against 23,600 s), the same gap as in the src part.
+- **Checks:** the main program ran with `--help` (exit 0) on each build from the cache. The path gate found no object of the second folder with a path of the first folder, in both arms. No eviction and no refused entry.
+
+Superseded: the partial tests-ON rows of 2026-12-23 (cold and 2 warm, 4 jobs, N = 1,141), which stopped by owner decision.
 
 ### What the owner can do
 
@@ -184,12 +198,12 @@ Before any Linux number, the C/C++ tests of slicecache ran on this machine with 
 | Not cacheable | 0 | 0 |
 | Warm hits | 439 (one run) | 439, 439, 439 |
 | Second folder (git worktree) | 439 (100%) | 439 (100%) |
-| Series hits c2, c3, c4 | 438, 377, 439 (08-01) | 438, 377, 439 |
+| Series hits c2, c3, c4 | 438, 377, 439 (night series) | 438, 377, 439 |
 | Plain entry bytes, one build | 719.0 MiB | 1,002.3 MiB |
 | Store disk bytes, one build | 162.9 MiB | 205.1 MiB |
-| disk/entry: one build, after the series | 0.227, 0.177 (08-01) | 0.205, 0.160 |
-| baseline zstd/disk: one build, after the series | 0.836, 0.974 (08-01) | 0.758, 0.892 |
-| Bytes that c3 added: store, baseline | 21.6, 42.7 MiB (08-01) | 28.7, 53.0 MiB |
+| disk/entry: one build, after the series | 0.226, 0.178 (night series) | 0.205, 0.160 |
+| baseline zstd/disk: one build, after the series | 0.855, 0.986 (night series) | 0.758, 0.892 |
+| Bytes that c3 added: store, baseline | 21.7, 42.6 MiB (night series) | 28.7, 53.0 MiB |
 | CPU: no cache, cold, warm (s) | 1,584, 1,790, 273 | 2,168, 2,111, 157 to 206 |
 | Warm CPU against no cache | 5.8 times less | 11 to 14 times less |
 | ctest on builds from the cache | 359 of 359 | 359 of 359 |
@@ -342,7 +356,7 @@ Phase 9 did not wait for this result: 5 of its 6 plans are done. So the verdict 
 
 ## Method
 
-- abseil on macOS, no cache, cold, warm and second folder: the matrix of 2026-12-24 (UTC), with 4 jobs at nice 15 and slicecache at `61ea9d2`; its setup and commands are in [matrix/c-cpp.md](matrix/c-cpp.md). The rows are the Darwin rows of the arms `none` and `slicecache` in `matrix/cpp-abseil.jsonl` (`time_utc` 07:33:01Z to 07:56:09Z). The items below describe plan 08-01, whose rows are now used only for the series.
+- abseil on macOS, no cache, cold, warm and second folder: the matrix of 2026-12-24 (UTC), with 4 jobs at nice 15 and slicecache at `61ea9d2`; its setup and commands are in [matrix/c-cpp.md](matrix/c-cpp.md). The rows are the Darwin rows of the arms `none` and `slicecache` in `matrix/cpp-abseil.jsonl` (`time_utc` 07:33:01Z to 07:56:09Z). The series of 2026-12-25 (night) used the same machine, compiler and commits, with 4 jobs at nice 15 and slicecache at `2671d71`. The items below describe plan 08-01, whose rows are now superseded.
 - Date: 2026-12-22. macOS 26.2, Intel Xeon W-3245 (32 threads), 192 GiB. Other agents and builds ran on the Mac at the same time (load 41 to 168). Ninja's default number of jobs (the rule of 4 jobs came later).
 - Compiler: Apple clang 21.0.0 (clang-2100.1.1.101). CMake 4.4.4, Ninja 1.13.2.
 - abseil-cpp: series c1 to c4 are the 4 newest first-parent commits of `master` that change `absl/`, up to the pin `c74b5eef58a62c50fff819c69773e93ef9afd356`: c1 `0421b82f`, c2 `bc9af6a2`, c3 `433d5478`, c4 `c74b5eef`. googletest `v1.18.0` (the version of abseil's CI; `v1.15.2` does not compile the current `absl::optional_ref` tests).
