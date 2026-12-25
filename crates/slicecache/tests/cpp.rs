@@ -689,6 +689,7 @@ fn a_path_define_that_reaches_the_object_stays_per_folder() {
         std::fs::write(root.join("src/control.c"), UNUSED_ROOT).unwrap();
         std::fs::write(root.join("src/wp.c"), UNUSED_ROOT).unwrap();
         std::fs::write(root.join("src/bare_g3.c"), UNUSED_ROOT).unwrap();
+        std::fs::write(root.join("src/long_g3.c"), UNUSED_ROOT).unwrap();
     }
     let build = |root: &Path| {
         let source = |name: &str| text(&root.join("src").join(name));
@@ -711,8 +712,11 @@ fn a_path_define_that_reaches_the_object_stays_per_folder() {
         // An unquoted path define, which the old rule already took out of the key.
         let bare = format!("-DROOT={}/a", text(root));
         compile("bare_g3.c", &[&bare, "-g3"]);
+        // The long spelling of -D, which gcc and clang both take.
+        let long = format!("--define-macro=ROOT={}/a", text(root));
+        compile("long_g3.c", &[&long, "-g3"]);
     };
-    let n = REACHES_THE_OBJECT.len() as u64 + 3;
+    let n = REACHES_THE_OBJECT.len() as u64 + 4;
     build(&one);
     cache.wait_for("puts", n);
     build(&two);
