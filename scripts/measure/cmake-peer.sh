@@ -19,7 +19,11 @@
 # JOBS jobs (default 4) at nice 15 in the machine. The machines share the processor and disk of
 # the Mac, so the rows also record the load of the Mac (HOST_LOAD=orb).
 # The group key of a peer run is made here, goes to each machine through stdin into a file of
-# mode 0600, and is deleted at the end of the run. It is never on a command line or in a row.
+# mode 0600, and is deleted at the end of the run, also when the run fails. It is never on a
+# command line or in a row.
+# These variables of cmake-front.sh go into the machines when they are set: MIN_FREE_GIB,
+# ABSEIL_COMMIT, SLICECACHE_MAX_STORE_BYTES, REF_DEFAULT, SQLITE_TAG, WARM_RUNS, C2R_TESTS, and
+# SCCACHE_REF_BIN (the path of a stock sccache in the machine, not on the Mac).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/../.." && pwd -P)
@@ -58,7 +62,12 @@ front_env() { # the variables of cmake-front.sh in a machine
     "MEASURE_BIN=\$HOME/bin/slicecache-measure JOBS=$JOBS NICE=15 HOST_LOAD=orb" \
     "${MIN_FREE_GIB:+MIN_FREE_GIB=$MIN_FREE_GIB}" \
     "${ABSEIL_COMMIT:+ABSEIL_COMMIT=$ABSEIL_COMMIT}" \
-    "${SLICECACHE_MAX_STORE_BYTES:+SLICECACHE_MAX_STORE_BYTES=$SLICECACHE_MAX_STORE_BYTES}"
+    "${SLICECACHE_MAX_STORE_BYTES:+SLICECACHE_MAX_STORE_BYTES=$SLICECACHE_MAX_STORE_BYTES}" \
+    "${REF_DEFAULT:+REF_DEFAULT=$REF_DEFAULT}" \
+    "${SQLITE_TAG:+SQLITE_TAG=$SQLITE_TAG}" \
+    "${WARM_RUNS:+WARM_RUNS=$WARM_RUNS}" \
+    "${C2R_TESTS:+C2R_TESTS=$C2R_TESTS}" \
+    "${SCCACHE_REF_BIN:+SCCACHE_REF_BIN=$SCCACHE_REF_BIN}"
 }
 front() { # machine project work [VAR=value...] -- step...
   local m=$1 p=$2 w=$3
@@ -71,6 +80,26 @@ front() { # machine project work [VAR=value...] -- step...
   shift
   on "$m" "cd $CHECKOUT && [ \"\$(git rev-parse HEAD)\" = $SHA ] && env $(front_env) $vars" \
     "PROJECT=$p WORK=$w bash scripts/measure/${FRONT:-cmake-front.sh} $*"
+}
+
+# The group key of a peer run: written on both machines, removed with the config files of the two
+# work folders (they hold the key) at the end of the run, and by the EXIT trap when the run fails.
+KEY_WA="" KEY_WB=""
+key_put() { # key wa wb: the key into ~/cmeas/peer.key of both machines; the trap removes it
+  local m
+  KEY_WA=$2 KEY_WB=$3
+  trap key_drop EXIT
+  for m in "$A" "$B"; do
+    printf '%s\n' "$1" | on "$m" "umask 077; mkdir -p ~/cmeas; cat >~/cmeas/peer.key; chmod 600 ~/cmeas/peer.key"
+  done
+}
+key_drop() { # remove the key files on both machines (no error stops it)
+  local m
+  for m in "$A" "$B"; do
+    on "$m" "rm -f ~/cmeas/peer.key ${KEY_WA:+$KEY_WA/config.toml} ${KEY_WB:+$KEY_WB/config.toml}" || true
+  done
+  trap - EXIT
+  KEY_WA="" KEY_WB=""
 }
 
 provision() {
@@ -125,9 +154,7 @@ peer() { # project (D-26)
   mkdir -p "$out"
   : >"$out/runs.jsonl"
   key=$(openssl rand -hex 32)
-  for m in "$A" "$B"; do
-    printf '%s\n' "$key" | on "$m" "umask 077; mkdir -p ~/cmeas; cat >~/cmeas/peer.key; chmod 600 ~/cmeas/peer.key"
-  done
+  key_put "$key" "$wa" "$wb"
   ipa=$(on "$A" "hostname -I | awk '{print \$1}'")
   ipb=$(on "$B" "hostname -I | awk '{print \$1}'")
   # A fresh rows file and store on both, so an earlier attempt leaves no row.
@@ -157,9 +184,7 @@ peer() { # project (D-26)
   front "$B" "$p" "$wb" $pb "TOOLCHAIN_PEER='$ta'" -- $rest
   on "$A" "cat $wa/runs.jsonl" >>"$out/runs.jsonl"
   on "$B" "cat $wb/runs.jsonl" >>"$out/runs.jsonl"
-  for m in "$A" "$B"; do
-    on "$m" "rm -f ~/cmeas/peer.key $wa/config.toml $wb/config.toml"
-  done
+  key_drop
   ! grep -q "$key" "$out/runs.jsonl" || die "the group key is in the rows"
   key=
   echo "rows: $out/runs.jsonl ($(wc -l <"$out/runs.jsonl" | tr -d ' '))"
@@ -191,9 +216,7 @@ peer_ccache() { # project: A fills with the ccache arm and serves; B 3x from the
     ccache_get "$m" || die "the ccache of $m is missing or its SHA-256 differs"
   done
   key=$(openssl rand -hex 32)
-  for m in "$A" "$B"; do
-    printf '%s\n' "$key" | on "$m" "umask 077; mkdir -p ~/cmeas; cat >~/cmeas/peer.key; chmod 600 ~/cmeas/peer.key"
-  done
+  key_put "$key" "$wa" "$wb"
   ipa=$(on "$A" "hostname -I | awk '{print \$1}'")
   ipb=$(on "$B" "hostname -I | awk '{print \$1}'")
   on "$A" "rm -rf $wa/runs.jsonl $wa/store"
@@ -215,9 +238,7 @@ peer_ccache() { # project: A fills with the ccache arm and serves; B 3x from the
   front "$A" "$p" "$wa" $pa -- unserve
   on "$A" "cat $wa/runs.jsonl" >>"$out/runs.jsonl"
   on "$B" "cat $wb/runs.jsonl" >>"$out/runs.jsonl"
-  for m in "$A" "$B"; do
-    on "$m" "rm -f ~/cmeas/peer.key $wa/config.toml $wb/config.toml"
-  done
+  key_drop
   ! grep -q "$key" "$out/runs.jsonl" || die "the group key is in the rows"
   key=
   echo "rows: $out/runs.jsonl ($(wc -l <"$out/runs.jsonl" | tr -d ' '))"
@@ -230,9 +251,7 @@ rust_peer() { # rust-matrix.sh on both machines: A fills and serves, B gets the 
   mkdir -p "$out"
   : >"$out/runs.jsonl"
   key=$(openssl rand -hex 32)
-  for m in "$A" "$B"; do
-    printf '%s\n' "$key" | on "$m" "umask 077; mkdir -p ~/cmeas; cat >~/cmeas/peer.key; chmod 600 ~/cmeas/peer.key"
-  done
+  key_put "$key" "$wa" "$wb"
   ipa=$(on "$A" "hostname -I | awk '{print \$1}'")
   ipb=$(on "$B" "hostname -I | awk '{print \$1}'")
   on "$A" "rm -rf $wa/runs.jsonl $wa/store"
@@ -241,6 +260,7 @@ rust_peer() { # rust-matrix.sh on both machines: A fills and serves, B gets the 
   tb=$(front "$B" rust "$wb" -- toolchain | sed -n '/^==/!p' | tail -1)
   echo "toolchain A: $ta"
   echo "toolchain B: $tb"
+  [ "$ta" = "$tb" ] || echo "cmake-peer: the toolchains differ; the rows will be invalid" >&2
   local pa="PEER_KEY_FILE=\$HOME/cmeas/peer.key PEER_PORT=$PEER_PORT PEER_ADDRS=$ipb:$PEER_PORT MACHINE=A"
   local pb="PEER_KEY_FILE=\$HOME/cmeas/peer.key PEER_PORT=$PEER_PORT PEER_ADDRS=$ipa:$PEER_PORT MACHINE=B"
   echo "== $A: fill, then serve"
@@ -254,9 +274,7 @@ rust_peer() { # rust-matrix.sh on both machines: A fills and serves, B gets the 
   front "$B" rust "$wb" $pb "TOOLCHAIN_PEER='$ta'" -- nocache
   on "$A" "cat $wa/runs.jsonl" >>"$out/runs.jsonl"
   on "$B" "cat $wb/runs.jsonl" >>"$out/runs.jsonl"
-  for m in "$A" "$B"; do
-    on "$m" "rm -f ~/cmeas/peer.key $wa/config.toml $wb/config.toml"
-  done
+  key_drop
   ! grep -q "$key" "$out/runs.jsonl" || die "the group key is in the rows"
   key=
   echo "rows: $out/runs.jsonl ($(wc -l <"$out/runs.jsonl" | tr -d ' '))"
