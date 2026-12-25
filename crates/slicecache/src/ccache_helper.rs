@@ -53,18 +53,20 @@ pub fn main() -> ExitCode {
     // No other user may connect.
     rustix::process::umask(Mode::from_raw_mode(0o077));
     remove_stale(&endpoint);
-    let listener = UnixListener::bind(&endpoint).and_then(|listener| {
-        std::fs::set_permissions(&endpoint, Permissions::from_mode(0o600))?;
-        Ok(listener)
-    });
-    let listener = match listener {
+    // A failed bind leaves the file at the endpoint: it can be the socket of a helper that
+    // another ccache started at the same time. Only a socket that this helper made is removed.
+    let listener = match UnixListener::bind(&endpoint) {
         Ok(listener) => listener,
         Err(e) => {
             eprintln!("ccache-storage-slicecache: {}: {e}", endpoint.display());
-            let _ = std::fs::remove_file(&endpoint);
             return ExitCode::from(1);
         }
     };
+    if let Err(e) = std::fs::set_permissions(&endpoint, Permissions::from_mode(0o600)) {
+        eprintln!("ccache-storage-slicecache: {}: {e}", endpoint.display());
+        let _ = std::fs::remove_file(&endpoint);
+        return ExitCode::from(1);
+    }
     let log = Arc::new(LogFile::new(config::state_folder().ok()));
     let attributes = attributes(std::env::vars_os());
     let (store, config) = (attributes.get("store"), attributes.get("config"));

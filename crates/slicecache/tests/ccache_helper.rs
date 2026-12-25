@@ -238,6 +238,31 @@ fn a_failed_bind_exits_1() {
     assert_eq!(status.map(|s| s.code()), Some(Some(1)));
 }
 
+/// A file that is not a socket stays at the endpoint, and the bind fails.
+#[test]
+fn a_failed_bind_keeps_a_file_that_is_not_a_socket() {
+    let cache = CppSandbox::new();
+    let endpoint = cache.path("h.sock");
+    std::fs::write(&endpoint, b"not a socket").unwrap();
+    let mut helper = Helper::spawn(&cache, Path::new(HELPER), &endpoint, "0");
+    let status = helper.exit_within(Duration::from_secs(30));
+    assert_eq!(status.map(|s| s.code()), Some(Some(1)));
+    assert_eq!(std::fs::read(&endpoint).unwrap(), b"not a socket");
+}
+
+/// Two ccache processes can start two helpers at the same time. The second one cannot bind,
+/// and it must not remove the socket of the first one, which still serves.
+#[test]
+fn a_failed_bind_keeps_the_socket_of_a_helper_that_runs() {
+    let cache = CppSandbox::new();
+    let endpoint = cache.path("h.sock");
+    let _running = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
+    let mut helper = Helper::spawn(&cache, Path::new(HELPER), &endpoint, "0");
+    let status = helper.exit_within(Duration::from_secs(30));
+    assert_eq!(status.map(|s| s.code()), Some(Some(1)));
+    assert!(std::os::unix::net::UnixStream::connect(&endpoint).is_ok());
+}
+
 /// A program that is open for writing cannot start on Linux ("Text file busy"). Here this
 /// test holds the file open for a short time, as a process that another test starts can do.
 /// After `warm_up`, the program starts.

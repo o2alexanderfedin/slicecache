@@ -896,6 +896,12 @@ mod tests {
             "ccache",
             "echo 'ccache version 4.14.0'; /bin/sleep 30 & exit 0",
         );
+        // macOS can hold the first start of a new program for some seconds (it checks the
+        // file), which is longer than the 2 s limit below. Start it once with no limit first.
+        Command::new(&ccache)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
         for output in [false, true] {
             let start = Instant::now();
             let ran = run_for(Command::new(&ccache), Duration::from_secs(2), output);
