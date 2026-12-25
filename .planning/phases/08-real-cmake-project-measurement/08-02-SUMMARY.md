@@ -9,6 +9,7 @@ provides:
   - docs/measurements/cmake-front/clang2rust-macos.jsonl (totals only)
   - docs/measurements/cmake-front.md section "clang2rust on macOS"
 affects: [08-03 Linux and peer run, 09-06 ccache arm]
+requirements-completed: [CMEAS-01]
 ---
 
 # 08-02 Summary: clang2rust on macOS

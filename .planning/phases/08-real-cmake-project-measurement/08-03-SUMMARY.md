@@ -40,6 +40,7 @@ actuals:
   commits: 7
 plan_head_before: 1e1bad796126421e967ea4596e8e20530d10e481
 plan_head_after: 19e5245ecf83fb6ce3bbf847d7bea0d2ac13f619
+requirements-completed: [CMEAS-02, CMEAS-03]
 ---
 
 # Phase 8 Plan 03: Linux, two machines Summary

@@ -36,6 +36,7 @@ actuals:
   commits: 7
 plan_head_before: d36b6cda51d68c15dbce1216b9ecb14440ed22aa
 plan_head_after: 7d4c550ff1d07d99c8081d79548047746523c73d
+requirements-completed: [CCH-02]
 ---
 
 # Phase 9 Plan 02: CRSH protocol v1, complete Summary

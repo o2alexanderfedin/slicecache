@@ -46,6 +46,7 @@ actuals:
   commits: 4
 plan_head_before: e5321887669d1af32adfc0a62bbff0a7f89e788d
 plan_head_after: c11b42fc5de040d6eee11907cdc728c8120ace5c
+requirements-completed: [CCH-01, CCH-03]  # CCH-02 only in part (no info, exists); finished in 09-02
 ---
 
 # Phase 9 Plan 01: ccache through the storage helper, end to end Summary
