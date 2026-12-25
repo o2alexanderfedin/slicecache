@@ -115,6 +115,7 @@ The Mac load average was 12 to 20 during the macOS builds and 17 to 19 during th
   - A compile of that one file through stock ccache 4.14.3, with local storage only, gives an object with no `aesenc` instruction. With no ccache, the object has one.
   - On Linux (GCC, no `-Xarch_*` flags), 359 of 359 tests passed after the third peer run.
   - The report says this.
+  - Upstream issue (filed later): https://github.com/ccache/ccache/issues/1896 ("-Xarch_x86_64 option is dropped when no -arch is given").
 - **The helper's owner socket is outside WORK:** it is at `/tmp/slicecache-<uid>/<hash>.crsh`, named by a hash of the store path. Every store owner puts its socket there; it holds no data. The report names it as a limit.
 
 ## Known Stubs
