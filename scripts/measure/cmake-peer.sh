@@ -7,7 +7,11 @@
 #   cmake-peer.sh peer PROJECT       A fills and serves; B 3x from the peer, no cache, local store
 #                                    (PEER_RESUME=rest: only the steps after the peer runs, when
 #                                    a run stopped there; the rows so far are kept; PEER_LOCAL=0:
-#                                    no build of B from its local store after the peer runs)
+#                                    no build of B from its local store after the peer runs;
+#                                    PEER_NOCACHE=0: no build of B with no cache; abseil:
+#                                    GTEST_DIR_B puts googletest of B at another path than on A,
+#                                    PEER_EXTRA_ROOTS=1 gives each machine its googletest folder
+#                                    as EXTRA_ROOTS)
 #   cmake-peer.sh peer-ccache PROJECT  (phase 9) the same with the ccache arm: A fills with
 #                                    ccache-cold and serves; B 3x ccache-peer from the peer. The
 #                                    pinned ccache 4.14.4 is downloaded into ~/cmeas/ccache of
@@ -148,8 +152,15 @@ peer() { # project (D-26)
   local p=$1
   local out=$DRIVER_WORK/peer-$p key ipa ipb ta tb
   local wa="\$HOME/cmeas/$p-peer-a" wb="\$HOME/cmeas/$p-peer-machine-b" # another length
-  local gt=""
-  [ "$p" != abseil ] || gt="GTEST_DIR=\$HOME/cmeas/googletest"
+  local gta="" gtb=""
+  if [ "$p" = abseil ]; then
+    gta="\$HOME/cmeas/googletest" gtb=${GTEST_DIR_B:-\$HOME/cmeas/googletest}
+  fi
+  local xa="" xb=""
+  if [ "${PEER_EXTRA_ROOTS:-0}" = 1 ]; then
+    [ -n "$gta" ] || die "PEER_EXTRA_ROOTS=1 is for abseil (its googletest folder)"
+    xa="EXTRA_ROOTS=$gta" xb="EXTRA_ROOTS=$gtb"
+  fi
   local resume=${PEER_RESUME:-}
   mkdir -p "$out"
   : >"$out/runs.jsonl"
@@ -167,8 +178,8 @@ peer() { # project (D-26)
   echo "toolchain A: $ta"
   echo "toolchain B: $tb"
   [ "$ta" = "$tb" ] || echo "cmake-peer: the toolchains differ; the rows will be invalid" >&2
-  local pa="PEER_KEY_FILE=\$HOME/cmeas/peer.key PEER_PORT=$PEER_PORT PEER_ADDRS=$ipb:$PEER_PORT $gt MACHINE=A"
-  local pb="PEER_KEY_FILE=\$HOME/cmeas/peer.key PEER_PORT=$PEER_PORT PEER_ADDRS=$ipa:$PEER_PORT $gt MACHINE=B"
+  local pa="PEER_KEY_FILE=\$HOME/cmeas/peer.key PEER_PORT=$PEER_PORT PEER_ADDRS=$ipb:$PEER_PORT ${gta:+GTEST_DIR=$gta} $xa MACHINE=A"
+  local pb="PEER_KEY_FILE=\$HOME/cmeas/peer.key PEER_PORT=$PEER_PORT PEER_ADDRS=$ipa:$PEER_PORT ${gtb:+GTEST_DIR=$gtb} $xb MACHINE=B"
   if [ "$resume" != rest ]; then
     echo "== $A: fill, then serve"
     front "$A" "$p" "$wa" $pa "TOOLCHAIN_PEER='$tb'" -- cold serve
@@ -178,10 +189,13 @@ peer() { # project (D-26)
   fi
   echo "== $A: stop serving"
   front "$A" "$p" "$wa" $pa -- unserve
-  local rest="nocache local"
-  [ "${PEER_LOCAL:-1}" = 1 ] || rest=nocache
-  echo "== $B: $rest"
-  front "$B" "$p" "$wb" $pb "TOOLCHAIN_PEER='$ta'" -- $rest
+  local rest=""
+  [ "${PEER_NOCACHE:-1}" != 1 ] || rest=nocache
+  [ "${PEER_LOCAL:-1}" != 1 ] || rest="$rest local"
+  if [ -n "$rest" ]; then
+    echo "== $B:$rest"
+    front "$B" "$p" "$wb" $pb "TOOLCHAIN_PEER='$ta'" -- $rest
+  fi
   on "$A" "cat $wa/runs.jsonl" >>"$out/runs.jsonl"
   on "$B" "cat $wb/runs.jsonl" >>"$out/runs.jsonl"
   key_drop
