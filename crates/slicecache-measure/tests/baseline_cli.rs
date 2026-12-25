@@ -95,3 +95,101 @@ fn a_state_file_in_the_build_folder_is_refused() {
     assert!(!out.status.success());
     assert!(!work.path().join("state.json").exists());
 }
+
+// The guards of the phase-8 scripts (T-08-01, T-08-07). Each call below must stop before the
+// script makes a folder, builds or reaches a machine. HOME is a temporary folder, so no real
+// cache or project of the owner can be touched even if a guard fails.
+
+fn script(name: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/measure")
+        .join(name)
+}
+
+fn run_script(name: &str, home: &Path, vars: &[(&str, &Path)], args: &[&str]) -> (bool, String) {
+    let mut c = Command::new("bash");
+    c.arg(script(name)).args(args).env_clear();
+    c.env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .env("NICE", "0");
+    for (k, v) in vars {
+        c.env(k, v);
+    }
+    let out = c.output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn the_measure_scripts_parse() {
+    for name in ["cmake-front.sh", "cmake-peer.sh", "lib.sh"] {
+        let out = Command::new("bash")
+            .arg("-n")
+            .arg(script(name))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn cmake_front_refuses_a_work_folder_of_the_owner() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let refused = [
+        (home.clone(), "must not be HOME"),
+        (home.join(".cache/m"), "belongs to the owner"),
+        (home.join("Library/Caches/m"), "belongs to the owner"),
+        (
+            home.join(".local/share/slicecache/m"),
+            "belongs to the owner",
+        ),
+        (home.join("projects/clang2rust/m"), "belongs to the owner"),
+        (home.join(".cargo/m"), "belongs to the owner"),
+        (repo.join("target/cmake-front-guard"), "lies in the repo"),
+    ];
+    for (work, why) in refused {
+        let (ok, err) = run_script(
+            "cmake-front.sh",
+            &home,
+            &[("WORK", &work), ("PROJECT", Path::new("tiny"))],
+            &["count"],
+        );
+        assert!(!ok, "WORK {} was accepted", work.display());
+        assert!(err.contains(why), "WORK {}: {err}", work.display());
+        // HOME itself exists already; every other WORK must not be made.
+        assert!(
+            work == home || !work.exists(),
+            "WORK {} was made",
+            work.display()
+        );
+    }
+}
+
+#[test]
+fn cmake_peer_refuses_a_machine_that_is_not_allowed() {
+    let sandbox = tempfile::tempdir().unwrap();
+    for (machines, why) in [
+        ("lpm-ci-runner,slicecache-b", "is not allowed"),
+        ("slicecache-a,lpm-ci-runner-2", "is not allowed"),
+        ("slicecache-a,slicecache-a", "two different names"),
+        ("slicecache-a,slicecache-b,lpm-ci-runner", "is not allowed"),
+    ] {
+        let (ok, err) = run_script(
+            "cmake-peer.sh",
+            sandbox.path(),
+            &[("MACHINES", Path::new(machines))],
+            &["cleanup"],
+        );
+        assert!(!ok, "MACHINES {machines} was accepted");
+        assert!(err.contains(why), "MACHINES {machines}: {err}");
+    }
+}
