@@ -29,7 +29,7 @@ behavior_unverified: 0
 overrides_applied: 2
 overrides:
   - must_have: "clang2rust rows exist for cold, 2 warm, a worktree and a series of 4 first-parent develop commits that change cpp/src; each row is valid (08-02)"
-    reason: "The full matrix (cold, 2 warm, worktree, series c2-c4, ccache reference) exists and is valid for the clang2rust src part (N = 377, tests OFF). Tests-ON matrix measured on 2026-12-25 (8 jobs at nice 15, slicecache 2671d71): slicecache cold 0/1,141, warm 1,141/1,141, folder 462/1,141 (679 misses kept per folder by path -D values that the code uses), series c2 1,139, c3 1,136, c4 0/1,177 (605 commits; one new compile option for all targets); stock ccache cold 14, warm 1,141, folder 462. Store 3,257 MiB against ccache 3,745 MiB after the cold build. Rows: the 9 night-mac rows of docs/measurements/cmake-front/clang2rust-macos.jsonl; text: cmake-front.md 'With the tests'. The rows are marked valid: false only because 1 of the 1,142 entries of compile_commands.json is not compiled through the launcher (hits + misses = 1,141; 0 cache errors). clang2rust is not a roadmap success criterion; the roadmap criteria rest on abseil-cpp."
+    reason: "The full matrix (cold, 2 warm, worktree, series c2-c4, ccache reference) exists and is valid for the clang2rust src part (N = 377, tests OFF). Tests-ON matrix measured on 2026-12-25 (8 jobs at nice 15, slicecache 2671d71): slicecache cold 0/1,141, warm 1,141/1,141, folder 462/1,141 (679 misses kept per folder by path -D values that the code uses), series c2 1,139, c3 1,136, c4 0/1,177 (605 commits; one new compile option for all targets); stock ccache cold 14, warm 1,141, folder 462. Store 3,257 MiB against ccache 3,745 MiB after the cold build. Rows: the 9 night-mac rows of docs/measurements/cmake-front/clang2rust-macos.jsonl; text: cmake-front.md 'With the tests'. The rows are marked valid: false only because the server got 1,141 compile requests for the 1,142 entries of compile_commands.json (hits + misses = 1,141; 0 cache errors). clang2rust is not a roadmap success criterion; the roadmap criteria rest on abseil-cpp."
     accepted_by: "owner (decision of 2026-12-23 as recorded in 08-02-SUMMARY.md and docs/measurements/cmake-front.md 'With the tests'; entered by gsd-verifier)"
     accepted_at: "2026-12-23T00:00:00Z"
   - must_have: "clang2rust on Linux follows D-28: a probe of at most 90 minutes; if configure and the cpp2rust target build pass, a src-only peer run; else the report names the reason and Linux stays abseil only (08-03)"
@@ -84,7 +84,7 @@ The goal is achieved and the result still stands. abseil-cpp gives C/C++ numbers
 | 9 | 08-01: report has the abseil macOS table (N, cold, warm, folder, series 4, no cache, reasons, disk ratios, baseline ratios, time, ctest) | VERIFIED | `docs/measurements/cmake-front.md` unchanged and complete; ctest 359/359 in the `smoke` field. |
 | 10 | 08-02: nothing built, configured or written in the owner's clang2rust repo | VERIFIED | `git clone -q --no-hardlinks` into WORK (line 401), configure with `-S` on the clone. New test evidence: a WORK in `~/projects/clang2rust` is refused by `cmake_front_refuses_a_work_folder_of_the_owner`. |
 | 11 | 08-02: the clang2rust profile configures like the owner (LLVM 22.1.4, Ninja, Debug, tests on) with explicit launchers and empty RUSTC_WRAPPER | VERIFIED | Profile kept in the script; rows `compiler` "clang version 22.1.4"; tests-ON rows N = 1,141. |
-| 12 | 08-02: rows for cold, 2 warm, worktree and series of 4, each valid | PASSED (override) | src part (N = 377): 11 valid rows (cold, 2 warm, folder, c2-c4, and 4 ccache rows). Tests-ON matrix measured 2026-12-25: 9 rows (slicecache cold, warm, folder, c2-c4; ccache cold, warm, folder), valid: false only for the 1 entry not compiled through the launcher. Override 1. |
+| 12 | 08-02: rows for cold, 2 warm, worktree and series of 4, each valid | PASSED (override) | src part (N = 377): 11 valid rows (cold, 2 warm, folder, c2-c4, and 4 ccache rows). Tests-ON matrix measured 2026-12-25: 9 rows (slicecache cold, warm, folder, c2-c4; ccache cold, warm, folder), valid: false only because the server got 1,141 compile requests for 1,142 entries. Override 1. |
 | 13 | 08-02: ccache reference arm (sandboxed CCACHE_DIR and CCACHE_CONFIGPATH) has cold, 2 warm, worktree rows | VERIFIED | 4 `arm: ccache` rows, all valid. The config check now reads `ccache -p` once and greps the text; the checks are the same (`base_dir` from the WORK config file, or with `REF_DEFAULT=1` only `cache_dir` in WORK). |
 | 14 | 08-02: second-folder result split into kept-per-folder and other misses | VERIFIED | clang2rust folder row `folder_split` {misses 2, kept_per_folder 2, other_misses 0, matches_row true}. |
 | 15 | 08-02: committed clang2rust rows and report hold only aggregates | VERIFIED | `! grep -Eq '/Users/\|clang2rust/\|\.cpp' clang2rust-macos.jsonl` succeeds; `commit` null. |
@@ -116,7 +116,7 @@ None.
 | `docs/measurements/cmake-front/abseil-macos.jsonl` | raw rows | VERIFIED | 9 rows, all valid |
 | `docs/measurements/cmake-front/abseil-linux.jsonl` | raw rows | VERIFIED | 9 rows, all valid |
 | `docs/measurements/cmake-front/abseil-peer.jsonl` | peer rows | VERIFIED | 6 rows, all valid |
-| `docs/measurements/cmake-front/clang2rust-macos.jsonl` | aggregate rows | VERIFIED | 20 rows (11 src valid, 9 tests-ON of 2026-12-25 marked not valid for 1 entry outside the launcher; override 1) |
+| `docs/measurements/cmake-front/clang2rust-macos.jsonl` | aggregate rows | VERIFIED | 20 rows (11 src valid, 9 tests-ON of 2026-12-25 marked not valid (1,141 requests for 1,142 entries); override 1) |
 | `docs/measurements/cmake-front/clang2rust-peer.jsonl` | only if the D-28 probe passed | N/A | not made (override 2) |
 
 ### Key Link Verification
@@ -168,7 +168,7 @@ No orphaned requirements: REQUIREMENTS.md maps only CMEAS-01 to CMEAS-03 to Phas
 | File | Line | Pattern | Severity | Impact |
 |---|---|---|---|---|
 | (phase files) | - | TBD/FIXME/XXX | none found | - |
-| `clang2rust-macos.jsonl` | rows 12-20 | 1 of 1,142 entries of compile_commands.json not compiled through the launcher (tests-ON matrix of 2026-12-25) | Info | rows marked not valid, not used for any criterion; the cause in `deferred-items.md` was fixed (PR #97, test `a_get_before_a_slow_open_ends_is_counted_as_a_miss` passes) |
+| `clang2rust-macos.jsonl` | rows 12-20 | the server got 1,141 compile requests for the 1,142 entries of compile_commands.json (tests-ON matrix of 2026-12-25) | Info | rows marked not valid, not used for any criterion; 0 cache errors. Not the PR #97 cause (these builds include PR #97); which entry does not reach the server is not known |
 
 ### Deferred items (deferred-items.md)
 
