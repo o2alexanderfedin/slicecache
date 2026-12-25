@@ -1,8 +1,9 @@
 ---
 phase: 07-c-c-launcher-setup
-verified: 2026-12-24T17:10:00Z
-status: passed
-score: 14/14 must-haves verified
+verified: 2026-12-25T05:25:48Z
+verified_head: 90a535b
+status: human_needed
+score: 12/14 must-haves verified
 covered_files:
   - ".planning/phases/07-c-c-launcher-setup/07-01-PLAN.md"
   - ".planning/phases/07-c-c-launcher-setup/07-01-SUMMARY.md"
@@ -15,9 +16,10 @@ covered_files:
   - "crates/slicecache/src/setup/conflicts.rs"
   - "crates/slicecache/src/setup/launcher.rs"
   - "crates/slicecache/tests/setup.rs"
+  - "docs/cpp.md"
   - "install.sh"
-covered_digest: "v4:sha256:2a4ddc0fa47b75d8a4cb907ad02ac9312da0dae8293b5da496c73b629b4687d4"
-behavior_unverified: 0
+covered_digest: "v4:sha256:761808a7c7f8046ee84c033bb40f04c9a23e488e81049d2c282b499880386490"
+behavior_unverified: 2
 overrides_applied: 0
 re_verification:
   previous_status: passed
@@ -25,16 +27,36 @@ re_verification:
   gaps_closed: []
   gaps_remaining: []
   regressions: []
+behavior_unverified_items:
+  - truth: "A project like clang2rust: the env launcher wins over its `if(CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)` default"
+    test: "In a sandbox HOME, run `slicecache setup`, source the printed line, and configure a CMake project that has the guard `if(CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)` after `project()`, with ccache on PATH"
+    expected: "CMakeCache.txt has CMAKE_CXX_COMPILER_LAUNCHER set to the installed bin/sccache, not ccache"
+    why_human: "The CMake fixture of `cmake_uses_the_launcher_and_a_rebuild_gets_hits` has no such guard. The last evidence was a smoke run on an older tree. 07-VALIDATION.md lists this check as manual-only"
+  - truth: "A project like clang2rust: a second worktree gets hits, and the object holds no path of the first folder"
+    test: "With the same setup, configure and build the project in two worktrees. Check `sccache --show-stats` for hits in the second, and `strings` of an object of the second for the path of the first"
+    expected: "The second build gets hits, and no object of the second worktree holds the path of the first"
+    why_human: "No test runs a CMake project in two worktrees. Since the last smoke run, PRs #103 (rule K) and #120 (-ffile-prefix-map only for compilers new enough) changed the wrapper behavior that this truth depends on. 07-VALIDATION.md lists this check as manual-only"
+human_verification:
+  - test: "In a sandbox HOME (never the real ccache or sccache folders), run `slicecache setup`, source the printed line, then configure and build clang2rust (or a project with `if(CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)`) in two worktrees"
+    expected: "CMakeCache.txt names the installed bin/sccache as the C and C++ launcher; the second worktree gets hits (`sccache --show-stats`); `strings` of an object of the second worktree does not show the path of the first"
+    why_human: "Needs a real project build in two worktrees. No automated test covers the CMake guard or the two-worktree CMake case (07-VALIDATION.md, manual-only)"
 ---
 
 # Phase 7: C/C++ Launcher Setup Verification Report
 
 **Phase Goal:** A user switches the C/C++ launcher on and off with one command, and setup tells the user about conflicts before a build uses the wrong tool.
-**Verified:** 2026-12-24T17:10:00Z
-**Status:** passed
-**Re-verification:** Yes. The earlier report (passed, 14/14, tree 200e4e2) is stale: the phase 7 files changed after it (`setup --ccache`, a ccache group in `env.sh`, a warm-up run of the helper, `stop_helpers`, a narrower `CCACHE_*` filter in the conflict check). This report is for the current HEAD (26b3cc3).
+**Verified:** 2026-12-25T05:25:48Z
+**Status:** human_needed
+**Re-verification:** Yes. The earlier report (passed, 14/14, HEAD 26b3cc3) is stale. The phase 7 files changed after it in PRs #106, #107, #108, #109, #110 and #116 to #121. This report is for code HEAD 90a535b (the worktree HEAD 018265f adds only `.planning` commits; `git diff 90a535b HEAD -- crates install.sh docs` is empty).
 
-**Method:** I read the code of the changed files and the diff since 200e4e2. The test results come from the orchestrator's run on this HEAD (`cargo test --workspace --locked --no-fail-fast`: 469 passed, 0 failed, log `/Users/alexanderfedin/.claude/jobs/107ba55a/tmp/test2.log`). I ran no cargo command, no build and no setup. `a_compile_never_reaches_another_sccache` (port 4226) was skipped locally and runs in CI. It is not a phase 7 test.
+**Method:** I read the diff of each covered file since 26b3cc3 and the current `setup::run()`. I ran `verify.artifacts` and `verify.key-links` on both PLANs. The test results come from the orchestrator's single run on this HEAD: `cargo test --workspace --locked --no-fail-fast`, log `/Users/alexanderfedin/.claude/jobs/107ba55a/tmp/reverify-test.log`, `EXIT 0`, 505 passed, 0 failed, 1 ignored, 1 filtered out (`a_compile_never_reaches_another_sccache`, port 4226; CI runs it; it is a Phase 6 test). I ran no cargo command, no build and no setup.
+
+**What changed for phase 7 since 26b3cc3:**
+- `conflicts.rs`: the `CCACHE_*` filter is now value-based (fixes 07-REVIEW WR-01). `conflicts()` takes the URL of the ccache group in `env.sh`. `CCACHE_REMOTE_STORAGE` is skipped only when it has that URL, and `CCACHE_REMOTE_ONLY` / `CCACHE_NOCOMPRESS` only when the value is `1` and a group exists. `hash_dir_off` now also reads `hash_dir = false` from the ccache config file (`ccache_config_file`).
+- `setup.rs`: new `setup --ccache --off` (removes only the ccache group, by the new `launcher::without_group`); `install()` warms `sccache --version` and checks the helper (`HelperUse`, `Warm`); `run_for` reads stdout in a thread with a time limit and `stop_helpers` uses no pipe (fixes WR-02, WR-03). The plain `--off` branch is unchanged in what it removes.
+- `config.rs`: socket names from a BLAKE3 hash (IN-01), `old_sccache_socket`, `config_and_store` refuses a named config file that is absent (WR-04).
+- `ccache.rs`: the version parser takes the leading digits of each part (IN-02).
+- `07-REVIEW-DISPOSITION.md`: all 7 findings `fixed`, `open: 0`. `07-SECURITY.md`: `status: verified`, `threats_open: 0`.
 
 ## Goal Achievement
 
@@ -44,79 +66,67 @@ The ROADMAP success criteria (SC) come first, then the PLAN truths and the owner
 
 | # | Truth | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | SC1: `setup` writes an env file that sets both CMake launcher variables to the linked `sccache` and prints the one line to source it. After the line is sourced, a new CMake configure and build use slicecache, and a rebuild after a wipe gets hits | VERIFIED | `launcher::env_text` still writes the launcher group (`export CMAKE_C_COMPILER_LAUNCHER=...`, `CMAKE_CXX_...`) with the quoted `bin/sccache` path, now through the new `with_group` (the unit test `a_new_file_has_the_marker_and_the_two_variables` and the new `a_group_keeps_the_other_groups_and_is_written_one_time` passed). `run()` prints `  C/C++:    {source_line}`. `cmake_uses_the_launcher_and_a_rebuild_gets_hits` passed in the gate log (test binary `tests/setup.rs`, 16 passed in 52 s, which fits a real CMake run) |
-| 2 | SC2: `setup --off` removes what setup wrote for C/C++, `sccache` stays on disk, and a build tree that cached the launcher path still builds | VERIFIED | In `run()` the `--off` branch runs `check_ours`, collects the marked profile lines, calls `stop_helpers` only when a ccache group existed (best effort), deletes `env.sh` (the ccache group goes with it), writes the profiles, and only then handles the cargo config and its `bail!`. Nothing under `bin/` is removed ("The programs are still in ..." is printed). `c_and_cxx_get_the_launcher_and_off_removes_it`, `setup_ccache_gives_remote_hits_and_off_removes_the_lines`, and the old-tree build step of the CMake test passed |
-| 3 | SC3: when `CC`, `CXX`, a `CCACHE_*` variable or another launcher conflicts, setup prints a warning that names it and says that an existing build tree needs a new configure | VERIFIED (with a recorded narrowing, see Advisory) | `conflicts::conflicts()` still has the four rules (launcher variables, `CC`/`CXX`, compiler cache on `PATH`, `CCACHE_*`). `run()` prints `warning: {conflict}` for each, then `warning: RECONFIGURE`. `conflicts_are_warnings_that_ask_for_a_new_configure` (CMAKE_CXX_COMPILER_LAUNCHER=ccache, CC=ccache clang, a ccache symlink on PATH, CCACHE_DIR) passed, as did the 8 conflicts unit tests. Since 200e4e2 the `CCACHE_*` rule skips five names: `CCACHE_REMOTE_STORAGE`, `CCACHE_REMOTE_ONLY`, `CCACHE_NOCOMPRESS` (the variables that `--ccache` writes) and `CCACHE_BASEDIR`, `CCACHE_NOHASHDIR` (hash-dir settings). Every other `CCACHE_*` name still gives the warning. This is documented in `docs/cpp.md` line 32 and tested (`the_variables_that_setup_writes_are_no_conflict`, `base_dir_is_no_conflict_and_hash_dir_has_its_own_warning`, `setup_ccache_asks_for_base_dir_and_the_prefix_map_and_not_hash_dir`). `CCACHE_NOHASHDIR` has its own warning when a ccache group is on |
-| 4 | Owner: env file is `~/.local/share/slicecache/env.sh` (from the HOME rule), POSIX sh | VERIFIED | `config::env_file()` is used by `run()`; the e2e tests read `home/.local/share/slicecache/env.sh` |
-| 5 | Owner, as amended 2026-12-22: setup edits the shell profile by default with one marked, guarded line, idempotent; zsh gets `~/.zshenv` (and `$ZDOTDIR/.zshenv`), an older `.zshrc` line is removed; bash and sh files as in the amendment | VERIFIED | `launcher::profile_files`, `old_profile_files` and `with_profile_line` are used in `run()`. `each_shell_has_its_profile_files`, `zsh_loses_the_line_of_an_older_setup_in_zshrc`, `a_profile_gets_one_marked_line`, `each_kind_of_file_gets_the_lines_one_time_and_loses_them_again`, `setup_adds_one_line_to_the_shell_profile_and_off_removes_it` and `zsh_with_zdotdir_set_in_zshenv_gets_the_launcher_in_each_shell` passed |
-| 6 | `--off` removes only the marked line(s), from every candidate profile | VERIFIED | `launcher::all_profile_files` feeds the `--off` loop; `off_looks_at_the_files_of_all_shells` and `a_profile_that_is_not_utf8_gets_and_loses_the_line` passed |
-| 7 | The line is guarded, names the installed path, and exits 0 when env.sh is missing | VERIFIED | `the_source_line_is_guarded` and `the_source_line_of_a_missing_file_exits_0` passed |
-| 8 | Setup and `--off` refuse, before any change, an env.sh whose line 1 is not the marker | VERIFIED | `with_group` and `env_text` call `check_ours` first; in `run()` the refusal comes before `install()` and before any write. `a_file_of_another_program_is_refused`, `a_refusal_changes_nothing` and `setup_ccache_refuses_and_changes_nothing` passed |
-| 9 | With SHELL unset or another shell, no profile is edited and the user is told to add the line | VERIFIED | `profile_files` gives an empty list; `run()` prints "Run this line now, and add it to your shell profile". Covered by `each_shell_has_its_profile_files` |
-| 10 | Equal launcher, a plain `CC=clang`, and no `CCACHE_*` give no warning (injected lookup) | VERIFIED | `another_launcher_is_a_conflict_and_ours_is_not`, `a_compiler_cache_in_cc_or_cxx_is_a_conflict`, `the_variables_of_ccache_are_one_conflict` passed |
-| 11 | Help texts, module doc and install.sh header name C/C++ | VERIFIED | `--off` help: "Switch the cache off for cargo and C/C++". The module doc of `setup.rs` names C/C++ and CMake. The `install.sh` header names CMake builds (C/C++) and now also the `--ccache` option |
-| 12 | Owner (Phase 6 decision): the root override is `SLICECACHE_PROJECT_ROOT` | VERIFIED | `a_tree_without_git_uses_the_override` passed in the gate log |
-| 13 | A project like clang2rust: the env launcher wins over its `if(CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)` default | VERIFIED (carried forward) | The evidence is the smoke run of the earlier report (real cmake and ccache, sandbox HOME). The behavior depends on the env.sh launcher group and the Phase 6 wrapper. The launcher group text did not change (only the function that writes it), and `cmake_uses_the_launcher_and_a_rebuild_gets_hits` passed on this HEAD. I did not repeat the smoke run (not allowed here) |
-| 14 | A project like clang2rust: a second worktree gets hits, and the object holds no path of the first folder | VERIFIED (carried forward) | Same as truth 13. This behavior belongs to the Phase 6 wrapper, and no Phase 6 file is in the covered list. Phase 8 measures it on the real project |
+| 1 | SC1: `setup` writes an env file that sets both CMake launcher variables to the linked `sccache` and prints the one line to source it. After the line is sourced, a new CMake configure and build use slicecache, and a rebuild after a wipe gets hits | VERIFIED | `run()` calls `launcher::env_text(wrapper, &env_old)` and prints the `C/C++:` source line. `cmake_uses_the_launcher_and_a_rebuild_gets_hits ... ok` in the gate log. The test asserts `CMAKE_C_COMPILER_LAUNCHER:STRING=<installed sccache>` and the CXX line in CMakeCache.txt, then hits after a wipe. Outside CI this test returns `ok` with no output when cmake or make is missing, so the `ok` line alone does not prove a real run. cmake and make are on this machine (`~/.local/bin/cmake`, `/usr/bin/make`); the orchestrator should confirm that its test PATH had `~/.local/bin`. CI panics on the skip path |
+| 2 | SC2: `setup --off` removes what setup wrote for C/C++, `sccache` stays on disk, and a build tree that cached the launcher path still builds | VERIFIED | The `--off` branch (setup.rs 90-150) runs `check_ours`, removes the marked profile lines, stops ccache helpers only when a group and ccache exist, deletes `env.sh`, writes the profiles, and only then handles the cargo file and its `bail!`. Nothing under `bin/` is removed. The new `--ccache --off` branch returns before it and changes only the ccache group. `c_and_cxx_get_the_launcher_and_off_removes_it`, `setup_ccache_gives_remote_hits_and_off_removes_the_lines`, `setup_ccache_off_removes_only_the_ccache_group` and the old-tree step of the CMake test all `ok` |
+| 3 | SC3: when `CC`, `CXX`, a `CCACHE_*` variable or another launcher conflicts, setup prints a warning that names it and says that an existing build tree needs a new configure | VERIFIED | `conflicts()` keeps the four rules. The `CCACHE_*` rule now skips a group variable only when its value is the value that the group in `env.sh` sets; `CCACHE_BASEDIR` and `CCACHE_NOHASHDIR` stay out (NOHASHDIR and `hash_dir = false` in the config file have their own warning). `run()` prints `warning: {conflict}` for each, then the reconfigure line. Unit tests `another_remote_storage_is_a_conflict`, `the_variables_of_a_group_that_is_gone_are_a_conflict`, `the_variables_that_setup_writes_are_no_conflict` and the e2e tests `conflicts_are_warnings_that_ask_for_a_new_configure`, `another_remote_storage_of_ccache_is_a_warning`, `setup_ccache_off_removes_only_the_ccache_group` (open-shell variables after `--ccache --off` give the warning) all `ok`. The narrowing of the last report (name-based filter, WR-01) is gone |
+| 4 | Owner: env file is `~/.local/share/slicecache/env.sh` (from the HOME rule), POSIX sh | VERIFIED | `config::env_file()` is the source in `run()`; the e2e tests read `home/.local/share/slicecache/env.sh` |
+| 5 | Owner, as amended 2026-12-22: setup edits the shell profile by default with one marked, guarded line, idempotent; zsh gets `~/.zshenv` (and `$ZDOTDIR/.zshenv`), an older `.zshrc` line is removed | VERIFIED | `profile_files`, `old_profile_files`, `with_profile_line` used in `run()`. `setup_adds_one_line_to_the_shell_profile_and_off_removes_it` and `zsh_with_zdotdir_set_in_zshenv_gets_the_launcher_in_each_shell` `ok`, with the `setup::launcher::*` unit tests (12 `ok`). New: `a_profile_that_is_a_link_stays_a_link ok` |
+| 6 | `--off` removes only the marked line(s), from every candidate profile | VERIFIED | `launcher::all_profile_files` feeds the `--off` loop (setup.rs 93-101); unit and e2e tests `ok` |
+| 7 | The line is guarded, names the installed path, and exits 0 when env.sh is missing | VERIFIED | `source_line` unchanged; its unit tests are in the 12 `setup::launcher` tests, all `ok` |
+| 8 | Setup and `--off` refuse, before any change, an env.sh whose line 1 is not the marker | VERIFIED | `env_text`, `with_group` and the new `without_group` call `check_ours` first; `--off` calls it before any write. `a_refusal_changes_nothing ok` |
+| 9 | With SHELL unset or another shell, no profile is edited and the user is told to add the line | VERIFIED | `profile_files` gives an empty list for other shells (unit test `ok`); `run()` prints the hand-add text |
+| 10 | Equal launcher, a plain `CC=clang`, and no `CCACHE_*` give no warning (injected lookup) | VERIFIED | `another_launcher_is_a_conflict_and_ours_is_not`, `a_compiler_cache_in_cc_or_cxx_is_a_conflict`, `the_variables_of_ccache_are_one_conflict` `ok` (13 `setup::conflicts` unit tests `ok`) |
+| 11 | Help texts, module doc and install.sh header name C/C++ | VERIFIED | `--off` help: "Switch the cache off for cargo and C/C++ ... With --ccache, only ccache is switched off". `install.sh` did not change since 26b3cc3 |
+| 12 | Owner (Phase 6 decision): the root override is `SLICECACHE_PROJECT_ROOT` | VERIFIED | `a_tree_without_git_uses_the_override ... ok` |
+| 13 | A project like clang2rust: the env launcher wins over its `if(CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)` default | PRESENT_BEHAVIOR_UNVERIFIED | The CMake e2e test proves that the sourced env sets the CMake cache entry `CMAKE_CXX_COMPILER_LAUNCHER`. No test has a project with this guard; the only direct evidence is a smoke run on an older tree, carried forward twice. 07-VALIDATION.md lists it as manual-only. See Human Verification |
+| 14 | A project like clang2rust: a second worktree gets hits, and the object holds no path of the first folder | PRESENT_BEHAVIOR_UNVERIFIED | Each part is tested on this HEAD: the CMake launcher reaches the wrapper (truth 1), and the Phase 6 tests `a_second_clone_gets_a_c_file_that_names_its_path`, `an_out_of_tree_build_beside_the_clone_is_shared`, `a_build_folder_that_links_out_of_the_clone_is_shared_with_no_path_of_it` are `ok`. But no test runs a CMake project in two worktrees, and #103 and #120 changed the wrapper since the last smoke run. See Human Verification |
 
-**Score:** 14/14 truths verified (0 present, behavior-unverified)
-
-### Advisory (open items of 07-REVIEW.md; they do not fail a must-have)
-
-The code review of the changes since the last report has 4 warnings and 3 info items, all `open` in `07-REVIEW-DISPOSITION.md`. I judged each against the must-haves.
-
-| # | Finding | Bears on | Judgment |
-|---|---------|----------|----------|
-| WR-01 | The `CCACHE_*` filter skips the three variables that `--ccache` writes by name, so a foreign `CCACHE_REMOTE_STORAGE`, or one that stays in an open shell after `--off`, gets no warning | SC3 | **Warning, not a gap.** The code and the test match the documented rule in `docs/cpp.md`. Every `CCACHE_*` variable that is not one of five named ones still gives the warning, and the four rules for `CC`, `CXX`, launcher and `PATH` are unchanged. The hole is real: the filter looks at the name and not at the value. The fix in the review (skip a name only when its value is the one the env file's group sets) is small. Recommended before release. |
-| WR-02 | `run_for` reads the pipe after the child ended, outside the 5 s limit; `stop_helpers` could hang if a ccache descendant keeps the pipe | SC2 (`--off`) | Warning. It happens only when a ccache group existed and ccache leaves a child with the pipe open. The default `--off` path (no ccache group) does not call it. |
-| WR-03 | A helper that cannot start is reported as "did not end within 30 s", and `--ccache` still succeeds | none (the `--ccache` option is not a phase 7 requirement) | Warning, out of the phase 7 contract. |
-| WR-04 | `config_and_store` accepts a missing explicit `--config` that `resolve` refuses | none (`--ccache` only) | Warning, out of the phase 7 contract. |
-| IN-01..03 | `DefaultHasher` socket names; "ccache support is not installed" line for plain setup; stale ccache group kept by plain setup | none | Info. |
+**Score:** 12/14 truths verified (2 present, behavior-unverified)
 
 ### Required Artifacts
 
 | Artifact | Expected | Status | Details |
 |----------|----------|--------|---------|
-| `crates/slicecache/src/setup/launcher.rs` | env text, groups, quoting, source line, profile files | VERIFIED | 14 unit tests passed; `run()` calls `env_text`, `with_group`, `source_line`, `profile_files`, `old_profile_files`, `all_profile_files`, `with_profile_line`, `check_ours` |
-| `crates/slicecache/src/setup/conflicts.rs` | conflict rules, `Programs` trait, `PathPrograms` | VERIFIED | 9 unit tests passed; `run()` calls `conflicts()` and prints each result |
-| `crates/slicecache/src/setup/ccache.rs` | the ccache group (new since the last report) | VERIFIED | 6 unit tests passed; used by `--ccache`, and its `VARIABLES` list feeds the `--off` hint and the conflict filter |
-| `crates/slicecache/src/setup.rs` | on and off wiring | VERIFIED | The refusals come before `install()`; `--off` is not blocked by `--ccache` code when no group exists |
-| `crates/slicecache/src/config.rs` | `home()`, `env_file()`, `variables()`, `config_and_store()` | VERIFIED | `run()` uses them |
-| `crates/slicecache/tests/setup.rs` | e2e on/off, profiles, refusal, CMake, conflicts, ccache | VERIFIED | 16 tests, all passed |
-| `install.sh` | passes options to `setup` | VERIFIED | Header comment only changed |
+| `crates/slicecache/src/setup/launcher.rs` | env text, groups, quoting, source line, profile files | VERIFIED | `verify.artifacts` pass; 12 unit tests `ok`; new `without_group` used by `ccache_off` |
+| `crates/slicecache/src/setup/conflicts.rs` | conflict rules, `Programs`, `PathPrograms`, hash-dir check | VERIFIED | `verify.artifacts` pass; 13 unit tests `ok`; `run()` calls `conflicts(&vars, &path_programs, wrapper, new_url)` |
+| `crates/slicecache/src/setup/ccache.rs` | the ccache group | VERIFIED | 6 unit tests `ok`; used by `--ccache`, `--ccache --off` and the `--off` hint |
+| `crates/slicecache/src/setup.rs` | on and off wiring | VERIFIED | Refusals before `install()`; plain `--off` unchanged in what it removes |
+| `crates/slicecache/src/config.rs` | `home()`, `env_file()`, `variables()`, `config_and_store()` | VERIFIED | `verify.artifacts` pass; 8 `config::` unit tests `ok` |
+| `crates/slicecache/tests/setup.rs` | e2e on/off, profiles, refusal, CMake, conflicts, ccache | VERIFIED | 22 tests, all `ok` (6 new since 26b3cc3) |
+| `install.sh` | passes options to `setup` | VERIFIED | No change since 26b3cc3 |
 
 ### Key Link Verification
 
 | From | To | Via | Status |
 |------|----|-----|--------|
-| setup.rs | setup/launcher.rs | check_ours, env_text, with_group, source_line, profile_files, old_profile_files, all_profile_files, with_profile_line | WIRED |
-| setup.rs | setup/conflicts.rs | `conflicts(&vars, &path_programs, wrapper)`, each printed as `warning:`, then `RECONFIGURE`; `hash_dir_off` and `HASH_DIR_OFF` for the ccache path | WIRED |
-| setup.rs | setup/ccache.rs | `ccache::group`, `url_in`, `VARIABLES`, `HELPER` | WIRED |
+| setup.rs | setup/launcher.rs | check_ours, env_text, with_group, without_group, source_line, profile_files, old_profile_files, all_profile_files, with_profile_line | WIRED (`verify.key-links` 3/3 and 3/3) |
+| setup.rs | setup/conflicts.rs | `conflicts(&vars, &path_programs, wrapper, new_url)`, each printed as `warning:`, then the reconfigure line; `ccache_config_file` and `hash_dir_off` for the ccache path | WIRED |
+| setup.rs | setup/ccache.rs | `ccache::url_in`, `GROUP`, `VARIABLES`, `HELPER` | WIRED |
 | setup.rs | config.rs | `env_file()`, `home()`, `variables()`, `programs_folder()`, `config_and_store()` | WIRED |
-| conflicts.rs | setup/ccache.rs | `super::ccache::VARIABLES` in the filter | WIRED |
+| tests/setup.rs | setup.rs | source line taken from the `C/C++:` stdout line | WIRED |
 
 ### Data-Flow Trace (Level 4)
 
 | Artifact | Data | Source | Real data | Status |
 |----------|------|--------|-----------|--------|
-| env.sh launcher value | `wrapper` | `config::programs_folder()/sccache` | yes: the CMake e2e test reads the path back from the build | FLOWING |
+| env.sh launcher value | `wrapper` | `config::programs_folder()/sccache` | yes: the CMake e2e test reads the path back from CMakeCache.txt | FLOWING |
 | profile line | `source_line(env_file)` | `config::env_file()` | yes: the zsh tests run the line in a real shell | FLOWING |
-| conflict warnings | `vars`, `PATH` lookup | `config::variables()`, `PathPrograms::new(PATH)` | yes: `conflicts_are_warnings_that_ask_for_a_new_configure` uses a real symlink folder and real environment values | FLOWING |
+| conflict warnings | `vars`, `PATH` lookup, group URL | `config::variables()`, `PathPrograms::new(PATH)`, `ccache::url_in(&new_env)` | yes: e2e tests set real variables and check the exact stderr lines | FLOWING |
 
 ### Behavioral Spot-Checks
 
-I did not run commands (shared machine rules). The evidence is the orchestrator's gate on this HEAD.
+I ran no tests (shared machine rules). The evidence is the orchestrator's single gate run on this HEAD.
 
 | Behavior | Evidence | Status |
 |----------|----------|--------|
-| Phase 7 unit tests (`setup::*`) | gate log: 89 passed in the `slicecache` lib, 0 failed | PASS |
-| Setup e2e incl. real CMake and zsh | gate log: `tests/setup.rs` 16 passed, 0 failed | PASS |
-| Root override | gate log: `a_tree_without_git_uses_the_override ... ok` | PASS |
-| Whole workspace | gate log: 469 ok, no `FAILED` line | PASS |
+| Phase 7 unit tests | `slicecache` lib 109 passed; of these `setup::*` 39 `ok` (conflicts 13, launcher 12, ccache 6, setup 8) | PASS |
+| Setup e2e incl. CMake and zsh | `tests/setup.rs` 22 passed, 0 failed (the CMake test skips silently outside CI when cmake is not on PATH; cmake is in `~/.local/bin` here) | PASS |
+| Root override | `a_tree_without_git_uses_the_override ... ok` | PASS |
+| Whole workspace | `EXIT 0`; 505 passed, 0 failed, 1 ignored, 1 filtered out; no `FAILED` or `panicked` line | PASS |
 
 ### Probe Execution
 
-No probes are declared for this phase and `scripts/*/tests/probe-*.sh` is not part of it. Step 7c does not apply.
+No probes are declared for this phase, and `scripts/*/tests/probe-*.sh` is not part of it. Step 7c does not apply.
 
 ### Requirements Coverage
 
@@ -124,25 +134,31 @@ No probes are declared for this phase and `scripts/*/tests/probe-*.sh` is not pa
 |-------------|-------------|-------------|--------|----------|
 | CSET-01 | 07-01, 07-02 | setup writes the env file with both launcher variables to the linked sccache, and prints the source line | SATISFIED | Truths 1, 4, 5, 7 |
 | CSET-02 | 07-01, 07-02 | `--off` removes what setup wrote for C/C++, keeps sccache, and an old tree still builds | SATISFIED | Truths 2, 6, 8 |
-| CSET-03 | 07-02 | warnings for CC, CXX, CCACHE_* or another launcher, and the reconfigure note | SATISFIED (see WR-01) | Truths 3, 10 |
+| CSET-03 | 07-02 | warnings for CC, CXX, CCACHE_* or another launcher, and the reconfigure note | SATISFIED | Truths 3, 10 (value-based filter, WR-01 fixed) |
 
-All three IDs are in REQUIREMENTS.md (lines 24-26, marked `[x]`; traceability lines 81-83, Phase 7, Complete). REQUIREMENTS.md maps no other ID to Phase 7, so there are no orphaned requirements.
+All three IDs are in REQUIREMENTS.md (lines 24-26, `[x]`; traceability lines 81-83, Phase 7, Complete). REQUIREMENTS.md maps no other ID to Phase 7, so there are no orphaned requirements.
 
 ### Anti-Patterns Found
 
 | File | Line | Pattern | Severity | Impact |
 |------|------|---------|----------|--------|
-| (phase 7 files) | - | A scan for `TBD`, `FIXME`, `XXX`, `TODO`, `HACK`, `todo!`, `unimplemented!` finds none that I saw in the files I read (`setup.rs`, `conflicts.rs`, `launcher.rs`) | - | none |
+| (covered files) | - | A grep for `TBD`, `FIXME`, `XXX`, `TODO`, `HACK`, `todo!`, `unimplemented!` in `setup.rs`, `setup/`, `config.rs`, `tests/setup.rs` and `install.sh` finds none | - | none |
 
 ### Human Verification Required
 
-None. WR-01 is a recommendation, not a check that a human must do.
+### 1. A guarded CMake project in two worktrees (truths 13 and 14)
+
+**Test:** In a sandbox HOME (never the real ccache or sccache folders), run `slicecache setup` and source the printed line. Configure and build clang2rust, or a CMake project with `if(CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)` after `project()`, with ccache on PATH, in two worktrees.
+**Expected:** CMakeCache.txt names the installed `bin/sccache` as the C and C++ launcher, not ccache. The second worktree gets hits (`sccache --show-stats`). `strings` of an object of the second worktree does not show the path of the first.
+**Why human:** No test has a CMake project with the guard, or a CMake project in two worktrees. The last direct evidence is a smoke run on an older tree, and #103 and #120 changed the wrapper since then. 07-VALIDATION.md lists this check as manual-only.
 
 ### Gaps Summary
 
-None. The new `setup --ccache` work did not break the launcher on/off path, the profile lines, the refusal rules or the conflict warnings. The three success criteria hold on this HEAD, and the tests that prove them passed in the orchestrator's gate. One real weakness is open and it is cheap to fix: the conflict check hides `CCACHE_REMOTE_STORAGE`, `CCACHE_REMOTE_ONLY` and `CCACHE_NOCOMPRESS` by name, whatever the value (WR-01). It is a documented owner decision with tests, so I keep SC3 as verified, but the value-based filter should be done before the next release.
+No gaps. The three success criteria hold on code HEAD 90a535b, and the tests that prove them passed in the orchestrator's gate (505 passed, 0 failed). The weak point of the last report is fixed: the `CCACHE_*` warning now looks at the values, so a foreign `CCACHE_REMOTE_STORAGE`, or the variables that an open shell keeps after `--off`, give a warning (WR-01, tested). All 7 review findings are `fixed`, and the security file has no open threat.
+
+The status is `human_needed`, not `passed`, for one reason: truths 13 and 14 (the clang2rust guard, and hits with no path in a second CMake worktree) have no test. Their only direct evidence is an old smoke run, carried forward twice, and the wrapper code they depend on changed since then. One manual run of the check in 07-VALIDATION.md closes both.
 
 ---
 
-_Verified: 2026-12-24T17:10:00Z_
+_Verified: 2026-12-25T05:25:48Z_
 _Verifier: Claude (gsd-verifier)_

@@ -344,14 +344,14 @@ _Reviewed: 2026-12-22T03:46:32Z_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: standard_
 
-## Re-check of open items (2026-12-24, develop at 9088a6b)
+## Re-check of open items (2026-12-24, develop at 9088a6b; WR-01 row updated at 90a535b)
 
 The REVIEW-FIX table above marks CR-01, WR-01, WR-02 and IN-07 "requires human verification" and IN-06 "check the macOS CI job". This re-check reads the current code. It does not replace the owner check; it records what the code does now.
 
 | Finding | Status now | Evidence |
 |---------|-----------|----------|
 | CR-01 | Resolved by the current code | `crates/slicecache/src/cpp_paths.rs:298-306` (`cwd_in_root` compares the real cwd with the real root) and `:388-392` (a cwd outside the root also gets its two spellings mapped and stripped). Tests: unit `a_build_folder_that_links_out_of_the_root_gets_maps_and_basedirs` (`cpp_paths.rs:924`) and end to end `a_build_folder_that_links_out_of_the_clone_is_shared_with_no_path_of_it` (`tests/cpp.rs:297`). CI runs both on macOS and Linux. |
-| WR-01 | Resolved by the current code | `cpp_paths.rs:140-160` (`MAP_COMPILERS` and `takes_prefix_map`: GCC or Clang by name, also with a target prefix or version suffix) and `:384-386` (another compiler gets no map and a key per folder). Test: `another_compiler_gets_no_map_and_a_key_per_folder` (`cpp_paths.rs:711`). The probe of the compiler version is still not done (a GCC older than 8 or a Clang older than 10 by the same name would get the flag); left open, no such compiler in the CI or the measured machines. |
+| WR-01 | Resolved by the current code | `cpp_paths.rs:144-160` (`MAP_COMPILERS` and `takes_prefix_map`: GCC or Clang by name, also with a target prefix or version suffix) and `:395-397` (another compiler gets no map and a key per folder), `:418` (the version check). Test: `another_compiler_gets_no_map_and_a_key_per_folder` (`cpp_paths.rs:737`). The open part (no check of the compiler version) is fixed by PR #120 (test `a_gcc_older_than_8_gets_no_map_and_its_compile_works`, `cpp_paths.rs:1134`): `crates/slicecache/src/compiler_version.rs` asks the compiler (`--version`, and `-dumpversion` for GCC) and gives the map only to GCC 8, Clang 10 or Apple clang 13 and newer. A good answer is kept on disk; a probe that fails or takes too long gives no map and a key per folder. Closed. |
 | WR-02 | Resolved by the current code | `cpp_paths.rs:398-403` (spellings sorted by length, so the longer one comes later for GCC "last map wins" and Clang "longest match"). Test: `equal_spellings_still_give_two_maps` (`cpp_paths.rs:973`). The GCC part now runs: the Linux CI job (`.github/workflows/rust.yml:23`, `cc` is GCC) runs the C tests, and phase 8 measured abseil with GCC 13.3 (08-03). The sibling-folder limit stays documented in the code. |
 | IN-06 | Resolved | `.github/workflows/rust.yml:43-57` (Linux installs ccache 4.14.4 and sets `SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache`) and `:97-102` (macOS installs ninja and ccache and requires both). |
 | IN-07 | Resolved (the removal stands) | No `CCACHE_OURS` under `crates/`. |

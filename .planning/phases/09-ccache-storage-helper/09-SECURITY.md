@@ -78,9 +78,11 @@ created: "2026-12-24"
 
 *Accepted risks do not resurface in future audit runs.*
 
-### Open items outside this phase
+### Items outside this phase (all closed at develop 90a535b)
 
-- The sccache path of earlier phases has the same pattern as the helper had: `sccache_main.rs:45` ignores the result of `private_dir`, and the clients there do not check that this user owns the socket folder in `/tmp`. Not changed here (Phase 6 scope); the helper check of this audit does not cover it.
+- **Fixed by PR #121.** The sccache path of earlier phases has the same pattern as the helper had: `sccache_main.rs:45` ignores the result of `private_dir`, and the clients there do not check that this user owns the socket folder in `/tmp`. Not changed here (Phase 6 scope); the helper check of this audit does not cover it. Now `sccache_main.rs` (`own_private_dir`) checks the folder with `symlink_metadata`: it must be a real folder, owned by this user, with no group or other bits in its mode. On a refusal the socket is `/dev/null/slicecache.sock`, so the compile runs without the cache, and stderr gets one line. Tests in `tests/cpp_faults.rs`: `a_socket_folder_that_others_can_open_is_not_used`, `a_socket_in_a_folder_that_others_can_open_gets_no_connect`.
+- **Fixed by PR #118.** The helper removes its socket when the bind fails, and it checks the owner socket folder before and again after the connect (`ccache_helper/owner.rs` `open_folder`).
+- **Accepted.** `ccache_helper/owner.rs` `open_folder` follows a symbolic link (`metadata`, not `symlink_metadata`). This is safe: the check reads the owner and mode of the target folder, so a link to a folder of another user is refused, and a link to our own private folder is ours.
 
 ---
 
@@ -90,6 +92,7 @@ created: "2026-12-24"
 |------------|---------------|--------|------|--------|
 | 2026-12-24 | 26 | 22 | 4 (all below high) | gsd-security-auditor (retroactive, ASVS L1) |
 | 2026-12-24 | 26 | 26 | 0 | orchestrator: T-09-04 and T-09-15 fixed with tests (4733d58); T-09-19, T-09-21 accepted (AR-09-01, AR-09-02) |
+| 2026-12-24 | 26 | 26 | 0 | re-check at develop 90a535b: the sccache socket folder item is fixed (PR #121); helper fixes of PR #118 recorded; symlink in `open_folder` accepted |
 
 ---
 

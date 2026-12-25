@@ -37,7 +37,7 @@ created: "2026-12-24"
 | T-06-03 | Information disclosure | Test harness | medium | mitigate | `CppSandbox` (`tests/common/cpp.rs:77`) uses `env_clear()` with sandbox paths and its own `SLICECACHE_CONFIG`; `teardown_leaves_nothing_listening`, `ccache_stays_in_the_sandbox`; `a_compile_never_reaches_another_sccache` runs in CI (port 4226 is reserved on the owner's machine) | closed |
 | T-06-04 | Tampering | `SLICECACHE_PROJECT_ROOT` handling | medium | mitigate | A relative value, `/`, or a root that does not hold the source is ignored: `an_override_that_is_relative_slash_or_elsewhere_is_ignored`, `the_override_is_the_root_when_it_holds_the_source`, `a_root_of_slash_is_no_root` | closed |
 | T-06-05 | Tampering | No-root case | high | mitigate | Empty basedir, no map, real cwd and source folder in `SCCACHE_C_CUSTOM_CACHE_BUSTER`: unit `no_root_keeps_the_key_per_folder`, integration `a_tree_without_git_or_override_is_kept_per_folder` | closed |
-| T-06-06 | Denial of service | `-ffile-prefix-map` on GCC < 8 or Clang < 10 | low | accept | See Accepted Risks Log AR-06-01 | closed |
+| T-06-06 | Denial of service | `-ffile-prefix-map` on GCC < 8 or Clang < 10 | low | mitigate | Was accepted as AR-06-01. Mitigated by PR #120: `crates/slicecache/src/compiler_version.rs` asks the compiler for its kind and version, and only GCC 8, Clang 10 or Apple clang 13 and newer get the map. The answer is kept on disk per compiler (path, real path, size, time of change). A probe that fails, takes too long or gives an unknown text gives no map and a key per folder, so an old compiler never sees the flag | closed |
 | T-06-07 | Tampering | `generate_hash_key` in fork `c.rs` | high | mitigate | `holds_basedir` (`third_party/sccache/src/compiler/c.rs:1663`) and rule K (`compiler/path_defines.rs`) keep the folders in the key when a root path stays in the text; fork unit tests `holds_basedir_*` and `path_defines` tests; integration `a_path_in_a_define_or_header_keeps_the_key_per_folder`, `a_path_define_that_reaches_the_object_stays_per_folder`. Direct mode (review WR-01, fixed in PR #108 through fork PRs #6 and #7): a compile whose defines go into the key as written does not use direct mode, and no direct-mode entry is written when only the preprocessed text gives AsWritten. Code: `c.rs:497` calls `path_defines::as_written_before_text` and skips the direct-mode lookup and write; fork test `direct_mode_does_not_share_a_path_define_that_reaches_the_object` (4 cases, green in this audit). Also, direct mode is off with the slicecache storage (`direct_mode_stays_off`) | closed |
 | T-06-08 | Tampering | Dependency files after a cross-folder hit | medium | mitigate | Direct mode stays off (`direct_mode_stays_off` with `SCCACHE_DIRECT=true`, `direct_cache_hits == 0`); `ninja_finds_no_work_after_a_hit_from_another_clone`, `make_finds_no_work_after_a_hit_from_another_clone` check no work and no path of clone one in the `.d` files | closed |
 | T-06-09 | Denial of service | `holds_basedir` on a large preprocessed file | low | mitigate | One `memchr::memmem::find_iter` pass per basedir (`c.rs:1665`); only the line around a match is read | closed |
@@ -53,7 +53,7 @@ created: "2026-12-24"
 
 | Risk ID | Threat Ref | Rationale | Accepted By | Date |
 |---------|------------|-----------|-------------|------|
-| AR-06-01 | T-06-06 | An old compiler that does not know `-ffile-prefix-map` fails the compile. The compiler floor is an owner decision in 06-CONTEXT.md ("Flag injection"); the user switches the rule off with `SCCACHE_BASEDIRS`; docs name the floor. A version check is deferred | owner (06-CONTEXT.md) | 2026-12-24 |
+| AR-06-01 | T-06-06 | An old compiler that does not know `-ffile-prefix-map` fails the compile. The compiler floor is an owner decision in 06-CONTEXT.md ("Flag injection"); the user switches the rule off with `SCCACHE_BASEDIRS`; docs name the floor. A version check is deferred. **Superseded 2026-12-24:** PR #120 adds the version check, so T-06-06 is now mitigated, not accepted | owner (06-CONTEXT.md) | 2026-12-24 |
 
 ---
 
@@ -62,6 +62,7 @@ created: "2026-12-24"
 | Audit Date | Threats Total | Closed | Open | Run By |
 |------------|---------------|--------|------|--------|
 | 2026-12-24 | 10 | 10 | 0 | Claude (gsd-secure-phase, retroactive, ASVS L1) |
+| 2026-12-24 | 10 | 10 | 0 | re-check at develop 90a535b: T-06-06 moved from accept (AR-06-01) to mitigate by PR #120 (compiler version check) |
 
 ---
 
