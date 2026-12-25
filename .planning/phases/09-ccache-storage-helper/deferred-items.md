@@ -8,8 +8,11 @@
   `CRSH_IPC_ENDPOINT`). Not done in this phase; the tests run the program once before a timed
   step (`common::cpp::warm_up`). **Done later:** setup now runs the new helper once right after
   the copy (`warm` in `setup.rs`, at most 30 s, failures ignored).
+  Resolved: (PR #99)
 - **Start race of the owner (found in 09-03).** When a server has started but has not yet
   bound its CRSH socket (it opens the store in the background), the helper's own
   `sccache --start-server` fails (exit 2: a server already runs). The helper then answers err
   for its 2 s fault memory. A possible fix: after a failed start, try to connect until the
   deadline when the sccache socket of the store answers.
+  Resolved: (PR #100: after a failed start, the helper waits for the owner socket until the request deadline when the sccache socket answers)
+- **Status:** resolved
