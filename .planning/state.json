@@ -35,9 +35,9 @@
     }
   ],
   "next": {
-    "command": "/gsd-audit-milestone",
-    "label": "Audit the milestone",
-    "reason": "All 6 phases complete · 100%"
+    "command": "/gsd-progress",
+    "label": "Show progress",
+    "reason": "Unsure of state — showing progress"
   },
-  "updated_at": "2026-12-24T05:45:00.000Z"
+  "updated_at": "2026-12-25T20:34:23.209Z"
 }

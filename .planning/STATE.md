@@ -2,39 +2,37 @@
 gsd_state_version: "1.0"
 milestone: v1.1
 milestone_name: C/C++ Support
-current_phase: 10
-current_phase_name: Faults and Documentation
-status: completed
+status: Awaiting next milestone
 stopped_at: Phase 10 complete — all phases complete
-last_updated: "2026-12-25T02:16:14.866Z"
-last_activity: 2026-12-24
-last_activity_desc: Phase 10 complete
-state_head: ef50217c68f743d4c8aa3908b4b966c67282705e
+last_updated: "2026-12-25T20:34:23.145Z"
+last_activity: 2026-12-25
+last_activity_desc: Milestone v1.1 completed and archived
+state_head: c62425fa068749a13f02c5b11c9501045c00cb40
 progress:
   total_phases: 6
   completed_phases: 6
   total_plans: 20
   completed_plans: 20
   percent: 100
+current_phase: 10
+current_phase_name: Faults and Documentation
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-21)
+See: .planning/PROJECT.md (updated 2026-12-25)
 
 **Core value:** The same bytes are stored and sent one time across builds, versions and machines, with no cache service to run: a machine gets what it lacks from its peers, and every chunk is checked by its hash.
-**Current focus:** Phase 6: C/C++ Through the Linked sccache
+**Current focus:** Planning the next milestone (v1.1 shipped 2026-12-25)
 
 ## Current Position
 
-Phase: 10 of 10 (all v1.1 phases complete)
-Plan: Not started
-Status: All phases complete
-Last activity: 2026-12-24 — Phase 10 complete
-
-Progress: [██████████] 100%
+Phase: Milestone v1.1 complete
+Plan: —
+Status: Awaiting next milestone
+Last activity: 2026-12-25 — Milestone v1.1 completed and archived
 
 ## Performance Metrics
 
@@ -186,4 +184,5 @@ Resume file: None
 
 ## Operator Next Steps
 
-- Discuss Phase 6 with /gsd-discuss-phase 6, or plan it with /gsd-plan-phase 6
+
+- Start the next milestone with /gsd-new-milestone
