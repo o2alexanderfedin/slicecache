@@ -741,6 +741,8 @@ fn a_path_define_that_reaches_the_object_stays_per_folder() {
     let mut misses = vec!["wp.c", "bare_g3.c", "long_g3.c"];
     if clang {
         misses.push("xclang_g3.c");
+    } else {
+        eprintln!("skipped: the -Xclang case (cc is not clang)");
     }
     let build = |root: &Path| {
         let source = |name: &str| text(&root.join("src").join(name));
