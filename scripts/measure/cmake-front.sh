@@ -497,8 +497,8 @@ host_load() {
 
 toolchain_text() { # one line: the compiler, cmake and (Linux) the versions of their packages
   {
-    "$CXX" --version 2>/dev/null | head -1
-    cmake --version | head -1
+    "$CXX" --version 2>/dev/null | sed -n 1p
+    cmake --version | sed -n 1p
     if command -v dpkg-query >/dev/null 2>&1; then
       dpkg-query -W -f '${Package}=${Version}\n' gcc-13 g++-13 cpp-13 libstdc++-13-dev cmake ninja-build 2>/dev/null || true
     fi
@@ -506,9 +506,12 @@ toolchain_text() { # one line: the compiler, cmake and (Linux) the versions of t
 }
 
 compiler_id() { # GCC names itself only as "c++ (Ubuntu ...)" in its first line
-  local v
-  v=$("$CXX" --version 2>/dev/null | head -1)
-  if "$CXX" --version 2>/dev/null | grep -q 'Free Software Foundation'; then echo "GCC: $v"; else echo "$v"; fi
+  # The answer is read first and then searched: head or grep -q in a pipe can stop the compiler
+  # before it writes all, and with pipefail the script then ends.
+  local out v
+  out=$("$CXX" --version 2>/dev/null)
+  v=${out%%$'\n'*}
+  if grep -q 'Free Software Foundation' <<<"$out"; then echo "GCC: $v"; else echo "$v"; fi
 }
 
 # The source and toolchain of ident.json: the first commit and the compiler. A row gets ident.json
@@ -580,7 +583,7 @@ row() {
   [ ! -e "$T/server-time" ] || cp "$T/server-time" "$raw"/
   python3 -I - "$ROWS" "$T" "$WORK" "variant=$VARIANT" \
     "project=$PROJECT" "platform=$(uname -s) $(uname -m)" "compiler=$(compiler_id)" \
-    "cmake=$(cmake --version | head -1)" "step=$step" "label=$label" "commit=$sha" "n=$n" \
+    "cmake=$(cmake --version | sed -n 1p)" "step=$step" "label=$label" "commit=$sha" "n=$n" \
     "kind=$kind" "slicecache_sha=$SLICECACHE_SHA" "slicecache_version=$SLICECACHE_VERSION" \
     "time_utc=$(now_iso)" "jobs=$JOBS" "nice=$(ps -o nice= -p $$ | tr -d ' ')" "public=$PUBLIC" \
     "home=$HOME" "machine=${MACHINE:-}" "toolchain=$(toolchain_text)" \
@@ -1210,14 +1213,18 @@ for line in sys.stdin:
         out[m.group(2)] = m.group(3).replace(src, "<clone>")
 print(json.dumps(out, sort_keys=True))
 ' "$SRC")
+  # The settings are read first and then searched: grep -q in a pipe can stop ccache before it
+  # writes all, and with pipefail good settings then count as wrong.
+  local conf
+  conf=$("$CCACHE_BIN" -p)
   if [ "$REF_DEFAULT" = 1 ]; then
     # Only cache_dir (WORK) may come from somewhere other than the defaults.
-    "$CCACHE_BIN" -p | grep -qxF "(environment) cache_dir = $CCACHE_DIR" \
+    grep -qxF "(environment) cache_dir = $CCACHE_DIR" <<<"$conf" \
       || die "ccache does not use the cache folder in WORK"
-    ! "$CCACHE_BIN" -p | grep -v '^(default) ' | grep -vxF "(environment) cache_dir = $CCACHE_DIR" \
+    ! grep -v '^(default) ' <<<"$conf" | grep -vxF "(environment) cache_dir = $CCACHE_DIR" \
       || die "ccache has a setting that is not its default (see above)"
   else
-    "$CCACHE_BIN" -p | grep -q "^($CCACHE_CONFIGPATH) base_dir = $SRC\$" \
+    grep -q "^($CCACHE_CONFIGPATH) base_dir = $SRC\$" <<<"$conf" \
       || die "ccache does not read the config file in WORK"
   fi
 }
@@ -1305,7 +1312,9 @@ helper_setup() {
   helper=$(dirname "$SLICECACHE")/ccache-storage-slicecache
   [ -x "$helper" ] || die "missing program $helper (it must be next to $SLICECACHE)"
   CCACHE_BIN=${CCACHE_GIVEN:-$(command -v ccache)} || die "ccache is not on PATH (or set CCACHE_BIN)"
-  ver=$("$CCACHE_BIN" --version 2>/dev/null | head -1 | sed -n 's/^ccache version \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+  # Read first, then cut: head in a pipe can stop ccache before it writes all (pipefail).
+  ver=$("$CCACHE_BIN" --version 2>/dev/null) || ver=
+  ver=$(sed -n '1s/^ccache version \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' <<<"$ver")
   [ -n "$ver" ] || die "cannot read the version of $CCACHE_BIN"
   [ "${ver%%.*}" -gt 4 ] || { [ "${ver%%.*}" -eq 4 ] && [ "${ver#*.}" -ge 13 ]; } \
     || die "$CCACHE_BIN is ccache $ver; the arm needs 4.13 or later"
