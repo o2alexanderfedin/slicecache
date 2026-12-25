@@ -83,4 +83,4 @@ All phase behaviors have automated verification.
 | Resolved | 0 |
 | Escalated | 0 |
 
-Evidence of the green run on this audit: see the run notes in the PR. The fork unit tests (`compiler::c::`, `compiler::path_defines`) were run once on this branch as well.
+Green run on this audit (develop 9088a6b, `-j 2`, nice 15, 4 test threads): `cargo test -p slicecache --lib` 102 passed; `--test cpp -- --skip a_compile_never_reaches_another_sccache` 21 passed, 1 filtered; fork `cargo test --manifest-path third_party/sccache/Cargo.toml --lib compiler::` 491 passed, 0 failed.

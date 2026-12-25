@@ -83,4 +83,6 @@ Existing infrastructure covers all phase requirements.
 
 The gap: no test showed that `write()` keeps a profile that is a symlink (the mitigation of T-07-06). Added `a_profile_that_is_a_link_stays_a_link` in `crates/slicecache/src/setup.rs`, next to `a_file_with_a_hard_link_keeps_it`. It passed on the first run (no product bug).
 
+Green run on this audit (`-j 2`, nice 15, 4 test threads): `cargo test -p slicecache --lib` 102 passed (includes the new test); `--test setup` 22 passed; clippy `-D warnings` clean on `slicecache`.
+
 Note: `07-REVIEW-DISPOSITION.md` still lists WR-01 as open, but the code now filters the ccache variables by value (`conflicts()` in `crates/slicecache/src/setup/conflicts.rs`, tests `another_remote_storage_is_a_conflict` and `the_variables_of_a_group_that_is_gone_are_a_conflict`).
