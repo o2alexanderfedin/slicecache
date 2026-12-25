@@ -1,7 +1,7 @@
 ---
 phase: 08-real-cmake-project-measurement
-verified: 2026-12-25T15:27:19Z
-verified_head: df2aebd
+verified: 2026-12-25T15:41:19Z
+verified_head: 97a8722
 status: passed
 score: 21/21 must-haves verified
 covered_files:
@@ -25,7 +25,7 @@ covered_files:
   - "scripts/measure/cmake-front.sh"
   - "scripts/measure/cmake-peer.sh"
   - "scripts/measure/cmake-report.py"
-covered_digest: "v4:sha256:ed72d69bf54e7c1ff36e2de25cf269ecb44b12d450087c92b7a86793837ab1c9"
+covered_digest: "v4:sha256:d4e084b9708da2ed5a6a3a53b30609b156b0d249f45aca8ceec86b2c54eab237"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -43,10 +43,20 @@ advisory: []
 # Phase 8: Real CMake Project Measurement Verification Report
 
 **Phase Goal:** Numbers from a real CMake project show if C/C++ builds get the store-once gain and the peer gain that Rust builds get. Until this phase, chunk dedup for C/C++ entries is a hypothesis.
-**Verified:** 2026-12-25T15:27:19Z
-**Code HEAD:** develop df2aebd (worktree `final-reverify`)
+**Verified:** 2026-12-25T15:41:19Z (delta at 97a8722; full check 2026-12-25T15:27:19Z at df2aebd)
+**Code HEAD:** 97a8722 for the delta below; df2aebd for the full check (worktree `final-reverify`)
 **Status:** passed
 **Re-verification:** Yes. The last report (passed, 21/21 with 2 overrides) went stale because covered files changed. It had no `gaps:`, so all 21 truths were checked again. In PR #133 a measurement agent, not a verifier, edited the two overrides by hand and kept `accepted_by: owner` lines from earlier decisions. I derived both again from the evidence and removed both overrides (see truths 12 and 20).
+
+## Delta re-verification at 97a8722 (2026-12-25)
+
+**Changes.** `git diff --stat 5e7097e 97a8722` (5e7097e committed the full-check reports at df2aebd): `crates/slicecache/tests/cpp.rs` +40, `docs/cpp.md` 2 lines, `docs/measurements/cmake-front.md` 2 lines. No source file, script or row file changed.
+
+- `docs/measurements/cmake-front.md` (covered), line 243: the sentence about clang2rust on Linux now says that it was not measured in the 08-03 run, that the probe ran later and was blocked, and points to the next section. This closes the first Info row below about line 243.
+- Same file, Limits (line 404): the side-file bullet now says that the night rows of 2026-12-25 (abseil series on macOS and clang2rust with the tests) have the fix, with abseil cold baseline/disk 0.855. I checked the rows: the abseil night rows have `side_files` 439 to 1,756, and the 6 slicecache tests-ON rows of clang2rust have `side_files` 1,141 to 6,885; the 3 ccache rows have no baseline, as before. This closes the Info row about the Limits text.
+- Still open (Info): Limits line 410 says "clang2rust was not built on Linux"; the probe built 333 of 377 compiles before it stopped. Not a criterion.
+
+**Effect.** No script, row file or measure code changed. The 21 truths stay as in the full check below (all VERIFIED, 0 overrides).
 
 ## What changed since the last report (edb1b19..df2aebd)
 
@@ -184,8 +194,8 @@ The new `requirements-completed` fields (08-02: CMEAS-01; 08-03: CMEAS-02, CMEAS
 | `clang2rust-macos.jsonl` | rows 12-20 | 9 tests-ON rows with `valid: false`: 1 of 1,142 entries of `compile_commands.json` does not reach the server in each step; cause not known; one warm build per arm | ⚠️ Warning | Not used for a roadmap criterion. The plan 08-02 automated check (`all(x['valid'] for x in r)`) fails on the committed file. See "Note on truth 12". |
 | `08-03-PLAN.md` / `cmake-front.md` | 256, 268 | `verify.artifacts` pattern `bytes_received` not in the report (the report says "Bytes received") | ℹ️ Info | Literal pattern only; the bytes are in the report |
 | `08-02-PLAN.md` / `cmake-front.sh` | 406 | `verify.key-links` pattern `clone --no-hardlinks` does not match `clone -q --no-hardlinks` | ℹ️ Info | Literal pattern only; the read-only clone is there |
-| `cmake-front.md` | 243 | "clang2rust on Linux was not measured (D-28): the time rule of this run ..." stands before the probe section (245) that gives the later result | ℹ️ Info | Old text; the next section and `clang2rust-linux.txt` give the result. Line 410 ("clang2rust was not built on Linux") is also old. |
-| `cmake-front.md` | Limits, about line 403 | "The numbers on this page are from runs before the fix" (side files), but the night series table (baseline 139.2 MiB) is from a run after the fix | ℹ️ Info | The night series baseline counts side files, the matrix row (136.3 MiB) does not; the two ratios (0.836 and 0.855) are not equal for that reason |
+| `cmake-front.md` | 243 | Old text about the Linux probe | closed at 97a8722 | The sentence now points to the probe section. Line 410 ("clang2rust was not built on Linux") is still old (ℹ️ Info). |
+| `cmake-front.md` | Limits, line 404 | Side-file text said all numbers were from before the fix | closed at 97a8722 | The bullet now names the night rows as having the fix; the matrix row (136.3 MiB, 0.836) is from before it, the night series (139.2 MiB, 0.855) after it |
 | `cmake-front.sh` | 492 | `-- -d keepdepfile` is a Ninja option; the tiny profile was not run again after this change | ℹ️ Info | The night runs (abseil, clang2rust) used it with Ninja and gave valid rows; make builds take the other branch |
 
 ### Human Verification Required
@@ -201,5 +211,5 @@ No gaps. The roadmap criteria rest on abseil-cpp, and its rows support all three
 
 ---
 
-_Verified: 2026-12-25T15:27:19Z_
+_Verified: 2026-12-25T15:41:19Z (delta at 97a8722); full check 2026-12-25T15:27:19Z at df2aebd_
 _Verifier: Claude (gsd-verifier)_

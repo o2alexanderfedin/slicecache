@@ -1,7 +1,7 @@
 ---
 phase: 09-ccache-storage-helper
-verified: 2026-12-25T15:28:03Z
-verified_head: df2aebd
+verified: 2026-12-25T15:41:45Z
+verified_head: 97a8722
 status: passed
 score: 5/5 must-haves verified
 covered_files:
@@ -55,7 +55,7 @@ covered_files:
   - "scripts/measure/cmake-peer.sh"
   - "scripts/measure/cmake-report.py"
   - "scripts/try-installation.sh"
-covered_digest: "v4:sha256:5c7c4d63d7281f631e32042bc6a367f358c35840b5a08f8cd10656e7183bf1bf"
+covered_digest: "v4:sha256:9a602dd7479bbd00f89bf7cfd73e2f444a9810b1031df3b78ea29c3625438aae"
 behavior_unverified: 0
 overrides_applied: 1
 overrides:
@@ -66,7 +66,7 @@ overrides:
 re_verification:
   previous_status: passed
   previous_score: 5/5
-  previous_head: edb1b19
+  previous_head: df2aebd (and edb1b19 before it)
   gaps_closed: []
   gaps_remaining: []
   regressions: []
@@ -75,11 +75,31 @@ re_verification:
 # Phase 9: ccache Storage Helper Verification Report
 
 **Phase Goal:** A user of ccache 4.13 or later points ccache at slicecache with one setup command; ccache entries go to the same store with ccache compression off, and other folders and peers get them from the cache.
-**Verified:** 2026-12-25T15:28:03Z, at HEAD `df2aebd` (branch `bugfix/final-reverify`)
+**Verified:** 2026-12-25T15:41:45Z, delta at HEAD `97a8722` (branch `bugfix/final-reverify`). The full check before it was at `df2aebd` (2026-12-25T15:28:03Z).
 **Status:** passed
 **Re-verification:** Yes. The previous report (passed, 5/5, at `edb1b19`) had no gaps. It became stale because covered files changed in PRs #126 to #133.
 
-## What changed since `edb1b19`
+## Delta re-verification at `97a8722` (2026-12-25T15:41:45Z)
+
+`git diff --stat 5e7097e 97a8722`: `tests/cpp.rs` (+40, a phase 8.1 test), `docs/cpp.md`
+(2 lines) and `docs/measurements/cmake-front.md` (2 lines). No code file of this phase changed.
+
+- **`docs/cpp.md`**: l.135 is about extra roots of the launcher, and l.176 names the two
+  socket-folder tests of `cpp_faults.rs`. The ccache section (l.58-108) did not change.
+- **`cmake-front.md` l.243**: the clang2rust Linux sentence now says the probe ran later and was
+  blocked. Not about ccache.
+- **`cmake-front.md` l.404**: says that the night rows of 2026-12-25 have the baseline fix and
+  that the abseil cold build gives baseline/disk 0.855. Checked against
+  `cmake-front/abseil-macos.jsonl`, row `run: night-mac`, `step: cold`: baseline `zstd_bytes`
+  145,999,794 / slicecache `disk_bytes` 170,811,392 = 0.8547, and `side_files` 439. Correct. Not
+  about ccache.
+- The section "ccache through slicecache" (l.277-296), the settings that the override names
+  (l.284-286) and both `abseil-ccache-*.jsonl` files did not change.
+
+No cargo test was needed for this delta: no code or test of this phase changed. Result: passed,
+5/5.
+
+## What changed from `edb1b19` to `df2aebd`
 
 `git diff --stat edb1b19 df2aebd` on the covered files:
 
@@ -175,5 +195,5 @@ No gaps. At `df2aebd`, `slicecache setup --ccache` still writes the remote stora
 
 ---
 
-_Verified: 2026-12-25T15:28:03Z_
+_Verified: 2026-12-25T15:41:45Z (delta at 97a8722); 2026-12-25T15:28:03Z (full, at df2aebd)_
 _Verifier: Claude (gsd-verifier)_

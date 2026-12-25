@@ -1,7 +1,7 @@
 ---
 phase: 06-c-c-through-the-linked-sccache
-verified: 2026-12-25T15:27:19Z
-verified_head: df2aebd
+verified: 2026-12-25T15:41:19Z
+verified_head: 97a8722
 status: passed
 score: 11/11 must-haves verified
 covered_files:
@@ -31,7 +31,7 @@ covered_files:
   - "third_party/sccache/src/compiler/path_defines.rs"
   - "third_party/sccache/src/lib.rs"
   - "third_party/sccache/src/server.rs"
-covered_digest: "v4:sha256:182dbf1c60c24f45e0aab3d20002df4b1f57db329c1a539ed95056c708c3472c"
+covered_digest: "v4:sha256:0135bdbb7e7f3c8b892a7d1382aeb641e2f4967697a9100a02281bc0ee879f64"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -45,10 +45,21 @@ re_verification:
 # Phase 6: C/C++ Through the Linked sccache Verification Report
 
 **Phase Goal:** A C or C++ compile through the linked sccache is stored in slicecache, and a second clone in another folder gets it from the cache, with objects that hold no path of the first clone and with correct dependency files. Each test for this work uses its own store, config, socket and sccache folder.
-**Verified:** 2026-12-25T15:27:19Z
-**Code HEAD:** develop df2aebd (worktree `final-reverify`). Fork submodule `third_party/sccache` at 2c5d2d4d (its checkout in this worktree is at that commit).
+**Verified:** 2026-12-25T15:41:19Z (delta at 97a8722; full check 2026-12-25T15:27:19Z at df2aebd)
+**Code HEAD:** 97a8722 for the delta below; df2aebd for the full check (worktree `final-reverify`). Fork submodule `third_party/sccache` at 2c5d2d4d (its checkout in this worktree is at that commit).
 **Status:** passed
 **Re-verification:** Yes. The last report (passed, 11/11, edb1b19) went stale because covered files changed in PRs #126 to #133. It had no `gaps:`, so all 11 truths were checked again in full at this HEAD.
+
+## Delta re-verification at 97a8722 (2026-12-25)
+
+**Changes.** `git diff --stat 5e7097e 97a8722` (5e7097e committed the full-check reports at df2aebd): `crates/slicecache/tests/cpp.rs` +40, `docs/cpp.md` 2 lines, `docs/measurements/cmake-front.md` 2 lines. No source file, script or row file changed.
+
+- `tests/cpp.rs` (covered): new test `a_path_define_in_an_extra_root_that_reaches_the_object_stays_per_folder`. Two clones each have a dependency folder outside the project, given in `SLICECACHE_EXTRA_ROOTS`. Both compile with `-DDEP="<dep>/data"`: `g3.c` with `-g3` (the macro reaches the debug info) and `control.c` with `-g`. The second clone must get exactly 1 hit (the control), and no object of the second clone may name a path of the first clone.
+- `docs/cpp.md` (not covered by phase 6): the extra-root root sentence now says that the working folder wins when it holds the source. This agrees with `root()` in `cpp_paths.rs` (lines 364-366 check the cwd before the extra roots). The fault-test list names the two socket-folder tests of `cpp_faults.rs`.
+
+**Run here.** `RUSTC_WRAPPER= CARGO_BUILD_JOBS=4 cargo test -p slicecache --locked --test cpp -- extra_root` on macOS (Apple clang): `a_path_define_in_an_extra_root_that_reaches_the_object_stays_per_folder ... ok`, `an_extra_root_shares_a_dependency_at_another_path ... ok`; 2 passed, 0 failed. This is the first run evidence for the new test; it is not yet in CI. The test can fail: if the extra root were not a basedir, the `-D` value would hold the full dependency path, the control would miss too, and `hits` would be 0, not 1.
+
+**Effect.** Truth 6 now also has an end-to-end test for an extra root (it was "code read" before). No other truth changes. Fork files: `git -C third_party/sccache status --porcelain` is still empty.
 
 ## What changed since the last report (edb1b19..df2aebd)
 
@@ -95,7 +106,7 @@ ROADMAP SC1 to SC5 come first, then the PLAN truths that add to them.
 | 3 | SC3 / CPP-02 / CPP-04: a second clone hits with in-tree and out-of-tree build folders; the basedir is the project root; a tree with no `.git` and the override gives the same | ✓ VERIFIED | `a_second_clone_gets_a_c_file_that_names_its_path`, `an_out_of_tree_build_beside_the_clone_is_shared`, `a_tree_without_git_uses_the_override`, `a_build_folder_that_links_out_of_the_clone_is_shared_with_no_path_of_it` ok on both OSes (GCC on Linux, clang on macOS; each goes through the version probe). |
 | 4 | SC4 / CPP-03: objects, `__FILE__` and debug info hold root-relative paths and no path of clone one, also with two spellings of the root | ✓ VERIFIED | `a_root_with_two_spellings_is_shared`, the link-out test, `an_unused_path_define_is_shared_and_equals_a_build_without_the_cache` ok. Units `a_new_gcc_gets_the_map_and_is_probed_one_time`, `the_kind_and_version_come_from_the_version_text`, `the_floors_decide` ok. New: `an_extra_root_shares_a_dependency_at_another_path` ok; the object of clone two names no path of clone one and no path of its dependency folder (`tests/cpp.rs` lines 386-387). |
 | 5 | SC5 / CPP-05: after a hit from another folder, `ninja -n` and `make -q` report no work | ✓ VERIFIED | `ninja_finds_no_work_after_a_hit_from_another_clone`, `make_finds_no_work_after_a_hit_from_another_clone` ok on both OSes. |
-| 6 | Path text that the map does not cover (`-D` string, generated header) keeps the key per folder | ✓ VERIFIED | `a_path_in_a_define_or_header_keeps_the_key_per_folder`, `a_path_define_that_reaches_the_object_stays_per_folder` ok; fork unit `direct_mode_does_not_share_a_path_define_that_reaches_the_object` in the 789 of the fork job. An extra root is put in `SCCACHE_BASEDIRS`; the fork reads the basedirs from the compile environment (`c.rs` line 445, `compile_basedirs(&env_vars, ...)`) and gives them to `holds_basedir` and rule K (lines 700-722), so a path into an extra root is treated as a path into the root (code read). |
+| 6 | Path text that the map does not cover (`-D` string, generated header) keeps the key per folder | ✓ VERIFIED | `a_path_in_a_define_or_header_keeps_the_key_per_folder`, `a_path_define_that_reaches_the_object_stays_per_folder` ok; fork unit `direct_mode_does_not_share_a_path_define_that_reaches_the_object` in the 789 of the fork job. End to end for an extra root: `a_path_define_in_an_extra_root_that_reaches_the_object_stays_per_folder` ok (run here at 97a8722). An extra root is put in `SCCACHE_BASEDIRS`; the fork reads the basedirs from the compile environment (`c.rs` line 445, `compile_basedirs(&env_vars, ...)`) and gives them to `holds_basedir` and rule K (lines 700-722), so a path into an extra root is treated as a path into the root (code read). |
 | 7 | A user-set `SCCACHE_BASEDIRS` (also empty) switches the rule off | ✓ VERIFIED | The check is still first in `decide()` (line 411). Unit and e2e `a_user_basedir_switches_the_rule_off` ok on both OSes. |
 | 8 | No `.git` and no override: the second folder misses; a compiler that is not GCC/Clang, or is too old, gets a key per folder | ✓ VERIFIED | `a_tree_without_git_or_override_is_kept_per_folder`, `another_compiler_gets_no_map_and_a_key_per_folder`, `a_cwd_of_slash_gives_a_key_per_folder`, `a_gcc_older_than_8_gets_no_map_and_its_compile_works`, `a_slow_compiler_is_no_and_its_answer_is_not_kept`, `a_program_that_is_not_found_is_no` ok. With `SLICECACHE_EXTRA_ROOTS` unset, `root()` gives the same result as before (code read, item 4 above). |
 | 9 | Non-C-family lines get an empty `SCCACHE_BASEDIRS`; rustc lines do not change (also with an `@argfile`) | ✓ VERIFIED | `other_lines_get_no_basedir_and_no_map`, `rustc_lines_do_not_change`, `rustc_with_an_argument_file_does_not_change` ok. |
@@ -183,5 +194,5 @@ No gaps. Since edb1b19, the only product change in phase 6 files is the opt-in `
 
 ---
 
-_Verified: 2026-12-25T15:27:19Z_
+_Verified: 2026-12-25T15:41:19Z (delta at 97a8722); full check 2026-12-25T15:27:19Z at df2aebd_
 _Verifier: Claude (gsd-verifier)_

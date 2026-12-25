@@ -1,7 +1,7 @@
 ---
 phase: 07-c-c-launcher-setup
-verified: 2026-12-25T15:27:19Z
-verified_head: df2aebd
+verified: 2026-12-25T15:41:19Z
+verified_head: 97a8722
 status: passed
 score: 14/14 must-haves verified
 covered_files:
@@ -18,7 +18,7 @@ covered_files:
   - "crates/slicecache/tests/setup.rs"
   - "docs/cpp.md"
   - "install.sh"
-covered_digest: "v4:sha256:b5db19579c1dc131b6f261ab43e402c61ca5b3ef49d20a85f9690a7f97f936f7"
+covered_digest: "v4:sha256:e50185543be9844bf76681a38fc5c1f837bec7de51e29b1f7a4b6d9956d1d3ae"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -32,10 +32,19 @@ re_verification:
 # Phase 7: C/C++ Launcher Setup Verification Report
 
 **Phase Goal:** A user switches the C/C++ launcher on and off with one command, and setup tells the user about conflicts before a build uses the wrong tool.
-**Verified:** 2026-12-25T15:27:19Z
-**Code HEAD:** develop df2aebd (worktree `final-reverify`)
+**Verified:** 2026-12-25T15:41:19Z (delta at 97a8722; full check 2026-12-25T15:27:19Z at df2aebd)
+**Code HEAD:** 97a8722 for the delta below; df2aebd for the full check (worktree `final-reverify`)
 **Status:** passed
 **Re-verification:** Yes. The last report (passed, 14/14, edb1b19) went stale because covered files changed. It had no `gaps:`, so all 14 truths were checked again at this HEAD.
+
+## Delta re-verification at 97a8722 (2026-12-25)
+
+**Changes.** `git diff --stat 5e7097e 97a8722` (5e7097e committed the full-check reports at df2aebd): `crates/slicecache/tests/cpp.rs` +40, `docs/cpp.md` 2 lines, `docs/measurements/cmake-front.md` 2 lines. No source file, script or row file changed.
+
+- `docs/cpp.md` (covered): two text changes, both outside the setup sections. The `SLICECACHE_EXTRA_ROOTS` list now says that the working folder is the root when it holds the source (this agrees with `root()` in `cpp_paths.rs`). The fault-test list names the two socket-folder tests of `cpp_faults.rs`. The sections "Switch it on", the launcher text and `SLICECACHE_PROJECT_ROOT` did not change.
+- `tests/cpp.rs` (not a phase 7 file): one new phase 6 test.
+
+**Effect.** No setup source or setup test changed, so all 14 truths stay VERIFIED on the evidence of the full check below.
 
 ## What changed since the last report (edb1b19..df2aebd)
 
@@ -148,5 +157,5 @@ No gaps. No source file of the setup command changed since edb1b19. The two chan
 
 ---
 
-_Verified: 2026-12-25T15:27:19Z_
+_Verified: 2026-12-25T15:41:19Z (delta at 97a8722); full check 2026-12-25T15:27:19Z at df2aebd_
 _Verifier: Claude (gsd-verifier)_
