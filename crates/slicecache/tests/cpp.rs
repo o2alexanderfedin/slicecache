@@ -335,6 +335,58 @@ fn a_tree_without_git_uses_the_override() {
     names_none_of(&object, &one);
 }
 
+/// A clone `<clone>/proj` (with `.git`) whose `src/u.c` includes a header of a dependency
+/// outside the project, `<clone>/dep/include/dep.h`. The header names its own path.
+fn clone_with_outside_dep(clone: &Path) {
+    let proj = clone.join("proj");
+    std::fs::create_dir_all(proj.join(".git")).unwrap();
+    std::fs::create_dir_all(proj.join("src")).unwrap();
+    std::fs::create_dir_all(clone.join("dep/include")).unwrap();
+    let header = "static inline const char *dep(void) { return __FILE__; }\n";
+    std::fs::write(clone.join("dep/include/dep.h"), header).unwrap();
+    let source = "#include <dep.h>\nconst char *u(void) { return dep(); }\n";
+    std::fs::write(proj.join("src/u.c"), source).unwrap();
+}
+
+/// A dependency outside the project root at another path in each clone (as googletest in
+/// `GTEST_DIR`): without `SLICECACHE_EXTRA_ROOTS` the second clone misses; with it, it hits,
+/// and its object names no path of the first clone.
+#[test]
+fn an_extra_root_shares_a_dependency_at_another_path() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("one"), cache.path("other/two"));
+    clone_with_outside_dep(&one);
+    clone_with_outside_dep(&two);
+    let build = |clone: &Path, extra: bool| {
+        let dep = text(&clone.join("dep"));
+        let include = format!("-I{dep}/include");
+        let args = ["-g", &include, "-c", "src/u.c", "-o", "u.o"];
+        let env: &[(&str, &str)] = match extra {
+            true => &[("SLICECACHE_EXTRA_ROOTS", &dep)],
+            false => &[],
+        };
+        compile_with(&cache, &clone.join("proj"), &args, env);
+        std::fs::read(clone.join("proj/u.o")).unwrap()
+    };
+    build(&one, false);
+    cache.wait_for("puts", 1);
+    build(&two, false);
+    assert_eq!(
+        cache.wait_for("puts", 2)["hits"],
+        0,
+        "no hit without the setting"
+    );
+
+    build(&one, true);
+    cache.wait_for("puts", 3);
+    let object = build(&two, true);
+    assert_eq!(cache.wait_for("hits", 1)["puts"], 3);
+    // The header path is relative to the extra root (clang writes `include/dep.h`).
+    assert!(holds(&object, "include/dep.h"));
+    names_none_of(&object, &one);
+    names_none_of(&object, &two.join("dep"));
+}
+
 #[test]
 fn a_tree_without_git_or_override_is_kept_per_folder() {
     let cache = CppSandbox::new();

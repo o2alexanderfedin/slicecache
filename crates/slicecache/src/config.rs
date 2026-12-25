@@ -112,17 +112,18 @@ pub const SERVER_SETTINGS: [&str; 5] = [
 /// The settings that the helper does not give to that server: the store and the config come
 /// from the URL of the helper; the socket of one project must not move the server of all
 /// projects; the helper reads its entry limit from the config file only, and the two limits
-/// must agree; the project root is a value of one compile; the socket of an old server is for
+/// must agree; the project root and the extra roots are values of one compile; the socket of an old server is for
 /// one run of `sccache --stop-server`. A test checks that each name of the
 /// code is in one of the two lists.
 #[cfg(test)]
-const NOT_FOR_THE_SERVER: [&str; 6] = [
+const NOT_FOR_THE_SERVER: [&str; 7] = [
     "SLICECACHE_OLD_SERVER_SOCKET",
     "SLICECACHE_STORE",
     "SLICECACHE_CONFIG",
     "SLICECACHE_SOCKET",
     "SLICECACHE_MAX_ENTRY_BYTES",
     "SLICECACHE_PROJECT_ROOT",
+    "SLICECACHE_EXTRA_ROOTS",
 ];
 
 #[derive(Default, Deserialize)]
@@ -178,6 +179,13 @@ pub fn sockets_folder() -> PathBuf {
         "/tmp/slicecache-{}",
         rustix::process::getuid().as_raw()
     ))
+}
+
+/// True when `meta` (from `symlink_metadata`) is a real folder, not a symbolic link, that
+/// this user owns. The sccache front and the ccache helper both check a socket folder so.
+pub fn own_real_folder(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_dir() && meta.uid() == rustix::process::geteuid().as_raw()
 }
 
 /// The socket on which the owner of `store` serves the frames of ccache storage helpers. It

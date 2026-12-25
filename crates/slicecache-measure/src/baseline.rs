@@ -2,6 +2,11 @@
 //! compresses each file with zstd level 1 would keep. The state is cumulative over runs, so a
 //! series of builds gives the bytes such a cache holds after all of them. Against the disk bytes
 //! of the chunk store, it splits the gain of zstd from the gain of chunk dedup.
+//!
+//! A cache entry of a compile holds the object and the files the compile writes beside it (the
+//! dependency file, and `.dwo`, `.gcno`, `.su`, `.ci`, `.dia` when flags ask for them), plus
+//! stdout and stderr. The baseline counts the object and these side files; stdout and stderr
+//! are not files in the build folder, so they stay out.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -22,6 +27,12 @@ pub struct State {
     pub raw_bytes: u64,
     /// Sum of the zstd level 1 sizes of the distinct files.
     pub zstd_bytes: u64,
+    /// Side files (beside an object) over all runs, duplicates included.
+    #[serde(default)]
+    pub side_files: u64,
+    /// Side files with content not seen before.
+    #[serde(default)]
+    pub side_distinct: u64,
     /// BLAKE3 of each distinct file, as hex.
     pub hashes: BTreeSet<String>,
 }
@@ -33,6 +44,8 @@ pub struct Report {
     pub distinct: u64,
     pub raw_bytes: u64,
     pub zstd_bytes: u64,
+    pub side_files: u64,
+    pub side_distinct: u64,
     /// Object files found in this run.
     pub run_files: u64,
     /// Object files of this run with content not seen before.
@@ -81,23 +94,58 @@ pub fn object_files(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Add the object files of DIR to the state.
+/// Extensions of the files that a compile writes beside its object, and that sccache or ccache
+/// keep in the entry: the dependency file, split DWARF, coverage notes, stack usage, call graph
+/// info, serialized diagnostics.
+const SIDE: [&str; 6] = ["d", "dwo", "gcno", "su", "ci", "dia"];
+
+/// The side files of OBJECT that exist: `<object>.d` (the name CMake gives the dependency
+/// file), and `<stem>.<ext>` for each extension in [`SIDE`]. Sorted, each once.
+pub fn side_files(object: &Path) -> Vec<PathBuf> {
+    let mut cmake_d = object.as_os_str().to_owned();
+    cmake_d.push(".d");
+    let mut out: Vec<PathBuf> = std::iter::once(PathBuf::from(cmake_d))
+        .chain(SIDE.iter().map(|ext| object.with_extension(ext)))
+        .filter(|p| p != object)
+        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Add one file to the state; returns its zstd size when its content is new.
+fn add_file(state: &mut State, path: &Path) -> Result<Option<u64>> {
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let hash = blake3::hash(&bytes).to_hex().to_string();
+    if !state.hashes.insert(hash) {
+        return Ok(None);
+    }
+    let packed = zstd::bulk::compress(&bytes, ZSTD_LEVEL)
+        .with_context(|| format!("zstd {}", path.display()))?;
+    state.raw_bytes += bytes.len() as u64;
+    state.zstd_bytes += packed.len() as u64;
+    Ok(Some(packed.len() as u64))
+}
+
+/// Add the object files of DIR, and the side files beside them, to the state.
 pub fn add_dir(state: &mut State, dir: &Path) -> Result<Report> {
     let files = object_files(dir)?;
     let mut run_new = 0;
     let mut run_zstd_bytes = 0;
     for path in &files {
-        let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-        let hash = blake3::hash(&bytes).to_hex().to_string();
         state.files += 1;
-        if state.hashes.insert(hash) {
-            let packed = zstd::bulk::compress(&bytes, ZSTD_LEVEL)
-                .with_context(|| format!("zstd {}", path.display()))?;
+        if let Some(packed) = add_file(state, path)? {
             state.distinct += 1;
-            state.raw_bytes += bytes.len() as u64;
-            state.zstd_bytes += packed.len() as u64;
             run_new += 1;
-            run_zstd_bytes += packed.len() as u64;
+            run_zstd_bytes += packed;
+        }
+        for side in side_files(path) {
+            state.side_files += 1;
+            if let Some(packed) = add_file(state, &side)? {
+                state.side_distinct += 1;
+                run_zstd_bytes += packed;
+            }
         }
     }
     Ok(Report {
@@ -105,6 +153,8 @@ pub fn add_dir(state: &mut State, dir: &Path) -> Result<Report> {
         distinct: state.distinct,
         raw_bytes: state.raw_bytes,
         zstd_bytes: state.zstd_bytes,
+        side_files: state.side_files,
+        side_distinct: state.side_distinct,
         run_files: files.len() as u64,
         run_new,
         run_zstd_bytes,

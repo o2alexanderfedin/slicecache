@@ -103,6 +103,7 @@ mod tests {
             ("SLICECACHE_MAX_STORE_BYTES", "9"),
             ("SLICECACHE_MAX_ENTRY_BYTES", "5"),
             ("SLICECACHE_PROJECT_ROOT", "/p"),
+            ("SLICECACHE_EXTRA_ROOTS", "/d"),
             ("SLICECACHE_STORE", "/other/store"),
             ("SCCACHE_DIR", "/s"),
             ("SCCACHE_SERVER_UDS", "/other.uds"),

@@ -19,7 +19,10 @@
 //!    the source, else the cwd when it holds the source. A root of `/` is no root.
 //! 5. A root: two maps and two basedirs for it, and also for the cwd when the cwd is outside it.
 //!    "Outside" is decided on the real folders, because the compiler records the real cwd: a
-//!    build folder that is a link out of the root is outside it.
+//!    build folder that is a link out of the root is outside it. Each folder of
+//!    `SLICECACHE_EXTRA_ROOTS` (`:` between them) gets two maps and two basedirs too, unless the
+//!    root holds it; an entry that is not absolute, is `/`, cannot be resolved or holds `:` or
+//!    `=` is skipped. When step 4 finds no root, an extra root that holds the source is the root.
 //! 6. No root: no basedir, no map, and the folders go into `SCCACHE_C_CUSTOM_CACHE_BUSTER`, so
 //!    another folder misses.
 //!
@@ -37,6 +40,9 @@ const BASEDIRS: &str = "SCCACHE_BASEDIRS";
 const BUSTER: &str = "SCCACHE_C_CUSTOM_CACHE_BUSTER";
 /// The root of the project, for a tree with no `.git`.
 const PROJECT_ROOT: &str = "SLICECACHE_PROJECT_ROOT";
+/// More folders that get the maps and basedirs of the root, separated by `:`: a dependency
+/// outside the project (googletest in another folder) that is at another path on each machine.
+const EXTRA_ROOTS: &str = "SLICECACHE_EXTRA_ROOTS";
 
 /// What the rule needs to know of the file system.
 pub trait FsProbe: Send + Sync {
@@ -341,6 +347,7 @@ impl<P: FsProbe> CppPaths<P> {
         source: &Path,
         cwd: &Path,
         env_vars: &[(OsString, OsString)],
+        extras: &[PathBuf],
     ) -> Option<PathBuf> {
         let wanted = env_vars.iter().find(|(k, _)| k == PROJECT_ROOT);
         let wanted = wanted.map(|(_, v)| lexical(Path::new(v)));
@@ -354,7 +361,28 @@ impl<P: FsProbe> CppPaths<P> {
         if let Some(root) = self.git_root(source) {
             return (!is_slash(&root)).then_some(root);
         }
-        (!is_slash(cwd) && self.holds(cwd, source)).then(|| cwd.to_path_buf())
+        if !is_slash(cwd) && self.holds(cwd, source) {
+            return Some(cwd.to_path_buf());
+        }
+        extras
+            .iter()
+            .find(|extra| self.holds(extra, source))
+            .cloned()
+    }
+
+    /// The folders of `SLICECACHE_EXTRA_ROOTS` that can be a basedir and a map, each once.
+    fn extra_roots(&self, env_vars: &[(OsString, OsString)]) -> Vec<PathBuf> {
+        let Some((_, value)) = env_vars.iter().find(|(k, _)| k == EXTRA_ROOTS) else {
+            return Vec::new();
+        };
+        let mut out: Vec<PathBuf> = Vec::new();
+        for part in std::env::split_paths(value) {
+            let folder = lexical(&part);
+            if folder.is_absolute() && self.spellings(&folder).is_some() && !out.contains(&folder) {
+                out.push(folder);
+            }
+        }
+        out
     }
 
     /// The two spellings of `folder`: as found, then with no symbolic link. `None` when a
@@ -395,25 +423,30 @@ impl<P: FsProbe> CppPaths<P> {
         if !takes_prefix_map(exe) {
             return self.per_folder(&source, &cwd, env_vars);
         }
-        let shared = self.root(&source, &cwd, env_vars).and_then(|root| {
-            let mut folders = vec![root.clone()];
-            // The spellings of the cwd are the logical one and the real one, so both get a map.
-            if !self.cwd_in_root(&root, physical) {
-                folders.push(cwd.clone());
-            }
-            let spellings = folders
-                .iter()
-                .map(|folder| self.spellings(folder))
-                .collect::<Option<Vec<_>>>()?;
-            let mut spellings = spellings.concat();
-            // Both compilers compare a map by text, not by path component. GCC takes the last
-            // map that matches and Clang the longest, so the longer spelling comes later. Equal
-            // spellings stay: the number of maps is part of the key. A folder whose name only
-            // starts with a mapped name (`proj-src` beside `proj`) still gets `.-src/...` in
-            // its paths, but such a path is no basedir, so the key holds it.
-            spellings.sort_by_key(String::len);
-            Some(spellings)
-        });
+        let extras = self.extra_roots(env_vars);
+        let shared = self
+            .root(&source, &cwd, env_vars, &extras)
+            .and_then(|root| {
+                let mut folders = vec![root.clone()];
+                let others = extras.iter().filter(|extra| !self.holds(&root, extra));
+                folders.extend(others.cloned());
+                // The spellings of the cwd are the logical one and the real one, so both get a map.
+                if !self.cwd_in_root(&root, physical) {
+                    folders.push(cwd.clone());
+                }
+                let spellings = folders
+                    .iter()
+                    .map(|folder| self.spellings(folder))
+                    .collect::<Option<Vec<_>>>()?;
+                let mut spellings = spellings.concat();
+                // Both compilers compare a map by text, not by path component. GCC takes the last
+                // map that matches and Clang the longest, so the longer spelling comes later. Equal
+                // spellings stay: the number of maps is part of the key. A folder whose name only
+                // starts with a mapped name (`proj-src` beside `proj`) still gets `.-src/...` in
+                // its paths, but such a path is no basedir, so the key holds it.
+                spellings.sort_by_key(String::len);
+                Some(spellings)
+            });
         // The probe of the version comes last, so other compiles do not pay for it.
         let shared = shared.filter(|_| self.compilers.takes_prefix_map(exe, env_vars, physical));
         match shared {
@@ -676,6 +709,39 @@ mod tests {
         assert_eq!(cmdline[4..], maps(&["/tmp/p", "/private/tmp/p"]));
         let basedirs = var(&env_vars, BASEDIRS);
         assert_eq!(basedirs.as_deref(), Some("/tmp/p:/private/tmp/p"));
+        assert_eq!(var(&env_vars, BUSTER), None);
+    }
+
+    /// A dependency outside the project (googletest at `/deps/gt`) gets the maps and basedirs
+    /// of the root through `SLICECACHE_EXTRA_ROOTS`. A bad entry is skipped, and an entry
+    /// that the root holds adds nothing.
+    #[test]
+    fn extra_roots_get_maps_and_basedirs_and_bad_ones_are_skipped() {
+        let fs = root_fs()
+            .real("/deps/gt", "/private/deps/gt")
+            .real("/tmp/p/third", "/private/tmp/p/third")
+            .real("/a=b", "/a=b");
+        let value = "/deps/gt:relative:/:/missing:/a=b:/tmp/p/third:/deps/gt";
+        let env = [(EXTRA_ROOTS, value)];
+        let (cmdline, env_vars) = compile(&hook(fs), "-c src/a.c", "/tmp/p", &env);
+        let folders = ["/tmp/p", "/deps/gt", "/private/tmp/p", "/private/deps/gt"];
+        assert_eq!(cmdline[2..], maps(&folders));
+        assert_eq!(var(&env_vars, BASEDIRS), Some(folders.join(":")));
+    }
+
+    /// A source in an extra root with no `.git` (googletest's own sources) has that folder as
+    /// its root, so another path of it is shared too.
+    #[test]
+    fn a_source_in_an_extra_root_is_shared() {
+        let fs = FakeFs::default()
+            .real("/deps/gt", "/deps/gt")
+            .real("/deps/gt/src/all.cc", "/deps/gt/src/all.cc")
+            .real("/b", "/b");
+        let env = [(EXTRA_ROOTS, "/deps/gt")];
+        let (cmdline, env_vars) = compile(&hook(fs), "-c /deps/gt/src/all.cc", "/b", &env);
+        let folders = ["/b", "/b", "/deps/gt", "/deps/gt"];
+        assert_eq!(cmdline[2..], maps(&folders));
+        assert_eq!(var(&env_vars, BASEDIRS), Some(folders.join(":")));
         assert_eq!(var(&env_vars, BUSTER), None);
     }
 

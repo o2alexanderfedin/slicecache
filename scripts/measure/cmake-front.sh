@@ -482,7 +482,9 @@ build() {
     # No call through the launcher: the build measured nothing (a row would hold 0 == 0 as valid).
     [ "$(cat "$1/.compiles")" -gt 0 ] || die "build $2: no compiler call through the launcher '$cc' in $log"
   else
-    /usr/bin/time -p -o "$T/time" cmake --build "$1" -j "$JOBS" >"$log" 2>&1 || { tail -40 "$log"; die "build $2 failed"; }
+    # keepdepfile: ninja removes each dependency file after it reads it, but the cache entry
+    # holds it, so the baseline must see it.
+    /usr/bin/time -p -o "$T/time" cmake --build "$1" -j "$JOBS" -- -d keepdepfile >"$log" 2>&1 || { tail -40 "$log"; die "build $2 failed"; }
   fi
   uptime | sed 's/.*load average[s]*: //' >"$T/load"
   host_load >"$T/host-load"

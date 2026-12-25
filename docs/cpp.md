@@ -80,7 +80,7 @@ The server that the helper starts gets these settings from the environment of cc
 - `SLICECACHE_STORE` and `SLICECACHE_CONFIG` come from the URL that setup wrote.
 - `SLICECACHE_SOCKET`: one server serves all projects, and the helper finds it by the store.
 - `SLICECACHE_MAX_ENTRY_BYTES`: the helper reads its limit from the config file only, and the limit of the server must be the same.
-- `SLICECACHE_PROJECT_ROOT` is for one compile of the launcher.
+- `SLICECACHE_PROJECT_ROOT` and `SLICECACHE_EXTRA_ROOTS` are for one compile of the launcher.
 
 The server also does not get `SCCACHE_*` variables. ccache keeps a helper running, and the helper keeps the environment of the ccache process that started it. So the first ccache process after a start decides if the server shares. To be sure, put the group key in the config file (`slicecache setup --share` or `--join`).
 
@@ -118,6 +118,23 @@ slicecache finds the project root of a compile in this order:
 3. The folder of the compile, when the source is in it.
 
 With no root, the compile stays in its own folder, and other folders do not share it. A build folder outside the root gets a map to `.` too.
+
+### A dependency outside the project
+
+A header or source outside the project root (for example googletest in its own folder, given with `GTEST_DIR` or `-I`) is part of the key with its full path. When it is at another path on another machine or in another clone, those compiles miss. Set `SLICECACHE_EXTRA_ROOTS` to such folders, with `:` between them. Each one then gets the same treatment as the project root: a map to `.` for both spellings, and a basedir.
+
+```sh
+export SLICECACHE_EXTRA_ROOTS="$HOME/src/googletest"
+cmake -S . -B build -DGTEST_DIR="$HOME/src/googletest"
+cmake --build build
+```
+
+- Set it before the build, in the shell (or CI job) that runs the build; it is read for each compile.
+- Paths in the objects are relative to the folder: a header `<folder>/include/x.h` is written as `include/x.h`, as a file of the project root is.
+- The maps are part of the key: all machines and clones that share must set the same number of extra folders.
+- A source in such a folder with no `.git` above it (googletest's own sources) has that folder as its root.
+- A folder in the project root adds nothing. An entry that is not absolute, is `/`, does not exist, or holds `:` or `=` is skipped.
+- This is for the launcher (the sccache path). The ccache path does not use it, because ccache has only one `base_dir`. With ccache, put the dependency at the same path on all machines.
 
 A debugger finds the source files when it runs in the project root. Else, give it the project root as its source folder.
 

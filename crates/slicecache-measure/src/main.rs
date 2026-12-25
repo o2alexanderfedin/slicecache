@@ -54,7 +54,8 @@ enum Cmd {
         #[arg(long)]
         json: PathBuf,
     },
-    /// Add the object files of a build folder to a cumulative baseline: whole-file duplicates
+    /// Add the object files of a build folder, and the files a compile writes beside them (as
+    /// the dependency file), to a cumulative baseline: whole-file duplicates
     /// are dropped by BLAKE3, and each new file counts with its zstd level 1 size. Prints JSON.
     Baseline {
         /// The state file. It is created when missing.

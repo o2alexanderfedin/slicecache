@@ -693,9 +693,18 @@ fn a_guarded_cmake_project_in_two_worktrees_uses_slicecache_and_shares_the_objec
     let cache = std::fs::read_to_string(control.join("build/CMakeCache.txt")).unwrap();
     let wanted = format!("CCACHE_PROGRAM:FILEPATH={}", fake.join("ccache").display());
     assert!(cache.lines().any(|line| line == wanted), "no {wanted}");
+    // And the build of the control really goes through the fake ccache.
+    let calls = machine.0.path("ccache-calls");
+    let _ = std::fs::remove_file(&calls);
+    ok(machine.sh("ninja -C \"$1/build\" -j 2", &[&control]));
+    let called = std::fs::read_to_string(&calls).unwrap_or_default();
+    let compiles = called.lines().filter(|line| line.contains(".cpp")).count();
+    assert_eq!(
+        compiles, 3,
+        "the control build did not call ccache: {called:?}"
+    );
 
     let line = source_line(&machine.good_setup(&[], ""));
-    let calls = machine.0.path("ccache-calls");
     let _ = std::fs::remove_file(&calls);
     let sccache = machine.program("sccache");
     let launcher = format!("CMAKE_CXX_COMPILER_LAUNCHER:STRING={}", sccache.display());
