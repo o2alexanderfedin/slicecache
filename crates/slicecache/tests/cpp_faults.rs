@@ -143,6 +143,49 @@ fn a_store_folder_that_others_can_open_does_not_stop_a_compile() {
     has_no_store(&cache, "chmod 700");
 }
 
+/// A socket folder that other users can open: another user could listen there and send back
+/// wrong objects. So no server listens there and no compile connects there; the compile runs
+/// without the cache and says why.
+#[test]
+fn a_socket_folder_that_others_can_open_is_not_used() {
+    let mut cache = CppSandbox::new();
+    let folder = cache.path("sockets");
+    std::fs::create_dir(&folder).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o777);
+    std::fs::set_permissions(&folder, mode).unwrap();
+    let socket = folder.join("s.sock");
+    // The socket that the program uses when this variable is set.
+    cache.env("SLICECACHE_OLD_SERVER_SOCKET", &socket);
+    let stderr = compile_a(&cache);
+    let fix = format!("chmod 700 {}", folder.display());
+    assert!(stderr.contains(&fix), "{stderr}");
+    assert!(stderr.contains("without the cache"), "{stderr}");
+    let started = cache.sccache(&["--start-server"]);
+    assert!(!started.status.success());
+    assert!(
+        std::fs::read_dir(&folder).unwrap().next().is_none(),
+        "a socket is in the folder"
+    );
+}
+
+/// A process of another user that listens in such a folder gets no connect.
+#[test]
+fn a_socket_in_a_folder_that_others_can_open_gets_no_connect() {
+    let mut cache = CppSandbox::new();
+    let folder = cache.path("sockets");
+    std::fs::create_dir(&folder).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o777);
+    std::fs::set_permissions(&folder, mode).unwrap();
+    let socket = folder.join("s.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    cache.env("SLICECACHE_OLD_SERVER_SOCKET", &socket);
+    let stderr = compile_a(&cache);
+    assert!(stderr.contains("without the cache"), "{stderr}");
+    let accepted = listener.accept().map(|_| ()).map_err(|e| e.kind());
+    assert_eq!(accepted, Err(std::io::ErrorKind::WouldBlock));
+}
+
 #[test]
 fn a_compile_runs_locally_when_no_server_can_start() {
     let mut cache = CppSandbox::new();
