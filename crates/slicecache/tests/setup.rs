@@ -5,7 +5,6 @@ mod common;
 use common::cpp::{ccache_new_enough, ccache_stats, crsh_socket, required, wait_for_file, warm_up};
 use common::{GROUP_KEY, Sandbox};
 use std::cell::RefCell;
-use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -203,10 +202,8 @@ impl Machine {
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
-        {
-            let lock = File::open(self.store().join("daemon.lock")).unwrap();
-            lock.lock().unwrap(); // the server has it to its end
-        }
+        // The server has the lock to its end; an unlock (not a close) gives it back.
+        common::wait_for_unlock(&self.store().join("daemon.lock")).unwrap();
     }
 
     /// `sh -c script`, with the paths as `$1`, `$2` and so on.
