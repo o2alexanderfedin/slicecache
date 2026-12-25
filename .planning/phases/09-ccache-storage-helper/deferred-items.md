@@ -6,7 +6,8 @@
   ccache compile after an install can count `remote_storage_timeout` and miss (the build does
   not fail). A possible fix: setup runs the installed helper once (it exits 2 at once with no
   `CRSH_IPC_ENDPOINT`). Not done in this phase; the tests run the program once before a timed
-  step (`common::cpp::warm_up`).
+  step (`common::cpp::warm_up`). **Done later:** setup now runs the new helper once right after
+  the copy (`warm` in `setup.rs`, at most 30 s, failures ignored).
 - **Start race of the owner (found in 09-03).** When a server has started but has not yet
   bound its CRSH socket (it opens the store in the background), the helper's own
   `sccache --start-server` fails (exit 2: a server already runs). The helper then answers err
