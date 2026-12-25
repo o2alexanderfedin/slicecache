@@ -2,6 +2,7 @@
 
 pub mod ccache_helper;
 mod client;
+mod compiler_version;
 mod config;
 mod cpp_paths;
 mod daemon;

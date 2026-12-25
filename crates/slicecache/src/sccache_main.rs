@@ -5,6 +5,7 @@
 //!
 //! No fault here may stop a build, and the program never talks to the server of another sccache.
 
+use crate::compiler_version::ProbedCompilers;
 use crate::config;
 use crate::cpp_paths::{CppPaths, RealFs};
 use crate::daemon;
@@ -35,7 +36,10 @@ pub fn sccache_main() {
     // Before the environment changes: a basedir of the user switches the C/C++ rule off, and
     // sccache removes PWD from the environment of a compile.
     let user_basedirs = std::env::var_os("SCCACHE_BASEDIRS").is_some();
-    let hook = CppPaths::new(RealFs, user_basedirs, std::env::var_os("PWD"));
+    // The answers of the compiler probes, one file per compiler.
+    let answers = config::state_folder().ok().map(|f| f.join("compilers"));
+    let compilers = Box::new(ProbedCompilers::new(answers));
+    let hook = CppPaths::new(RealFs, compilers, user_basedirs, std::env::var_os("PWD"));
     let old_server = std::env::var_os(OLD_SERVER).map(PathBuf::from);
     if old_server.is_none() && std::env::args_os().skip(1).eq(["--stop-server"]) {
         stop_old_server();

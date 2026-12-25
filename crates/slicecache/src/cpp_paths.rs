@@ -12,8 +12,9 @@
 //!    switch.
 //! 2. A rustc line (the program is rustc, or `--crate-name`): no change (D-09, D-10).
 //! 3. Not one C-family `-c` compile, or a prefix map of the user on the line: no basedir.
-//!    A compiler that is not GCC or Clang by its name (`nvcc`, `tcc`, ...): no map, and a key
-//!    per folder as in 6, because it may not take `-ffile-prefix-map`.
+//!    A compiler that is not GCC or Clang by its name (`nvcc`, `tcc`, ...), or one that is too
+//!    old for `-ffile-prefix-map` (GCC before 8, Clang before 10, Apple clang before 13, see
+//!    [`crate::compiler_version`]): no map, and a key per folder as in 6.
 //! 4. The root: `SLICECACHE_PROJECT_ROOT` when it holds the source, else the nearest `.git` above
 //!    the source, else the cwd when it holds the source. A root of `/` is no root.
 //! 5. A root: two maps and two basedirs for it, and also for the cwd when the cwd is outside it.
@@ -26,6 +27,7 @@
 //! gives the basedirs of the server. No fault here may stop a build: when a path cannot be read,
 //! the compile gets no basedir and no map.
 
+use crate::compiler_version::PrefixMapSupport;
 use sccache::CompileHook;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::MetadataExt;
@@ -269,6 +271,8 @@ impl Change {
 /// The C/C++ path rule as the hook of the linked sccache.
 pub struct CppPaths<P: FsProbe> {
     probe: P,
+    /// Whether a compiler takes `-ffile-prefix-map`; asked last, only for GCC or Clang by name.
+    compilers: Box<dyn PrefixMapSupport>,
     /// The user set `SCCACHE_BASEDIRS` before slicecache changed the environment.
     user_basedirs: bool,
     /// `PWD` of the process, which sccache removes from the environment of the compile.
@@ -276,9 +280,15 @@ pub struct CppPaths<P: FsProbe> {
 }
 
 impl<P: FsProbe> CppPaths<P> {
-    pub fn new(probe: P, user_basedirs: bool, pwd: Option<OsString>) -> Self {
+    pub fn new(
+        probe: P,
+        compilers: Box<dyn PrefixMapSupport>,
+        user_basedirs: bool,
+        pwd: Option<OsString>,
+    ) -> Self {
         CppPaths {
             probe,
+            compilers,
             user_basedirs,
             pwd,
         }
@@ -403,6 +413,8 @@ impl<P: FsProbe> CppPaths<P> {
             spellings.sort_by_key(String::len);
             Some(spellings)
         });
+        // The probe of the version comes last, so other compiles do not pay for it.
+        let shared = shared.filter(|_| self.compilers.takes_prefix_map(exe, env_vars, physical));
         match shared {
             Some(spellings) => Change {
                 flags: spellings
@@ -604,8 +616,21 @@ mod tests {
         ROOT_FS.iter().fold(fs, |fs, (a, b)| fs.real(a, b))
     }
 
+    /// Each compiler that is GCC or Clang by name takes the map.
+    struct AllNew;
+
+    impl PrefixMapSupport for AllNew {
+        fn takes_prefix_map(&self, _: &OsStr, _: &[(OsString, OsString)], _: &Path) -> bool {
+            true
+        }
+    }
+
+    fn new_hook(fs: FakeFs, user_basedirs: bool, pwd: Option<OsString>) -> CppPaths<FakeFs> {
+        CppPaths::new(fs, Box::new(AllNew), user_basedirs, pwd)
+    }
+
     fn hook(fs: FakeFs) -> CppPaths<FakeFs> {
-        CppPaths::new(fs, false, None)
+        new_hook(fs, false, None)
     }
 
     /// The hook on `text` in `cwd`, with `SCCACHE_BASEDIRS` set to the cwd, as
@@ -656,7 +681,7 @@ mod tests {
     #[test]
     fn a_user_basedir_switches_the_rule_off() {
         // `share_between_folders` keeps the value of the user, here `/tmp/p`.
-        let hook = CppPaths::new(root_fs(), true, None);
+        let hook = new_hook(root_fs(), true, None);
         let (cmdline, env_vars) = compile(&hook, "-c src/a.c", "/tmp/p", &[]);
         assert_eq!(cmdline, line("-c src/a.c"));
         assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some("/tmp/p"));
@@ -778,7 +803,7 @@ mod tests {
             .with("/l/p/.git")
             .real("/l/p", "/r/p")
             .same("/l/p", "/r/p");
-        let hook = CppPaths::new(fs, false, Some("/l/p".into()));
+        let hook = new_hook(fs, false, Some("/l/p".into()));
         let (cmdline, _) = compile(&hook, "-c src/a.c", "/r/p", &[]);
         assert_eq!(cmdline[2..], maps(&["/l/p", "/r/p"]));
     }
@@ -787,7 +812,7 @@ mod tests {
     fn pwd_of_another_folder_or_relative_is_not_used() {
         let fs = || FakeFs::default().with("/r/p/.git").real("/r/p", "/r/p");
         for pwd in ["/other", "l/p"] {
-            let hook = CppPaths::new(fs(), false, Some(pwd.into()));
+            let hook = new_hook(fs(), false, Some(pwd.into()));
             let (cmdline, _) = compile(&hook, "-c src/a.c", "/r/p", &[]);
             assert_eq!(cmdline[2..], maps(&["/r/p", "/r/p"]), "{pwd}");
         }
@@ -929,7 +954,7 @@ mod tests {
             .real("/p/build", "/scratch")
             .real("/scratch", "/scratch")
             .same("/p/build", "/scratch");
-        let hook = CppPaths::new(fs, false, Some("/p/build".into()));
+        let hook = new_hook(fs, false, Some("/p/build".into()));
         let (cmdline, env_vars) = compile(&hook, "-c /p/src/a.c", "/scratch", &[]);
         assert_eq!(cmdline[2..], maps(&["/p", "/p", "/p/build", "/scratch"]));
         let basedirs = var(&env_vars, BASEDIRS);
@@ -964,7 +989,7 @@ mod tests {
             .with("/w/p.link/.git")
             .real("/w/p.link", "/w/p")
             .same("/w/p.link", "/w/p");
-        let hook = CppPaths::new(fs, false, Some("/w/p.link".into()));
+        let hook = new_hook(fs, false, Some("/w/p.link".into()));
         let (cmdline, _) = compile(&hook, "-c src/a.c", "/w/p", &[]);
         assert_eq!(cmdline[2..], maps(&["/w/p", "/w/p.link"]));
     }
@@ -1026,5 +1051,105 @@ mod tests {
             assert_eq!(var(&env_vars, BASEDIRS).as_deref(), Some(""));
             assert!(var(&env_vars, BUSTER).is_some());
         }
+    }
+
+    /// A project with a `.git` and a fake compiler `gcc` in `bin`. Each run of the compiler
+    /// adds a line to `runs`. It prints `version` for `--version`, and fails on
+    /// `-ffile-prefix-map` when the version is older than 8, as GCC 7 does.
+    struct FakeGcc {
+        dir: tempfile::TempDir,
+    }
+
+    impl FakeGcc {
+        fn new(version: &str) -> FakeGcc {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            std::fs::create_dir_all(root.join("p/.git")).unwrap();
+            std::fs::create_dir_all(root.join("bin")).unwrap();
+            let major = version.split('.').next().unwrap();
+            let fail = if major.parse::<u32>().unwrap() < 8 {
+                "echo \"gcc: error: unrecognized command line option '$a'\" >&2; exit 1"
+            } else {
+                ":"
+            };
+            let script = format!(
+                "#!/bin/sh\necho run >> '{runs}'\n\
+                 if [ \"$1\" = --version ]; then\n\
+                 printf 'gcc (GCC) {version}\\nCopyright (C) 2020 Free Software Foundation, Inc.\\n'\n\
+                 exit 0\nfi\n\
+                 if [ \"$1\" = -dumpversion ]; then echo {major}; exit 0; fi\n\
+                 for a in \"$@\"; do case \"$a\" in -ffile-prefix-map=*) {fail} ;; esac; done\n\
+                 exit 0\n",
+                runs = root.join("runs").display(),
+            );
+            crate::compiler_version::tests::write_program(&root.join("bin/gcc"), &script);
+            FakeGcc { dir }
+        }
+
+        fn root(&self) -> PathBuf {
+            self.dir.path().canonicalize().unwrap()
+        }
+
+        fn runs(&self) -> usize {
+            let runs = std::fs::read_to_string(self.root().join("runs")).unwrap_or_default();
+            runs.lines().count()
+        }
+
+        /// The hook on `gcc -c src/a.c` in the project, with `bin` first in `PATH`. The cache
+        /// of the probes is in the temp folder.
+        fn compile(&self) -> Vec<OsString> {
+            let root = self.root();
+            let hook = CppPaths::new(
+                RealFs,
+                Box::new(crate::compiler_version::ProbedCompilers::new(Some(
+                    root.join("state/compilers"),
+                ))),
+                false,
+                None,
+            );
+            let mut cmdline = line("-c src/a.c -o a.o");
+            let path = format!("{}:/usr/bin:/bin", root.join("bin").display());
+            let mut env_vars = vec![(OsString::from("PATH"), OsString::from(path))];
+            hook.before_compile("gcc".as_ref(), &mut cmdline, &mut env_vars, &root.join("p"));
+            cmdline
+        }
+
+        /// Run the fake compiler with `cmdline`; true when it succeeds.
+        fn runs_ok(&self, cmdline: &[OsString]) -> bool {
+            let status = std::process::Command::new(self.root().join("bin/gcc"))
+                .args(cmdline)
+                .stderr(std::process::Stdio::null())
+                .status();
+            status.unwrap().success()
+        }
+    }
+
+    fn has_map(cmdline: &[OsString]) -> bool {
+        let map = |arg: &OsString| arg.as_encoded_bytes().starts_with(b"-ffile-prefix-map");
+        cmdline.iter().any(map)
+    }
+
+    #[test]
+    fn a_gcc_older_than_8_gets_no_map_and_its_compile_works() {
+        let gcc = FakeGcc::new("7.5.0");
+        let cmdline = gcc.compile();
+        assert!(!has_map(&cmdline), "{cmdline:?}");
+        assert!(gcc.runs_ok(&cmdline));
+        // The fake fails on the map, as GCC 7 does.
+        let mut with_map = cmdline.clone();
+        with_map.push("-ffile-prefix-map=/a=.".into());
+        assert!(!gcc.runs_ok(&with_map));
+    }
+
+    #[test]
+    fn a_new_gcc_gets_the_map_and_is_probed_one_time() {
+        let gcc = FakeGcc::new("13.3.0");
+        let first = gcc.compile();
+        assert!(has_map(&first), "{first:?}");
+        assert!(gcc.runs_ok(&first));
+        // Another compile, as in another client process: the answer comes from the cache.
+        let second = gcc.compile();
+        assert_eq!(first, second);
+        assert_eq!(gcc.runs(), 3, "two runs of the probe and one compile");
     }
 }
