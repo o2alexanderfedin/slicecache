@@ -47,17 +47,20 @@ true:
   `#pragma message`, keeps its folder.
 - A `#pragma` line names the macro (clang keeps some pragma arguments unexpanded), or a message
   of the preprocessor shows the value.
-- Macro debug info: `-g3`, `-ggdb3`, `-fdebug-macro`. It records each define, also an unused one.
+- Macro debug info: `-g3`, `-ggdb3`, `-gstabs3`, `-gstabs+3`, `-gxcoff3`, `-gxcoff+3`, `-gvms3`,
+  `-fdebug-macro`. It records each define, also an unused one.
 - A recorded command line: `-grecord-command-line`, `-frecord-command-line`,
-  `-grecord-gcc-switches`, `-frecord-gcc-switches`. (gcc 13 without these flags does not record
-  `-D` values: checked on Linux.)
+  `-grecord-gcc-switches`, `-frecord-gcc-switches`, `-gcodeview-command-line`, and each flag that
+  starts with `-fembed-bitcode` (clang keeps the command line in the embedded bitcode). (gcc 13
+  without these flags does not record `-D` values: checked on Linux.)
 - A precompiled header: `-include-pch`, `-emit-pch`, `-fpch-*`, a header compile, or an `-include`
   file with a `.gch` or `.pch` beside it.
 - `-Wp,...`, `-Xpreprocessor` or `-Xclang` on the line. The `-Wp` and `-Xpreprocessor` arguments
   then also go into the key.
 - The text keeps macro names: the `rewrite_includes_only` mode of distributed compiles,
   `-frewrite-includes`, `-fdirectives-only`.
-- A module flag (`-fmodule-file=`, `-fmodule-map-file=` and the others).
+- A C++ module compile, or a module flag (each flag that starts with `-fmodule`, and
+  `-fprebuilt-module-path`, `-fbuiltin-module-map`, `-fimplicit-module-maps`, `-fcxx-modules`).
 - A compiler other than gcc and clang, or a Windows host. These compiles keep the key rule from
   before this change, and slicecache gives them no basedir, so they are not shared across folders.
 
