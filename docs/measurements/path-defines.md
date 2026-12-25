@@ -58,7 +58,8 @@ true:
 - The text keeps macro names: the `rewrite_includes_only` mode of distributed compiles,
   `-frewrite-includes`, `-fdirectives-only`.
 - A module flag (`-fmodule-file=`, `-fmodule-map-file=` and the others).
-- A compiler other than gcc and clang, or a Windows host.
+- A compiler other than gcc and clang, or a Windows host. These compiles keep the key rule from
+  before this change, and slicecache gives them no basedir, so they are not shared across folders.
 
 Before Phase 8.1, an unquoted `-DX=<root>/a` (and a `-Wp,-DX=...`) was already out of the key, also
 with `-g3`. The object of the second folder then held the path of the first folder in its macro
