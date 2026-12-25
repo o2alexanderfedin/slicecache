@@ -1,7 +1,7 @@
 ---
 phase: 08-real-cmake-project-measurement
-verified: 2026-12-25T15:43:27Z
-verified_head: 23844ea
+verified: 2026-12-25T15:46:18Z
+verified_head: e307d6a
 status: passed
 score: 21/21 must-haves verified
 covered_files:
@@ -25,7 +25,7 @@ covered_files:
   - "scripts/measure/cmake-front.sh"
   - "scripts/measure/cmake-peer.sh"
   - "scripts/measure/cmake-report.py"
-covered_digest: "v4:sha256:738030e9c08076df0574a5abd7c3794e665e93d12bfe6f716e99c2bb037559c1"
+covered_digest: "v4:sha256:f3c9fd42b6854c6c5c66f407c94a8eef49f063a459c8be0a09b7ae0b9fe7a6d9"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -43,10 +43,24 @@ advisory: []
 # Phase 8: Real CMake Project Measurement Verification Report
 
 **Phase Goal:** Numbers from a real CMake project show if C/C++ builds get the store-once gain and the peer gain that Rust builds get. Until this phase, chunk dedup for C/C++ entries is a hypothesis.
-**Verified:** 2026-12-25T15:43:27Z (deltas at 97a8722 and 23844ea; full check 2026-12-25T15:27:19Z at df2aebd)
-**Code HEAD:** 23844ea for the deltas below; df2aebd for the full check (worktree `final-reverify`)
+**Verified:** 2026-12-25T15:46:18Z (deltas at 97a8722, 23844ea and e307d6a; full check 2026-12-25T15:27:19Z at df2aebd)
+**Code HEAD:** e307d6a for the deltas below; df2aebd for the full check (worktree `final-reverify`)
 **Status:** passed
 **Re-verification:** Yes. The last report (passed, 21/21 with 2 overrides) went stale because covered files changed. It had no `gaps:`, so all 21 truths were checked again. In PR #133 a measurement agent, not a verifier, edited the two overrides by hand and kept `accepted_by: owner` lines from earlier decisions. I derived both again from the evidence and removed both overrides (see truths 12 and 20).
+
+## Delta re-verification at e307d6a (2026-12-25)
+
+**Changes.** `git diff --stat ae69ba6 e307d6a` (ae69ba6 holds the report at 23844ea): `scripts/measure/cmake-front.sh` (+25/-3, `count_n`) and one bullet of `docs/measurements/cmake-front.md`. No row file and no measure code changed; the raw rows keep `n` 1,142 and `valid: false`.
+
+- **The cause of the 1,141-of-1,142 gap.** The report bullet "Valid: no" now says: the missing entry is a test helper program whose target has `EXCLUDE_FROM_ALL`; CMake writes it to `compile_commands.json`, but the default `ninja` build does not compile it. The source of this is a configure-only check at c1 with the tests on, in a temporary clone that is now deleted: 1,142 entries against 1,141 compile commands in `ninja -t commands`. I could not run that check again (the clone is gone and the project is private), so this part rests on the record. It agrees with the rows: the gap is exactly 1 in every step and in both arms (c3: N 1,141, 1,140 requests; c4: N 1,178, 1,177 requests), with 0 cache errors and 0 compile failures.
+- **The fix in `count_n`** (lines 463-497). For Ninja builds, N now counts a C/C++ entry only when its output is in `ninja -t commands`. With no command list, or no output name, it counts the entry as before. Make builds still use `.compiles`. `bash -n` passes. **Run here:** I loaded `count_n` from the script into a shell and ran it on a CMake project made for this test (Ninja, `a.cpp`, `l.c`, and a target `h` with `EXCLUDE_FROM_ALL`): 3 entries in `compile_commands.json`, N = 2. With `build.ninja` moved away (no command list): N = 3, the old count. The temporary folder is deleted.
+- **Not yet used in a measurement.** No row was taken with the new count. A row with an `EXCLUDE_FROM_ALL` target from before this fix keeps the old N.
+
+**Re-judgment.**
+
+- **Truth 12:** still VERIFIED, for the reason in "Note on truth 12": the src-part rows meet every element. Now that the cause is known, the tests-ON rows are also complete as a measurement: every compile of the default build is a hit or a miss (1,141 of 1,141). Their `valid: false` comes from an N that counted one entry that the build does not compile, not from the cache. They still have one warm build per arm, not two.
+- **The row about the 9 tests-ON rows** goes from ⚠️ Warning to ℹ️ Info. The open question (an unknown cause) is closed by the record above and agrees with the rows. Two facts stay: the raw rows keep `valid: false` (so the 08-02 automated check `all(x['valid'] for x in r)` still fails on the committed file), and there is one warm build per arm.
+- Truths 1 and 5 (the script and its row fields): VERIFIED. The change narrows N to the compiles of the default build; the abseil rows had hits + misses = N already, so their N does not change.
 
 ## Delta re-verification at 23844ea (2026-12-25)
 
@@ -108,8 +122,8 @@ The goal is achieved. abseil-cpp gives C/C++ numbers on two compilers and two ma
 | 9 | 08-01: the report has the abseil macOS (Apple clang) table: N, cold, warm, second folder, series of 4, no-cache time, non-cacheable reasons, disk/entry and baseline/disk after cold and after the series, wall and CPU, ctest on builds from the cache | ✓ VERIFIED | `cmake-front.md`: main table (lines 39-44) from the matrix rows: N 439, no cache 1,584 s CPU, cold, warm, folder, not cacheable 0, disk/entry 0.227, baseline/disk 0.836, wall and CPU. I checked the ratio from the row: 170,848,256 / 753,962,032 = 0.2266, 142,899,857 / 170,848,256 = 0.836. Series table (lines 66-80) from the night rows: c1 to c4 with 0.226 and 0.855 after cold, 0.178 and 0.986 after c4. ctest: 359 of 359 on warm, folder and no cache (matrix `smoke` field). |
 | 10 | 08-02: nothing is built, configured or written in the owner's repository | ✓ VERIFIED | `git clone -q --no-hardlinks` of the owner's repository into WORK (`cmake-front.sh` line 406); the WORK guard refuses a WORK in or around it (lines 92-96); `cmake_front_refuses_a_work_folder_of_the_owner` ok. Report Method: the link of the owner's `compile_commands.json` and its `git status` were the same before and after. |
 | 11 | 08-02: the clang2rust profile configures like the owner (LLVM 22.1.4, Ninja, Debug, tests on) with explicit launchers and empty `RUSTC_WRAPPER` | ✓ VERIFIED | The 9 tests-ON rows of 2026-12-25: `compiler` "clang version 22.1.4", N 1,142 (tests on), `location_ok` true, the main program ran `--help` with exit 0 on the cache builds. Explicit launchers and `RUSTC_WRAPPER=` are in the script. |
-| 12 | 08-02: rows exist for cold, 2 warm, a worktree and a series of 4 first-parent develop commits that change the C++ sources; each row is valid (no eviction, no refusal, the main program runs `--help` with exit 0 on builds from the cache) | ✓ VERIFIED | Reading: the truth names the steps and its own validity rule; "tests on" is in truth 11, not in this truth. The src part (tests OFF, N = 377, 2026-12-23) has every step that the truth names: cold, warm x2, folder, series c2 to c4, all with `valid: true`, `evicted` 0, `refused` 0, smoke ok on the cache builds; plus 4 valid ccache rows. See the Warning row on the tests-ON rows, and "Note on truth 12" below. No override is used. |
-| 13 | 08-02: ccache reference arm (sandboxed `CCACHE_DIR` and `CCACHE_CONFIGPATH`) has cold, 2 warm, worktree rows | ✓ VERIFIED | src part: 4 `arm: ccache` rows (cold, warm x2, folder), all valid. Tests-ON: cold, warm, folder (marked not valid, see Warning). |
+| 12 | 08-02: rows exist for cold, 2 warm, a worktree and a series of 4 first-parent develop commits that change the C++ sources; each row is valid (no eviction, no refusal, the main program runs `--help` with exit 0 on builds from the cache) | ✓ VERIFIED | Reading: the truth names the steps and its own validity rule; "tests on" is in truth 11, not in this truth. The src part (tests OFF, N = 377, 2026-12-23) has every step that the truth names: cold, warm x2, folder, series c2 to c4, all with `valid: true`, `evicted` 0, `refused` 0, smoke ok on the cache builds; plus 4 valid ccache rows. See the Info row on the tests-ON rows, and "Note on truth 12" below. No override is used. |
+| 13 | 08-02: ccache reference arm (sandboxed `CCACHE_DIR` and `CCACHE_CONFIGPATH`) has cold, 2 warm, worktree rows | ✓ VERIFIED | src part: 4 `arm: ccache` rows (cold, warm x2, folder), all valid. Tests-ON: cold, warm, folder (marked not valid, see the Info row). |
 | 14 | 08-02: the second-folder result is split into kept-per-folder and other misses | ✓ VERIFIED | src folder row: `folder_split` misses 2, kept per folder 2, other 0, `matches_row` true. Tests-ON folder row: misses 679, kept per folder 679, other 0, `matches_row` true. |
 | 15 | 08-02: the committed clang2rust rows and report hold only aggregates | ✓ VERIFIED | Privacy grep (scope item 4) succeeds; `commit` null in all rows; the report names commits only as c1 to c4. |
 | 16 | 08-03: `cmake-peer.sh` runs only on slicecache-a and slicecache-b | ✓ VERIFIED | Lines 40-45 unchanged; `cmake_peer_refuses_a_machine_that_is_not_allowed` ok in CI. |
@@ -125,7 +139,7 @@ The goal is achieved. abseil-cpp gives C/C++ numbers on two compilers and two ma
 
 My reading: truth 12 lists the steps and gives its own validity rule; the "tests on" configuration is part of truth 11. The src-part rows meet every element of truth 12, so it is VERIFIED with no override.
 
-The tests-ON matrix of 2026-12-25 is extra evidence, not the basis of the verdict. It has cold, one warm, folder and series c2 to c4 for slicecache, and cold, one warm and folder for ccache. By the truth's own rule (no eviction, no refusal, `--help` exit 0) its rows are good. But all 9 rows have `valid: false` with the reason `hits + misses != N - not_cached`: in each step the server got 1,141 compile requests for the 1,142 entries of `compile_commands.json` (cause not found; 0 cache errors, 0 compile failures). This is the Warning row below. The plan's Task 2 asked for this matrix with the tests on, and its automated check (`all(x['valid'] for x in r)`) fails on the committed file.
+The tests-ON matrix of 2026-12-25 is extra evidence, not the basis of the verdict. It has cold, one warm, folder and series c2 to c4 for slicecache, and cold, one warm and folder for ccache. By the truth's own rule (no eviction, no refusal, `--help` exit 0) its rows are good. But all 9 rows have `valid: false` with the reason `hits + misses != N - not_cached`: in each step the server got 1,141 compile requests for the 1,142 entries of `compile_commands.json` (0 cache errors, 0 compile failures). At e307d6a the cause is recorded: the extra entry is a target with `EXCLUDE_FROM_ALL`, which the default build does not compile, so hits + misses = 1,141 is every compile of the build (see the delta at e307d6a). This is the Info row below. The plan's Task 2 asked for this matrix with the tests on, and its automated check (`all(x['valid'] for x in r)`) fails on the committed file.
 
 The owner's decision of 2026-12-23 was only to stop the tests-ON steps. The owner did not rule on the 9 rows measured later, so this report does not cite that decision as an acceptance of anything.
 
@@ -147,7 +161,7 @@ None.
 | `docs/measurements/matrix/cpp-abseil.jsonl` | rows of the main macOS table | ✓ VERIFIED | Darwin `none` and `slicecache` rows: 4, all valid |
 | `docs/measurements/cmake-front/abseil-linux.jsonl` | raw rows | ✓ VERIFIED | 9 rows, all valid |
 | `docs/measurements/cmake-front/abseil-peer.jsonl` | peer rows | ✓ VERIFIED | 8 rows, all valid |
-| `docs/measurements/cmake-front/clang2rust-macos.jsonl` | aggregate rows | ✓ VERIFIED | 20 rows: 11 src valid, 9 tests-ON with `valid: false` (Warning) |
+| `docs/measurements/cmake-front/clang2rust-macos.jsonl` | aggregate rows | ✓ VERIFIED | 20 rows: 11 src valid, 9 tests-ON with `valid: false` (Info: N counted one `EXCLUDE_FROM_ALL` entry) |
 | `docs/measurements/cmake-front/clang2rust-linux.txt` | reason when the D-28 probe does not pass | ✓ VERIFIED | names the probe and the blocker |
 
 ### Key Link Verification
@@ -200,7 +214,7 @@ The new `requirements-completed` fields (08-02: CMEAS-01; 08-03: CMEAS-02, CMEAS
 | File | Line | Pattern | Severity | Impact |
 |---|---|---|---|---|
 | (changed files) | - | TBD/FIXME/XXX | none | - |
-| `clang2rust-macos.jsonl` | rows 12-20 | 9 tests-ON rows with `valid: false`: 1 of 1,142 entries of `compile_commands.json` does not reach the server in each step; cause not known; one warm build per arm | ⚠️ Warning | Not used for a roadmap criterion. The plan 08-02 automated check (`all(x['valid'] for x in r)`) fails on the committed file. See "Note on truth 12". |
+| `clang2rust-macos.jsonl` | rows 12-20 | 9 tests-ON rows with `valid: false`: N counted 1,142 entries, but 1 of them (a target with `EXCLUDE_FROM_ALL`) is not in the default build, so 1,141 requests is the whole build; one warm build per arm | ℹ️ Info (was ⚠️ Warning until e307d6a) | Not used for a roadmap criterion. The plan 08-02 automated check (`all(x['valid'] for x in r)`) fails on the committed file. See "Note on truth 12". |
 | `08-03-PLAN.md` / `cmake-front.md` | 256, 268 | `verify.artifacts` pattern `bytes_received` not in the report (the report says "Bytes received") | ℹ️ Info | Literal pattern only; the bytes are in the report |
 | `08-02-PLAN.md` / `cmake-front.sh` | 406 | `verify.key-links` pattern `clone --no-hardlinks` does not match `clone -q --no-hardlinks` | ℹ️ Info | Literal pattern only; the read-only clone is there |
 | `cmake-front.md` | 243 | Old text about the Linux probe | closed at 97a8722 | The sentence now points to the probe section. Line 410 was closed at 23844ea. |
@@ -216,9 +230,9 @@ None.
 No gaps. The roadmap criteria rest on abseil-cpp, and its rows support all three on both platforms and between two machines; the restructured report agrees with the rows it names. Both overrides of the last report are removed:
 
 - Truth 20 (D-28) now holds on its own: the probe ran, did not pass, and the fallback branch is in the records.
-- Truth 12 holds on its own words through the valid src-part rows. The owner's decision of 2026-12-23 (stop the tests-ON steps) does not cover the tests-ON rows measured later, so it is not cited as an acceptance. Those 9 rows are a Warning: one warm build per arm, and `valid: false` because one compile request is missing in each step.
+- Truth 12 holds on its own words through the valid src-part rows. The owner's decision of 2026-12-23 (stop the tests-ON steps) does not cover the tests-ON rows measured later, so it is not cited as an acceptance. Those 9 rows are an Info item: one warm build per arm, and `valid: false` because N counted one entry that the build does not compile (cause recorded at e307d6a; `count_n` now leaves such entries out).
 
 ---
 
-_Verified: 2026-12-25T15:43:27Z (deltas at 97a8722 and 23844ea); full check 2026-12-25T15:27:19Z at df2aebd_
+_Verified: 2026-12-25T15:46:18Z (deltas at 97a8722, 23844ea and e307d6a); full check 2026-12-25T15:27:19Z at df2aebd_
 _Verifier: Claude (gsd-verifier)_

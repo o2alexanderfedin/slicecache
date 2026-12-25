@@ -1,7 +1,7 @@
 ---
 phase: 09-ccache-storage-helper
-verified: 2026-12-25T15:43:34Z
-verified_head: 23844ea
+verified: 2026-12-25T15:47:48Z
+verified_head: e307d6a
 status: passed
 score: 5/5 must-haves verified
 covered_files:
@@ -55,7 +55,7 @@ covered_files:
   - "scripts/measure/cmake-peer.sh"
   - "scripts/measure/cmake-report.py"
   - "scripts/try-installation.sh"
-covered_digest: "v4:sha256:350f714e8cbf1d95a3ca7ffe42ab03a1c8f6b265aea6636cff770998056610e5"
+covered_digest: "v4:sha256:d2f125e59d51470e5d136f346fc47b37b7941616afc0a3e7e2aa7fe9c05592fb"
 behavior_unverified: 0
 overrides_applied: 1
 overrides:
@@ -66,7 +66,7 @@ overrides:
 re_verification:
   previous_status: passed
   previous_score: 5/5
-  previous_head: 97a8722 (df2aebd and edb1b19 before it)
+  previous_head: 23844ea (97a8722, df2aebd and edb1b19 before it)
   gaps_closed: []
   gaps_remaining: []
   regressions: []
@@ -75,9 +75,36 @@ re_verification:
 # Phase 9: ccache Storage Helper Verification Report
 
 **Phase Goal:** A user of ccache 4.13 or later points ccache at slicecache with one setup command; ccache entries go to the same store with ccache compression off, and other folders and peers get them from the cache.
-**Verified:** 2026-12-25T15:43:34Z, delta at HEAD `23844ea`; before it, a delta at `97a8722` (2026-12-25T15:41:45Z) (branch `bugfix/final-reverify`). The full check before it was at `df2aebd` (2026-12-25T15:28:03Z).
+**Verified:** 2026-12-25T15:47:48Z, delta at HEAD `e307d6a`; before it, deltas at `23844ea` (2026-12-25T15:43:34Z) and `97a8722` (2026-12-25T15:41:45Z) (branch `bugfix/final-reverify`). The full check before it was at `df2aebd` (2026-12-25T15:28:03Z).
 **Status:** passed
 **Re-verification:** Yes. The previous report (passed, 5/5, at `edb1b19`) had no gaps. It became stale because covered files changed in PRs #126 to #133.
+
+## Delta re-verification at `e307d6a` (2026-12-25T15:47:48Z)
+
+`git diff --stat 23844ea e307d6a` outside `.planning`: `scripts/measure/cmake-front.sh` (+26/-3)
+and `docs/measurements/cmake-front.md` (1 line). No code, test or measurement row changed.
+
+- **`count_n` (`cmake-front.sh:463`)**: with Ninja, N now counts only the `compile_commands.json`
+  entries whose output is in `ninja -C <build> -t commands`, so a target with `EXCLUDE_FROM_ALL`
+  is left out. When the command list is empty (ninja fails), or an entry has no output name, the
+  entry counts as before. The make branch (`.compiles`) did not change. `$T` is set globally
+  (l.181) before any step runs, and both callers (`row`, l.558, which the ccache arm rows use, and
+  `step_count`, l.871) pass a configured build folder. `bash -n` passes. The `-o <file>` search
+  finds the output also when a launcher (ccache, `/usr/bin/env`) is first on the command line.
+- **Check on abseil** (configure only, no build, no cache, scratch folder under `target/`,
+  removed after the check): abseil at `0421b82` (the commit of every `abseil-ccache-*` row),
+  googletest v1.18.0, the configure flags of the script (`configure_extra`), launcher
+  `/usr/bin/env`, nice 15. The extracted `count_n` gives **N = 439**; the old count (all C/C++
+  entries of `compile_commands.json`) gives 439; with `ninja` forced to fail (fallback) it gives
+  439. The committed ccache rows have `n: 439`. So the ccache arm gives the same N for abseil as
+  before. The only `EXCLUDE_FROM_ALL` in abseil is in `CMake/Googletest/DownloadGTest.cmake`, which
+  `ABSL_USE_GOOGLETEST_HEAD=OFF` does not use.
+- **`cmake-front.md` l.171**: the bullet about the tests-ON rows of another project now names the
+  cause of the 1-entry gap (a test helper target with `EXCLUDE_FROM_ALL`; a configure-only check
+  found 1,141 commands for 1,142 entries). Not about ccache; the section "ccache through
+  slicecache" (l.277-296) and the override text (l.284-286) did not change.
+
+No cargo test was needed. Result: passed, 5/5.
 
 ## Delta re-verification at `23844ea` (2026-12-25T15:43:34Z)
 
@@ -213,5 +240,5 @@ No gaps. At `df2aebd`, `slicecache setup --ccache` still writes the remote stora
 
 ---
 
-_Verified: 2026-12-25T15:43:34Z (delta at 23844ea); 2026-12-25T15:41:45Z (delta at 97a8722); 2026-12-25T15:28:03Z (full, at df2aebd)_
+_Verified: 2026-12-25T15:47:48Z (delta at e307d6a); 2026-12-25T15:43:34Z (delta at 23844ea); 2026-12-25T15:41:45Z (delta at 97a8722); 2026-12-25T15:28:03Z (full, at df2aebd)_
 _Verifier: Claude (gsd-verifier)_
