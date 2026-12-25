@@ -6,6 +6,7 @@
 # number of compiler calls through the launcher in the build log.
 # Steps, in this order when given together:
 #   count     configure once (no cache) and count N, the C/C++ entries of compile_commands.json
+#             (not for PROJECT=sqlite: there N comes from the log of a build)
 #   cold      empty store, configure, build at commit c1
 #   warm      clean target, build again in the same folder (WARM_RUNS times)
 #   folder    a git worktree at c1 inside the first folder, configure, build, path gate
@@ -211,7 +212,11 @@ server_start() {
   # starts none; a command such as --zero-stats starts a daemon server of its own when the timed
   # server does not listen yet, and the timed server then exits ("unix socket is already in use").
   # So wait until a server answers, and check that it is the timed server.
-  until "$SCCACHE" --show-stats --stats-format=json 2>/dev/null | grep -qE '"effective_cache_mode": *"'; do
+  # The answer is read first and then searched: grep -q in a pipe can stop sccache before it
+  # writes all, and with pipefail a good answer then counts as none.
+  local out
+  until out=$("$SCCACHE" --show-stats --stats-format=json 2>/dev/null) \
+    && grep -qE '"effective_cache_mode": *"' <<<"$out"; do
     i=$((i + 1))
     [ $i -le 120 ] || die "the measurement server does not start (see $LOGS/server.out)"
     kill -0 "$SERVER_PID" 2>/dev/null || die "the measurement server exited at its start (see $LOGS/server.out)"
@@ -474,6 +479,8 @@ build() {
     /usr/bin/time -p -o "$T/time" make -C "$1" -j "$JOBS" CC="$cc" sqlite3d >"$log" 2>&1 || { tail -40 "$log"; die "build $2 failed"; }
     # N: the calls of CC (the launcher) in the log of this build
     awk -v p="$cc " 'index($0, p) == 1 { n++ } END { print n + 0 }' "$log" >"$1/.compiles"
+    # No call through the launcher: the build measured nothing (a row would hold 0 == 0 as valid).
+    [ "$(cat "$1/.compiles")" -gt 0 ] || die "build $2: no compiler call through the launcher '$cc' in $log"
   else
     /usr/bin/time -p -o "$T/time" cmake --build "$1" -j "$JOBS" >"$log" 2>&1 || { tail -40 "$log"; die "build $2 failed"; }
   fi
@@ -503,6 +510,11 @@ compiler_id() { # GCC names itself only as "c++ (Ubuntu ...)" in its first line
   v=$("$CXX" --version 2>/dev/null | head -1)
   if "$CXX" --version 2>/dev/null | grep -q 'Free Software Foundation'; then echo "GCC: $v"; else echo "$v"; fi
 }
+
+# The source and toolchain of ident.json: the first commit and the compiler. A row gets ident.json
+# only when its key is the same (a new clone or compiler makes the old result stale). The key is in
+# its own file, so no SHA reaches a row.
+ident_key() { printf '%s|%s\n' "$(commit_of 1)" "$(compiler_id)"; }
 
 # row STEP LABEL BUILDDIR KIND [key=value ...]: append one JSON row. KIND is cache (slicecache),
 # ccache (the reference arm) or nocache.
@@ -553,12 +565,13 @@ row() {
       tool="$("$CCACHE_BIN" --version | sed -n 1p) + $("$SCCACHE" --version 2>/dev/null | sed -n 1p) (slicecache fork)"
       ;;
   esac
-  # shellcheck disable=SC2086 # the paths of WORK hold no spaces
   local du_kib=""
-  [ -z "$du_dirs" ] || du_kib=$(du -sk $du_dirs 2>/dev/null | awk '{s += $1} END {print s + 0}')
+  [ -z "$du_dirs" ] || du_kib=$(du -sk "$du_dirs" 2>/dev/null | awk '{s += $1} END {print s + 0}')
   if [ "$BUILD_SYS" = make ]; then btool=$(make --version | sed -n 1p); else btool="ninja $(ninja --version)"; fi
   set -- "$@" "cache_du_kib=$du_kib" "cache_tool=$tool" "build_tool=$btool"
-  if [ -s "$WORK/ident.json" ]; then set -- "$@" "ident=$(cat "$WORK/ident.json")"; fi
+  if [ -s "$WORK/ident.json" ] && [ "$(cat "$WORK/ident.key" 2>/dev/null)" = "$(ident_key)" ]; then
+    set -- "$@" "ident=$(cat "$WORK/ident.json")"
+  fi
   # The raw inputs of the row stay in WORK/private, also when the row is refused.
   local raw
   raw=$WORK/private/raw/$(date -u +%Y%m%dT%H%M%S)-$kind-$step-$label-$RANDOM
@@ -571,7 +584,7 @@ row() {
     "kind=$kind" "slicecache_sha=$SLICECACHE_SHA" "slicecache_version=$SLICECACHE_VERSION" \
     "time_utc=$(now_iso)" "jobs=$JOBS" "nice=$(ps -o nice= -p $$ | tr -d ' ')" "public=$PUBLIC" \
     "home=$HOME" "machine=${MACHINE:-}" "toolchain=$(toolchain_text)" \
-    "toolchain_peer=${TOOLCHAIN_PEER:-}" "$@" <<'PY'
+    "toolchain_peer=${TOOLCHAIN_PEER:-}" "build_sys=$BUILD_SYS" "$@" <<'PY'
 import json, os, sys
 rows, tmp, work = sys.argv[1:4]
 kv = dict(a.split("=", 1) for a in sys.argv[4:])
@@ -673,7 +686,7 @@ if kv["kind"] == "cache":
     r["hits"] = st.get("cache_hits", {}).get("counts", {}).get("C/C++", 0)
     r["misses"] = st.get("cache_misses", {}).get("counts", {}).get("C/C++", 0)
     r["not_cached"] = dict(st.get("not_cached", {}))
-    if st.get("requests_not_compile"):  # a link through the launcher (sqlite: the shell)
+    if kv.get("build_sys") == "make" and st.get("requests_not_compile"):  # sqlite: the link
         r["not_cached"]["not a compile"] = st["requests_not_compile"]
     r["errors"] = {k: st.get(k) for k in ("cache_timeouts", "cache_read_errors",
                                            "cache_write_errors", "compile_fails")}
@@ -716,7 +729,7 @@ elif kv["kind"] == "sccache":
     r["hits"] = st.get("cache_hits", {}).get("counts", {}).get("C/C++", 0)
     r["misses"] = st.get("cache_misses", {}).get("counts", {}).get("C/C++", 0)
     r["not_cached"] = dict(st.get("not_cached", {}))
-    if st.get("requests_not_compile"):  # a link through the launcher (sqlite: the shell)
+    if kv.get("build_sys") == "make" and st.get("requests_not_compile"):  # sqlite: the link
         r["not_cached"]["not a compile"] = st["requests_not_compile"]
     r["errors"] = {k: st.get(k) for k in ("cache_timeouts", "cache_read_errors",
                                            "cache_write_errors", "compile_fails")}
@@ -812,6 +825,7 @@ baseline() { # builddir: cumulative per-file zstd baseline of the cache arm
 
 # ---------------------------------------------------------------- steps
 step_count() {
+  [ "$BUILD_SYS" != make ] || die "count is not available for PROJECT=$PROJECT (N comes from the build log)"
   need_space
   src_prepare
   git -C "$SRC" checkout -qf "$(commit_of 1)"
@@ -1065,6 +1079,7 @@ step_ident() {
   configure "$r2" "$i2" /usr/bin/env $(ccache_flags "$r2")
   build "$i2" ident-2
   res=$(objs_cmp "$i1" "$i2" 2>"$LOGS/ident-objects.log")
+  ident_key >"$WORK/ident.key"
   printf '{"objects": %s, "differ": %s}\n' "${res% *}" "${res#* }" >"$WORK/ident.json"
   echo "ident: $(cat "$WORK/ident.json")"
   git -C "$SRC" worktree remove --force "$M2"
