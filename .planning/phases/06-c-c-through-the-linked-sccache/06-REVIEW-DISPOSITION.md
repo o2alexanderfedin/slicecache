@@ -7,10 +7,10 @@ findings:
     severity: warning
     disposition: open
     title: "Rule K is skipped on a preprocessor-cache (direct mode) hit, so an `AsWritten` key can be shared across folders"
-  - id: IN-01
-    severity: info
+  - id: WR-02
+    severity: warning
     disposition: open
-    title: "A `-D` after `-Xclang` is invisible to rule K, so `-Xclang -DX=<root>/a` with a debug-macro flag still shares the key"
+    title: "`key_args` still skips a define after `-Xclang`, which can no longer happen"
   - id: IN-02
     severity: info
     disposition: open
@@ -23,9 +23,17 @@ findings:
     severity: info
     disposition: open
     title: "Test and CI hygiene"
-open: 5
-total: 5
-recorded: 2026-12-25T00:36:30.174Z
+  - id: IN-05
+    severity: info
+    disposition: open
+    title: "The new integration case does not check the object bytes"
+  - id: IN-01
+    severity: info
+    disposition: open
+    title: "A `-D` after `-Xclang` is invisible to rule K, so `-Xclang -DX=<root>/a` with a debug-macro flag still shares the key"
+open: 7
+total: 7
+recorded: 2026-12-25T02:02:32.161Z
 ---
 
 # Phase 06: Code Review Disposition
@@ -33,10 +41,12 @@ recorded: 2026-12-25T00:36:30.174Z
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
 | WR-01 | warning | open | - |
-| IN-01 | info | open | - |
+| WR-02 | warning | open | - |
 | IN-02 | info | open | - |
 | IN-03 | info | open | - |
 | IN-04 | info | open | - |
+| IN-05 | info | open | - |
+| IN-01 | info | open | - (not in the current review) |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
