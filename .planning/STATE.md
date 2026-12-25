@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v1.2
 milestone_name: Speed
 status: planning
-last_updated: "2026-12-25T20:54:21.843Z"
+last_updated: "2026-12-25T21:30:00.000Z"
 last_activity: 2026-12-25
 progress:
-  total_phases: 0
+  total_phases: 7
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
@@ -20,15 +20,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-25)
 
 **Core value:** The same bytes are stored and sent one time across builds, versions and machines, with no cache service to run: a machine gets what it lacks from its peers, and every chunk is checked by its hash.
-**Current focus:** Planning the next milestone (v1.1 shipped 2026-12-25)
+**Current focus:** Phase 11: Measurement and Profile (milestone v1.2 Speed)
 
 ## Current Position
 
-Phase: Not started (defining requirements)
-Plan: —
-Status: Defining requirements
-Last activity: 2026-12-25 — Milestone v1.2 started
+Phase: 11 of 17 (Measurement and Profile)
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-25 — v1.2 roadmap created (phases 11 to 17, 25 of 25 requirements mapped)
 
+Progress: [░░░░░░░░░░] 0%
 
 ## Performance Metrics
 
@@ -89,6 +90,13 @@ Last activity: 2026-12-25 — Milestone v1.2 started
 Decisions are logged in PROJECT.md Key Decisions table.
 Recent decisions affecting current work:
 
+- [v1.2 Roadmap]: Seven phases, 11 to 17: measurement first (11), then lazy durability (12) before direct mode (13), because a durable put adds about 110 ms to every direct miss. Peer fetch (14) and Rust/cold build (15) need only 11 and 12. Direct mode goes on by default and the speed matrix is measured in 16. Peer-shared manifests come last (17), only after local verify is clean
+- [v1.2 Roadmap]: Direct mode is split in two phases: local direct mode with its switch, tests and verify mode (13); the verify runs on abseil, SQLite and clang2rust, the default flip, DIR-08 and the matrix (16). DIR-06 (other folder) is in 13, because DIR-03 already tests a second folder
+- [v1.2 Roadmap]: Rust (RUST-*) and cold build (COLD-*) are one phase (15). Each item is fixed only where the Phase 11 profile shows a cause; a measured "no cause" or "noise" closes it
+- [Owner 2026-12-25]: CORE-05 is relaxed for the index under SIGKILL (research option B): an acknowledged put can lose its index entry, which is then a miss; no wrong or partial bytes; losses are counted and documented (DUR-03)
+- [Owner 2026-12-25]: Direct mode stays off by default until verify shows zero mismatches on abseil, SQLite and clang2rust (DIR-02)
+- [Owner 2026-12-25]: Direct-mode manifests are local first; peers get them only in Phase 17, get-only and merged on receive (PEER-04)
+- [Owner 2026-12-25]: Output clone and hard link are deferred (OUT-01); the fork's static digest memo moves into an owned type (DIR-07); the sync default per OS waits for measured numbers, Linux included (DUR-04)
 - [v1.1 Roadmap]: Five phases, 6 to 10, in the order of the research: tests in isolation with the sccache C/C++ path, setup, measurement on a real CMake project, the ccache path (spike first), then faults and docs. The test harness (HARN) is a part of Phase 6, not a phase of its own
 - [v1.1 Roadmap]: Measurement (Phase 8) comes before the ccache path (Phase 9); its result tells how much the ccache path is worth
 - [Owner 2026-12-21]: Debug info is relative and shared: for C/C++, slicecache adds `-ffile-prefix-map=<root>=.` for both spellings of the root and uses the project root as the basedir (same rule as D-10). This replaces the research advice "do not inject by default" (SUMMARY.md, Conflicts 5 and 6)
@@ -142,6 +150,11 @@ From v1.0:
 
 ### Blockers/Concerns
 
+- [Phase 12]: Research flag: read the commit and flush order (`reopen`, `begin_collect`) and check SliceFS behaviour after power loss without a sync before the lazy default is set
+- [Phase 13]: Research flag: a short experiment on `#embed` in `clang -E` output, the key environment list (`CPATH`, `SDKROOT`) and the PCH flags of the owner's projects before the design; the direct-mode hit rate on abseil and clang2rust is unknown until eligibility is counted
+- [Phase 16]: The direct-mode default flip and Phase 17 wait for zero verify mismatches on abseil, SQLite and clang2rust
+- [Phase 17]: Research flag: deep. Until TRUST-01 ships, any holder of the group key can write a manifest; a design note on merge and trust comes first
+- [v1.2]: Measurement scope is one Mac with one run per row at load 17 to 65; the matrix cannot show a gain under about 10%, so each gain claim needs a same-session A/B
 - [Phase 6]: Open for planning: the root detection is a function in the slicecache client, or it comes from a merge of upstream sccache v0.22.0 (`SCCACHE_BASEDIRS_GIT_ROOT`; the dry merge conflicts in `src/compiler/compiler.rs` and `src/compiler/rust.rs`). Both routes must read the path of the source file, not only the cwd. The merge must not block Phase 6 if the client function is used
 - [Phase 8]: Chunk dedup for C/C++ entries is a hypothesis until the abseil-cpp runs. Each experiment so far used Apple clang on macOS; the first GCC result comes in Phase 8
 - [Phase 9]: Open until the spike (CCH-01): which process hosts and starts the store owner when only ccache runs; `crsh:` or `helper=` in `remote_storage`; `err` or `noop` for a fault; whether a `put` replaces an entry; which capabilities the greeting lists. Until the decision, setup must not start the daemon silently
@@ -153,6 +166,7 @@ From v1.0:
 
 - Phase 03.3 inserted after Phase 3: Cache keys by file hashes, not by folder: worktrees, clones and other home folders share entries (user request 2026-12-20)
 - v1.1 roadmap created 2026-12-21: Phases 6 to 10 map all 20 v1.1 requirements; CUDA-01, CPP-06 and CPP-07 stay future requirements
+- v1.2 roadmap created 2026-12-25: Phases 11 to 17 map all 25 v1.2 requirements; OUT-01, RUST-03, SPIKE-01 and CPATH-06 stay future requirements
 
 ## Deferred Items
 
@@ -164,8 +178,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-24T04:54:27.432Z
-Stopped at: Phase 10 complete — all phases complete
+Last session: 2026-12-25
+Stopped at: v1.2 roadmap created; Phase 11 ready to plan
 Resume file: None
 
 ### Quick Tasks Completed
@@ -181,4 +195,4 @@ Resume file: None
 ## Operator Next Steps
 
 
-- Start the next milestone with /gsd-new-milestone
+- Plan Phase 11 with /gsd-plan-phase 11 (or /gsd-discuss-phase 11 first)

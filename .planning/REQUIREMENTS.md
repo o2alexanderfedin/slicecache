@@ -75,11 +75,37 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
+| MEAS-01 | Phase 11 | Pending |
+| MEAS-02 | Phase 11 | Pending |
+| MEAS-03 | Phase 11 | Pending |
+| MEAS-04 | Phase 11 | Pending |
+| MEAS-05 | Phase 16 | Pending |
+| DUR-01 | Phase 12 | Pending |
+| DUR-02 | Phase 12 | Pending |
+| DUR-03 | Phase 12 | Pending |
+| DUR-04 | Phase 12 | Pending |
+| DIR-01 | Phase 13 | Pending |
+| DIR-02 | Phase 16 | Pending |
+| DIR-03 | Phase 13 | Pending |
+| DIR-04 | Phase 13 | Pending |
+| DIR-05 | Phase 13 | Pending |
+| DIR-06 | Phase 13 | Pending |
+| DIR-07 | Phase 13 | Pending |
+| DIR-08 | Phase 16 | Pending |
+| PEER-01 | Phase 14 | Pending |
+| PEER-02 | Phase 14 | Pending |
+| PEER-03 | Phase 14 | Pending |
+| PEER-04 | Phase 17 | Pending |
+| RUST-01 | Phase 15 | Pending |
+| RUST-02 | Phase 15 | Pending |
+| COLD-01 | Phase 15 | Pending |
+| COLD-02 | Phase 15 | Pending |
 
 **Coverage:**
 - v1.2 requirements: 25 total
-- Mapped to phases: 0 (set by the roadmap)
+- Mapped to phases: 25
+- Unmapped: 0
 
 ---
 *Requirements defined: 2026-12-25*
-*Last updated: 2026-12-25 after research and owner decisions*
+*Last updated: 2026-12-25 after the v1.2 roadmap (phases 11 to 17)*
