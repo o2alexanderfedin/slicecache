@@ -39,6 +39,7 @@ actuals:
   commits: 2
 plan_head_before: 991f4fd446484f21a6970ac4ef607db32a626c7a
 plan_head_after: 484d791
+requirements-completed: [HARN-01, HARN-02, CPP-01]
 ---
 
 # Phase 6 Plan 01: Compile hook, C/C++ tracer and isolated harness Summary

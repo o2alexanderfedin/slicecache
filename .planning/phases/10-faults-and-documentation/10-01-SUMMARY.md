@@ -33,6 +33,7 @@ actuals:
   commits: 5
 plan_head_before: 4983e84decd26afb58fe583f326750864df99fdd
 plan_head_after: cd850f3eb44193ee109957cb3aa9dcead7b617e4
+requirements-completed: []  # CFLT-01 only on the sccache path; 10-03 finished it
 ---
 
 # Phase 10 Plan 01: C/C++ Faults on the sccache Path Summary
