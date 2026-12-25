@@ -3357,6 +3357,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "blake3",
  "bytes",
  "clap",
  "futures-util",

@@ -306,16 +306,16 @@ impl Backend for EmptyOwner {
     }
 }
 
-/// A server that runs but has not yet bound its owner socket: `sccache --start-server` fails
-/// (a server already runs), and the helper waits for the owner socket, with no err.
+/// A server that runs but has not yet bound its owner socket (it still opens the store): the
+/// helper starts no `sccache --start-server`, and waits for the owner socket, with no err.
 #[test]
-fn a_failed_start_waits_for_a_server_that_binds_late() {
+fn a_server_that_binds_late_is_waited_for_and_not_started_again() {
     let cache = CppSandbox::new();
     let folder = cache.path("late");
     std::fs::create_dir_all(&folder).unwrap();
     let program = folder.join("ccache-storage-slicecache");
     std::fs::copy(HELPER, &program).unwrap();
-    // The fake sccache marks its start and fails as the real one does when a server runs.
+    // The fake sccache marks each start and fails as the real one does when a server runs.
     let sccache = folder.join("sccache");
     std::fs::write(&sccache, "#!/bin/sh\n: > \"$0.ran\"\nexit 2\n").unwrap();
     std::fs::set_permissions(&sccache, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -332,26 +332,36 @@ fn a_failed_start_waits_for_a_server_that_binds_late() {
     let _ = std::fs::remove_file(&server);
     let _running = std::os::unix::net::UnixListener::bind(&server).unwrap();
     let owner = cache.crsh_socket();
+    let helper = Helper::start_program(&cache, &program, "0");
+    let mut client = helper.client();
+    // The owner socket comes one second after the get.
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let late = {
-        let (ran, owner) = (ran.clone(), owner.clone());
+        let owner = owner.clone();
         std::thread::spawn(move || {
-            assert!(wait_for_file(&ran, Duration::from_secs(30)), "no start");
+            std::thread::sleep(Duration::from_secs(1));
             let runtime = tokio::runtime::Runtime::new().unwrap();
             runtime.block_on(async {
                 let listener = tokio::net::UnixListener::bind(&owner).unwrap();
                 let server = Server::new(Arc::new(EmptyOwner), 1 << 20, StopMode::CloseConnection);
-                server.serve(listener, std::future::pending().boxed()).await
+                let stopped = async move {
+                    let _ = stopped.await;
+                };
+                server.serve(listener, stopped.boxed()).await
             })
         })
     };
-    let helper = Helper::start_program(&cache, &program, "0");
-    let mut client = helper.client();
     let (answer, took) = helper.timed_get(&mut client, &key("k"));
+    let _ = stop.send(());
+    drop(client);
+    drop(helper);
+    let served = late.join();
     let _ = std::fs::remove_file(&server);
     let _ = std::fs::remove_file(&owner);
-    assert!(took < CCACHE_WAIT, "{took:?}");
+    assert!(served.expect("the fake owner thread panicked").is_ok());
     assert!(matches!(answer, Ok(None)), "{answer:?}");
-    assert!(!late.is_finished(), "the owner serves");
+    assert!(took < CCACHE_WAIT, "{took:?}");
+    assert!(!ran.exists(), "a start while a server runs");
 }
 
 #[test]

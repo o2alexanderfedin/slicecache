@@ -35,12 +35,23 @@ enum State {
 pub struct EarlyMisses(Arc<AtomicU64>);
 
 impl EarlyMisses {
-    /// `cache`, with these misses in its stats.
-    pub fn add_to(&self, cache: Arc<dyn Cache>) -> Arc<dyn Cache> {
-        Arc::new(WithEarlyMisses {
+    /// `cache`, with these misses in its stats. Only this makes a [`Counted`], which is what
+    /// the open of [`LateCache::start`] must give.
+    pub fn add_to(&self, cache: Arc<dyn Cache>) -> Counted {
+        Counted(Arc::new(WithEarlyMisses {
             cache,
             early: self.clone(),
-        })
+        }))
+    }
+}
+
+/// A cache whose stats count the early misses.
+pub struct Counted(Arc<dyn Cache>);
+
+impl Counted {
+    /// The cache, for each other way to it (a socket that gives its stats, for example).
+    pub fn cache(&self) -> Arc<dyn Cache> {
+        self.0.clone()
     }
 }
 
@@ -82,10 +93,10 @@ pub struct LateCache {
 
 impl LateCache {
     /// Call `open` in the background until it gives a cache. Call this inside a tokio runtime.
-    /// The cache that `open` gives, and each other way to its stats, must count the misses
-    /// that it gets: a get before the open is a miss to the build too.
+    /// A get before the open is a miss to the build too, so `open` gives its cache through
+    /// [`EarlyMisses::add_to`]; each other way to its stats must use [`Counted::cache`].
     pub fn start(
-        open: impl Fn(&EarlyMisses) -> Result<Arc<dyn Cache>> + Send + Sync + 'static,
+        open: impl Fn(&EarlyMisses) -> Result<Counted> + Send + Sync + 'static,
     ) -> LateCache {
         let (patience_ends, open_limit_ends) =
             (Instant::now() + PATIENCE, Instant::now() + OPEN_LIMIT);
@@ -98,7 +109,7 @@ impl LateCache {
                 // A panic is an error here too: a damaged index can cause one.
                 let opened = tokio::task::spawn_blocking(move || open(&early)).await;
                 let error = match opened.unwrap_or_else(|e| Err(anyhow!("{e}"))) {
-                    Ok(cache) => {
+                    Ok(Counted(cache)) => {
                         sender.send_replace(State::Open(cache));
                         return;
                     }

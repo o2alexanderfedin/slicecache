@@ -12,6 +12,7 @@ bytes                    = "1"
 axum                     = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 clap                     = { version = "4", features = ["derive", "env"] }
 futures-util             = "0.3"
+blake3                   = "1"
 hex                      = "0.4"
 http-body-util           = "0.1"
 hyper                    = { version = "1", features = ["client", "http1"] }
