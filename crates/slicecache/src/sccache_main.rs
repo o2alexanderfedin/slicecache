@@ -18,7 +18,7 @@ use slicecache_api::{Cache, Frontend};
 use slicecache_core::SystemClock;
 use slicecache_sccache::SccacheStorage;
 use slicecache_store_slicefs::{StoreFolder, private_dir};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::runtime::Handle;
 
@@ -44,9 +44,7 @@ pub fn sccache_main() {
     if old_server.is_none() && std::env::args_os().skip(1).eq(["--stop-server"]) {
         stop_old_server();
     }
-    let socket = old_server.unwrap_or_else(server_socket);
-    // When this fails, sccache says that it cannot use the socket, and compiles.
-    let _ = socket.parent().map(private_dir);
+    let socket = usable(old_server.unwrap_or_else(server_socket));
     let shares = config::from_environment().is_ok_and(|config| config.network.is_some());
     // SAFETY: the program has only this thread yet.
     unsafe {
@@ -112,6 +110,42 @@ fn server_socket() -> PathBuf {
             config::sockets_folder().join(format!("{stem}.sock"))
         }
     }
+}
+
+/// A socket path on which nobody can listen or connect: a connect fails at once with an error
+/// after which sccache starts no server, and compiles without the cache.
+const NO_SOCKET: &str = "/dev/null/slicecache.sock";
+
+/// `socket`, when this user owns its folder and other users cannot open it. Else another user
+/// could listen there and send back wrong objects, so the compile runs without the cache and
+/// says why, and a server does not listen.
+fn usable(socket: PathBuf) -> PathBuf {
+    let Some(folder) = socket.parent() else {
+        return socket;
+    };
+    match own_private_dir(folder) {
+        Ok(()) => socket,
+        Err(why) => {
+            eprintln!("slicecache: sccache compiles without the cache: {why}");
+            PathBuf::from(NO_SOCKET)
+        }
+    }
+}
+
+/// Make `folder` if it is not there, then refuse it when it is not a folder that this user
+/// owns (a symbolic link is refused too), or when other users can open it.
+fn own_private_dir(folder: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let made = private_dir(folder);
+    let meta = std::fs::symlink_metadata(folder)
+        .map_err(|e| format!("the folder {}: {e}", folder.display()))?;
+    if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err(format!(
+            "the socket folder {} is not a folder of this user; that user or root must remove it",
+            folder.display()
+        ));
+    }
+    made.map_err(|e| e.to_string())
 }
 
 /// Up to 0.4.0 the socket had another name. A server of such a release still keeps the lock of
