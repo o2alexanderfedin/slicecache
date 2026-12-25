@@ -613,6 +613,125 @@ fn cmake_uses_the_launcher_and_a_rebuild_gets_hits() {
     ok(machine.sh("cmake --build \"$1/build\"", &[&proj]));
 }
 
+/// A fake ccache for a CMake guard: each call adds a line to `calls`, then it runs the
+/// compiler. Returns its folder.
+fn counting_ccache(machine: &Machine) -> PathBuf {
+    let folder = machine.0.path("counting");
+    std::fs::create_dir_all(&folder).unwrap();
+    let calls = machine.0.path("ccache-calls");
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$1\" = --version ] && {{ echo 'ccache version 4.14.0'; exit 0; }}\nexec \"$@\"\n",
+        calls.display()
+    );
+    std::fs::write(folder.join("ccache"), script).unwrap();
+    std::fs::set_permissions(
+        folder.join("ccache"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    folder
+}
+
+/// A CMake project like clang2rust: after `project()`, ccache is the launcher only when no
+/// launcher is set. One file names its path with `__FILE__`, and all compile with `-g`.
+fn guarded_project(root: &Path) {
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let file = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    file(
+        "CMakeLists.txt",
+        "cmake_minimum_required(VERSION 3.17)\nproject(g CXX)\n\
+         find_program(CCACHE_PROGRAM ccache)\n\
+         if(CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)\n\
+         \x20 set(CMAKE_CXX_COMPILER_LAUNCHER ${CCACHE_PROGRAM})\nendif()\n\
+         set(CMAKE_CXX_FLAGS \"${CMAKE_CXX_FLAGS} -g\")\n\
+         add_library(g STATIC src/a.cpp src/b.cpp src/c.cpp)\n",
+    );
+    file("src/a.cpp", "const char *a() { return __FILE__; }\n");
+    file("src/b.cpp", "int b(int x) { return x * 2; }\n");
+    file("src/c.cpp", "int c(int x) { return x * 3; }\n");
+}
+
+/// Phase 7, truths 13 and 14: the launcher of the env file wins over the ccache guard of a
+/// project, and a second worktree at another path gets a hit for each compile, with no path
+/// of the first worktree in its objects.
+#[test]
+fn a_guarded_cmake_project_in_two_worktrees_uses_slicecache_and_shares_the_objects() {
+    let found = |tool: &str| {
+        let out = Command::new(tool).arg("--version").output();
+        out.is_ok_and(|out| out.status.success())
+    };
+    if !found("cmake") || !found("ninja") {
+        let note = "skip: cmake and ninja are needed for this test";
+        if std::env::var_os("CI").is_some() || required("ninja") {
+            panic!("{note}");
+        }
+        eprintln!("{note}");
+        return;
+    }
+    let machine = Machine::new();
+    let fake = counting_ccache(&machine);
+    let (one, two) = (machine.0.path("one/g"), machine.0.path("other/two/g"));
+    guarded_project(&one);
+    guarded_project(&two);
+    let ok = |out: Output| assert!(out.status.success(), "{out:?}");
+    let configure = "cmake -S \"$1\" -B \"$1/build\" -G Ninja";
+    let with_fake = format!("PATH=\"$2:$PATH\" && export PATH && {configure}");
+
+    // Without the env file, the guard sets the fake ccache: the test can see the guard fire.
+    let control = machine.0.path("control/g");
+    guarded_project(&control);
+    ok(machine.sh(&with_fake, &[&control, &fake]));
+    let cache = std::fs::read_to_string(control.join("build/CMakeCache.txt")).unwrap();
+    let wanted = format!("CCACHE_PROGRAM:FILEPATH={}", fake.join("ccache").display());
+    assert!(cache.lines().any(|line| line == wanted), "no {wanted}");
+
+    let line = source_line(&machine.good_setup(&[], ""));
+    let calls = machine.0.path("ccache-calls");
+    let _ = std::fs::remove_file(&calls);
+    let sccache = machine.program("sccache");
+    let launcher = format!("CMAKE_CXX_COMPILER_LAUNCHER:STRING={}", sccache.display());
+    let number = |stats: &serde_json::Value, name: &str| stats[name].as_u64().unwrap_or_default();
+    let settled = |s: &serde_json::Value| number(s, "puts") == number(s, "misses");
+    // The checks of CMake also compile, in folders with new names: they are not counted.
+    let configure_and_build = |root: &Path| {
+        ok(machine.sh(&format!("{line} && {with_fake}"), &[root, &fake]));
+        let cache = std::fs::read_to_string(root.join("build/CMakeCache.txt")).unwrap();
+        assert!(cache.lines().any(|line| line == launcher), "no {launcher}");
+        let before = machine.wait_until("all misses put", settled);
+        ok(machine.sh("ninja -C \"$1/build\" -j 2", &[root]));
+        before
+    };
+
+    let before = configure_and_build(&one);
+    let cold = machine.wait_until("3 misses put", |s| {
+        number(s, "misses") == number(&before, "misses") + 3 && settled(s)
+    });
+    assert_eq!(number(&cold, "hits"), number(&before, "hits"), "{cold}");
+
+    let before = configure_and_build(&two);
+    let warm = machine.wait_until("3 more hits", |s| {
+        number(s, "hits") >= number(&before, "hits") + 3
+    });
+    assert_eq!(number(&warm, "hits"), number(&before, "hits") + 3, "{warm}");
+    assert_eq!(number(&warm, "misses"), number(&before, "misses"), "{warm}");
+    assert!(
+        !calls.exists(),
+        "ccache ran: {:?}",
+        std::fs::read_to_string(&calls)
+    );
+
+    let objects = two.join("build/CMakeFiles/g.dir/src");
+    let first = [one.clone(), std::fs::canonicalize(&one).unwrap()];
+    for name in ["a.cpp.o", "b.cpp.o", "c.cpp.o"] {
+        let object = std::fs::read(objects.join(name)).unwrap();
+        for path in &first {
+            let path = path.to_str().unwrap();
+            assert!(!common::cpp::holds(&object, path), "{name} names {path}");
+        }
+    }
+}
+
 #[test]
 fn conflicts_are_warnings_that_ask_for_a_new_configure() {
     let machine = Machine::new();
