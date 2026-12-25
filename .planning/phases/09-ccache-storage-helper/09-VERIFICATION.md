@@ -1,6 +1,6 @@
 ---
 phase: 09-ccache-storage-helper
-verified: 2026-12-24T05:20:00Z
+verified: 2026-12-25T01:10:00Z
 status: passed
 score: 5/5 must-haves verified
 covered_files:
@@ -30,14 +30,18 @@ covered_files:
   - "crates/slicecache/src/ccache_helper.rs"
   - "crates/slicecache/src/ccache_helper/owner.rs"
   - "crates/slicecache/src/ccache_helper/start.rs"
+  - "crates/slicecache/src/client.rs"
   - "crates/slicecache/src/config.rs"
   - "crates/slicecache/src/daemon.rs"
+  - "crates/slicecache/src/late_cache.rs"
   - "crates/slicecache/src/sccache_main.rs"
   - "crates/slicecache/src/setup.rs"
   - "crates/slicecache/src/setup/ccache.rs"
   - "crates/slicecache/src/setup/conflicts.rs"
   - "crates/slicecache/tests/ccache.rs"
   - "crates/slicecache/tests/ccache_helper.rs"
+  - "crates/slicecache/tests/common/cpp.rs"
+  - "crates/slicecache/tests/daemon.rs"
   - "crates/slicecache/tests/setup.rs"
   - "docs/measurements/cmake-front.md"
   - "docs/measurements/cmake-front/abseil-ccache-macos.jsonl"
@@ -48,7 +52,7 @@ covered_files:
   - "scripts/measure/cmake-peer.sh"
   - "scripts/measure/cmake-report.py"
   - "scripts/try-installation.sh"
-covered_digest: "v4:sha256:2b7e38d39fb865e69b3ee718383403d12b2d640301efb3fe00b50c1002885552"
+covered_digest: "v4:sha256:03843070be5a1472bf394228a50eab014a0c693a2deac8461335ac1a2f14c337"
 behavior_unverified: 0
 overrides_applied: 1
 overrides:
@@ -56,21 +60,23 @@ overrides:
     reason: "The project rule in docs/cpp.md (line 92) says never set hash_dir = false; use base_dir plus -ffile-prefix-map. The 09-06 arm follows that rule (hash_dir = true, prefix map set) and the report names the real settings and the reason. Recorded as a Phase 09 decision in STATE.md. Only the value of one plan-level setting differs; the roadmap criterion does not name hash_dir."
     accepted_by: "project owner (rule in docs/cpp.md, commit dfd80be; STATE.md Phase 09 decision)"
     accepted_at: "2026-12-23T10:31:05Z"
+re_verification:
+  previous_status: passed
+  previous_score: 5/5
+  gaps_closed: []
+  gaps_remaining: []
+  regressions: []
 human_verification: []
-decision_coverage:
-  honored: null
-  total: null
-  not_honored: []
 ---
 
 # Phase 9: ccache Storage Helper Verification Report
 
 **Phase Goal:** A user of ccache 4.13 or later points ccache at slicecache with one setup command; ccache entries go to the same store with ccache compression off, and other folders and peers get them from the cache.
-**Verified:** 2026-12-24T05:20:00Z
+**Verified:** 2026-12-25T01:10:00Z
 **Status:** passed
-**Re-verification:** No (initial verification)
+**Re-verification:** Yes. The first verdict (passed, 5/5, at 3d6738b) is checked again because covered files changed after it: PR #97 (a get before the store opens counts as a miss), PR #98 (socket folder message), PR #99 (setup runs the new helper once), PR #100 (the helper waits for a server that opens the store), plus test and measurement-script changes.
 
-**Evidence rule of this run:** the task did not allow new builds or measurements. Test evidence comes from GitHub Actions run 51507053111 (`rust` workflow, develop at 590e9bc, jobs `rust` on Linux and `macos`, both green). `git diff --stat 590e9bc origin/develop -- crates Cargo.toml Cargo.lock .github install.sh scripts/try-installation.sh scripts/check-architecture.sh` is empty, so that run covers the code at develop HEAD (0a63f16). Measurement evidence comes from the committed rows in `docs/measurements/cmake-front/`.
+**Evidence rule of this run:** no cargo, build, ccache or measurement was run by the verifier. Test evidence is the orchestrator's regression gate on this exact HEAD: `cargo test --workspace --locked --no-fail-fast`, 469 tests passed, 0 failed, 0 ignored (log `/Users/alexanderfedin/.claude/jobs/107ba55a/tmp/test2.log`, read by the verifier). A real ccache 4.14.3 is installed on that machine, and the ccache test file ran its real-compile tests (the log shows ccache's own error line for the negative test). CI also runs the ccache tests with ccache 4.13 (`.github/workflows/rust.yml`). Measurement evidence is the committed rows in `docs/measurements/cmake-front/`; `git diff 3d6738b HEAD` on `docs/measurements/cmake-front*` is empty, so the rows are the ones that the first verdict used.
 
 ## Goal Achievement
 
@@ -78,117 +84,88 @@ decision_coverage:
 
 | # | Truth | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | A written decision, based on runs of real ccache 4.14, states the `remote_storage` URL, what ccache does after `err` or a timeout, whether `put` replaces, and which process hosts the store when only ccache runs | ✓ VERIFIED | `09-SPIKE.md` section 1 and 5: runs with ccache 4.14.3 (X1 to X11). URL = helper form `slicecache://local helper=... @config=... @store=...`; `err` and timeout mark the backend failed for one ccache process (X2, X3, with log time stamps); `put` must replace (`overwrite=1` on every normal put, X4a); the lease owner (sccache server or `slicecache daemon`) hosts the store, and the helper starts `sccache --start-server` when no owner answers. Owner answer of 2026-12-22 recorded in section 6. ccache 4.13 accepts the greeting `0x00 0x01 0x02` (line 297) |
-| 2 | Tests with no ccache binary show the greeting and `get`, `put`, `remove`, `stop`, `info`, `exists` per the spec; keys over 255 bytes and entries over the size limit are refused | ✓ VERIFIED | `crates/slicecache-crsh/tests/protocol.rs` (30 tests, CI: `test result: ok. 30 passed` on Linux and macOS). Named tests: `the_greeting_lists_get_put_remove_info_and_exists`, `get_answers_the_value_a_miss_is_noop_and_a_fault_is_err`, `put_replaces_and_overwrite_0_keeps_a_present_value`, `remove_is_ok_then_noop_...`, `exists_answers_a_bool_or_err`, `info_answers_identity_and_lines_with_no_status_byte`, `stop_ends_a_helper_and_only_the_connection_of_an_owner`, `keys_have_1_to_255_bytes` (256 refused by `Key::new`; the wire length is one byte), `an_empty_key_is_err_...`, `a_value_over_the_limit_is_refused_before_it_is_read`, `a_put_over_the_limit_is_err_and_the_connection_closes`. The tests use a Unix socket and no ccache binary |
-| 3 | The helper reads and writes entries through the process that owns the store lease, and never opens the store itself | ✓ VERIFIED | `src/ccache_helper.rs` and `ccache_helper/{owner,start}.rs` import no store, index or engine crate (grep for `slicecache_store`, `index_redb`, `ChunkStore`: no match). `config::helper_settings` reads only the config file and computes `crsh_socket(store)`. `OwnerBackend` sends each request through `slicecache_crsh::Client` to that socket. The owners serve it: `sccache_main.rs:134 serve_crsh(engine, config)` and `daemon.rs:170-193`, both with `config.max_entry_bytes` as the limit. Behavior in CI: `a_second_compile_gets_a_remote_hit_through_the_helper` (owner started first and holds the lease; the helper still gets a hit), `the_daemon_serves_ccache_frames_and_stays_after_stop`, `requests_go_to_the_owner_and_a_noop_stays_a_noop`, `a_get_with_no_owner_starts_the_server_and_then_round_trips`. `scripts/check-architecture.sh` forbids store, index, network and sccache crates in `slicecache-crsh` |
-| 4 | After an install from `install.sh` or a release package, `slicecache setup --ccache` configures ccache with `compression = false` | ✓ VERIFIED | `setup/ccache.rs` writes one group guarded by `[ -x <helper> ]` with `CCACHE_REMOTE_STORAGE`, `CCACHE_REMOTE_ONLY=1`, `CCACHE_NOCOMPRESS=1`. `release.yml` packs `ccache-storage-slicecache` and runs `scripts/try-installation.sh --share --ccache` (install.sh, a remote hit with no server started by hand, `--off` keeps the helper): release run at df9f5ba green on all 4 targets. The later `setup.rs` change (df9f5ba to HEAD) only changes the printed advice and adds a `hash_dir` warning; it is covered by `setup_ccache_asks_for_base_dir_and_the_prefix_map_and_not_hash_dir` and `setup_ccache_gives_remote_hits_and_off_removes_the_lines` (green in run 51507053111). Real `ccache -p` in the committed rows shows `compression = false`, `remote_only = true` |
-| 5 | With ccache, a C/C++ project gets hits from a second folder and from a peer, and the CMEAS script reports them | ✓ VERIFIED | `abseil-ccache-macos.jsonl`: row `ccache-folder` (git worktree) has 439 of 439 hits, `remote_storage_read_hit` 878, 0 errors, 0 timeouts, 0 local reads, `valid: true`. `abseil-ccache-peer.jsonl`: machine B, 3 `ccache-peer` rows, each 439 of 439 hits, `bytes_received` about 177 MB, `bad_chunks` 0, `valid: true`. Rows come from `scripts/measure/cmake-front.sh` and `cmake-peer.sh`; `cmake-front.md` section "ccache through slicecache" renders them. All rows: 4 jobs, nice 15, shared Mac (load 12 to 20) |
+| 1 | A written decision, from runs of real ccache 4.14, states the URL form, what ccache does after `err` or a timeout, whether `put` replaces, and which process hosts the store when only ccache runs | VERIFIED | `09-SPIKE.md` sections 1, 5, 6 (unchanged since the first verdict; the later code follows it: helper form URL `slicecache://local helper=... @config=... @store=...`, `put` with `overwrite=1`, the lease owner hosts the store and the helper starts `sccache --start-server`). The start-race fix (PR #100) works inside the "helper starts the owner" decision; it changes only what the helper does after its own start fails |
+| 2 | Tests with no ccache binary show the greeting and `get`, `put`, `remove`, `stop`, `info`, `exists`; keys over 255 bytes and entries over the size limit are refused | VERIFIED | `slicecache-crsh/tests/protocol.rs`: 30 passed in the gate log (lines 538-573). The crate files `codec.rs`, `server.rs`, `client.rs`, `lib.rs` are unchanged since 3d6738b (`git diff --stat` shows none of them) |
+| 3 | The helper reads and writes through the process that owns the store lease and never opens the store itself | VERIFIED | grep of `ccache_helper.rs`, `ccache_helper/` and the helper binary for `slicecache_store`, `index_redb`, `ChunkStore`, `StoreFolder`: no match (only `slicecache_core::SystemClock`/`VirtualClock`, the clock). New code in `owner.rs` adds only `server_answers()`, a `UnixStream::connect` to the sccache server socket of the store: it opens no store. `config::helper_settings` still reads only the config file and computes socket paths. Owners serve CRSH: `sccache_main.rs:134` and `daemon.rs:192`. Tests (gate log): `a_second_compile_gets_a_remote_hit_through_the_helper` (owner holds the lease, helper still hits), `the_first_compile_after_a_cold_start_starts_the_owner`, `twelve_parallel_compiles_share_one_helper`, `a_get_with_no_owner_starts_the_server_and_then_round_trips` |
+| 4 | After an install from `install.sh` or a release package, `slicecache setup --ccache` configures ccache with `compression = false` | VERIFIED | `setup/ccache.rs` writes `CCACHE_REMOTE_STORAGE`, `CCACHE_REMOTE_ONLY`, `CCACHE_NOCOMPRESS` (lines 12-14, 146) in one guarded group. `release.yml` still packs `ccache-storage-slicecache` (line 45), checks it is executable (line 54), and installs ccache 4.14.4 for the try-installation step. The new `warm` in `setup.rs:339-367` runs the installed helper once after the copy with `env_clear`, a 30 s limit, and returns false (a warning, not a failure) when it does not end; it sits after the copy and before the group is written, so it cannot remove the group. Tests (gate log, `tests/setup.rs` 16 passed): `setup_ccache_gives_remote_hits_and_off_removes_the_lines`, `setup_ccache_asks_for_base_dir_and_the_prefix_map_and_not_hash_dir`, `a_plain_setup_installs_the_helper_too`, `setup_ccache_refuses_and_changes_nothing`; unit tests `warm_runs_the_helper_one_time_with_no_variables`, `warm_stops_waiting_for_a_slow_helper`, `warm_of_a_helper_that_does_not_start_is_no_fault` |
+| 5 | With ccache, a C/C++ project gets hits from a second folder and from a peer, and the CMEAS script reports them | VERIFIED | Committed rows, re-read by the verifier: `abseil-ccache-macos.jsonl` step `ccache-folder` has 439 hits, 0 `remote_storage_error`, 0 `remote_storage_timeout`; `ccache-warm` rows 439 hits each; `abseil-ccache-peer.jsonl` three `ccache-peer` rows with 439 hits each, `bad_chunks` 0, all `valid: true`. `cmake-front.md` renders them. The rows were made before PRs #97-#100; those PRs change start timing and one counter, not the get and put path, and the real-ccache tests on this HEAD (`a_second_compile_gets_a_remote_hit_through_the_helper`, `base_dir_and_the_prefix_map_share_across_folders_with_the_right_object`, `twelve_parallel_compiles_share_one_helper`: 11 passed in `tests/ccache.rs`) show hits and a cross-folder object that is correct |
 
 **Score:** 5/5 truths verified (0 present, behavior-unverified)
 
-### Plan-level must-haves (merged)
+### Changes since the first verdict (regression check)
 
-All plan truths of 09-01 to 09-06 were checked against code and the CI log. The truths about state transitions and order have named tests that passed in CI: deadlines and fault memory (`a_get_ends_at_its_deadline_and_a_put_at_its_own`, `after_a_timeout_requests_answer_err_at_once_for_a_while`, `a_failed_start_is_err_at_once_and_is_remembered`), one start for many requests (`with_no_owner_many_requests_cause_one_start`), bind first and life (`the_helper_binds_first_and_greets`, `a_failed_bind_exits_1`, `stop_ends_the_helper`, `the_helper_ends_after_its_idle_time`, `a_stale_socket_file_is_replaced`), concurrency (`a_held_put_does_not_hold_a_get_on_another_connection`, `twelve_connections_at_once_each_get_their_own_answers`, `twelve_parallel_compiles_share_one_helper`), and the 4.13 floor (CI step `ccache 4.13 floor`, 1 passed).
+| Change | Behavior claim | Evidence | Status |
+|--------|----------------|----------|--------|
+| PR #100: after a failed `--start-server`, wait for the owner socket until the request deadline when the sccache socket answers | A late owner is a miss or a hit, not an `err` plus 2 s fault memory | `owner.rs:186-198`; unit tests `a_failed_start_waits_for_a_server_that_runs_and_binds_late` (no log line, `Ok(None)`, no fault memory) and `a_server_that_never_binds_is_a_fault_at_the_deadline`; integration test `a_failed_start_waits_for_a_server_that_binds_late` in `tests/ccache_helper.rs`; all in the gate log, passed. `config::sccache_socket` is now the one path function used by both `sccache_main::server_socket` and `helper_settings`, and `helper_settings` has an assertion that `server_socket == sccache_socket(store)` | VERIFIED (behavioral test passed) |
+| PR #99: setup runs the new helper once | The first ccache start of a new file on macOS is not slow | `warm` and its three unit tests (above). The effect on a real macOS first start is a timing claim that no test here can show; it is a mitigation of a miss (not a build failure) and is not a roadmap criterion | VERIFIED as code and tests; no status impact |
+| PR #97: a get before the store opens is counted as a miss | Stats count each early miss once | `late_cache.rs`: `EarlyMisses`, `WithEarlyMisses::stats` adds the counter; `LateCache::get` increments only on the error path; `sccache_main::open` wraps the engine with `early_misses.add_to`. Test `a_get_before_a_slow_open_ends_is_counted_as_a_miss` (gate log, passed) asserts `misses == 1` after an early get and a later get to the open cache | VERIFIED |
+| PR #98: socket folder message | The client names an open socket folder as the cause | `client.rs` `open_folder` uses `check_private`; test `a_client_names_a_socket_folder_that_others_can_open` (gate log, passed) | VERIFIED |
 
-One plan truth (09-06, truth 5) names `hash_dir = false`; the delivered report names `hash_dir = true` with the prefix map, by the project rule in docs/cpp.md. It is carried as PASSED (override) above.
+### Required Artifacts and Key Links
 
-### Required Artifacts
-
-| Plan | Artifacts (`verify.artifacts`) | Key links (`verify.key-links`) |
-|------|--------------------------------|-------------------------------|
-| 09-01 | 4/4 passed | 3/3 verified |
-| 09-02 | 4/4 passed | 2/2 verified |
-| 09-03 | 4/4 passed | 2/2 verified |
-| 09-04 | 2/2 passed | 3/3 verified |
-| 09-05 | 3/3 passed | 2/2 verified |
-| 09-06 | 4/4 passed | 2/2 verified |
-
-### Key Link Verification
+All artifacts of plans 09-01 to 09-06 exist and are substantive (the first verdict ran `verify.artifacts` and `verify.key-links` 4/4, 4/4, 4/4, 2/2, 3/3, 4/4 and 3/3, 2/2, 2/2, 3/3, 2/2, 2/2). Re-check of the wiring that the new commits touch:
 
 | From | To | Via | Status |
 |------|----|-----|--------|
-| `ccache_helper.rs` | `config.rs` | `config::helper_settings` gives `crsh_socket(store)` | WIRED |
-| `ccache_helper/owner.rs` | `slicecache-crsh` `Client` | each request goes to the owner socket | WIRED |
-| `sccache_main.rs`, `daemon.rs` | `slicecache-crsh` `Server` + `CacheBackend` | `serve_crsh` on `crsh_socket(store)` with `max_entry_bytes` | WIRED |
-| `src/bin/ccache-storage-slicecache.rs` | `ccache_helper::main` | binary entry | WIRED |
-| `setup.rs` | `setup/ccache.rs` | `install(&programs, ...)`, guarded group | WIRED |
-| `release.yml` | `install.sh`, `try-installation.sh --ccache` | Try the installation step | WIRED (green at df9f5ba) |
-| `cmake-front.sh` | `slicecache setup --ccache` | runs setup with HOME in WORK, sources env file | WIRED |
+| `ccache_helper.rs:87` | `config::helper_settings` | `settings.server_socket` into `OwnerBackend::new(owner, server, ...)` | WIRED |
+| `sccache_main::server_socket` | `config::sccache_socket` | same hash and folder as the helper uses to probe | WIRED |
+| `sccache_main::open` | `EarlyMisses` | `early_misses.add_to(engine)`; the engine that the CRSH and HTTP sockets serve is the wrapped one | WIRED |
+| `setup::install` | `warm` | after each helper copy, before the ccache group | WIRED |
+| `bin/ccache-storage-slicecache.rs` | `ccache_helper::main` | binary entry, packed by `release.yml` line 45 | WIRED |
 
-### Data-Flow Trace (Level 4)
+### Behavioral Spot-Checks (from the gate log of this HEAD)
 
-| Artifact | Data | Source | Real data | Status |
-|----------|------|--------|-----------|--------|
-| `cmake-front.md` ccache section | hits, remote counters, bytes received | `abseil-ccache-*.jsonl` rows from `ccache --print-stats` and slicecache stats | Yes (9 rows, all `valid: true`, no `/Users/` or `/home/` paths) | FLOWING |
-
-### Behavioral Spot-Checks
-
-No local runs (task rule). CI run 51507053111 results per test file:
-
-| Test file | Linux (`rust`) | macOS |
-|-----------|----------------|-------|
-| `slicecache-crsh/tests/protocol.rs` | 30 passed | 30 passed |
-| `slicecache/tests/ccache.rs` (real ccache 4.14.4 / Homebrew) | 11 passed | 11 passed |
-| `slicecache/tests/ccache_helper.rs` | 8 passed | 8 passed |
-| `slicecache/tests/setup.rs` | 16 passed | 16 passed |
-| `slicecache/tests/ccache.rs` with ccache 4.13 (tracer) | 1 passed | - |
-| `slicecache/tests/ccache_faults.rs` (supplementary, Phase 10 scope) | 7 passed | 7 passed |
-
-CI sets `SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache`, so the real-ccache tests cannot skip silently. The only ignored test in the run is `mdns_finds_the_peer` (network), not in this phase.
+| Test file | Result |
+|-----------|--------|
+| `slicecache-crsh/tests/protocol.rs` | 30 passed |
+| `slicecache/tests/ccache.rs` (real ccache) | 11 passed |
+| `slicecache/tests/ccache_helper.rs` | 9 passed (was 8; the new one is the start-race test) |
+| `slicecache/tests/ccache_faults.rs` (Phase 10 scope, supplementary) | 7 passed |
+| `slicecache/tests/setup.rs` | 16 passed |
+| `slicecache` unit tests (`owner`, `late_cache`, `setup::warm`, `config`) | 89 passed |
+| Whole workspace | 469 passed, 0 failed, 0 ignored |
 
 ### Probe Execution
 
-Step 7c: not applicable (no `scripts/*/tests/probe-*.sh` declared by the phase).
+Not applicable: the phase declares no `probe-*.sh`.
 
 ### Requirements Coverage
 
 | Requirement | Source Plan | Status | Evidence |
 |-------------|-------------|--------|----------|
-| CCH-01 | 09-01 | ✓ SATISFIED | Truth 1 |
-| CCH-02 | 09-01, 09-02, 09-05 | ✓ SATISFIED | Truth 2 |
-| CCH-03 | 09-01, 09-03, 09-05 | ✓ SATISFIED | Truth 3 |
-| CCH-04 | 09-04, 09-05 | ✓ SATISFIED | Truth 4 |
-| CCH-05 | 09-06 | ✓ SATISFIED | Truth 5 |
+| CCH-01 | 09-01 | SATISFIED | Truth 1 |
+| CCH-02 | 09-01, 09-02, 09-05 | SATISFIED | Truth 2 |
+| CCH-03 | 09-01, 09-03, 09-05 | SATISFIED | Truth 3 |
+| CCH-04 | 09-04, 09-05 | SATISFIED | Truth 4 |
+| CCH-05 | 09-06 | SATISFIED | Truth 5 |
 
-No orphaned requirements: REQUIREMENTS.md maps CCH-01 to CCH-05 to Phase 9, and all are claimed by plans.
-
-### Decision Coverage
-
-Decision coverage verify (warning): could not parse decisions (possible format mismatch). The CONTEXT.md decisions use ids `C9-NN`, which the gate does not read. Spot check by hand: C9-01 (helper URL form), C9-02 (helper never opens the store), C9-04 (miss = noop), C9-05 (put replaces), C9-09 (limits), C9-14 (guarded group), C9-15 (`remote_only = true`), C9-16 (refusals) are in code and tests named above. No status impact.
-
-### Test Quality Audit
-
-| Test file | Linked req | Active | Skipped | Circular | Assertion level | Verdict |
-|-----------|-----------|--------|---------|----------|-----------------|---------|
-| `slicecache-crsh/tests/protocol.rs` | CCH-02 | 30 | 0 | No (spec bytes are written by hand, `answers_have_the_bytes_of_the_spec`) | Value / behavioral | OK |
-| `slicecache/tests/ccache_helper.rs` | CCH-03 | 8 | 0 | No | Behavioral | OK |
-| `slicecache/tests/ccache.rs` | CCH-02/03/04 | 11 | 0 | No (real ccache is the oracle) | Behavioral | OK |
-| `slicecache/tests/setup.rs` (ccache tests) | CCH-04 | 4 | 0 | No | Behavioral | OK |
-
-Disabled tests on requirements: 0. Circular patterns: 0. Insufficient assertions: 0.
+REQUIREMENTS.md lines 36-40 mark CCH-01 to CCH-05 `[x]` and the traceability table (lines 93-97) maps all five to Phase 9. No orphaned IDs: every ID is claimed by a plan.
 
 ### Anti-Patterns Found
 
-None. No `TBD`, `FIXME`, `XXX`, `TODO`, `HACK`, `todo!` or `unimplemented!` in the phase files.
+No `TBD`, `FIXME`, `XXX` in the phase files changed since the first verdict (`owner.rs`, `late_cache.rs`, `setup.rs`, `client.rs`, `config.rs`, `sccache_main.rs`, `ccache_helper.rs`). The two items of `deferred-items.md` (first start of a new helper on macOS; start race of the owner) are marked resolved by PR #99 and PR #100, and the code and tests above agree.
 
-Info (no status impact):
+### Advisory findings of 09-REVIEW.md (no status impact)
 
-| Item | Source | Note |
-|------|--------|------|
-| First start of a newly copied helper on macOS can take longer than the 10 s ccache wait (one miss, no build failure) | `deferred-items.md` (09-04) | Fault behavior; Phase 10 covers ccache-path faults |
-| Start race of the owner: helper answers err for its 2 s fault memory | `deferred-items.md` (09-03) | A miss, not a build failure |
-| `absl_random_internal_randen_hwaes_test` fails on macOS with ccache | 09-06 summary, `cmake-front.md` | Stock ccache 4.14.3 with local storage gives the same object; not caused by slicecache |
-| The owner socket is in `/tmp/slicecache-<uid>/`, outside WORK | 09-06 summary | Holds no data; named as a limit in the report |
+The review has 0 critical and 3 warnings. None breaks a roadmap criterion. All are recorded as `open` in `09-REVIEW-DISPOSITION.md`.
+
+| Finding | Bearing on the must-haves | Judgment |
+|---------|--------------------------|----------|
+| WR-01: when a server answers but never binds the owner socket, each request waits up to its deadline (5 s get, 8 s put), with only a 2 s fault memory | Truths 3 and 5 hold in the normal path (tests show the owner binds and hits). The bad case is a degraded store (bind failed, or the store is held by another process). The deadlines are below the 10 s of ccache, so the result is a miss and the build works; the cost is speed, not correctness. The unit test `a_server_that_never_binds_is_a_fault_at_the_deadline` confirms the deadline end | Warning; follow up in Phase 10 style fault work or a quick task (longer fault memory, re-check that the server still answers) |
+| WR-02: during the wait, each new request can run its own `sccache --start-server` | Burst of short processes while a server opens the store; no wrong result | Warning; fix: test `server_answers()` before `start_once()` |
+| WR-03: `warm` returns false for both "slow" and "did not start", and setup prints the "did not end within 30 s" text for both | Setup still installs the helper and writes the group (Truth 4 holds). For a helper that cannot start at all the text is wrong and setup still reports success | Warning; fix: return `Done`, `Slow`, `NotStarted(error)` and print the OS error |
+
+IN-01 to IN-04 are style and test-quality notes (two socket inputs that must agree; `sccache` is not warmed; a weak assertion in one test; a `grep -q` under `pipefail` in a measurement script that a single JSON write makes unlikely to fail).
 
 ### Human Verification Required
 
-None. All five criteria have test or committed-measurement evidence. The two-machine and second-folder runs were real runs, done in plan 09-06.
+None. All five criteria have test or committed-measurement evidence. Two points are real-machine timing that no test shows and that have no roadmap criterion: that `warm` removes the 22 s first-start wait on a loaded Mac, and the effect of the start-race wait on a real cold start. Both are mitigations of a single miss, not of a build failure.
 
 ### Gaps Summary
 
-No gaps. The phase goal is met: `slicecache setup --ccache` writes the ccache settings (remote storage through the helper, `remote_only = true`, `compression = false`), the helper reaches the store only through the lease owner, and abseil got all 439 compiles from the store in a second folder and on a peer machine with an empty store.
+No gaps. The phase goal holds on this HEAD: `slicecache setup --ccache` installs the helper, warms it, and writes the ccache settings (remote storage through the helper, `remote_only`, compression off); the helper reaches the store only through the lease owner; and the committed measurements show 439 of 439 hits in a second folder and on a peer with an empty store. The changes since the first verdict (start-race wait, warm, socket-folder message, miss count) each have a named passing test, and the full workspace gate passed with 469 tests.
 
 ---
 
-_Verified: 2026-12-24T05:20:00Z_
+_Verified: 2026-12-25T01:10:00Z_
 _Verifier: Claude (gsd-verifier)_
