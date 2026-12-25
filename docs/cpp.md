@@ -168,6 +168,6 @@ With the launcher:
 With ccache, when the server stops, is slow or cannot use the store, the helper answers ccache before the 10 seconds that ccache waits (its `data-timeout`). So such a fault makes a compile wait less than 10 seconds. The error answer makes the compile a miss. ccache then counts `remote_storage_error` in `ccache --print-stats`, and does not use slicecache for the rest of that compile. The tests check that `remote_storage_timeout` stays 0 in these cases. For a helper that does not start, see [Limits](#limits).
 
 - **Stopped.** When the server stops, the helper starts it again for the next request. When the helper stops, ccache starts a new one.
-- **No store.** A server that cannot use the store gives no answer to the helper. The helper then answers with an error in at most 5 seconds.
+- **No store.** A server that cannot use the store gives no answer to the helper. The helper then answers with an error in at most 5 seconds. For the next 30 seconds, it answers each request with an error at once.
 - **Slow.** The helper waits at most 5 seconds for an answer to a get, and 8 seconds for a put. Then it answers with an error. For the next 2 seconds, it answers each request with an error at once.
 - **Full.** An entry that does not fit is not stored, and ccache counts no error. `slicecache stats` counts it as "not stored (full)". The next compile of the same file is a miss.
