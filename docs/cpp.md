@@ -139,7 +139,7 @@ To share the cache, give the machines the same group key: see [Share the cache b
 
 ## Limits
 
-- **Compiler.** GCC 8 or later, and Clang 10 or later. An older compiler fails on the `-ffile-prefix-map` flag. To use an older compiler, switch the path rule off with `SCCACHE_BASEDIRS`.
+- **Compiler.** The map needs GCC 8, Clang 10 or Apple clang 13 or later. slicecache asks each compiler for its version one time (`--version`, and `-dumpversion` for GCC) and keeps the answer in `~/.local/state/slicecache/compilers`. An older compiler, or one whose version is not known, gets no map: its compile works, but its key is per folder, as for other compilers.
 - **CMake.** CMake 3.17 or later reads the launcher variables from the environment.
 - **An IDE.** An IDE that you start from the Dock, a start menu or a desktop file does not read your shell profile, so it gets no launcher. Start it from a shell, or put the two flags `-DCMAKE_C_COMPILER_LAUNCHER=<sccache>` and `-DCMAKE_CXX_COMPILER_LAUNCHER=<sccache>` into its CMake settings, with the full path of the installed `sccache`.
 - **Build folders.** A build folder keeps the launcher of its first configure, also after `slicecache setup --off`.
