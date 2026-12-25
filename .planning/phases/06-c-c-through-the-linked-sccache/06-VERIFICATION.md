@@ -1,6 +1,6 @@
 ---
 phase: 06-c-c-through-the-linked-sccache
-verified: 2026-12-22T06:14:34Z
+verified: 2026-12-24T12:00:00Z
 status: passed
 score: 11/11 must-haves verified
 covered_files:
@@ -22,16 +22,16 @@ covered_files:
   - "third_party/sccache/src/compiler/c.rs"
   - "third_party/sccache/src/compiler/compile_hook.rs"
   - "third_party/sccache/src/compiler/mod.rs"
+  - "third_party/sccache/src/compiler/path_defines.rs"
   - "third_party/sccache/src/lib.rs"
   - "third_party/sccache/src/server.rs"
-covered_digest: "v4:sha256:0d950072a3a0b65dc635a3af4dc4fa90cb1eb3f9435f3c68a3c50889fa68f627"
+covered_digest: "v4:sha256:be3efc4779f78eaaef13b5d15285b1e06b28784f2b3fd0612c717f920ebe591d"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
   previous_status: passed
   previous_score: 11/11
-  gaps_closed:
-    - "Warning 'write errors under load' from the last report: fixed by the merge of bugfix/put-errors-under-load (32bbce2, 2c91859, fork f050927d); 3 copies of the cpp test binary at once, 2 rounds, 6/6 runs 17 passed here"
+  gaps_closed: []
   gaps_remaining: []
   regressions: []
 ---
@@ -39,19 +39,31 @@ re_verification:
 # Phase 6: C/C++ Through the Linked sccache Verification Report
 
 **Phase Goal:** A C or C++ compile through the linked sccache is stored in slicecache, and a second clone in another folder gets it from the cache, with objects that hold no path of the first clone and with correct dependency files. Each test for this work uses its own store, config, socket and sccache folder.
-**Verified:** 2026-12-22T06:14:34Z
+**Verified:** 2026-12-24
 **Status:** passed
-**Re-verification:** Yes. The last report (6eaa6e9) was for tree f8014de. HEAD is now 200e4e2, which merges `bugfix/put-errors-under-load`. The last report had no `gaps:`, so all 11 truths were checked again on HEAD.
+**Re-verification:** Yes. The last report was for 200e4e2 and had no `gaps:`, so all 11 truths were checked again on HEAD 26b3cc3.
 
-## What changed since the last report (f8014de..200e4e2)
+## What changed since the last report (200e4e2..HEAD)
 
-- `crates/slicecache/src/late_cache.rs`: a put waits while the store open runs, up to `OPEN_LIMIT` (60 s) after the server start. Gets and stats keep the 5-s patience. 3 new unit tests.
-- Fork `third_party/sccache` 726519cc -> f050927d (`src/server.rs`): the server binds its socket before it makes the storage, so a server that loses the bind never opens the store. f050927d is in `origin/slicecache-linked`.
-- `crates/slicecache/tests/cpp.rs`: 2 new tests, `a_parallel_build_from_a_cold_start_stores_each_entry` and `a_server_that_loses_the_socket_never_opens_the_store` (15 -> 17 tests).
-- `setup/launcher.rs`, `tests/setup.rs`: phase 7 only.
-- `cpp_paths.rs`, fork `c.rs`, `commands.rs`, `compile_hook.rs`, `lib.rs`, `sccache_main.rs`, `tests/common/cpp.rs`, `rust.yml`: no change.
+Covered files that changed:
 
-**Evidence scope note:** the gate log `fix67/test2.log` (20:41, `tests/cpp.rs` 15 passed) and CI run 50974256667 are for f8014de, before this merge. They are not used as evidence for HEAD. The evidence below comes from runs on 200e4e2: local runs in this verification, and PR #55 CI run 50986575433 (head 200e4e2).
+- `third_party/sccache` 8ee63b76 (was f050927d): rule K, a new file `compiler/path_defines.rs`. A `-D`/`-U` value that holds a basedir stays out of the key only when it cannot reach the object. Flags that can carry it (`-g3`, `-frecord-gcc-switches`, PCH, modules), a basedir in the preprocessed text, a pragma, or stderr text that names the value give the per-folder key. The path swap (option P) was added and then removed, and nothing of it is left (`grep` for "path swap" in the fork compiler files and `cpp_paths.rs`: no hit).
+- `late_cache.rs`: `EarlyMisses`. A get that ends before the store opens is counted as a miss in the stats.
+- `sccache_main.rs`: the CRSH socket for ccache helpers starts when the store opens. `server_socket` uses `config::sccache_socket`.
+- `lib.rs`: `pub mod ccache_helper`.
+- `tests/common/cpp.rs` (+302 lines), `tests/cpp.rs`: 2 new tests (`an_unused_path_define_is_shared_and_equals_a_build_without_the_cache`, `a_path_define_that_reaches_the_object_stays_per_folder`). 17 -> 19 tests.
+- `.github/workflows/rust.yml`: pinned ccache 4.14.4 on Linux, `SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache`, and a 4.13 floor step.
+- Unchanged: `cpp_paths.rs` (apart from the path-swap removal that is already in the base), `compile_hook.rs`, `commands.rs`, `server.rs`, fork `lib.rs`.
+
+## Evidence scope
+
+I did not run cargo (shared-machine rule). Evidence:
+
+1. The orchestrator's regression gate on this HEAD: `cargo test --workspace --locked --no-fail-fast`, 469 passed, 0 failed (`test2.log`). `tests/cpp.rs`: 18 passed, 1 filtered. The filtered test is `a_compile_never_reaches_another_sccache`, which sets port 4226 (reserved on this machine).
+2. CI on develop at 9abcc16 (run 51693649032, both jobs green). `git diff 9abcc16 HEAD -- crates third_party .github` is empty, so HEAD differs only in docs. Both jobs ran the cpp binary with `SLICECACHE_TEST_REQUIRE_TOOLS: ninja,ccache`: `running 19 tests`, `test result: ok. 19 passed`, and `a_compile_never_reaches_another_sccache ... ok`. The `rust` job is ubuntu (GCC); the `macos` job is Apple clang.
+3. Code reading of the changed files and the tests that exercise them.
+
+Not run here: the unit tests inside the fork (12 `#[test]` in `path_defines.rs`; `holds_basedir` tests in `c.rs`). The fork is not a workspace member, so the workspace gate does not run them. The integration tests in `tests/cpp.rs` reach rule K through the real linked binary, and the fork has its own CI. This is a coverage note, not a gap.
 
 ## Goal Achievement
 
@@ -59,17 +71,17 @@ re_verification:
 
 | # | Truth | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | SC1/HARN-01/HARN-02: own store, `SLICECACHE_CONFIG`, socket, `SCCACHE_DIR`, linked `sccache`; no port 4226, user config or `~/Library/Caches`; teardown stops server and ccache helpers | ✓ VERIFIED | `CppSandbox` (`tests/common/cpp.rs`) has no change. `a_compile_never_reaches_another_sccache`, `teardown_leaves_nothing_listening`, `ccache_stays_in_the_sandbox` pass locally (`SLICECACHE_TEST_REQUIRE_TOOLS=ninja,ccache,clang,gcc`) and in the CI run on HEAD (macOS job requires ccache). After 1 normal run and 6 load runs, no process of the test build is left (`pgrep -fl target-verify-06`: none). |
-| 2 | SC2/CPP-01: `sccache cc ...` (clang or gcc) stored, second compile a hit in `--show-stats` | ✓ VERIFIED | `the_same_input_twice_is_a_hit` passes locally (Apple clang) and on the ubuntu-26.04 job of run 50986575433 (job 157406887800, `cc` is GCC, `tests/cpp.rs` 17 passed). |
-| 3 | SC3/CPP-02/CPP-04: second clone hits with in-tree and out-of-tree build folders; basedir is the project root; `.git`-less tree with the override gives the same | ✓ VERIFIED | `a_second_clone_gets_a_c_file_that_names_its_path`, `make_finds_no_work...`, `an_out_of_tree_build_beside_the_clone_is_shared`, `ninja_finds_no_work...`, `a_tree_without_git_uses_the_override`, `a_build_folder_that_links_out_of_the_clone_is_shared_with_no_path_of_it` pass locally and on both CI jobs on HEAD. `cpp_paths.rs` has no change; 31/31 `cpp_paths` unit tests pass. |
-| 4 | SC4/CPP-03: objects, `__FILE__`, debug info hold root-relative paths, no path of clone one, also with two spellings | ✓ VERIFIED | `a_root_with_two_spellings_is_shared` and the link-out test pass on macOS (clang) and Linux (GCC) on HEAD. Map order unit tests pass. |
-| 5 | SC5/CPP-05: after a hit from another folder `ninja -n` and `make -q` report no work | ✓ VERIFIED | `ninja_finds_no_work_after_a_hit_from_another_clone`, `make_finds_no_work_after_a_hit_from_another_clone` pass locally and on both CI jobs on HEAD. |
-| 6 | Path text the map does not cover (`-D` string, generated header, `#ident`) keeps the key per folder | ✓ VERIFIED | `a_path_in_a_define_or_header_keeps_the_key_per_folder` passes. Fork `cargo test --lib holds_basedir` at f050927d: 2 passed. |
-| 7 | A user-set `SCCACHE_BASEDIRS` (also empty) switches the rule off | ✓ VERIFIED | `a_user_basedir_switches_the_rule_off` (unit and integration) passes. |
-| 8 | No `.git`, no override, source outside cwd: second folder misses; a compiler not known as GCC/Clang gets a key per folder | ✓ VERIFIED | `a_tree_without_git_or_override_is_kept_per_folder`, `another_compiler_gets_no_map_and_a_key_per_folder`, `a_cwd_of_slash_gives_a_key_per_folder` pass. |
+| 1 | SC1/HARN-01/HARN-02: own store, `SLICECACHE_CONFIG`, socket, `SCCACHE_DIR`, linked `sccache`; no port 4226, user config or `~/Library/Caches`; teardown stops server and ccache helpers | ✓ VERIFIED | `CppSandbox` (`tests/common/cpp.rs`) uses `env_clear` and sandbox paths only; `teardown_leaves_nothing_listening`, `ccache_stays_in_the_sandbox` pass in the local gate; `a_compile_never_reaches_another_sccache` passes in CI on both OSes (skipped only locally). |
+| 2 | SC2/CPP-01: `sccache cc ...` stored, second compile a hit | ✓ VERIFIED | `the_same_input_twice_is_a_hit`: local (clang) and CI (GCC + clang). |
+| 3 | SC3/CPP-02/CPP-04: second clone hits, in-tree and out-of-tree; basedir is the project root; `.git`-less tree with the override | ✓ VERIFIED | `a_second_clone_gets_a_c_file_that_names_its_path`, `an_out_of_tree_build_beside_the_clone_is_shared`, `a_tree_without_git_uses_the_override`, `a_build_folder_that_links_out_of_the_clone_...` pass locally and in CI. |
+| 4 | SC4/CPP-03: objects, `__FILE__`, debug info hold root-relative paths, no path of clone one, both spellings | ✓ VERIFIED | `a_root_with_two_spellings_is_shared`, the link-out test, and the new `an_unused_path_define_is_shared_and_equals_a_build_without_the_cache` (the hit object is byte-equal to a native build with the same maps, and names no path of clone one). |
+| 5 | SC5/CPP-05: after a hit from another folder `ninja -n` and `make -q` report no work | ✓ VERIFIED | `ninja_finds_no_work_after_a_hit_from_another_clone`, `make_finds_no_work_after_a_hit_from_another_clone` pass locally and in CI. |
+| 6 | Path text the map does not cover (`-D` string, generated header) keeps the key per folder | ✓ VERIFIED | `a_path_in_a_define_or_header_keeps_the_key_per_folder` (1 hit of 7 gets: only `plain.c`), and `a_path_define_that_reaches_the_object_stays_per_folder`: 7 cases (string, pragma, `-I` text, wide string, `sizeof`, `-g3`, `-frecord-gcc-switches`) plus `-Wp,-D` with `-g3` and a bare `-D` with `-g3` all miss in clone two; only the control hits (`hits == 1`); no object names clone one. Rule K can only widen sharing when `decide` returns `WithoutBasedirs`, and its default for any doubt is the per-folder key. |
+| 7 | A user-set `SCCACHE_BASEDIRS` (also empty) switches the rule off | ✓ VERIFIED | `a_user_basedir_switches_the_rule_off` (unit and integration) pass. |
+| 8 | No `.git`, no override: second folder misses; compiler not known as GCC/Clang gets a key per folder | ✓ VERIFIED | `a_tree_without_git_or_override_is_kept_per_folder`, `another_compiler_gets_no_map_and_a_key_per_folder`, `a_cwd_of_slash_gives_a_key_per_folder` pass. `path_defines::decide` returns `AsBefore` for other compilers. |
 | 9 | Non-C-family lines get an empty `SCCACHE_BASEDIRS`; rustc lines unchanged (also with an `@argfile`) | ✓ VERIFIED | `other_lines_get_no_basedir_and_no_map`, `rustc_lines_do_not_change`, `rustc_with_an_argument_file_does_not_change` pass. |
-| 10 | Direct mode stays off with slicecache storage | ✓ VERIFIED | `direct_mode_stays_off` passes locally and on both CI jobs on HEAD. |
-| 11 | Rust builds unchanged; fork commits pushed | ✓ VERIFIED | The fork change in `server.rs` (bind before storage) is also on the rustc path. `tests/sccache.rs` on HEAD: 34 passed locally, 34 passed on the macOS CI job, 21 passed on the Linux CI job (21 also on the Linux job of run 50974256667, tree f8014de). Gitlink f050927d is in `origin/slicecache-linked` (`git branch -r --contains`). |
+| 10 | Direct mode stays off with slicecache storage | ✓ VERIFIED | `direct_mode_stays_off` passes locally and in CI. `impl PreprocessorCacheStorage for SccacheStorage {}` takes the empty default (`crates/slicecache-sccache/src/lib.rs:138`), and the test asserts `direct_cache_hits == 0`. |
+| 11 | Rust builds unchanged; fork commits pushed | ✓ VERIFIED | `tests/sccache.rs` 34 passed in the local gate; the fork commit 8ee63b76 is in `origin/slicecache-linked`; `git submodule status` shows no `+`/`-` marker and the fork worktree is clean. |
 
 **Score:** 11/11 truths verified (0 present, behavior-unverified)
 
@@ -80,42 +92,36 @@ re_verification:
 | `third_party/sccache/src/compiler/compile_hook.rs` | `CompileHook` trait, `NoHook` | ✓ VERIFIED | unchanged |
 | `third_party/sccache/src/lib.rs` | `main_with_hooks` | ✓ VERIFIED | unchanged |
 | `third_party/sccache/src/commands.rs` | hook called in `Command::Compile` | ✓ VERIFIED | unchanged |
-| `third_party/sccache/src/compiler/c.rs` | `holds_basedir` check | ✓ VERIFIED | 2 unit tests pass |
-| `third_party/sccache/src/server.rs` | bind before storage (new) | ✓ VERIFIED | `a_server_that_loses_the_socket_never_opens_the_store` passes |
-| `crates/slicecache/src/cpp_paths.rs` | full rule, `FsProbe`, `CppPaths` hook | ✓ VERIFIED | 31 unit tests |
-| `crates/slicecache/src/late_cache.rs` | put waits for a running open, bounded (new) | ✓ VERIFIED | 7 unit tests pass, 3 of them new |
-| `crates/slicecache/src/sccache_main.rs` | `CppPaths` into `main_with_hooks` | ✓ VERIFIED | unchanged |
-| `crates/slicecache/tests/common/cpp.rs` | `CppSandbox`, `require_tool`, `required`, teardown | ✓ VERIFIED | unchanged; `server_socket`, `store` used by the new tests |
-| `crates/slicecache/tests/cpp.rs` | end-to-end tests | ✓ VERIFIED | 17 tests |
-| `.github/workflows/rust.yml` | ninja (both jobs), ccache on macOS | ✓ VERIFIED | both jobs green on run 50986575433 |
+| `third_party/sccache/src/compiler/c.rs` | `holds_basedir` check, rule K wiring | ✓ VERIFIED | `holds_basedir` at 1642; `path_defines::decide` / `key_args` / `preprocessor_key_args` called at 666-708 |
+| `third_party/sccache/src/compiler/path_defines.rs` | rule K (new) | ✓ VERIFIED | 634 lines, 12 tests, substantive and wired from `c.rs` |
+| `third_party/sccache/src/server.rs` | bind before storage | ✓ VERIFIED | unchanged |
+| `crates/slicecache/src/cpp_paths.rs` | full rule, `CppPaths` hook | ✓ VERIFIED | unit tests in the gate pass |
+| `crates/slicecache/src/late_cache.rs` | put waits for open; `EarlyMisses` | ✓ VERIFIED | unit tests pass, incl. `a_get_before_a_slow_open_ends_is_counted_as_a_miss` |
+| `crates/slicecache/src/sccache_main.rs` | `CppPaths` into `main_with_hooks`; `open` adds `EarlyMisses`; CRSH socket | ✓ VERIFIED | read; used in the Rust and C paths |
+| `crates/slicecache/tests/common/cpp.rs` | `CppSandbox`, `require_tool`, teardown | ✓ VERIFIED | |
+| `crates/slicecache/tests/cpp.rs` | end-to-end tests | ✓ VERIFIED | 19 tests (18 local + 1 CI-only) |
+| `.github/workflows/rust.yml` | ninja, ccache required on both jobs | ✓ VERIFIED | both jobs green on 9abcc16 |
 
-`verify.artifacts` on HEAD: 06-01 5/5, 06-02 3/3, 06-03 2/2 (exit 0). The PLANs have no `<human-check>` block.
-
-### Key Link Verification
-
-`verify.key-links` on HEAD: 06-01 3/3, 06-02 2/2, 06-03 2/2. Chain: `sccache_main` -> `main_with_hooks` -> `run_command` -> `before_compile` -> `env_vars`. New link: fork `start_server` binds the listener, then calls the storage factory, which makes the `LateCache` in `sccache_main.rs`.
+`verify.artifacts` on HEAD: 06-01 5/5, 06-02 3/3, 06-03 2/2 (exit 0). `verify.key-links`: 3/3, 2/2, 2/2. The PLANs have no `<human-check>` block.
 
 ### Data-Flow Trace (Level 4)
 
-Not applicable (no rendered UI data). The data path (compile -> hook -> server key -> slicecache store -> hit in clone two) is exercised end to end by the integration tests.
+Not applicable (no rendered UI). The data path (compile -> hook -> key -> slicecache store -> hit in clone two) is exercised end to end by the integration tests, which read the object bytes of clone two and check that they name no path of clone one.
 
 ### Behavioral Spot-Checks
 
-All on HEAD 200e4e2, `RUSTC_WRAPPER=`, own `CARGO_TARGET_DIR`.
+No new commands run (rule: no cargo). See "Evidence scope" for the gate and CI results.
 
-| Behavior | Command | Result | Status |
-|----------|---------|--------|--------|
-| C/C++ integration tests | `SLICECACHE_TEST_REQUIRE_TOOLS=ninja,ccache,clang,gcc cargo test -p slicecache --test cpp` | 17 passed | ✓ PASS |
-| Lib unit tests (`cpp_paths`, `late_cache`) | `cargo test -p slicecache --lib` | 59 passed (31 `cpp_paths`, 7 `late_cache`) | ✓ PASS |
-| Rust path | `cargo test -p slicecache --test sccache` | 34 passed | ✓ PASS |
-| Fork `holds_basedir` | `cargo test --lib holds_basedir` in `third_party/sccache` | 2 passed | ✓ PASS |
-| Load: 3 copies of the cpp binary at the same time, 2 rounds | 6 runs, 51 sandboxes at once per round | 6/6 runs 17 passed (28-31 s each, 11 s alone) | ✓ PASS |
-| Linux/GCC CI | run 50986575433, `rust` job, ubuntu-26.04 | `tests/cpp.rs` 17 passed | ✓ PASS |
-| macOS CI with ccache required | run 50986575433, `macos` job | `tests/cpp.rs` 17 passed, `tests/sccache.rs` 34 passed | ✓ PASS |
+| Behavior | Source | Result | Status |
+|----------|--------|--------|--------|
+| C/C++ integration tests | local gate `tests/cpp.rs` | 18 passed, 1 filtered (port 4226) | ✓ PASS |
+| Same, with `ninja,ccache` required | CI 51693649032, `rust` and `macos` | 19 passed each | ✓ PASS |
+| Rust path | local gate `tests/sccache.rs` | 34 passed | ✓ PASS |
+| Whole workspace | local gate | 469 passed, 0 failed | ✓ PASS |
 
 ### Probe Execution
 
-No probes declared; none under `scripts/*/tests/probe-*.sh` apply. Skipped.
+No probes declared; none apply. Skipped.
 
 ### Requirements Coverage
 
@@ -123,37 +129,32 @@ No probes declared; none under `scripts/*/tests/probe-*.sh` apply. Skipped.
 |-------------|-------------|-------------|--------|----------|
 | HARN-01 | 06-01 | Own store, config, socket, SCCACHE_DIR, linked sccache | ✓ SATISFIED | Truth 1 |
 | HARN-02 | 06-01 | Teardown stops sccache server and ccache helpers | ✓ SATISFIED | Truth 1 |
-| CPP-01 | 06-01 | `sccache cc` stored, second compile a hit (clang or gcc) | ✓ SATISFIED | Truth 2 (clang local, GCC in CI on HEAD) |
+| CPP-01 | 06-01 | `sccache cc` stored, second compile a hit | ✓ SATISFIED | Truth 2 |
 | CPP-02 | 06-02 | Project root as basedir, override for no `.git` | ✓ SATISFIED | Truths 3, 8 |
 | CPP-03 | 06-02, 06-03 | `-ffile-prefix-map` for both spellings | ✓ SATISFIED | Truths 4, 6 |
-| CPP-04 | 06-02, 06-03 | Second clone hits in and out of tree, no path of clone one | ✓ SATISFIED | Truths 3, 4 |
+| CPP-04 | 06-02, 06-03 | Second clone hits in and out of tree, no path of clone one | ✓ SATISFIED | Truths 3, 4, 6 |
 | CPP-05 | 06-03 | `ninja -n`/`make -q` no work after a hit | ✓ SATISFIED | Truth 5 |
 
-No orphaned requirements.
+All 7 IDs are claimed by plans and are marked complete in REQUIREMENTS.md. No orphaned requirements (CPP-06 and CPP-07 are v2 items).
 
 ### Anti-Patterns Found
 
 | File | Line | Pattern | Severity | Impact |
 |------|------|---------|----------|--------|
-| added lines of `late_cache.rs`, `tests/cpp.rs`, fork `server.rs` diff `726519cc..f050927d` | - | TBD/FIXME/XXX/TODO/HACK | none | No marker in the added lines |
-| `late_cache.rs` `put` | - | A put waits for a slow open (up to `OPEN_LIMIT`, 60 s after start, in total) | ℹ️ Info | Documented trade-off in `.planning/debug/put-errors-under-load.md`: a hung open can hold a build for up to 60 s once. Covered by `an_open_that_hangs_holds_puts_only_until_a_limit_after_the_start`. |
-| `tests/cpp.rs` `teardown_leaves_nothing_listening` | - | The REVIEW-FIX report saw `try_lock` `WouldBlock` about 1 run in 4 | ℹ️ Info | Not reproduced: passes in the normal run and in all 6 load runs here, and in both CI jobs. The one failure of it in the last report's load runs was at `wait_for("puts")`, the write-error case that the merged fix removed. |
-| fork `server.rs` | - | The Linux-only abstract-socket arm of `start_server` was not compiled on macOS in the debug session | ℹ️ Info | The Linux CI job on HEAD built and passed the workspace. |
-| `cpp_paths.rs` | - | A sibling folder whose name only starts with the root name (`proj-src` beside `proj`) gets `.-src/...` path text | ℹ️ Info | Documented in the code; that path is no basedir, so the key holds it (no wrong hit). |
+| changed files (`path_defines.rs`, `late_cache.rs`, `sccache_main.rs`, `tests/cpp.rs`, `tests/common/cpp.rs`) | - | TBD/FIXME/XXX | none | No marker. |
+| fork `c.rs` 495-548 (code review WR-01) | - | A preprocessor-cache (direct mode) hit returns before rule K runs, so an `AsWritten` decision could share a key across folders | ⚠️ Warning, latent | Direct mode is off with slicecache storage (`direct_mode_stays_off`, empty `PreprocessorCacheStorage`). Not reachable on the phase path, so no must-have fails. The fix is a hardening for CPP-06 (direct mode, v2); I suggest the owner tracks it there. |
+| fork `path_defines.rs` (review IN-01, IN-02) | - | `-D` after `-Xclang` and `-fembed-bitcode` not treated as a reason to keep defines as written | ℹ️ Info | IN-01 gives the pre-rule-K key (no regression). IN-02 is unconfirmed and affects only Apple bitcode builds. |
+| `late_cache.rs`, `tests/`, `rust.yml` (review IN-03, IN-04) | - | A contract that no type enforces; a duplicated test helper; CI `curl` with no retry | ℹ️ Info | No effect on the phase goal. |
 
 ### Human Verification Required
 
-None. The Linux CI with real GCC item was closed in the last report, and the CI run on HEAD (run 50986575433, ubuntu-26.04) confirms it again with 17 cpp tests.
-
-The debug session (`.planning/debug/put-errors-under-load.md`, status `awaiting_human_verify`) suggests an optional check: a cold `ninja -j` build of a real project on a busy machine, then `sccache --show-stats` shows `Cache write errors 0`. That is not a phase 6 success criterion. The load test here (6/6) covers the same failure in the sandbox.
-
-The REVIEW-FIX report marks CR-01, WR-01, WR-02 and IN-07 "requires human verification". Tests cover them: CR-01 end to end (`a_build_folder_that_links_out_of_the_clone_is_shared_with_no_path_of_it`, clang local and GCC in CI), WR-01 and WR-02 by unit tests (`another_compiler_gets_no_map_and_a_key_per_folder`, the map order tests). IN-07 is a removal. None of them is a phase 6 success criterion, so the owner can confirm them in the review; they do not block this phase.
+None. The two cases that were open in earlier reports (real GCC on Linux, `ccache` required in CI) are confirmed by CI run 51693649032, which ran 19 cpp tests on ubuntu and on macOS with `ninja,ccache` required.
 
 ### Gaps Summary
 
-No gaps. All 5 success criteria and the 6 plan truths hold on HEAD 200e4e2. Local tests (macOS, clang, ninja, ccache, gcc) pass. CI run 50986575433 on HEAD passes on Linux (GCC) and macOS (ccache required). The load warning of the last report is closed: the store-open fix and the bind-before-storage fix are merged, and 3 copies of the cpp binary at once passed 6 of 6 runs.
+No gaps. Every success criterion holds on HEAD. Rule K widens sharing only when the `-D` value cannot reach the object, and the two new tests check both directions: the unused define is shared and byte-equal to a native build, and seven value-reaches-object cases plus `-Wp` and `-g3` variants all stay per folder. The review's one warning (WR-01) needs direct mode, which slicecache keeps off and a test guards.
 
 ---
 
-_Verified: 2026-12-22T06:14:34Z_
+_Verified: 2026-12-24_
 _Verifier: Claude (gsd-verifier)_
