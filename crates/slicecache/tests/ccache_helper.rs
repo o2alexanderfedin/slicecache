@@ -6,10 +6,12 @@ mod common;
 
 use bytes::Bytes;
 use common::cpp::{CppSandbox, wait_for_file, warm_up};
-use slicecache_crsh::{Client, ClientError, Key};
-use std::os::unix::fs::PermissionsExt;
+use futures_util::FutureExt;
+use slicecache_crsh::{Backend, Client, ClientError, Fault, Key, Server, StopMode};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_ccache-storage-slicecache");
@@ -284,6 +286,72 @@ fn a_helper_with_no_sccache_beside_it_answers_err_at_once() {
     assert_eq!(faults.count(), 1, "{text}");
     assert_eq!(mode(&log), 0o600);
     assert_eq!(helper.exit_within(Duration::ZERO), None, "the helper stays");
+}
+
+/// A store owner that has no entries.
+struct EmptyOwner;
+
+#[async_trait::async_trait]
+impl Backend for EmptyOwner {
+    async fn get(&self, _: &[u8]) -> Result<Option<Bytes>, Fault> {
+        Ok(None)
+    }
+
+    async fn put(&self, _: &[u8], _: Bytes, _: bool) -> Result<bool, Fault> {
+        Ok(true)
+    }
+
+    async fn remove(&self, _: &[u8]) -> Result<bool, Fault> {
+        Ok(false)
+    }
+}
+
+/// A server that runs but has not yet bound its owner socket: `sccache --start-server` fails
+/// (a server already runs), and the helper waits for the owner socket, with no err.
+#[test]
+fn a_failed_start_waits_for_a_server_that_binds_late() {
+    let cache = CppSandbox::new();
+    let folder = cache.path("late");
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = folder.join("ccache-storage-slicecache");
+    std::fs::copy(HELPER, &program).unwrap();
+    // The fake sccache marks its start and fails as the real one does when a server runs.
+    let sccache = folder.join("sccache");
+    std::fs::write(&sccache, "#!/bin/sh\n: > \"$0.ran\"\nexit 2\n").unwrap();
+    std::fs::set_permissions(&sccache, std::fs::Permissions::from_mode(0o755)).unwrap();
+    warm_up(&sccache);
+    let ran = folder.join("sccache.ran");
+    std::fs::remove_file(&ran).unwrap();
+    let server = cache.server_socket();
+    // Private, as the server makes it: a server refuses a folder that others can open.
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(server.parent().unwrap())
+        .unwrap();
+    let _ = std::fs::remove_file(&server);
+    let _running = std::os::unix::net::UnixListener::bind(&server).unwrap();
+    let owner = cache.crsh_socket();
+    let late = {
+        let (ran, owner) = (ran.clone(), owner.clone());
+        std::thread::spawn(move || {
+            assert!(wait_for_file(&ran, Duration::from_secs(30)), "no start");
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let listener = tokio::net::UnixListener::bind(&owner).unwrap();
+                let server = Server::new(Arc::new(EmptyOwner), 1 << 20, StopMode::CloseConnection);
+                server.serve(listener, std::future::pending().boxed()).await
+            })
+        })
+    };
+    let helper = Helper::start_program(&cache, &program, "0");
+    let mut client = helper.client();
+    let (answer, took) = helper.timed_get(&mut client, &key("k"));
+    let _ = std::fs::remove_file(&server);
+    let _ = std::fs::remove_file(&owner);
+    assert!(took < CCACHE_WAIT, "{took:?}");
+    assert!(matches!(answer, Ok(None)), "{answer:?}");
+    assert!(!late.is_finished(), "the owner serves");
 }
 
 #[test]

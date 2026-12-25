@@ -184,6 +184,11 @@ pub fn crsh_socket(store: &Path) -> PathBuf {
     sockets_folder().join(format!("{:016x}.crsh", store_hash(store)))
 }
 
+/// The socket of the sccache server of `store`: each store has its own server.
+pub fn sccache_socket(store: &Path) -> PathBuf {
+    sockets_folder().join(format!("{:016x}.sock", store_hash(store)))
+}
+
 /// The hash of a store path that names the sockets of its owner.
 pub fn store_hash(store: &Path) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -209,10 +214,12 @@ pub fn config_and_store(args: &ConfigArgs) -> Result<(PathBuf, PathBuf)> {
     Ok((config, store))
 }
 
-/// What the ccache helper needs: the owner socket of its store and the largest value.
+/// What the ccache helper needs: the owner socket of its store, the socket of the sccache
+/// server of its store, and the largest value.
 #[derive(Debug)]
 pub struct HelperSettings {
     pub owner_socket: PathBuf,
+    pub server_socket: PathBuf,
     pub max_entry_bytes: u64,
 }
 
@@ -223,6 +230,7 @@ pub fn helper_settings(config: &Path, store: &Path) -> Result<HelperSettings> {
     let file = read_file(config)?.unwrap_or_default();
     Ok(HelperSettings {
         owner_socket: crsh_socket(store),
+        server_socket: sccache_socket(store),
         max_entry_bytes: file.max_entry_bytes.unwrap_or(MAX_ENTRY_BYTES),
     })
 }
@@ -438,6 +446,7 @@ mod tests {
         let settings = helper_settings(&absent, &store).unwrap();
         assert_eq!(settings.max_entry_bytes, 1 << 30);
         assert_eq!(settings.owner_socket, crsh_socket(&store));
+        assert_eq!(settings.server_socket, sccache_socket(&store));
         let file = folder.path().join("config.toml");
         std::fs::write(&file, "max_entry_bytes = 1000\n").unwrap();
         let settings = helper_settings(&file, &store).unwrap();
