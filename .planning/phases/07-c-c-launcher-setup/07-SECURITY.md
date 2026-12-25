@@ -10,7 +10,7 @@ created: "2026-12-24"
 
 # Phase 07 — Security
 
-> Per-phase security contract: threat register, accepted risks, and audit trail. Retroactive audit (state B) of the threat models in 07-01 and 07-02 PLAN.md, on develop 9088a6b. The SUMMARY files have no `## Threat Flags` section.
+> Per-phase security contract: threat register, accepted risks, and audit trail. Retroactive audit (state B) of the threat models in 07-01 and 07-02 PLAN.md, on develop 9088a6b (the branch is rebased on eda5d67, which changed only `.planning` files). The SUMMARY files have no `## Threat Flags` section.
 
 ---
 

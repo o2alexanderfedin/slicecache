@@ -9,7 +9,7 @@ created: "2026-12-24"
 
 # Phase 07 — Validation Strategy
 
-> Retroactive validation (state B: no VALIDATION.md, rebuilt from PLAN, SUMMARY and VERIFICATION). Audited 2026-12-24 on develop 9088a6b.
+> Retroactive validation (state B: no VALIDATION.md, rebuilt from PLAN, SUMMARY and VERIFICATION). Audited 2026-12-24. Tests ran on develop 9088a6b; the branch is rebased on eda5d67, which changed only `.planning` files.
 
 ---
 
@@ -38,11 +38,11 @@ created: "2026-12-24"
 
 | Task ID | Plan | Wave | Requirement | Threat Ref | Secure Behavior | Test Type | Automated Command | File Exists | Status |
 |---------|------|------|-------------|------------|-----------------|-----------|-------------------|-------------|--------|
-| 07-01-01 | 01 | 1 | CSET-01, CSET-02 | T-07-01, T-07-02, T-07-03 | Paths are quoted and come back from `sh` byte for byte; a path with a line break is refused; a foreign env.sh is refused before any change | unit + e2e | `cargo test -p slicecache --lib launcher` (`a_quoted_path_comes_back_from_sh_byte_for_byte`, `a_path_with_a_line_break_is_refused`, `a_file_of_another_program_is_refused`) and `cargo test -p slicecache --test setup c_and_cxx_get_the_launcher_and_off_removes_it a_refusal_changes_nothing` | ✅ | ✅ green |
+| 07-01-01 | 01 | 1 | CSET-01, CSET-02 | T-07-01, T-07-02, T-07-03 | Paths are quoted and come back from `sh` byte for byte; a path with a line break is refused; a foreign env.sh is refused before any change | unit + e2e | `cargo test -p slicecache --lib launcher` (`a_quoted_path_comes_back_from_sh_byte_for_byte`, `a_path_with_a_line_break_is_refused`, `a_file_of_another_program_is_refused`) and `cargo test -p slicecache --test setup -- c_and_cxx_get_the_launcher_and_off_removes_it a_refusal_changes_nothing` | ✅ | ✅ green |
 | 07-01-02 | 01 | 1 | CSET-01, CSET-02 | T-07-04 | CMake uses the launcher, a rebuild after a wipe gets hits, an old tree builds after `--off` | e2e | `cargo test -p slicecache --test setup cmake_uses_the_launcher_and_a_rebuild_gets_hits` | ✅ | ✅ green |
-| 07-02-01 | 02 | 2 | CSET-01, CSET-02 | T-07-05, T-07-06, T-07-07 | One marked line in each profile, removed by `--off`, user text kept; a linked profile stays a link; refusal leaves `.zshenv` uncreated | unit + e2e | `cargo test -p slicecache --lib setup::` (`a_profile_that_is_a_link_stays_a_link` added by this audit, `a_file_with_a_hard_link_keeps_it`) and `cargo test -p slicecache --test setup setup_adds_one_line_to_the_shell_profile_and_off_removes_it zsh_with_zdotdir_set_in_zshenv_gets_the_launcher_in_each_shell a_profile_that_cannot_be_written_does_not_stop_setup_or_off a_refusal_changes_nothing` | ✅ | ✅ green |
+| 07-02-01 | 02 | 2 | CSET-01, CSET-02 | T-07-05, T-07-06, T-07-07 | One marked line in each profile, removed by `--off`, user text kept; a linked profile stays a link; refusal leaves `.zshenv` uncreated | unit + e2e | `cargo test -p slicecache --lib setup::` (`a_profile_that_is_a_link_stays_a_link` added by this audit, `a_file_with_a_hard_link_keeps_it`) and `cargo test -p slicecache --test setup -- setup_adds_one_line_to_the_shell_profile_and_off_removes_it zsh_with_zdotdir_set_in_zshenv_gets_the_launcher_in_each_shell a_profile_that_cannot_be_written_does_not_stop_setup_or_off a_refusal_changes_nothing` | ✅ | ✅ green |
 | 07-02-02 | 02 | 2 | CSET-03 | T-07-08, T-07-09, T-07-10 | Each conflict rule; control characters shown escaped; relative PATH entries skipped | unit | `cargo test -p slicecache --lib conflicts` (`a_control_character_is_shown_escaped`, `the_path_walk_skips_relative_folders_and_finds_programs`, `another_remote_storage_is_a_conflict`, `the_variables_of_a_group_that_is_gone_are_a_conflict`) | ✅ | ✅ green |
-| 07-02-03 | 02 | 2 | CSET-03 | — | Warnings name the conflict and ask for a new configure | e2e | `cargo test -p slicecache --test setup conflicts_are_warnings_that_ask_for_a_new_configure another_remote_storage_of_ccache_is_a_warning` | ✅ | ✅ green |
+| 07-02-03 | 02 | 2 | CSET-03 | — | Warnings name the conflict and ask for a new configure | e2e | `cargo test -p slicecache --test setup -- conflicts_are_warnings_that_ask_for_a_new_configure another_remote_storage_of_ccache_is_a_warning` | ✅ | ✅ green |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 
