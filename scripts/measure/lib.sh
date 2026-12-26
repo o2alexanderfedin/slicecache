@@ -225,3 +225,196 @@ now_iso() {
 load_avg() {
   sysctl -n vm.loadavg | tr -d '{}' | awk '{$1=$1; print}'
 }
+
+# ---------------------------------------------------------------------------
+# Row validity and the measurement gate (plan 11-04, docs/measurements/profile.md).
+# Settings (environment, with defaults):
+#   LOAD_START          (24)    a build starts at this 1-minute load or less, or after the wait
+#   GATE_WAIT_MIN       (30)    the gate waits at most this many minutes for the load to fall
+#   LOAD_PAIR_MAX       (8)     the mean loads of the two arms of a pair may differ by this much
+#   MEASURE_QUIET_HOURS (00-06) local hours with no measurement build; "none" turns it off
+# Test inputs (only for test-lib.sh): GATE_PS_FILE, GATE_SELF_PID, GATE_NOW_HM, GATE_LOAD.
+
+# load_rule JOBS NICE MEAN_LOAD [OTHER_ARM_MEAN_LOAD]
+# Returns 0 and prints nothing when the row is valid. Else prints one reason per line and returns 1.
+# MEAN_LOAD is the mean of the 1-minute load before and after the build of the row.
+load_rule() {
+  if [ $# -lt 3 ]; then
+    echo "usage: load_rule JOBS NICE MEAN_LOAD [OTHER_ARM_MEAN_LOAD]" >&2
+    return 2
+  fi
+  local pair=0 other=""
+  if [ $# -ge 4 ]; then
+    pair=1
+    other="$4"
+  fi
+  awk -v jobs="$1" -v nice="$2" -v mean="$3" -v pair="$pair" -v other="$other" \
+    -v max="${LOAD_PAIR_MAX:-8}" '
+    function num(s) { return s ~ /^-?[0-9]+(\.[0-9]+)?$/ }
+    BEGIN {
+      bad = 0
+      if (!num(jobs) || jobs + 0 > 8) { print "jobs above 8"; bad = 1 }
+      else if (jobs + 0 > 4 && (!num(nice) || nice + 0 < 15)) { print "jobs above 4 without nice 15"; bad = 1 }
+      if (!num(mean) || (pair && !num(other))) { print "no load value"; bad = 1 }
+      else if (pair) {
+        d = mean - other
+        if (d < 0) d = -d
+        if (d > max + 0) { printf "mean load differs from the other arm by %g (more than %g)\n", d, max; bad = 1 }
+      }
+      exit bad
+    }'
+}
+
+# The pids of other measurement processes, one line "pid command" each, from a file in
+# "ps -axo pid=,ppid=,command=" format. The own run is the top-most process of the ppid chain of
+# SELF (SELF included) whose command is a measurement script, and all its descendants; when no
+# process of the chain matches, the own run is SELF and its descendants.
+_gate_others() {
+  awk -v self="$2" '
+    function is_meas(c) {
+      if (c ~ /scripts\/measure\// && (c ~ /\.sh/ || c ~ /\.py/)) return 1
+      if (c ~ /cmake-front\.sh|rust-matrix\.sh|run-matrix\.sh|cmake-peer\.sh|night2\/drive\.sh/) return 1
+      return 0
+    }
+    {
+      pid = $1; ppid = $2
+      cmd = $0
+      sub(/^[ \t]*[0-9]+[ \t]+[0-9]+[ \t]*/, "", cmd)
+      n++; P[n] = pid; PP[pid] = ppid; C[pid] = cmd
+    }
+    END {
+      root = self
+      p = self; steps = 0
+      while (p != "" && (p in PP) && steps < 10000) {
+        if (is_meas(C[p])) root = p
+        if (PP[p] == p) break
+        p = PP[p]; steps++
+      }
+      for (i = 1; i <= n; i++) {
+        q = P[i]
+        if (!is_meas(C[q])) continue
+        own = 0; steps = 0
+        while (q != "" && steps < 10000) {
+          if (q == root) { own = 1; break }
+          if (!(q in PP) || PP[q] == q) break
+          q = PP[q]; steps++
+        }
+        if (!own) print P[i] " " C[P[i]]
+      }
+    }' "$1"
+}
+
+# Check 1 of measure_gate. Prints the reason and returns 1 when another measurement runs.
+_gate_check_others() {
+  local psf="${GATE_PS_FILE:-}" tmp="" others
+  if [ -z "$psf" ]; then
+    tmp="$(mktemp -t gate-ps)" || { echo "gate: cannot create a temp file"; return 1; }
+    # A plain redirect, not a command substitution: a subshell has the same command line
+    # as the script and would match.
+    ps -axo pid=,ppid=,command= >"$tmp"
+    psf="$tmp"
+  fi
+  others="$(_gate_others "$psf" "${GATE_SELF_PID:-$$}")"
+  [ -n "$tmp" ] && rm -f "$tmp"
+  if [ -n "$others" ]; then
+    echo "gate refused: another measurement runs:"
+    printf '%s\n' "$others" | sed 's/^/  pid /'
+    return 1
+  fi
+  return 0
+}
+
+_gate_load() {
+  if [ -n "${GATE_LOAD:-}" ]; then
+    printf '%s\n' "$GATE_LOAD"
+  else
+    load_avg | awk '{print $1}'
+  fi
+}
+
+# _gate_above LOAD START: true when LOAD is empty or above START.
+_gate_above() {
+  awk -v l="$1" -v s="$2" 'BEGIN { exit !(l == "" || l + 0 > s + 0) }'
+}
+
+# Minutes of the day of "HH" or "HH:MM".
+_gate_minutes() {
+  awk -v t="$1" 'BEGIN {
+    if (t !~ /^[0-9][0-9]?(:[0-9][0-9])?$/) exit 1
+    split(t, a, ":"); print (a[1] + 0) * 60 + (a[2] + 0) }'
+}
+
+# measure_gate MINUTES [--no-wait]
+# Returns 0 when a build of MINUTES expected minutes may start. Else prints the reason and returns 1.
+# Checks: 1. no other measurement process; 2. the load (waits at most GATE_WAIT_MIN minutes in
+# 60 s steps above LOAD_START, then lets the build start at any load); 3. quiet hours, with the
+# time after any wait. The load never makes the gate refuse. The gate never retries a build.
+measure_gate() {
+  local minutes="${1:-}" nowait=0 load start waited=0 maxwait now_hm now q qs qe
+  case "$minutes" in
+    "" | *[!0-9]*)
+      echo "usage: measure_gate MINUTES [--no-wait]   (MINUTES: expected duration of the build)" >&2
+      return 2 ;;
+  esac
+  if [ $# -ge 2 ]; then
+    if [ "$2" = "--no-wait" ]; then
+      nowait=1
+    else
+      echo "usage: measure_gate MINUTES [--no-wait]" >&2
+      return 2
+    fi
+  fi
+  start="${LOAD_START:-24}"
+  maxwait="${GATE_WAIT_MIN:-30}"
+
+  # 1. Other measurements.
+  _gate_check_others || return 1
+
+  # 2. The load.
+  load="$(_gate_load)"
+  if _gate_above "$load" "$start"; then
+    if [ "$nowait" = 1 ]; then
+      echo "gate: load $load is above LOAD_START $start (no wait)"
+    else
+      while [ "$waited" -lt "$maxwait" ] && _gate_above "$load" "$start"; do
+        sleep 60
+        waited=$((waited + 1))
+        _gate_check_others || return 1
+        load="$(_gate_load)"
+      done
+      if _gate_above "$load" "$start"; then
+        echo "gate: start at load $load after a $waited-minute wait"
+      else
+        echo "gate: load $load after a $waited-minute wait"
+      fi
+    fi
+  else
+    echo "gate: load $load"
+  fi
+
+  # 3. Quiet hours, with the time after any wait.
+  q="${MEASURE_QUIET_HOURS:-00-06}"
+  [ "$q" = "none" ] && return 0
+  qs="$(_gate_minutes "${q%%-*}")" && qe="$(_gate_minutes "${q#*-}")" || {
+    echo "gate refused: MEASURE_QUIET_HOURS='$q' is not HH-HH or HH:MM-HH:MM"
+    return 1
+  }
+  if [ -n "${GATE_NOW_HM:-}" ]; then
+    now_hm="$GATE_NOW_HM"
+    now="$(_gate_minutes "$now_hm")" || { echo "gate refused: GATE_NOW_HM='$now_hm' is not HH:MM"; return 1; }
+    now=$(((now + waited) % 1440))
+  else
+    now_hm="$(date +%H:%M)"
+    now="$(_gate_minutes "$now_hm")"
+  fi
+  if awk -v n="$now" -v m="$minutes" -v s="$qs" -v e="$qe" 'BEGIN {
+      if (s == e) exit 1
+      if (e < s) e += 1440
+      for (k = -1; k <= 1; k++)
+        if (n < e + 1440 * k && n + m > s + 1440 * k) exit 0
+      exit 1 }'; then
+    echo "gate refused: quiet hours $q: a build of $minutes minutes from $now_hm local time overlaps them"
+    return 1
+  fi
+  return 0
+}
