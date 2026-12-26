@@ -67,7 +67,17 @@ Audit: [v1.1-MILESTONE-AUDIT.md](milestones/v1.1-MILESTONE-AUDIT.md) (passed: 24
   4. The clang2rust warm hit (about 1.23 s of server time for an entry of about 16 MiB) is split into read, check, decode and write times
   5. The Rust warm hit on SliceFS is split into dep-info runs, input hashing and store time
 
-**Plans**: TBD
+**Plans**: 7 plans
+
+Plans:
+- [ ] 11-01-PLAN.md — Stage records: `SLICECACHE_TIMINGS` writer, injected `Timings` part, get lookup and read (tracer)
+- [ ] 11-02-PLAN.md — Stage records: body, peer, write and sync stages and all outcomes
+- [ ] 11-03-PLAN.md — Fork stage log lines and `slicecache-measure profile-build` (log join, CPU split, sample split)
+- [ ] 11-04-PLAN.md — Load rule, measurement gate, client CPU wrapper, method and decision rule in docs/measurements/profile.md
+- [ ] 11-05-PLAN.md — Harness profile mode, hit-set steps, `profile.sh` driver, tiny smoke run
+- [ ] 11-06-PLAN.md — The one abseil cold pair and its verdict (MEAS-02)
+- [ ] 11-07-PLAN.md — Warm clang2rust hit set and warm SliceFS build, with their splits (MEAS-03, MEAS-04)
+
 **Notes**: Run only the builds that the plan needs. The Linux `fsync` measurement belongs to Phase 12 (DUR-04).
 
 ### Phase 12: Lazy Durability
