@@ -1,0 +1,62 @@
+# Phase 12: Lazy Durability - Context
+
+**Gathered:** 2026-12-26
+**Status:** Ready for planning
+
+<domain>
+## Phase Boundary
+
+A put answers the client before the disk sync. Data is written to the store first, the reply goes out, and the existing group commit (`crates/slicecache-core/src/commit.rs`) syncs later in a batch and then writes the index entry. A get of a new entry before its sync is a hit with the correct bytes. A graceful stop or restart syncs every acknowledged put. After SIGKILL an acknowledged put can be lost only as a whole index entry, which is then a miss; no wrong or partial bytes are ever served, and the losses are counted. The sync mode is set in the config, with a per-OS default from measured numbers. Requirements: DUR-01 to DUR-04. Not in scope: direct mode (Phase 13), peer fetch changes (Phase 14), output clone or hard links (OUT-01).
+
+</domain>
+
+<decisions>
+## Implementation Decisions
+
+### Owner decisions (from milestone setup, 2026-12-25)
+- CORE-05 is relaxed for the index under SIGKILL: an acknowledged put can lose its index entry and is then a miss. A graceful stop still syncs everything (option B of research decision 4)
+- redb `Durability::None` is not used for acknowledged puts
+
+### Decided autonomously
+- [Design] Q: "How is the ack moved before the sync?" → Selected: "design A of the research: the put is acknowledged after its last byte is in the store; the group commit keeps the order data, sync, index entry; only the reply moves earlier" — keeps the existing invariant that an index entry never points to data that is not durable
+- [Reads before sync] Q: "How is a new entry a hit before its index entry exists?" → Selected: "an in-memory pending map from entry key to root, owned by the engine and injected (no static); a get checks the index, then the pending map; the map entry is removed after the index write" — SliceFS serves blobs from open packs before the sync (checked in research), so no SliceFS change is needed for reads in the same handle
+- [Sync trigger] Q: "When does a lazy batch sync?" → Selected: "after a fixed interval since the first pending put, or when the pending count reaches a limit, whichever comes first; both in the config; defaults chosen from the Phase 11 numbers" — reversible numbers; the virtual clock tests the timer
+- [Mode setting] Q: "How is the mode named?" → Selected: "a config value `durability = \"immediate\" | \"lazy\"` with flag and env forms like the other settings; `Immediate` stays the mode for tests and for `slicecache put`" — follows the existing config layering
+- [Default per OS] Q: "Which default?" → Selected: "macOS: lazy (F_FULLFSYNC is about 21 ms per sync and the put wait is 105 to 120 ms). Linux: measure `fsync` on an OrbStack Linux machine (`slicecache-a`) in daytime, then set the default; until measured, Linux stays immediate" — DUR-04 requires the measured number
+- [Loss count] Q: "How does the daemon count losses after SIGKILL?" → Selected: "a small append-only log of pending keys (not synced on its own) is written before the ack; at start the daemon reads it, counts each key with no index entry as a lost put, then clears it; the count is in stats" — the log may itself be lost on power loss, so the count is a lower bound and the docs say so
+- [Graceful stop] Q: "What does a stop do?" → Selected: "the stop path drains the queue, syncs, writes all index entries, and only then exits; a restart is a stop and a start" — DUR-02
+- [Power loss] Q: "What about SliceFS after power loss without a sync?" → Selected: "the phase researcher reads SliceFS `v2.7.0` (pack write, `reopen`, `begin_collect` order) and states the behaviour; if a torn pack could yield bad bytes, the BLAKE3 check on every read already turns it into a miss, and the plan adds a test for it" — research flag from the roadmap
+- [Tests] Q: "How is SIGKILL tested?" → Selected: "an integration test that starts the daemon binary, sends puts, kills it with SIGKILL, restarts it and checks each acknowledged key is a hit with the correct bytes or a miss, and that the loss count matches" — real process kill, no mock
+
+### Claude's Discretion
+- Field and type names, the pending log file format, exact default numbers (from Phase 11 data), and how the stats show the loss count
+
+</decisions>
+
+<code_context>
+## Existing Code Insights
+
+- `crates/slicecache-core/src/commit.rs`: `GroupCommit` queue and `IndexWrites`; the order data, sync, index, success is documented at the top
+- `crates/slicecache-core/src/engine.rs`: `commit_blob`; the get path
+- `crates/slicecache-core/src/mem.rs`: in-memory store and index with sync counters for tests
+- `crates/slicecache-store-slicefs/src/lib.rs` (`fn sync`) and `folder.rs` (`sync_all`)
+- `crates/slicecache/src/daemon.rs`: stop path and composition root
+- Phase 11 adds `SLICECACHE_TIMINGS` stage records; the sync stage there shows the gain
+
+</code_context>
+
+<specifics>
+## Specific Ideas
+
+- The Phase 11 harness must show no sync wait in the wall time of a miss (success criterion 2); reuse its records instead of a new timer
+- Linux `fsync` measurement runs on `slicecache-a` only, in daytime, through `measure_gate`
+
+</specifics>
+
+<deferred>
+## Deferred Ideas
+
+- Output clone or hard link (OUT-01)
+- A synced intent log that keeps CORE-05 under SIGKILL (option A) — rejected for now by the owner's decision
+
+</deferred>
