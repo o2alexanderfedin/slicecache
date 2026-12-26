@@ -28,6 +28,19 @@ A put answers the client before the disk sync. Data is written to the store firs
 - [Power loss] Q: "What about SliceFS after power loss without a sync?" → Selected: "the phase researcher reads SliceFS `v2.7.0` (pack write, `reopen`, `begin_collect` order) and states the behaviour; if a torn pack could yield bad bytes, the BLAKE3 check on every read already turns it into a miss, and the plan adds a test for it" — research flag from the roadmap
 - [Tests] Q: "How is SIGKILL tested?" → Selected: "an integration test that starts the daemon binary, sends puts, kills it with SIGKILL, restarts it and checks each acknowledged key is a hit with the correct bytes or a miss, and that the loss count matches" — real process kill, no mock
 
+### Revised after research (2026-12-26, autonomous)
+- [Reads before sync, revised] Q: "Index first or pending map first?" → Selected: "pending map first, inside `Engine::find` (so the peer copy path sees it too); a slot is removed only by the commit code after `put_many` and `ended++`; a get never removes a slot; `IndexWrites::remove` stays index-only" — index-first has a false-miss race and can hide a newer pending put
+- [Mode scope] Q: "Immediate for `slicecache put`?" → Selected: "no per-put mode: the mode is daemon-wide; tests set `SLICECACHE_DURABILITY=immediate` in the sandbox client where they need it; the existing SIGKILL tests run with immediate" — `Cache::put` is shared by all front ends
+- [What a loss is] Q: "What does a SIGKILL lose?" → Selected: "unsynced data lives only in the open pack in memory, so a loss is the blob and the entry together; reads still check BLAKE3, so a loss is always a miss, never wrong bytes; the docs say so" — corrects the research note that only the index is lost
+- [Handle drops] Q: "What about `begin_collect` and reopen, which drop unsynced puts?" → Selected: "force a group commit before `begin_collect` and before any reopen; whatever is still lost is counted in `lost_puts` and removed from the pending map"
+- [sccache-server stop] Q: "How does the fork server path drain?" → Selected: "a synchronous drain in `Drop for Engine`, proven by an integration test through the real `--stop-server` and idle exit; if a spike shows `Drop` does not run on that exit path, add a small hook in the fork's shutdown and record it" — the fork exits without calling `Engine::stop`
+- [Stop race] Q: "Puts after Stop?" → Selected: "close the receiver, drain it, run one last batch; a `Notify` wakes the batch wait so a stop does not sleep the interval"
+- [Stats] Q: "Which counters?" → Selected: "`lost_puts` (one counter: start-time log count plus handle-drop losses) and `pending_puts` (current map size)"
+- [Pending log] Q: "Format?" → Selected: "as the research proposes: one text line per put, append without fsync, behind a `PendingLog` trait with an in-memory part; rewritten after each batch, truncated on graceful stop; the SIGKILL test checks `misses among acked <= lost_puts <= attempted`"
+- [Linux default] Q: "Rule for the Linux default?" → Selected: "lazy if the median group sync on the OrbStack Linux VM is at least 10 ms, else immediate; the doc labels the number as OrbStack btrfs, not bare metal; the benchmark runs in daytime through `measure_gate`"
+- [Back-pressure] Q: "Stalled disk?" → Selected: "when pending reaches 4 times the batch count limit, a put waits for the sync (falls back to immediate behaviour)"
+- [Dependency] Phase 12 criterion 2 uses the `SLICECACHE_TIMINGS` records from Phase 11 plan 11-02; Phase 12 code work starts after Phase 11 code plans merge
+
 ### Claude's Discretion
 - Field and type names, the pending log file format, exact default numbers (from Phase 11 data), and how the stats show the loss count
 
