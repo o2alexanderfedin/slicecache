@@ -259,6 +259,7 @@ load_rule() {
       else if (pair) {
         d = mean - other
         if (d < 0) d = -d
+        d = sprintf("%.3f", d) + 0
         if (d > max + 0) { printf "mean load differs from the other arm by %g (more than %g)\n", d, max; bad = 1 }
       }
       exit bad
@@ -310,9 +311,18 @@ _gate_check_others() {
   if [ -z "$psf" ]; then
     tmp="$(mktemp -t gate-ps)" || { echo "gate: cannot create a temp file"; return 1; }
     # A plain redirect, not a command substitution: a subshell has the same command line
-    # as the script and would match.
-    ps -axo pid=,ppid=,command= >"$tmp"
+    # as the script and would match. -ww: do not cut long command lines at the terminal width.
+    if ! ps -axww -o pid=,ppid=,command= >"$tmp"; then
+      rm -f "$tmp"
+      echo "gate refused: cannot read the process list"
+      return 1
+    fi
     psf="$tmp"
+  fi
+  if [ ! -s "$psf" ]; then
+    [ -n "$tmp" ] && rm -f "$tmp"
+    echo "gate refused: the process list is empty"
+    return 1
   fi
   others="$(_gate_others "$psf" "${GATE_SELF_PID:-$$}")"
   [ -n "$tmp" ] && rm -f "$tmp"

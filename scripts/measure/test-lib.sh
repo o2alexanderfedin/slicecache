@@ -91,41 +91,49 @@ done
 
 check "measure_gate without MINUTES" 2 "usage" measure_gate
 check "measure_gate other measurement" 1 "pid 777" \
-  env GATE_PS_FILE="$T/ps-other" GATE_SELF_PID=300 bash -c ". '$HERE/lib.sh'; measure_gate 10"
+  env GATE_PS_FILE="$T/ps-other" GATE_SELF_PID=300 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 check "measure_gate own ancestor not counted" 0 "" \
-  env GATE_PS_FILE="$T/ps-own" GATE_SELF_PID=300 bash -c ". '$HERE/lib.sh'; measure_gate 10"
+  env GATE_PS_FILE="$T/ps-own" GATE_SELF_PID=300 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 check "measure_gate forked children of own run not counted" 0 "" \
-  env GATE_PS_FILE="$T/ps-own" GATE_SELF_PID=201 bash -c ". '$HERE/lib.sh'; measure_gate 10"
+  env GATE_PS_FILE="$T/ps-own" GATE_SELF_PID=201 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 check "measure_gate second tree under same login shell counted" 1 "pid 500" \
-  env GATE_PS_FILE="$T/ps-two" GATE_SELF_PID=300 bash -c ". '$HERE/lib.sh'; measure_gate 10"
+  env GATE_PS_FILE="$T/ps-two" GATE_SELF_PID=300 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 check "measure_gate night2/drive.sh" 1 "pid 888" \
-  env GATE_PS_FILE="$T/ps-drive.sh" GATE_SELF_PID=300 bash -c ". '$HERE/lib.sh'; measure_gate 10"
+  env GATE_PS_FILE="$T/ps-drive.sh" GATE_SELF_PID=300 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 check "measure_gate rust-matrix.sh" 1 "pid 888" \
-  env GATE_PS_FILE="$T/ps-rust-matrix.sh" GATE_SELF_PID=300 bash -c ". '$HERE/lib.sh'; measure_gate 10"
+  env GATE_PS_FILE="$T/ps-rust-matrix.sh" GATE_SELF_PID=300 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 check "measure_gate run-matrix.sh" 1 "pid 888" \
-  env GATE_PS_FILE="$T/ps-run-matrix.sh" GATE_SELF_PID=300 bash -c ". '$HERE/lib.sh'; measure_gate 10"
+  env GATE_PS_FILE="$T/ps-run-matrix.sh" GATE_SELF_PID=300 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 check "measure_gate cmake-peer.sh" 1 "pid 888" \
-  env GATE_PS_FILE="$T/ps-cmake-peer.sh" GATE_SELF_PID=300 bash -c ". '$HERE/lib.sh'; measure_gate 10"
+  env GATE_PS_FILE="$T/ps-cmake-peer.sh" GATE_SELF_PID=300 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 
 # --- measure_gate: quiet hours ---
 export GATE_PS_FILE="$T/ps-quiet" GATE_SELF_PID=300
-check "measure_gate 03:00 quiet hours" 1 "quiet hours" env GATE_NOW_HM=03:00 bash -c ". '$HERE/lib.sh'; measure_gate 10"
-check "measure_gate 23:30 + 45 crosses 00:00" 1 "quiet hours" env GATE_NOW_HM=23:30 bash -c ". '$HERE/lib.sh'; measure_gate 45"
-check "measure_gate 23:30 + 20 ends before 00:00" 0 "" env GATE_NOW_HM=23:30 bash -c ". '$HERE/lib.sh'; measure_gate 20"
-check "measure_gate 06:00 + 30" 0 "" env GATE_NOW_HM=06:00 bash -c ". '$HERE/lib.sh'; measure_gate 30"
+check "measure_gate 03:00 quiet hours" 1 "quiet hours" env GATE_NOW_HM=03:00 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
+check "measure_gate 23:30 + 45 crosses 00:00" 1 "quiet hours" env GATE_NOW_HM=23:30 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 45"
+check "measure_gate 23:30 + 20 ends before 00:00" 0 "" env GATE_NOW_HM=23:30 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 20"
+check "measure_gate 06:00 + 30" 0 "" env GATE_NOW_HM=06:00 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 30"
 check "measure_gate quiet hours none at 03:00" 0 "" \
-  env GATE_NOW_HM=03:00 MEASURE_QUIET_HOURS=none bash -c ". '$HERE/lib.sh'; measure_gate 10"
+  env GATE_NOW_HM=03:00 MEASURE_QUIET_HOURS=none "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 
 # --- measure_gate: load ---
 t0="$(date +%s)"
 check "measure_gate load 30, 0-minute wait" 0 "start at load 30 after a 0-minute wait" \
-  env GATE_LOAD=30 bash -c ". '$HERE/lib.sh'; measure_gate 10"
+  env GATE_LOAD=30 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 t1="$(date +%s)"
 N=$((N + 1))
 if [ $((t1 - t0)) -lt 30 ]; then echo "ok $N - measure_gate with GATE_WAIT_MIN=0 does not sleep"; else
   echo "not ok $N - measure_gate with GATE_WAIT_MIN=0 does not sleep ($((t1 - t0)) s)"; FAILED=1; fi
 check "measure_gate load 30 --no-wait prints the load" 0 "load 30" \
-  env GATE_LOAD=30 GATE_WAIT_MIN=30 bash -c ". '$HERE/lib.sh'; measure_gate 10 --no-wait"
+  env GATE_LOAD=30 GATE_WAIT_MIN=30 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10 --no-wait"
+
+check "load_rule pair differs by exactly 8" 0 - load_rule 4 15 30.1 22.1
+check "measure_gate empty process list refuses" 1 "process list is empty" \
+  env GATE_PS_FILE="$T/empty" "$BASH" -c ". '$HERE/lib.sh'; : >'$T/empty'; measure_gate 10"
+check "measure_gate quiet hours use the time after the wait" 1 "quiet hours" \
+  env GATE_LOAD=30 GATE_WAIT_MIN=3 GATE_NOW_HM=23:50 "$BASH" -c ". '$HERE/lib.sh'; sleep() { :; }; measure_gate 8"
+check "measure_gate prints the load after the wait" 0 "start at load 30 after a 3-minute wait" \
+  env GATE_LOAD=30 GATE_WAIT_MIN=3 GATE_NOW_HM=12:00 "$BASH" -c ". '$HERE/lib.sh'; sleep() { :; }; measure_gate 8"
 
 # --- client-time.sh ---
 CT="$HERE/client-time.sh"
