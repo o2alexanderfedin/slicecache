@@ -141,6 +141,8 @@ My reading: truth 12 lists the steps and gives its own validity rule; the "tests
 
 The tests-ON matrix of 2026-12-25 is extra evidence, not the basis of the verdict. It has cold, one warm, folder and series c2 to c4 for slicecache, and cold, one warm and folder for ccache. By the truth's own rule (no eviction, no refusal, `--help` exit 0) its rows are good. But all 9 rows have `valid: false` with the reason `hits + misses != N - not_cached`: in each step the server got 1,141 compile requests for the 1,142 entries of `compile_commands.json` (0 cache errors, 0 compile failures). At e307d6a the cause is recorded: the extra entry is a target with `EXCLUDE_FROM_ALL`, which the default build does not compile, so hits + misses = 1,141 is every compile of the build (see the delta at e307d6a). This is the Info row below. The plan's Task 2 asked for this matrix with the tests on, and its automated check (`all(x['valid'] for x in r)`) fails on the committed file.
 
+Night of 2026-12-26 (`"run": "night2"`, 6 rows, rows 21-26): the cold build and 2 warm builds of each arm ran again with the N rule of e307d6a, at the same c1, 8 jobs, nice 15, slicecache at c62425f. All 6 rows are `valid: true`: N = 1,141; slicecache cold 0 hits and 1,141 misses, warm 1,141 of 1,141 twice; ccache cold 14 hits and 1,127 misses, warm 1,141 of 1,141 twice; 0 cache errors, `evicted` 0, `refused` 0, `--help` exit 0 after the last warm build of each arm. The report marks the cold and warm rows of 2026-12-25 as superseded. The folder and series rows of 2026-12-25 (6 rows) keep `valid: false` for the N reason above; in each of them hits + misses = N - 1. So the automated check still fails on the committed file, but now only on those rows and not on cold or warm.
+
 The owner's decision of 2026-12-23 was only to stop the tests-ON steps. The owner did not rule on the 9 rows measured later, so this report does not cite that decision as an acceptance of anything.
 
 ### Advisory (New Scope, Unevidenced)
@@ -161,7 +163,7 @@ None.
 | `docs/measurements/matrix/cpp-abseil.jsonl` | rows of the main macOS table | ✓ VERIFIED | Darwin `none` and `slicecache` rows: 4, all valid |
 | `docs/measurements/cmake-front/abseil-linux.jsonl` | raw rows | ✓ VERIFIED | 9 rows, all valid |
 | `docs/measurements/cmake-front/abseil-peer.jsonl` | peer rows | ✓ VERIFIED | 8 rows, all valid |
-| `docs/measurements/cmake-front/clang2rust-macos.jsonl` | aggregate rows | ✓ VERIFIED | 20 rows: 11 src valid, 9 tests-ON with `valid: false` (Info: N counted one `EXCLUDE_FROM_ALL` entry) |
+| `docs/measurements/cmake-front/clang2rust-macos.jsonl` | aggregate rows | ✓ VERIFIED | 26 rows: 11 src valid; 9 tests-ON of 2026-12-25 with `valid: false` (Info: N counted one `EXCLUDE_FROM_ALL` entry; their cold and warm rows are superseded); 6 tests-ON of 2026-12-26 (`night2`: cold and 2 warm per arm), all valid |
 | `docs/measurements/cmake-front/clang2rust-linux.txt` | reason when the D-28 probe does not pass | ✓ VERIFIED | names the probe and the blocker |
 
 ### Key Link Verification
@@ -214,7 +216,7 @@ The new `requirements-completed` fields (08-02: CMEAS-01; 08-03: CMEAS-02, CMEAS
 | File | Line | Pattern | Severity | Impact |
 |---|---|---|---|---|
 | (changed files) | - | TBD/FIXME/XXX | none | - |
-| `clang2rust-macos.jsonl` | rows 12-20 | 9 tests-ON rows with `valid: false`: N counted 1,142 entries, but 1 of them (a target with `EXCLUDE_FROM_ALL`) is not in the default build, so 1,141 requests is the whole build; one warm build per arm | ℹ️ Info (was ⚠️ Warning until e307d6a) | Not used for a roadmap criterion. The plan 08-02 automated check (`all(x['valid'] for x in r)`) fails on the committed file. See "Note on truth 12". |
+| `clang2rust-macos.jsonl` | rows 12-20 | 9 tests-ON rows with `valid: false`: N counted 1,142 entries, but 1 of them (a target with `EXCLUDE_FROM_ALL`) is not in the default build, so 1,141 requests is the whole build. Rows 21-26 (`night2`, 2026-12-26) measured cold and 2 warm builds per arm again, all valid with N = 1,141; they supersede the cold and warm rows of 12-20. The folder and series rows (6) stay with `valid: false` | ℹ️ Info (was ⚠️ Warning until e307d6a) | Not used for a roadmap criterion. The plan 08-02 automated check (`all(x['valid'] for x in r)`) still fails on the committed file, on the 9 rows of 2026-12-25. See "Note on truth 12". |
 | `08-03-PLAN.md` / `cmake-front.md` | 256, 268 | `verify.artifacts` pattern `bytes_received` not in the report (the report says "Bytes received") | ℹ️ Info | Literal pattern only; the bytes are in the report |
 | `08-02-PLAN.md` / `cmake-front.sh` | 406 | `verify.key-links` pattern `clone --no-hardlinks` does not match `clone -q --no-hardlinks` | ℹ️ Info | Literal pattern only; the read-only clone is there |
 | `cmake-front.md` | 243 | Old text about the Linux probe | closed at 97a8722 | The sentence now points to the probe section. Line 410 was closed at 23844ea. |
@@ -230,7 +232,7 @@ None.
 No gaps. The roadmap criteria rest on abseil-cpp, and its rows support all three on both platforms and between two machines; the restructured report agrees with the rows it names. Both overrides of the last report are removed:
 
 - Truth 20 (D-28) now holds on its own: the probe ran, did not pass, and the fallback branch is in the records.
-- Truth 12 holds on its own words through the valid src-part rows. The owner's decision of 2026-12-23 (stop the tests-ON steps) does not cover the tests-ON rows measured later, so it is not cited as an acceptance. Those 9 rows are an Info item: one warm build per arm, and `valid: false` because N counted one entry that the build does not compile (cause recorded at e307d6a; `count_n` now leaves such entries out).
+- Truth 12 holds on its own words through the valid src-part rows. The owner's decision of 2026-12-23 (stop the tests-ON steps) does not cover the tests-ON rows measured later, so it is not cited as an acceptance. Those 9 rows are an Info item: `valid: false` because N counted one entry that the build does not compile (cause recorded at e307d6a; `count_n` now leaves such entries out). Their cold and warm rows are superseded by the 6 valid `night2` rows of 2026-12-26 (cold and 2 warm builds per arm, N = 1,141).
 
 ---
 
