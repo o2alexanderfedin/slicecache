@@ -1,0 +1,100 @@
+# Profile: where slicecache spends time
+
+This report shows where slicecache spends time on a cache hit, a cache miss and a cold build. All builds run on one Mac. The method part below was written before any timed build ran. The result sections stay empty until the builds run.
+
+## What this measures
+
+- **MEAS-01.** For each build: the CPU of the server itself, the CPU of the client, the CPU of the compiler, and the wall time. Each hit and each miss is split into stages: key, lookup, read, write, sync and peer.
+- **MEAS-02.** The abseil cold-build gap of the matrix: slicecache 1,790 s CPU against 1,492 s for stock sccache, and 563 s against 370 s wall ([c-cpp.md](matrix/c-cpp.md)). This report shows if the gap repeats or is noise, and names its most likely cause.
+- **MEAS-03.** The clang2rust warm hit (about 1.23 s of server time for one entry of about 16 MiB), split into read, check, decode and write.
+- **MEAS-04.** The Rust warm hit on SliceFS, split into dep-info runs, input hashing and store time.
+
+This report does not change the speed of slicecache. The `fsync` cost on Linux is Phase 12.
+
+## The four CPU numbers
+
+| Number | Source |
+|---|---|
+| Compiler CPU | The CPU of the server with its children (`/usr/bin/time -p` around the server, user plus sys), minus the server's own CPU. The children of the server are the preprocessor runs, the compiler runs and the probe runs. |
+| Server own CPU | `ps -o cputime= -p <server pid>` just before the server stops. This value has no children. |
+| Client CPU | The sum of the `user` and `sys` lines of all files that [client-time.sh](../../scripts/measure/client-time.sh) writes in `CLIENT_TIMES_DIR`, one file for each client call. |
+| Build other | The CPU of the build command (`/usr/bin/time -p` around `cmake --build` or `cargo build`), minus the client CPU. |
+| Wall | The `real` line of the build command. |
+
+`client-time.sh` runs one client call under `/usr/bin/time -p` and appends the times to `CLIENT_TIMES_DIR/c.<pid>`. Both arms of a pair use it, so both arms pay the same extra cost:
+
+- In CMake, the compiler launcher is `client-time.sh;<sccache>`.
+- In Cargo, `RUSTC_WRAPPER` is `client-time.sh`, with `CLIENT_TIME_PROG=<sccache>`.
+
+## Stage records
+
+- When `SLICECACHE_TIMINGS=<file>` is set, the daemon writes one JSON line for each get and each put. The fields are `v`, `op`, `outcome`, `ns`, `key`, `bytes`, `at_us`, `lookup_us`, `read_us`, `body_us`, `peer_us`, `write_us`, `sync_us` and `total_us`. When the writer queue is full, the daemon drops the record and counts it. The file then gets a line `{"v":1,"op":"dropped","count":N}`.
+- The sccache server of the fork writes debug lines for the stages that the daemon does not see: `Extracted outputs in`, `dep-info run took`, `file-names run took`, `hashing <n> externs took` and `hashing <n> source files took`. The log filter is `sccache::compiler=debug,sccache::server=debug`. We do not use full `SCCACHE_LOG=trace`, because debug lines cost less and give the same stages for MEAS-04.
+- The records and the log lines are joined by the sccache key.
+- The Rust stages run at the same time (`try_join!`). Thus their sum can be more than the time of the hash key.
+- Check (BLAKE3) and decode (zstd) inside a store read are not timed stages. They are shares of one `sample` profile of the server.
+
+## When a row is valid
+
+The function `load_rule` in [lib.sh](../../scripts/measure/lib.sh) is the one rule.
+
+- A build uses at most 4 jobs, or at most 8 jobs at nice 15.
+- Each row records the 1-minute load before and after its build, and their mean.
+- A row of a pair is not valid when its mean load differs from the mean load of the other arm by more than `LOAD_PAIR_MAX` = 8.
+- A row with no other arm (a warm set) shows its load. It is not marked not valid because of its load.
+- The record check of `profile-build` passes, and the build has no cache errors.
+
+## The gate
+
+The function `measure_gate MINUTES` in [lib.sh](../../scripts/measure/lib.sh) runs before each timed or heavy build. MINUTES is the expected duration of the build. The timed builds, the fill builds, the release builds and the build of stock sccache all call it.
+
+- The gate refuses when another measurement runs. It does not count its own run: the top-most measurement script of its own process chain and all children of that script.
+- The gate refuses when the interval from now to now + MINUTES overlaps 00:00 to 06:00 local time (`MEASURE_QUIET_HOURS`). The clang2rust night run uses the Mac at that time.
+- When the 1-minute load is above `LOAD_START` = 24, the gate waits in steps of 60 s, at most `GATE_WAIT_MIN` = 30 minutes. Then the build starts at any load, and the row records the load. The load never makes the gate refuse.
+- When the gate refuses, the driver stops. It writes the reason and the UTC time to `gate-refused.txt` in its work folder, and it tells which steps ran. It runs no further step and does not retry. The owner decides on a new run.
+- No build is repeated.
+
+## Build budget
+
+- The abseil cold check is one pair: slicecache, then stock sccache 0.21.0, at the same commit of abseil and one after the other. A `sample` profile of each server runs in the same time window of its build.
+- One warm clang2rust hit set.
+- One warm SliceFS Rust build.
+- One tiny smoke run (a tiny CMake project and a two-crate Cargo workspace). It counts in the budget.
+- The fill builds that the warm sets need run only after the owner chooses them.
+
+## Decision rule for the abseil pair (MEAS-02)
+
+This rule was written before the pair ran.
+
+- G = (CPU of slicecache − CPU of stock sccache) / CPU of stock sccache. G for the wall time is calculated in the same way.
+- When both rows are valid (their mean loads differ by 8 or less):
+  - G of +10% or more means "the gap repeats".
+  - G from −5% to +5% means "the gap was noise".
+  - Any other G means "one pair cannot tell".
+- When a row is not valid, or one arm did not run, the verdict is "one pair cannot tell".
+- "One pair cannot tell" is an accepted result. No extra build runs.
+- In each case the report names the most likely cause from the profile. First it names the part with the largest share of the CPU difference: build other, client, server own or compiler. Then it names the stage sums and the `sample` regions that explain that part.
+
+## Privacy of clang2rust
+
+The public text holds only totals, ratios, times and the labels c1 to c4. The per-request records, the logs and the samples of clang2rust stay in the private folder of the work folder.
+
+## The pair runs instrumented
+
+- Both arms use the same sccache log filter, the same client wrapper and the same `sample` window.
+- Only the slicecache arm writes stage records.
+- The stock binary keeps the release profile of sccache 0.21.0 (`lto = true`, `codegen-units = 1`). Its symbols stay in the binary for `sample` (strip is off; strip does not change the machine code).
+- The slicecache binary uses the release profile of this workspace (the Cargo defaults).
+- This difference of profiles is one possible cause of a gap in the server's own CPU.
+
+## Results: abseil cold pair
+
+Not measured yet.
+
+## Results: clang2rust warm hits
+
+Not measured yet.
+
+## Results: Rust warm build of SliceFS
+
+Not measured yet.
