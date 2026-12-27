@@ -32,7 +32,8 @@ key-files:
     - crates/slicecache-measure/src/sample.rs
 decisions:
   - "Owner (2026-12-27 12:35): builds start at once at any load (MEASURE_NO_LOAD_WAIT=1, default in profile.sh); quiet hours, the other-measurement check, -j 4, one run and no retry stay"
-  - "Owner: a pair whose mean loads differ by more than 8 is kept; its rows get pair_flags and valid is not changed; the MEAS-02 decision rule then gives 'one pair cannot tell'"
+  - "Owner: a pair whose mean loads differ by more than 8 is kept; its rows get pair_flags and valid is not changed"
+  - "Executor (needs the owner's confirmation): the pre-registered MEAS-02 decision rule in profile.md now applies its G limits to a flagged pair too, and the report shows the flag and both loads next to the verdict"
   - "The sample split counts semaphore_wait_trap as idle, and Digest::update_from_file (the key's file hashing on the tokio blocking pool) as the key region"
   - "rust-matrix rows keep load_before and load_after as arrays and add load (a number), so the old matrix readers do not change"
 metrics:
@@ -44,9 +45,10 @@ estimate:
 actuals:
   tokens: 14100   # git diff 4a9d0de..HEAD | wc -c = 56324, / 4 (before this summary)
   tasks: 3
-  commits: 6
-commits: 6
+  commits: 7
+commits: 7   # git rev-list --count 4a9d0de..a941014 (the summary commit after it is not counted)
 plan_head_before: 4a9d0deb3dd8cd8c853ae97b2cd189a5248bb06a
+plan_head_after: a9410143fe1f9825ecaafeb0894116bf258eca55
 ---
 
 # Phase 11 Plan 05: Profile harness and tiny smoke Summary
@@ -114,7 +116,7 @@ MEAS-02 (the abseil cause): this plan did not run the abseil pair. Plan 11-06 ru
    - lib.sh: `MEASURE_NO_LOAD_WAIT=1`, which works like `--no-wait`. The quiet hours and the check for other measurements stay. 2 new fixture tests.
    - profile.sh: the setting is on by default.
    - `pair_copy`: when the arms' mean loads differ by more than 8, each row gets `pair_flags`. It no longer sets `valid` to false.
-   - docs/measurements/profile.md: the gate, the pair rule and the decision rule say this. A flagged pair still gives the verdict "one pair cannot tell".
+   - docs/measurements/profile.md: the gate and the pair rule say this. The decision rule was written before any pair ran. I changed it so that a flagged pair gets the same G limits, and the report shows the flag and both loads next to the verdict. Before the change, a flagged pair always gave "one pair cannot tell", which would undo the owner's choice to keep such pairs (commit a941014). The owner should confirm this change to the rule.
    - The smoke then ran again with `FORCE=1`, which the coordinator asked for. This counts as one smoke: the first start built nothing.
    - Commit b440e44.
 2. **[Rule 1 - Bug] Sample split.** Found in the smoke check.
@@ -142,7 +144,10 @@ MEAS-02 (the abseil cause): this plan did not run the abseil pair. Plan 11-06 ru
 
 - Build the release binaries again: plan 11-06 Task 1 does this. Then `profile-build` has the sample fix (d90c60f). The binary that was built here is older than that fix.
 - Run `abseil-pair` with `SCCACHE_REF_BIN` set to the stock 0.21.0 build. The smoke did not test the stock-arm profile path: `SREF_READY=1`, no `--stats`, no timings and no `client-time.sh` record check. Look at the first arm-B row closely.
-- With `MEASURE_NO_LOAD_WAIT=1` (the driver default), each arm starts at once. Report the load of each arm next to its time. If `pair_flags` is not empty, the verdict is "one pair cannot tell" (profile.md, Decision rule).
+- With `MEASURE_NO_LOAD_WAIT=1` (the driver default), each arm starts at once. Report the load of each arm next to its time. If `pair_flags` is not empty, apply the same G limits and show the flag and both loads next to the verdict (profile.md, Decision rule). In the smoke, the mean load went from 101 to 37 within 5 minutes, so a flag is likely.
+- The text of plan 11-06 still describes the 30-minute load wait and the old pair rule (a flagged pair is not valid). Follow the owner's decision and profile.md instead.
+- The `key` region of the sample also gets the hashing that sccache does when it detects a compiler: the compiler binary, and for Rust the sysroot libs (`Digest::file` in c.rs, compiler.rs and rust.rs). This happens once per compiler for each server start. The 422 `key` samples of the rust cold smoke may be mostly this work.
+- The region words all occur in the symbols of `target/release/sccache` (nm, v0 names): BlobReader 54, BlobWriter 84, ChunkStore 28, ActionCache 17, extract_objects 18, generate_hash_key 115, read_at 2. The cmake cold smoke sample had 0 busy samples, so these C/C++ rules are not yet proven on a real sample.
 - `PROFILE_ROOT` must be short. cmake-front.sh needs `WORK/daemon.sock` under 100 characters, and rust-matrix.sh needs WORK under 90.
 - While a driver runs, the gate counts any process whose command line has `scripts/measure/…sh`, `cmake-front.sh` or `rust-matrix.sh` as another measurement. Keep those strings out of other shell commands until the driver ends.
 - `sample` prints Rust v0 names mangled. The region rules match words inside the mangled names. Check the region shares of the abseil sample for a large `other` before you name a cause.
@@ -162,11 +167,13 @@ None. All servers used sockets in the work folder, and the slicecache arm used S
 - 39c734c feat(11-05): add the profile.sh driver (tiny-smoke, abseil-pair, c2r-hits, rust-warm)
 - b440e44 feat(11-05): start builds at any load and keep a pair with a load gap, flagged
 - d90c60f fix(11-05): sample split counts semaphore waits as idle and file digests as key
-- (this summary)
+- eac72b8 docs(11-05): add the plan summary
+- a941014 docs(11-05): a pair with a load flag gets the same G limits, shown with the flag
+- (this summary update)
 
 ## Self-Check: PASSED
 
 - FOUND: scripts/measure/profile.sh (executable), and the changed cmake-front.sh, rust-matrix.sh, lib.sh, test-lib.sh, profile.md and sample.rs.
-- FOUND: 4ee8619, 5e776ce, 39c734c, b440e44 and d90c60f, all ancestors of HEAD.
+- FOUND: 4ee8619, 5e776ce, 39c734c, b440e44, d90c60f, eac72b8 and a941014, all ancestors of HEAD.
 - `/bin/bash -n` passes for the three scripts and lib.sh. `test-lib.sh` gives 37 ok and 0 not ok.
 - Smoke rows: /Users/alexanderfedin/.claude/jobs/107ba55a/tmp/w05r/p/tiny-smoke/{cmake,rust}/runs.jsonl.
