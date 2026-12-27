@@ -92,7 +92,19 @@ The public text holds only totals, ratios, times and the labels c1 to c4. The pe
 
 ## Results: abseil cold pair
 
-Not measured yet.
+One pair ran on 2026-12-27 from 21:44 to 22:10 UTC (slicecache, then stock sccache 0.21.0; abseil `0421b82`; 4 jobs at nice 15; in each arm 439 compiles, 2 hits and 437 misses; rows in [profile/abseil.jsonl](profile/abseil.jsonl)).
+
+| Arm | Wall (s) | CPU (s) | Build other (s) | Client (s) | Server own (s) | Compiler (s) | Load before / after | Mean load | Pair load difference | Valid |
+|---|---|---|---|---|---|---|---|---|---|---|
+| slicecache | 765.4 | 1,740.2 | 152.6 | 0.18 | 14.2 | 1,573.3 | 156.8 / 165.4 | 161.1 | 23.7 (flag) | yes |
+| stock sccache 0.21.0 | 720.9 | 1,729.0 | 151.4 | 0.00 | 53.4 | 1,524.1 | 201.1 / 168.6 | 184.8 | 23.7 (flag) | yes |
+
+- **Verdict: one pair cannot tell.** G for CPU is +0.7% (the band of "the gap was noise") and G for wall is +6.2% (between the bands); when the two G values are in different bands, this report gives "one pair cannot tell" (a reading fixed before the run), here with the load flag (mean loads 161.1 and 184.8, a difference of 23.7, more than 8).
+- The CPU gap of the matrix (+20%) is not in this pair: of the +11.3 s that is left, the largest part is the compiler (+49.2 s, about 3% of the CPU of the child processes at different loads, which the profile cannot tie to slicecache code), and the server's own CPU goes the other way (−39.3 s).
+- The server's own CPU is lower with slicecache (14.2 s against 53.4 s), because 84% of the busy samples of stock sccache are in `key` (its preprocessor cache mode hashes the headers), so the release profile of stock sccache (`lto = true`, `codegen-units = 1`) does not make slicecache slower here.
+- For the wall time, the candidate is the cache write, which both servers complete before they send a result: summed over the 437 puts it takes 76.6 s with slicecache (71.8 s of it in `sync`, `File::sync_all` that waits in `fcntl`) against 0.5 s with stock sccache, and the `compile` stage sums are 2,598 s against 2,483 s (elapsed time over 4 parallel jobs, not CPU).
+- The 65% of the busy samples of slicecache in `sync` are these `fcntl` waits, not CPU.
+- One pair on one Mac at loads of 157 to 201 (not a quiet machine) cannot separate these causes from the noise of the load.
 
 ## Results: clang2rust warm hits
 
