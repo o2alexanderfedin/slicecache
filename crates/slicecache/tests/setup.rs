@@ -93,6 +93,9 @@ impl Machine {
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", self.home())
             .env("SCCACHE_IDLE_TIMEOUT", "60") // a failed test leaves no server
+            // The default mode of durability depends on the OS. A test that wants lazy puts
+            // sets lazy itself, after this.
+            .env("SLICECACHE_DURABILITY", "immediate")
             .env(
                 "RUSTUP_HOME",
                 std::env::var_os("RUSTUP_HOME").map_or_else(rustup, PathBuf::from),
