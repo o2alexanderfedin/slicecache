@@ -29,25 +29,33 @@ const FIELDS: [&str; 14] = [
     "total_us",
 ];
 
-/// The lines of `file` whose `op` is `get`. The file may not exist yet.
-fn gets(file: &Path) -> Vec<Value> {
+/// The lines of `file` whose `op` is `op`. The file may not exist yet.
+fn lines(file: &Path, op: &str) -> Vec<Value> {
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let lines = text
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap());
-    lines.filter(|line| line["op"] == "get").collect()
+    lines.filter(|line| line["op"] == op).collect()
 }
 
-/// Wait at most 5 s until `file` has at least `count` get lines.
-fn wait_for_gets(file: &Path, count: usize) -> Vec<Value> {
+/// Wait at most 5 s until `file` has at least `count` lines of `op`.
+fn wait_for(file: &Path, op: &str, count: usize) -> Vec<Value> {
     for _ in 0..100 {
-        let lines = gets(file);
+        let lines = lines(file, op);
         if lines.len() >= count {
             return lines;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("{} has fewer than {count} get lines", file.display());
+    panic!("{} has fewer than {count} {op} lines", file.display());
+}
+
+/// The one line of `lines` for `key`.
+fn line_of<'a>(lines: &'a [Value], key: &str) -> &'a Value {
+    let key = hex::encode(key);
+    let found: Vec<&Value> = lines.iter().filter(|line| line["key"] == key).collect();
+    assert_eq!(found.len(), 1, "{lines:?}");
+    found[0]
 }
 
 fn us(line: &Value, field: &str) -> u64 {
@@ -82,24 +90,37 @@ fn timings_a_get_through_the_daemon_writes_one_line_with_its_stages() {
     daemon.put("k1", &bytes);
     assert!(daemon.get("k1").as_ref() == Some(&bytes));
     assert_eq!(daemon.get("unknown"), None);
-    let lines = wait_for_gets(&file, 2);
+    let gets = wait_for(&file, "get", 2);
+    let puts = wait_for(&file, "put", 1);
     daemon.terminate();
 
-    let (hit, miss) = (&lines[0], &lines[1]);
+    // A hit is written when its body ends, so the order of the lines is not fixed.
+    let (hit, miss) = (line_of(&gets, "k1"), line_of(&gets, "unknown"));
     assert_fields(hit);
     assert_fields(miss);
     assert_eq!(hit["outcome"], "hit", "{hit}");
     assert_eq!(hit["bytes"], MIB as u64);
     assert_eq!(hit["ns"], "test");
-    assert_eq!(hit["key"], hex::encode("k1"));
     assert!(
-        us(hit, "total_us") >= us(hit, "lookup_us") + us(hit, "read_us"),
+        us(hit, "total_us") >= us(hit, "lookup_us") + us(hit, "read_us") + us(hit, "body_us"),
         "{hit}"
     );
     assert_eq!(miss["outcome"], "miss", "{miss}");
     assert_eq!(miss["bytes"], 0);
-    assert_eq!(miss["key"], hex::encode("unknown"));
     assert!(us(miss, "at_us") >= us(hit, "at_us"));
+
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    let put = line_of(&puts, "k1");
+    assert_fields(put);
+    assert_eq!(put["op"], "put");
+    assert_eq!(put["outcome"], "stored", "{put}");
+    assert_eq!(put["bytes"], MIB as u64);
+    assert!(us(put, "sync_us") > 0, "a real sync takes time: {put}");
+    assert!(
+        us(put, "total_us") >= us(put, "write_us") + us(put, "sync_us"),
+        "{put}"
+    );
+    assert!(us(put, "at_us") <= us(hit, "at_us"));
 }
 
 #[test]
@@ -214,7 +235,7 @@ fn rustup_home() -> PathBuf {
 fn timings_the_sccache_server_writes_a_line_per_get() {
     let project = Project::new();
     project.build();
-    let lines = wait_for_gets(&project.timings(), 1);
+    let lines = wait_for(&project.timings(), "get", 1);
     for line in &lines {
         assert_fields(line);
     }

@@ -2,16 +2,19 @@
 
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt, stream};
-use slicecache_api::{BodyStream, Cache, EntryKey, Namespace, Op, Outcome, PeerId, StageRecord};
+use slicecache_api::{
+    BodyStream, Cache, EntryKey, Error, Namespace, Op, Outcome, PeerId, StageRecord,
+};
 use slicecache_core::{
-    AskAllPeers, Chunkers, Engine, FixedChunker, Limits, MemIndex, MemStore, MemTimings,
-    MemTransport, Parts, VirtualClock,
+    AskAllPeers, CHECK_EVERY, Chunkers, Engine, FixedChunker, Limits, LruLimit, MemIndex, MemStore,
+    MemTimings, MemTransport, Parts, SizeLimit, VirtualClock,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-const MIB: usize = 1024 * 1024;
+const KIB: usize = 1024;
+const MIB: usize = 1024 * KIB;
 const MS: Duration = Duration::from_millis(1);
 
 struct Setup {
@@ -29,6 +32,10 @@ const NO_LIMITS: Limits = Limits {
 };
 
 fn setup() -> Setup {
+    start(None)
+}
+
+fn start(eviction: Option<LruLimit>) -> Setup {
     let store = MemStore::default();
     let index = Arc::new(MemIndex::default());
     let clock = VirtualClock::new();
@@ -44,7 +51,7 @@ fn setup() -> Setup {
         peers: Arc::new(AskAllPeers(transport.clone())),
         transport: transport.clone(),
         clock: clock.clone(),
-        eviction: None,
+        eviction: eviction.map(|policy| Arc::new(policy) as _),
         timings: Some(timings.clone()),
     };
     Setup {
@@ -69,9 +76,14 @@ impl Setup {
 
     /// The one get record.
     fn get_record(&self) -> StageRecord {
-        let gets = self.records(Op::Get);
-        assert_eq!(gets.len(), 1, "{gets:?}");
-        gets.into_iter().next().unwrap()
+        self.one(Op::Get)
+    }
+
+    /// The one record of `op`.
+    fn one(&self, op: Op) -> StageRecord {
+        let records = self.records(op);
+        assert_eq!(records.len(), 1, "{records:?}");
+        records.into_iter().next().unwrap()
     }
 }
 
@@ -220,4 +232,85 @@ async fn timings_an_index_fault_with_no_peer_is_an_error() {
     let record = s.get_record();
     assert_eq!((record.op, record.outcome), (Op::Get, Outcome::Error));
     assert_eq!(record.bytes, 0);
+}
+
+#[tokio::test]
+async fn timings_the_group_commit_wait_of_a_put_is_its_sync_stage() {
+    let s = setup();
+    s.store.hold_syncs();
+    let engine = s.engine.clone();
+    let put = tokio::spawn(async move { engine.put(&key("k"), None, body(&data(64 * KIB))).await });
+    s.store.sync_started(1).await;
+    s.clock.advance(50 * MS);
+    s.store.release_syncs();
+    assert_eq!(put.await.unwrap(), Ok(()));
+
+    let record = s.one(Op::Put);
+    assert_eq!((record.op, record.outcome), (Op::Put, Outcome::Stored));
+    assert_eq!(record.key, key("k"));
+    assert_eq!(record.bytes, 64 * KIB as u64);
+    assert_eq!(record.stages.sync, 50 * MS);
+    assert_eq!(record.stages.write, Duration::ZERO);
+    assert_eq!(record.total, 50 * MS);
+    assert_sum(&record);
+}
+
+#[tokio::test]
+async fn timings_the_wait_for_the_bytes_of_the_client_is_not_write() {
+    let s = setup();
+    let (waiting, waits) = tokio::sync::oneshot::channel();
+    let (go, gone) = tokio::sync::oneshot::channel::<()>();
+    let first = stream::iter([Ok(Bytes::from(data(64 * KIB)))]);
+    let second = stream::once(async move {
+        waiting.send(()).unwrap();
+        gone.await.unwrap();
+        Ok(Bytes::from(data(64 * KIB)))
+    });
+    let body = first.chain(second).boxed();
+    let engine = s.engine.clone();
+    let put = tokio::spawn(async move { engine.put(&key("k"), None, body).await });
+    waits.await.unwrap();
+    s.clock.advance(30 * MS);
+    go.send(()).unwrap();
+    assert_eq!(put.await.unwrap(), Ok(()));
+
+    let record = s.one(Op::Put);
+    assert_eq!(record.outcome, Outcome::Stored);
+    assert_eq!(record.bytes, 128 * KIB as u64);
+    assert!(record.stages.write < 30 * MS, "{record:?}");
+    assert!(record.total >= 30 * MS, "{record:?}");
+}
+
+#[tokio::test]
+async fn timings_a_put_over_the_limit_is_refused() {
+    const MB: u64 = 1_000_000;
+    let s = start(Some(LruLimit {
+        size: SizeLimit::Fixed(5 * MB),
+        free_bytes: MB,
+        floor_bytes: 2 * MB,
+    }));
+    // Let the engine look at the size one time.
+    s.clock.pending(2).await;
+    s.clock.advance(CHECK_EVERY);
+    s.clock.pending(2).await;
+    let big = data(6 * MB as usize);
+    let put = s.engine.put(&key("big"), Some(6 * MB), body(&big)).await;
+    assert_eq!(put, Err(Error::Full));
+
+    let record = s.one(Op::Put);
+    assert_eq!((record.op, record.outcome), (Op::Put, Outcome::Refused));
+    assert_eq!(record.bytes, 0);
+}
+
+#[tokio::test]
+async fn timings_a_put_whose_body_breaks_is_an_error() {
+    let s = setup();
+    let broken = stream::iter([Err(std::io::Error::other("the client is gone"))]);
+    let body = body(&data(300 * KIB)).chain(broken).boxed();
+    let put = s.engine.put(&key("k"), None, body).await;
+    assert!(matches!(put, Err(Error::Incomplete(_))), "{put:?}");
+
+    let record = s.one(Op::Put);
+    assert_eq!((record.op, record.outcome), (Op::Put, Outcome::Error));
+    assert_eq!(record.bytes, 300 * KIB as u64);
 }
