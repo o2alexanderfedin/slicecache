@@ -89,7 +89,7 @@ Plans:
   1. A put answers the compiler before the disk sync. The sync runs later in a batch. A get of the new entry before the sync ends is a hit with the correct bytes
   2. The Phase 11 harness shows no sync wait in the wall time of a miss
   3. After a graceful stop or restart of the daemon, every acknowledged put is a hit
-  4. After SIGKILL during a series of puts, each acknowledged entry is a hit with the correct bytes or a miss. No get returns wrong or partial bytes. The daemon counts the lost entries, and the docs state the rule
+  4. After SIGKILL during a series of puts, each acknowledged key is a hit with the bytes of an acknowledged put of that key, or a miss. No get returns wrong or partial bytes. The daemon counts the lost entries, and the docs state the rule
   5. The sync mode is set in the config. The default for each OS comes from measured numbers, and Linux `fsync` is measured before its default is set
 
 **Plans**: 7 plans

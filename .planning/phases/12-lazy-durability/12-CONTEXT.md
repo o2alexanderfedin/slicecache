@@ -16,6 +16,7 @@ A put answers the client before the disk sync. Data is written to the store firs
 ### Owner decisions (from milestone setup, 2026-12-25)
 - CORE-05 is relaxed for the index under SIGKILL: an acknowledged put can lose its index entry and is then a miss. A graceful stop still syncs everything (option B of research decision 4)
 - redb `Durability::None` is not used for acknowledged puts
+- Owner ratified 2026-12-26: [Overwritten key] (a get after a lost newer put may return the older acknowledged entry of the same key) and [Fault reopens] (fault reopens started by SliceFS drop unsynced puts; they are counted in `lost_puts`, always a miss)
 
 ### Decided autonomously
 - [Design] Q: "How is the ack moved before the sync?" → Selected: "design A of the research: the put is acknowledged after its last byte is in the store; the group commit keeps the order data, sync, index entry; only the reply moves earlier" — keeps the existing invariant that an index entry never points to data that is not durable
