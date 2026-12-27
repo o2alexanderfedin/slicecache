@@ -1,23 +1,43 @@
 //! The one place that syncs the store and writes the index.
 //!
 //! A sync takes about 100 ms, so puts that arrive together share one sync and one index
-//! commit. The order is: data, sync, index entry, success. A put enters the queue after its
-//! last byte is in the store, and the sync of its group starts after the group was taken
-//! from the queue. So the sync of an acknowledged put always started after its last byte was
-//! stored, and an index entry never points to data that is not durable.
+//! commit. The order is: data, sync, index entry. A put enters the queue after its last byte
+//! is in the store, and the sync of its group starts after the group was taken from the
+//! queue. So the sync of a put always started after its last byte was stored, and an index
+//! entry never points to data that is not durable.
+//!
+//! There are two modes ([`Durability`]):
+//! - Immediate: the success of a put comes after its index entry.
+//! - Lazy: the success of a put comes before its sync. The put goes into a pending map, and a
+//!   get finds it there until its index entry is written. A batch starts when the interval
+//!   since its first put ends, when the count limit is reached, or at the stop. A batch keeps
+//!   the order data, sync, index entry. Only the batch removes a slot from the map: after the
+//!   index write, or when its sync shows that the blob is lost.
+//!
+//! Faults of a lazy batch: a failed sync or a failed index write removes no slot, and the next
+//! batch tries again. The blobs of the current epoch are still in the open pack of the store,
+//! so a later sync can make them durable. Only a sync that returns another epoch shows that a
+//! blob is lost (the store was opened again). Such a slot leaves the map, and when it is of a
+//! client put, it is counted in [`GroupCommit::lost_puts`].
 
-use crate::engine::blocking;
+use crate::engine::{Durability, blocking};
+use crate::room::Held;
+use futures_util::future::select;
 use slicecache_api::{ActionCache, Blob, ChunkStore, Clock, Entry, EntryKey, Error, Result};
+use std::collections::HashMap;
+use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 /// Commits finished blobs in groups. The queue has no limit of its own: an item is small
 /// and belongs to one open request.
 pub struct GroupCommit {
     queue: mpsc::UnboundedSender<Message>,
     writes: Arc<IndexWrites>,
+    /// `None` in immediate mode.
+    lazy: Option<Arc<Lazy>>,
 }
 
 /// Keeps the removal of a bad index entry away from the puts.
@@ -69,8 +89,19 @@ impl IndexWrites {
     }
 }
 
+/// Where a lazy put comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// A put of a client. Only these count as lost puts.
+    Put,
+    /// A copy from a peer. The peer still has the entry.
+    Copy,
+}
+
 enum Message {
     Put(Item),
+    /// A lazy put is in the pending map.
+    Wake,
     Stop,
 }
 
@@ -80,19 +111,149 @@ struct Item {
     answer: oneshot::Sender<Result<()>>,
 }
 
+/// The state of lazy mode. The pending map is the truth; the queue only wakes the loop.
+struct Lazy {
+    interval: Duration,
+    max_pending: usize,
+    slots: Mutex<Slots>,
+    /// Ends the wait of a batch: at the count limit and at the stop.
+    wake: Notify,
+    /// The number of batches that have ended.
+    batches: watch::Sender<u64>,
+    /// Acknowledged client puts that a sync showed to be lost.
+    lost: AtomicU64,
+    /// True when the loop has ended.
+    ended: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+struct Slots {
+    map: HashMap<EntryKey, Slot>,
+    /// The sequence number of the last slot.
+    last: u64,
+}
+
+/// A lazy put that has no index entry yet.
+struct Slot {
+    blob: Blob,
+    /// A newer put of the same key gets a higher number.
+    seq: u64,
+    origin: Origin,
+    /// The disk space of the put. It is marked as stored after the index write.
+    space: Option<Held>,
+    /// The puts that wait for the end of this slot, because too many puts were pending.
+    waiters: Vec<oneshot::Sender<Result<()>>>,
+}
+
+/// The slots that a batch took out of the map.
+#[derive(Default)]
+struct Done {
+    stored: Vec<Slot>,
+    lost: Vec<Slot>,
+}
+
+impl Lazy {
+    fn new(interval: Duration, max_pending: usize) -> Lazy {
+        Lazy {
+            interval,
+            max_pending: max_pending.max(1),
+            slots: Mutex::default(),
+            wake: Notify::new(),
+            batches: watch::Sender::new(0),
+            lost: AtomicU64::new(0),
+            ended: watch::Sender::new(false),
+        }
+    }
+
+    fn slots(&self) -> MutexGuard<'_, Slots> {
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remove the slot of `key` if it is still the one with `seq`.
+    fn remove_if(&self, key: &EntryKey, seq: u64) -> Option<Slot> {
+        let mut slots = self.slots();
+        match slots.map.get(key) {
+            Some(slot) if slot.seq == seq => slots.map.remove(key),
+            _ => None,
+        }
+    }
+
+    /// Key, sequence number and blob of each slot.
+    fn snapshot(&self) -> Vec<(EntryKey, u64, Blob)> {
+        let slots = self.slots();
+        let each = slots.map.iter();
+        each.map(|(key, slot)| (key.clone(), slot.seq, slot.blob))
+            .collect()
+    }
+}
+
+/// Tells the waiters of [`GroupCommit::stop`] that the lazy loop has ended, also at a panic.
+struct Ended(Arc<Lazy>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.ended.send_replace(true);
+    }
+}
+
+/// What the lazy loop uses.
+struct LazyLoop {
+    messages: mpsc::UnboundedReceiver<Message>,
+    store: Arc<dyn ChunkStore>,
+    index: Arc<dyn ActionCache>,
+    writes: Arc<IndexWrites>,
+    clock: Arc<dyn Clock>,
+    lazy: Arc<Lazy>,
+}
+
+fn stopped() -> Error {
+    Error::Unavailable("the cache has stopped".into())
+}
+
+fn reopened() -> Error {
+    Error::Unavailable("the store was opened again during the put".into())
+}
+
 impl GroupCommit {
-    /// Each group waits for `wait` after its first put, so that more puts can join. Call it
-    /// inside a tokio runtime.
+    /// Each group waits for `wait` after its first put, so that more puts can join (immediate
+    /// mode). In lazy mode, the interval and the count limit of `durability` start a batch.
+    /// Call it inside a tokio runtime.
     pub fn start(
         store: Arc<dyn ChunkStore>,
         index: Arc<dyn ActionCache>,
         clock: Arc<dyn Clock>,
         wait: Duration,
+        durability: Durability,
     ) -> GroupCommit {
         let (queue, messages) = mpsc::unbounded_channel();
         let writes = Arc::new(IndexWrites::default());
-        tokio::spawn(run(messages, store, index, writes.clone(), clock, wait));
-        GroupCommit { queue, writes }
+        let lazy = match durability {
+            Durability::Immediate => {
+                tokio::spawn(run(messages, store, index, writes.clone(), clock, wait));
+                None
+            }
+            Durability::Lazy {
+                interval,
+                max_pending,
+            } => {
+                let lazy = Arc::new(Lazy::new(interval, max_pending));
+                let parts = LazyLoop {
+                    messages,
+                    store,
+                    index,
+                    writes: writes.clone(),
+                    clock,
+                    lazy: lazy.clone(),
+                };
+                tokio::spawn(run_lazy(parts));
+                Some(lazy)
+            }
+        };
+        GroupCommit {
+            queue,
+            writes,
+            lazy,
+        }
     }
 
     pub fn index_writes(&self) -> Arc<IndexWrites> {
@@ -109,16 +270,101 @@ impl GroupCommit {
         let (answer, result) = oneshot::channel();
         // After a stop the item is dropped here, and its answer with it.
         let _ = self.queue.send(Message::Put(Item { key, blob, answer }));
-        async {
-            let stopped = || Error::Unavailable("the cache has stopped".into());
-            result.await.unwrap_or_else(|_| Err(stopped()))
+        async { result.await.unwrap_or_else(|_| Err(stopped())) }
+    }
+
+    /// Put a finished blob in the pending map (lazy mode). It returns before the sync, except
+    /// when at least 4 times the count limit of puts are pending: then it waits for the batch
+    /// of its blob, as in immediate mode.
+    pub(crate) async fn submit_lazy(
+        &self,
+        key: EntryKey,
+        blob: Blob,
+        space: Option<Held>,
+        origin: Origin,
+    ) -> Result<()> {
+        let Some(lazy) = &self.lazy else {
+            return Err(Error::Unavailable("the commit is not lazy".into()));
+        };
+        let (answer, result) = oneshot::channel();
+        let (seq, pending, waits, older) = {
+            let mut slots = lazy.slots();
+            let pending = slots.map.len();
+            let waits = pending >= lazy.max_pending.saturating_mul(4);
+            slots.last += 1;
+            let seq = slots.last;
+            let mut slot = Slot {
+                blob,
+                seq,
+                origin,
+                space,
+                waiters: Vec::new(),
+            };
+            let mut older = slots.map.remove(&key);
+            if let Some(older) = older.as_mut() {
+                // They wait for the newest put of their key.
+                slot.waiters.append(&mut older.waiters);
+            }
+            if waits {
+                slot.waiters.push(answer);
+            }
+            slots.map.insert(key.clone(), slot);
+            (seq, slots.map.len(), waits, older)
+        };
+        drop(older); // its space was not stored; not under the lock of the map
+        // Send after the insert: a closed queue means that the last batch may have run.
+        if self.queue.send(Message::Wake).is_err() {
+            drop(lazy.remove_if(&key, seq));
+            return Err(stopped());
+        }
+        if pending >= lazy.max_pending {
+            lazy.wake.notify_one();
+        }
+        if !waits {
+            return Ok(());
+        }
+        result.await.unwrap_or_else(|_| Err(stopped()))
+    }
+
+    /// The entry of the pending put of `key`, if one has no index entry yet. Read it before
+    /// the index: the batch removes a slot only after its index entry is written.
+    pub fn pending_entry(&self, key: &EntryKey) -> Option<Entry> {
+        let lazy = self.lazy.as_ref()?;
+        let slots = lazy.slots();
+        let Blob { root, len, .. } = slots.map.get(key)?.blob;
+        Some(Entry { root, len })
+    }
+
+    /// The number of lazy puts that have no index entry yet.
+    pub fn pending_len(&self) -> usize {
+        self.lazy.as_ref().map_or(0, |lazy| lazy.slots().map.len())
+    }
+
+    /// The acknowledged client puts that a sync showed to be lost.
+    pub fn lost_puts(&self) -> u64 {
+        self.lazy.as_ref().map_or(0, |lazy| lazy.lost.load(SeqCst))
+    }
+
+    /// Answer the puts that are in the queue now and take no more. In lazy mode, commit the
+    /// pending puts first.
+    pub async fn stop(&self) {
+        let _ = self.queue.send(Message::Stop);
+        match &self.lazy {
+            None => self.queue.closed().await,
+            Some(lazy) => {
+                lazy.wake.notify_one();
+                let mut ended = lazy.ended.subscribe();
+                let _ = ended.wait_for(|ended| *ended).await;
+            }
         }
     }
 
-    /// Answer the puts that are in the queue now and take no more.
-    pub async fn stop(&self) {
-        let _ = self.queue.send(Message::Stop);
-        self.queue.closed().await;
+    /// Wait until `n` lazy batches have ended.
+    #[cfg(test)]
+    async fn batches_ended(&self, n: u64) {
+        let lazy = self.lazy.as_ref().expect("lazy mode");
+        let mut batches = lazy.batches.subscribe();
+        let _ = batches.wait_for(|ended| *ended >= n).await;
     }
 }
 
@@ -142,6 +388,7 @@ async fn run(
         while let Ok(message) = messages.try_recv() {
             match message {
                 Message::Put(item) => group.push(item),
+                Message::Wake => (),
                 Message::Stop => {
                     stopped = true;
                     break;
@@ -155,9 +402,7 @@ async fn run(
         for Item { blob, answer, .. } in group {
             let result = match &synced {
                 Ok(epoch) if *epoch == blob.epoch => Ok(()),
-                Ok(_) => Err(Error::Unavailable(
-                    "the store was opened again during the put".into(),
-                )),
+                Ok(_) => Err(reopened()),
                 Err(e) => Err(e.clone()),
             };
             // Nobody listens when the client went away. The entry is stored all the same.
@@ -189,15 +434,159 @@ fn commit(
     Ok(epoch)
 }
 
+/// The loop of lazy mode: wait for a put, then for the interval or a wake, then run a batch.
+/// While slots are left after a batch (a fault), the next batch comes without a new put.
+async fn run_lazy(mut parts: LazyLoop) {
+    let lazy = parts.lazy.clone();
+    let _ended = Ended(lazy.clone());
+    let mut stopping = false;
+    loop {
+        if lazy.slots().map.is_empty() {
+            match parts.messages.recv().await {
+                Some(Message::Stop) | None => stopping = true,
+                Some(_) => (),
+            }
+        }
+        if !stopping {
+            let woken = pin!(lazy.wake.notified());
+            select(parts.clock.sleep(lazy.interval), woken).await;
+        }
+        while let Ok(message) = parts.messages.try_recv() {
+            stopping |= matches!(message, Message::Stop);
+        }
+        if stopping {
+            // A later put is an error. Each put before this is in the map now.
+            parts.messages.close();
+        }
+
+        let (store, index) = (parts.store.clone(), parts.index.clone());
+        let (writes, batch) = (parts.writes.clone(), lazy.clone());
+        let committed = blocking(move || Ok(commit_lazy(&*store, &*index, &writes, &batch)));
+        let (done, result) = match committed.await {
+            Ok(committed) => committed,
+            Err(e) => (Done::default(), Err(e)),
+        };
+        if let Err(e) = &result {
+            tracing::warn!("a batch of puts was not committed; the next batch tries again: {e}");
+        }
+        finish(&lazy, done);
+        if stopping {
+            give_up(&lazy);
+        }
+        lazy.batches.send_modify(|n| *n += 1);
+        if stopping {
+            return;
+        }
+    }
+}
+
+/// One lazy batch: sync, then the index entries of the blobs that the sync made durable.
+/// The slots that leave the map come back, so that their space is not given back under a lock.
+fn commit_lazy(
+    store: &dyn ChunkStore,
+    index: &dyn ActionCache,
+    writes: &IndexWrites,
+    lazy: &Lazy,
+) -> (Done, Result<()>) {
+    let mut done = Done::default();
+    let _lock = writes.lock();
+    // Inside the lock: a put that comes later gets the next batch.
+    let batch = lazy.snapshot();
+    if batch.is_empty() {
+        return (done, Ok(()));
+    }
+    let epoch = match store.sync() {
+        Ok(epoch) => epoch,
+        Err(e) => return (done, Err(e)),
+    };
+    let (durable, lost): (Vec<_>, Vec<_>) = batch
+        .into_iter()
+        .partition(|(_, _, blob)| blob.epoch == epoch);
+    // No later sync can make these durable.
+    let lost = lost
+        .iter()
+        .filter_map(|(key, seq, _)| lazy.remove_if(key, *seq));
+    done.lost.extend(lost);
+    if durable.is_empty() {
+        return (done, Ok(()));
+    }
+    let entries: Vec<_> = durable
+        .iter()
+        .map(|(key, _, Blob { root, len, .. })| {
+            let entry = Entry {
+                root: *root,
+                len: *len,
+            };
+            (key.clone(), entry)
+        })
+        .collect();
+    let written = index.put_many(&entries);
+    // After the write: a get that sees the new number also sees the new entries.
+    writes.ended.fetch_add(1, SeqCst);
+    if let Err(e) = written {
+        return (done, Err(e));
+    }
+    // After the index write: a get that does not find the slot finds the index entry.
+    let stored = durable
+        .iter()
+        .filter_map(|(key, seq, _)| lazy.remove_if(key, *seq));
+    done.stored.extend(stored);
+    (done, Ok(()))
+}
+
+/// Count the lost slots, mark the space of the stored ones, and answer their waiters.
+fn finish(lazy: &Lazy, done: Done) {
+    let lost = done.lost.iter().filter(|slot| slot.origin == Origin::Put);
+    let lost = lost.count() as u64;
+    if lost > 0 {
+        tracing::warn!("{lost} acknowledged puts are lost, because the store was opened again");
+        lazy.lost.fetch_add(lost, SeqCst);
+    }
+    for slot in done.lost {
+        // Its space drops unmarked, so the room is measured again.
+        for waiter in slot.waiters {
+            let _ = waiter.send(Err(reopened()));
+        }
+    }
+    for mut slot in done.stored {
+        if let Some(space) = &mut slot.space {
+            space.is_stored = true;
+        }
+        for waiter in slot.waiters.drain(..) {
+            let _ = waiter.send(Ok(()));
+        }
+    }
+}
+
+/// After the last batch: a slot that is still in the map cannot be committed any more.
+fn give_up(lazy: &Lazy) {
+    let left: Vec<Slot> = lazy.slots().map.drain().map(|(_, slot)| slot).collect();
+    let lost = left
+        .iter()
+        .filter(|slot| slot.origin == Origin::Put)
+        .count() as u64;
+    if lost > 0 {
+        tracing::warn!("{lost} acknowledged puts are lost, because the last sync failed");
+        lazy.lost.fetch_add(lost, SeqCst);
+    }
+    for slot in left {
+        for waiter in slot.waiters {
+            let _ = waiter.send(Err(stopped()));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{FixedChunker, MemIndex, MemStore, VirtualClock};
     use futures_util::FutureExt;
     use futures_util::future::{BoxFuture, join_all};
-    use slicecache_api::Namespace;
+    use slicecache_api::{Namespace, Root};
 
     const WAIT: Duration = Duration::from_millis(10);
+    const SECOND: Duration = Duration::from_secs(1);
+    const HOUR: Duration = Duration::from_secs(3600);
 
     struct Setup {
         store: MemStore,
@@ -215,7 +604,25 @@ mod tests {
             store,
             index,
             clock,
-            commit: GroupCommit::start(parts.0, parts.1, parts.2, WAIT),
+            commit: GroupCommit::start(parts.0, parts.1, parts.2, WAIT, Durability::Immediate),
+        }
+    }
+
+    /// A setup in lazy mode.
+    fn lazy_setup(interval: Duration, max_pending: usize) -> Setup {
+        let store = MemStore::default();
+        let index = Arc::new(MemIndex::default());
+        let clock = VirtualClock::new();
+        let parts = (Arc::new(store.clone()), index.clone(), clock.clone());
+        let durability = Durability::Lazy {
+            interval,
+            max_pending,
+        };
+        Setup {
+            store,
+            index,
+            clock,
+            commit: GroupCommit::start(parts.0, parts.1, parts.2, WAIT, durability),
         }
     }
 
@@ -240,6 +647,31 @@ mod tests {
 
         fn entry(&self, name: &str) -> Option<Entry> {
             self.index.get(&key(name)).unwrap()
+        }
+
+        /// Store `name` as its own content and submit it lazily. It must be acknowledged at
+        /// once.
+        fn ack(&self, name: &str) -> Blob {
+            let blob = self.blob(name.as_bytes());
+            self.ack_blob(name, blob);
+            blob
+        }
+
+        fn ack_blob(&self, name: &str, blob: Blob) {
+            let put = self.commit.submit_lazy(key(name), blob, None, Origin::Put);
+            assert_eq!(put.now_or_never(), Some(Ok(())), "{name}");
+        }
+
+        /// Let the interval of the next lazy batch end.
+        async fn end_interval(&self) {
+            self.clock.pending(1).await;
+            self.clock.advance(SECOND);
+        }
+
+        fn pending_root(&self, name: &str) -> Option<Root> {
+            self.commit
+                .pending_entry(&key(name))
+                .map(|entry| entry.root)
         }
     }
 
@@ -393,6 +825,41 @@ mod tests {
         let s = setup();
         s.commit.stop().await;
         assert!(matches!(s.submit("key").await, Err(Error::Unavailable(_))));
+        s.commit.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_lazy_put_is_acknowledged_before_its_sync() {
+        let s = lazy_setup(SECOND, 256);
+        s.store.hold_syncs();
+        let blob = s.blob(b"bytes");
+        let put = s.commit.submit_lazy(key("key"), blob, None, Origin::Put);
+        let acked = put.now_or_never();
+        let before = (s.store.syncs(), s.index.len(), s.pending_root("key"));
+        s.end_interval().await;
+        s.store.sync_started(1).await;
+        s.store.release_syncs();
+        assert_eq!(acked, Some(Ok(())));
+        assert_eq!(before, (0, 0, Some(blob.root)));
+        s.commit.batches_ended(1).await;
+        let entry = Entry {
+            root: blob.root,
+            len: blob.len,
+        };
+        assert_eq!((s.entry("key"), s.commit.pending_len()), (Some(entry), 0));
+    }
+
+    #[tokio::test]
+    async fn the_stop_commits_the_pending_puts_at_once() {
+        let s = lazy_setup(HOUR, 256);
+        let blob = s.ack("key");
+        s.commit.stop().await;
+        assert_eq!(s.entry("key").map(|entry| entry.root), Some(blob.root));
+        assert_eq!((s.store.syncs(), s.commit.pending_len()), (1, 0));
+        let late = s.blob(b"late");
+        let put = s.commit.submit_lazy(key("late"), late, None, Origin::Put);
+        assert!(matches!(put.await, Err(Error::Unavailable(_))));
+        assert_eq!(s.commit.pending_len(), 0);
         s.commit.stop().await;
     }
 }

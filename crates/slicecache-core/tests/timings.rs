@@ -6,8 +6,8 @@ use slicecache_api::{
     BodyStream, Cache, EntryKey, Error, Namespace, Op, Outcome, PeerId, StageRecord,
 };
 use slicecache_core::{
-    AskAllPeers, CHECK_EVERY, Chunkers, Engine, FixedChunker, Limits, LruLimit, MemIndex, MemStore,
-    MemTimings, MemTransport, Parts, SizeLimit, VirtualClock,
+    AskAllPeers, CHECK_EVERY, Chunkers, Durability, Engine, FixedChunker, Limits, LruLimit,
+    MemIndex, MemStore, MemTimings, MemTransport, Parts, SizeLimit, VirtualClock,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,6 +29,7 @@ struct Setup {
 const NO_LIMITS: Limits = Limits {
     max_entry_bytes: u64::MAX,
     commit_wait: Duration::ZERO,
+    durability: Durability::Immediate,
 };
 
 fn setup() -> Setup {

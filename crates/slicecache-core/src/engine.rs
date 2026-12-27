@@ -1,4 +1,4 @@
-use crate::commit::GroupCommit;
+use crate::commit::{GroupCommit, Origin};
 use crate::evict::{Evictor, Uses};
 use crate::fetch::Resting;
 use crate::room::{Held, Room};
@@ -54,8 +54,25 @@ pub struct Parts {
 pub struct Limits {
     /// A put with more bytes is refused.
     pub max_entry_bytes: u64,
-    /// How long a put waits for other puts that can share its sync.
+    /// How long a put waits for other puts that can share its sync (immediate mode).
     pub commit_wait: Duration,
+    /// When a put is acknowledged: after its sync, or before it.
+    pub durability: Durability,
+}
+
+/// When a put is acknowledged. The mode is the same for all puts of an engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Durability {
+    /// After the sync of its data and the write of its index entry.
+    Immediate,
+    /// After its last byte is in the store, before the sync. A get finds the put before its
+    /// index entry is written. A batch syncs and writes the index entries when `interval` has
+    /// passed since its first put, or at once when `max_pending` puts wait. A SIGKILL can
+    /// lose the puts that have no sync yet; each of them is then a miss.
+    Lazy {
+        interval: Duration,
+        max_pending: usize,
+    },
 }
 
 /// The cache over the injected parts.
@@ -97,6 +114,7 @@ impl Engine {
             parts.index.clone(),
             parts.clock.clone(),
             limits.commit_wait,
+            limits.durability,
         );
         let counters = Arc::new(Counters::default());
         let mut loops = Vec::new();
@@ -154,8 +172,8 @@ impl Engine {
         self.commit.stop().await;
     }
 
-    /// Read an entry of the store. `Ok(None)` when the index does not have the key. `is_copy`:
-    /// this get has just copied it from a peer.
+    /// Read an entry of the store. `Ok(None)` when the index does not have the key and no
+    /// lazy put of it is pending. `is_copy`: this get has just copied it from a peer.
     ///
     /// The times of the stages `lookup` and `read` go into `tally`. On a hit, the body takes
     /// `tally`, so the record is sent when the body ends or is dropped.
@@ -170,12 +188,18 @@ impl Engine {
         let (key, uses) = (key.clone(), self.uses.clone());
         let now = self.parts.clock.now();
         let clock = tally.as_ref().map(|tally| tally.clock.clone());
+        // Before the index: the batch removes a slot only after its index entry is written.
+        let pending = self.commit.pending_entry(&key);
         let found = blocking(move || {
             let mut stages = Stages::default();
             let found = (|| {
                 let before = writes.ended();
                 let start = time(&clock);
-                let found = index.get(&key)?;
+                let is_pending = pending.is_some();
+                let found = match pending {
+                    Some(entry) => Some(entry),
+                    None => index.get(&key)?,
+                };
                 stages.lookup = since(&clock, start);
                 let Some(entry) = found else {
                     return Ok(None);
@@ -186,8 +210,9 @@ impl Engine {
                 let start = time(&clock);
                 let checked = open_checked(&*store, &entry);
                 stages.read = since(&clock, start);
-                if let Err(Error::Missing | Error::Damaged(_)) = checked {
-                    // Only this entry: a put may have stored a new one meanwhile.
+                if let (Err(Error::Missing | Error::Damaged(_)), false) = (&checked, is_pending) {
+                    // Only this entry: a put may have stored a new one meanwhile. A pending put
+                    // is only for the batch to remove.
                     writes.remove(&*index, &key, &entry, before)?;
                 }
                 checked.map(Some)
@@ -283,22 +308,30 @@ impl Engine {
         let ((blob, space), took) = blob.await?;
         write(tally, took);
         let start = time(&clock);
-        let committed = self.commit_blob(key, blob, space).await;
+        let committed = self.commit_blob(key, blob, space, Origin::Put).await;
         if let Some(tally) = tally {
             tally.stages.sync += since(&clock, start);
         }
         committed
     }
 
-    /// Make a finished blob the entry of `key`. It is durable after that.
+    /// Make a finished blob the entry of `key`. In immediate mode it is durable after that. In
+    /// lazy mode a get finds it after that, and a batch makes it durable later.
     pub(crate) async fn commit_blob(
         &self,
         key: &EntryKey,
         blob: Blob,
         mut space: Option<Held>,
+        origin: Origin,
     ) -> Result<()> {
         if let Some(uses) = &self.uses {
             uses.stored(key, self.parts.clock.now());
+        }
+        if let Durability::Lazy { .. } = self.limits.durability {
+            // The slot keeps the space until its index entry is written.
+            return (self.commit)
+                .submit_lazy(key.clone(), blob, space, origin)
+                .await;
         }
         self.commit.submit(key.clone(), blob).await?;
         if let Some(space) = &mut space {

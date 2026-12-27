@@ -132,6 +132,7 @@ pub fn engine(
     let limits = Limits {
         max_entry_bytes: config.max_entry_bytes,
         commit_wait: COMMIT_WAIT,
+        durability: config.durability,
     };
     let engine = Engine::start(parts, limits);
     if let (Some(node), Some(network)) = (node, network) {

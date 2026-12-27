@@ -3,9 +3,9 @@
 //! Only this file reads the environment.
 
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Args, Parser};
+use clap::{Args, Parser, ValueEnum};
 use serde::Deserialize;
-use slicecache_core::SizeLimit;
+use slicecache_core::{Durability, SizeLimit};
 use slicecache_net_libp2p::GroupKey;
 use slicecache_store_slicefs::StoreFolder;
 use std::collections::BTreeMap;
@@ -13,8 +13,19 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const MAX_ENTRY_BYTES: u64 = 1 << 30;
+
+/// A lazy batch starts at the latest this long after its first put. One batch costs about
+/// 100 ms on macOS (the sync of the data and the commit of the index), so a batch each second
+/// keeps the sync load near a tenth of one disk, and the puts that a SIGKILL can lose are
+/// those of about the last second.
+const SYNC_INTERVAL_MS: u64 = 1000;
+
+/// A lazy batch starts at once when this many puts wait for it. With 4 times this many, a put
+/// waits for its batch, so a disk that stalls cannot make the pending puts grow without end.
+const SYNC_MAX_PENDING: usize = 256;
 
 /// With no size limit set, the cache may use this share of the disk space that it can have
 /// (what it uses and what is free), but at least 10 GiB and at most 200 GiB. One large build
@@ -38,6 +49,19 @@ pub struct Config {
     pub network: Option<Network>,
     /// The file for one JSON line of stage times per request. `None`: no times are taken.
     pub timings: Option<PathBuf>,
+    /// When a put is acknowledged: after its sync, or before it.
+    pub durability: Durability,
+}
+
+/// The value of the setting `durability`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DurabilityMode {
+    /// A put is acknowledged after its data and its index entry are on the disk.
+    Immediate,
+    /// A put is acknowledged before its sync. A SIGKILL can lose the last puts; each of them is
+    /// then a miss.
+    Lazy,
 }
 
 /// How to share the cache with other machines.
@@ -101,18 +125,47 @@ pub struct ConfigArgs {
     /// A file for one JSON line of stage times per request [default: none, off]
     #[arg(long, global = true, value_name = "FILE", env = "SLICECACHE_TIMINGS")]
     timings: Option<PathBuf>,
+    /// When a put is acknowledged: after its sync (immediate), or before it (lazy)
+    /// [default: immediate]
+    #[arg(
+        long,
+        global = true,
+        value_name = "MODE",
+        env = "SLICECACHE_DURABILITY"
+    )]
+    durability: Option<DurabilityMode>,
+    /// Lazy mode: the most time from the first put of a batch to its sync [default: 1000]
+    #[arg(
+        long,
+        global = true,
+        value_name = "MS",
+        env = "SLICECACHE_SYNC_INTERVAL_MS"
+    )]
+    sync_interval_ms: Option<u64>,
+    /// Lazy mode: a batch syncs at once when this many puts wait for it [default: 256]
+    #[arg(
+        long,
+        global = true,
+        value_name = "N",
+        env = "SLICECACHE_SYNC_MAX_PENDING"
+    )]
+    sync_max_pending: Option<usize>,
 }
 
 /// The settings of the environment that the ccache helper gives to the server that it starts.
 /// They decide how the server shares, so a user who shares only through the environment gets a
-/// server that shares. A server that the helper starts also writes the stage times.
-pub const SERVER_SETTINGS: [&str; 6] = [
+/// server that shares. A server that the helper starts also writes the stage times, and syncs
+/// as the settings of durability say.
+pub const SERVER_SETTINGS: [&str; 9] = [
     "SLICECACHE_GROUP_KEY",
     "SLICECACHE_PEERS",
     "SLICECACHE_PEER_PORT",
     "SLICECACHE_MDNS",
     "SLICECACHE_MAX_STORE_BYTES",
     "SLICECACHE_TIMINGS",
+    "SLICECACHE_DURABILITY",
+    "SLICECACHE_SYNC_INTERVAL_MS",
+    "SLICECACHE_SYNC_MAX_PENDING",
 ];
 
 /// The settings that the helper does not give to that server: the store and the config come
@@ -143,6 +196,9 @@ struct FileConfig {
     peers: Option<Vec<String>>,
     peer_port: Option<u16>,
     mdns: Option<bool>,
+    durability: Option<DurabilityMode>,
+    sync_interval_ms: Option<u64>,
+    sync_max_pending: Option<usize>,
 }
 
 /// The settings of a program that has no flags of slicecache.
@@ -385,6 +441,23 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
     };
     // A measurement switch: only a flag or a variable sets it, and no config file.
     let timings = args.timings.as_deref().map(absolute).transpose()?;
+    let interval = args.sync_interval_ms.or(file.sync_interval_ms);
+    let interval = interval.unwrap_or(SYNC_INTERVAL_MS);
+    if interval == 0 {
+        bail!("the setting sync_interval_ms must be at least 1");
+    }
+    let max_pending = args.sync_max_pending.or(file.sync_max_pending);
+    let max_pending = max_pending.unwrap_or(SYNC_MAX_PENDING);
+    if max_pending == 0 {
+        bail!("the setting sync_max_pending must be at least 1");
+    }
+    let durability = match args.durability.or(file.durability) {
+        None | Some(DurabilityMode::Immediate) => Durability::Immediate,
+        Some(DurabilityMode::Lazy) => Durability::Lazy {
+            interval: Duration::from_millis(interval),
+            max_pending,
+        },
+    };
     Ok(Config {
         store,
         socket,
@@ -392,6 +465,7 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         size_limit,
         network,
         timings,
+        durability,
     })
 }
 
@@ -474,7 +548,100 @@ mod tests {
             peer_port: None,
             mdns: None,
             timings: None,
+            durability: None,
+            sync_interval_ms: None,
+            sync_max_pending: None,
         }
+    }
+
+    /// The config of `file`, with `change` made to the flags.
+    fn config(file: &str, change: impl FnOnce(&mut ConfigArgs)) -> Result<Config> {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        std::fs::write(&path, file).unwrap();
+        let mut args = args(path, None);
+        change(&mut args);
+        resolve(args)
+    }
+
+    fn durability(file: &str, change: impl FnOnce(&mut ConfigArgs)) -> Durability {
+        config(file, change).unwrap().durability
+    }
+
+    fn refusal(file: &str, change: impl FnOnce(&mut ConfigArgs)) -> String {
+        let refused = config(file, change)
+            .err()
+            .expect("the config must be refused");
+        format!("{refused:#}")
+    }
+
+    #[test]
+    fn config_with_no_setting_a_put_is_acknowledged_after_its_sync() {
+        assert_eq!(durability("", |_| ()), Durability::Immediate);
+    }
+
+    #[test]
+    fn config_durability_lazy_in_the_file_has_the_default_numbers() {
+        let lazy = Durability::Lazy {
+            interval: Duration::from_millis(1000),
+            max_pending: 256,
+        };
+        assert_eq!(durability("durability = \"lazy\"\n", |_| ()), lazy);
+    }
+
+    #[test]
+    fn config_the_durability_flag_wins_over_the_file() {
+        let flag = |args: &mut ConfigArgs| args.durability = Some(DurabilityMode::Immediate);
+        let file = "durability = \"lazy\"\n";
+        assert_eq!(durability(file, flag), Durability::Immediate);
+        let flag = |args: &mut ConfigArgs| args.durability = Some(DurabilityMode::Lazy);
+        assert!(matches!(durability("", flag), Durability::Lazy { .. }));
+    }
+
+    #[test]
+    fn config_the_sync_numbers_of_the_file_reach_lazy_mode() {
+        let file = "durability = \"lazy\"\nsync_interval_ms = 250\nsync_max_pending = 8\n";
+        let lazy = Durability::Lazy {
+            interval: Duration::from_millis(250),
+            max_pending: 8,
+        };
+        assert_eq!(durability(file, |_| ()), lazy);
+        let flags = |args: &mut ConfigArgs| {
+            args.sync_interval_ms = Some(5);
+            args.sync_max_pending = Some(3);
+        };
+        let lazy = Durability::Lazy {
+            interval: Duration::from_millis(5),
+            max_pending: 3,
+        };
+        assert_eq!(durability(file, flags), lazy);
+    }
+
+    #[test]
+    fn config_an_unknown_durability_is_refused_with_the_file_name() {
+        let text = refusal("durability = \"fast\"\n", |_| ());
+        assert!(text.contains("config.toml, line 1"), "{text}");
+        assert!(text.contains("fast"), "{text}");
+    }
+
+    #[test]
+    fn config_sync_numbers_of_zero_are_refused() {
+        let text = refusal("sync_interval_ms = 0\n", |_| ());
+        assert!(
+            text.contains("sync_interval_ms must be at least 1"),
+            "{text}"
+        );
+        let text = refusal("sync_max_pending = 0\n", |_| ());
+        assert!(
+            text.contains("sync_max_pending must be at least 1"),
+            "{text}"
+        );
+        let flag = |args: &mut ConfigArgs| args.sync_interval_ms = Some(0);
+        let text = refusal("", flag);
+        assert!(
+            text.contains("sync_interval_ms must be at least 1"),
+            "{text}"
+        );
     }
 
     /// The size limit from a flag (or variable) and a config file.

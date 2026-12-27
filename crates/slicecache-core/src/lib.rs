@@ -16,7 +16,7 @@ mod virtual_clock;
 
 pub use clock::SystemClock;
 pub use commit::GroupCommit;
-pub use engine::{Chunkers, Engine, Limits, Parts};
+pub use engine::{Chunkers, Durability, Engine, Limits, Parts};
 pub use evict::{BLIND_FOR, CHECK_EVERY, KEEP_FOR, LruLimit, SizeLimit};
 pub use fetch::{COPY_WAIT, FIND_WAIT, REST};
 pub use mem::{

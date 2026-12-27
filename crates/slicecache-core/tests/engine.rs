@@ -8,9 +8,9 @@ use slicecache_api::{
     PeerId, PeerService, Stats,
 };
 use slicecache_core::{
-    AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Engine, FIND_WAIT, FixedChunker,
-    KEEP_FOR, Limits, LruLimit, MemFrontend, MemIndex, MemStore, MemTransport, Parts, REST,
-    SizeLimit, VirtualClock,
+    AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Durability, Engine, FIND_WAIT,
+    FixedChunker, KEEP_FOR, Limits, LruLimit, MemFrontend, MemIndex, MemStore, MemTransport, Parts,
+    REST, SizeLimit, VirtualClock,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -33,6 +33,7 @@ struct Setup {
 const NO_LIMITS: Limits = Limits {
     max_entry_bytes: u64::MAX,
     commit_wait: Duration::ZERO,
+    durability: Durability::Immediate,
 };
 
 fn setup() -> Setup {
@@ -987,4 +988,27 @@ async fn an_offer_to_a_peer_is_a_use_of_the_entry() {
     s.engine.offer(&key("a")).await.unwrap().unwrap();
     s.engine.stop().await;
     assert_eq!(s.held(), ["b", "a"]);
+}
+
+#[tokio::test]
+async fn a_lazy_engine_serves_its_puts_and_peer_copies_before_their_sync() {
+    let lazy = Limits {
+        durability: Durability::Lazy {
+            interval: Duration::from_secs(3600),
+            max_pending: 256,
+        },
+        ..NO_LIMITS
+    };
+    let (a, b) = (setup(), start(lazy, MemStore::default()));
+    b.connect("a", a.engine.clone());
+    let (copied, own) = (data(MIB + 3), data(70_000));
+    a.put(&key("copied"), &copied).await;
+    b.put(&key("own"), &own).await;
+    assert!(b.get(&key("copied")).await.unwrap() == copied);
+    assert!(b.get(&key("own")).await.unwrap() == own);
+    let stats = b.stats().await;
+    assert_eq!((stats.hits, stats.entries, b.store.syncs()), (2, 0, 0));
+    b.engine.stop().await;
+    assert_eq!((b.stats().await.entries, b.store.syncs()), (2, 1));
+    assert!(b.get(&key("own")).await.unwrap() == own);
 }
