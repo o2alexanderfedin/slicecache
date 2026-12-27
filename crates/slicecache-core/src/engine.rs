@@ -156,51 +156,50 @@ impl Engine {
 
     /// Read an entry of the store. `Ok(None)` when the index does not have the key. `is_copy`:
     /// this get has just copied it from a peer.
-    pub(crate) async fn find(&self, key: &EntryKey, is_copy: bool) -> Result<Option<Hit>> {
-        Ok(self.find_timed(key, is_copy).await?.0)
-    }
-
-    /// [`find`](Self::find), and the times of the stages `lookup` and `read`. They are zero
-    /// when there are no [`Parts::timings`].
-    async fn find_timed(&self, key: &EntryKey, is_copy: bool) -> Result<(Option<Hit>, Stages)> {
+    ///
+    /// The times of the stages `lookup` and `read` go into `tally`. On a hit, the body takes
+    /// `tally` and sends its record when it ends or is dropped.
+    pub(crate) async fn find(
+        &self,
+        key: &EntryKey,
+        is_copy: bool,
+        tally: &mut Option<Tally>,
+    ) -> Result<Option<Hit>> {
         let (store, index) = (self.parts.store.clone(), self.parts.index.clone());
         let writes = self.commit.index_writes();
         let (key, uses) = (key.clone(), self.uses.clone());
         let now = self.parts.clock.now();
-        let clock = self
-            .parts
-            .timings
-            .as_ref()
-            .map(|_| self.parts.clock.clone());
+        let clock = tally.as_ref().map(|tally| tally.clock.clone());
         let found = blocking(move || {
             let mut stages = Stages::default();
-            let time = || clock.as_ref().map(|clock| clock.now());
-            let since = |start: Option<Duration>| match (start, time()) {
-                (Some(start), Some(end)) => end.saturating_sub(start),
-                _ => Duration::ZERO,
-            };
-            let before = writes.ended();
-            let start = time();
-            let found = index.get(&key)?;
-            stages.lookup = since(start);
-            let Some(entry) = found else {
-                return Ok((None, stages));
-            };
-            if let Some(uses) = uses {
-                uses.hit(&key, now);
-            }
-            let start = time();
-            let checked = open_checked(&*store, &entry);
-            stages.read = since(start);
-            if let Err(Error::Missing | Error::Damaged(_)) = checked {
-                // Only this entry: a put may have stored a new one meanwhile.
-                writes.remove(&*index, &key, &entry, before)?;
-            }
-            Ok((Some(checked?), stages))
+            let found = (|| {
+                let before = writes.ended();
+                let start = time(&clock);
+                let found = index.get(&key)?;
+                stages.lookup = since(&clock, start);
+                let Some(entry) = found else {
+                    return Ok(None);
+                };
+                if let Some(uses) = uses {
+                    uses.hit(&key, now);
+                }
+                let start = time(&clock);
+                let checked = open_checked(&*store, &entry);
+                stages.read = since(&clock, start);
+                if let Err(Error::Missing | Error::Damaged(_)) = checked {
+                    // Only this entry: a put may have stored a new one meanwhile.
+                    writes.remove(&*index, &key, &entry, before)?;
+                }
+                checked.map(Some)
+            })();
+            Ok((found, stages))
         });
         let (found, stages) = found.await?;
-        let Some((reader, first)) = found else {
-            return Ok((None, stages));
+        if let Some(tally) = tally {
+            tally.add(&stages);
+        }
+        let Some((reader, first)) = found? else {
+            return Ok(None);
         };
         let len = reader.len();
         let counters = self.counters.clone();
@@ -211,11 +210,20 @@ impl Engine {
             };
             add(served, piece.len() as u64);
         };
+        let outcome = match is_copy {
+            true => Outcome::Peer,
+            false => Outcome::Hit,
+        };
+        let timer = tally.take().map(|tally| BodyTimer {
+            tally,
+            outcome,
+            bytes: len,
+        });
         let hit = Hit {
             len,
-            body: body(reader, first).inspect_ok(count).boxed(),
+            body: body(reader, first, timer).inspect_ok(count).boxed(),
         };
-        Ok((Some(hit), stages))
+        Ok(Some(hit))
     }
 
     async fn store(&self, key: &EntryKey, len: Option<u64>, mut body: BodyStream) -> Result<()> {
@@ -279,29 +287,32 @@ impl Engine {
 #[async_trait]
 impl Cache for Engine {
     async fn get(&self, key: &EntryKey) -> Option<Hit> {
-        let start = self.parts.timings.as_ref().map(|_| self.parts.clock.now());
-        let mut local = None; // the stages of a local miss with no fault
-        match self.find_timed(key, false).await {
-            Ok((Some(hit), stages)) => {
+        let mut tally = self.tally(Op::Get, key);
+        match self.find(key, false, &mut tally).await {
+            Ok(Some(hit)) => {
                 add(&self.counters.hits, 1);
-                self.record(start, key, Outcome::Hit, hit.len, stages);
                 return Some(hit);
             }
-            Ok((None, stages)) => local = Some(stages),
+            Ok(None) => (),
             Err(e) => {
                 tracing::warn!("an entry is a miss because of a fault: {e}");
                 add(&self.counters.errors, 1);
+                fault(&mut tally);
             }
         }
-        let copied = self.get_from_peers(key).await;
+        let copied = self.get_from_peers(key, &mut tally).await;
         let counter = match copied {
             Some(_) => &self.counters.hits,
             None => &self.counters.misses,
         };
         add(counter, 1);
-        // A copy from a peer and a fault get their records later.
-        if let (None, Some(stages)) = (&copied, local) {
-            self.record(start, key, Outcome::Miss, 0, stages);
+        // The body of a copy has taken the tally.
+        if let Some(tally) = &tally {
+            let outcome = match tally.fault {
+                true => Outcome::Error,
+                false => Outcome::Miss,
+            };
+            tally.send(outcome, 0);
         }
         copied
     }
@@ -348,28 +359,96 @@ impl Cache for Engine {
 }
 
 impl Engine {
-    /// Give the record of a get that started at `start` to the [`Parts::timings`]. `start` is
-    /// `None` when there are none.
-    fn record(
-        &self,
-        start: Option<Duration>,
-        key: &EntryKey,
-        outcome: Outcome,
-        bytes: u64,
-        stages: Stages,
-    ) {
-        let (Some(timings), Some(at)) = (&self.parts.timings, start) else {
-            return;
-        };
-        timings.record(StageRecord {
-            op: Op::Get,
-            outcome,
+    /// The record of a request that starts now. `None` when there are no [`Parts::timings`].
+    pub(crate) fn tally(&self, op: Op, key: &EntryKey) -> Option<Tally> {
+        let timings = self.parts.timings.clone()?;
+        let clock = self.parts.clock.clone();
+        Some(Tally {
+            at: clock.now(),
+            timings,
+            clock,
+            op,
             key: key.clone(),
+            stages: Stages::default(),
+            fault: false,
+        })
+    }
+}
+
+/// The record of a get or a put while it runs.
+pub(crate) struct Tally {
+    timings: Arc<dyn Timings>,
+    pub(crate) clock: Arc<dyn Clock>,
+    op: Op,
+    key: EntryKey,
+    /// The time of the clock at the start.
+    at: Duration,
+    pub(crate) stages: Stages,
+    /// The request had a fault.
+    pub(crate) fault: bool,
+}
+
+impl Tally {
+    /// The time since `start`.
+    pub(crate) fn since(&self, start: Duration) -> Duration {
+        self.clock.now().saturating_sub(start)
+    }
+
+    fn add(&mut self, more: &Stages) {
+        let stages = &mut self.stages;
+        stages.lookup += more.lookup;
+        stages.read += more.read;
+        stages.body += more.body;
+        stages.peer += more.peer;
+        stages.write += more.write;
+        stages.sync += more.sync;
+    }
+
+    /// Give the record to the [`Parts::timings`]. Its total ends now.
+    fn send(&self, outcome: Outcome, bytes: u64) {
+        self.timings.record(StageRecord {
+            op: self.op,
+            outcome,
+            key: self.key.clone(),
             bytes,
-            at,
-            stages,
-            total: self.parts.clock.now().saturating_sub(at),
+            at: self.at,
+            stages: self.stages.clone(),
+            total: self.since(self.at),
         });
+    }
+}
+
+/// Mark the request of `tally` as one with a fault.
+pub(crate) fn fault(tally: &mut Option<Tally>) {
+    if let Some(tally) = tally {
+        tally.fault = true;
+    }
+}
+
+/// Adds the time of the reads of a body to the record of its hit, and sends the record when
+/// the body ends or is dropped, so exactly one time.
+struct BodyTimer {
+    tally: Tally,
+    outcome: Outcome,
+    bytes: u64,
+}
+
+impl Drop for BodyTimer {
+    fn drop(&mut self) {
+        self.tally.send(self.outcome, self.bytes);
+    }
+}
+
+/// The time of `clock`. `None` when there is no clock, because there are no timings.
+fn time(clock: &Option<Arc<dyn Clock>>) -> Option<Duration> {
+    clock.as_ref().map(|clock| clock.now())
+}
+
+/// The time of `clock` since `start`. Zero when there is no clock.
+fn since(clock: &Option<Arc<dyn Clock>>, start: Option<Duration>) -> Duration {
+    match (time(clock), start) {
+        (Some(end), Some(start)) => end.saturating_sub(start),
+        _ => Duration::ZERO,
     }
 }
 
@@ -418,22 +497,31 @@ fn open_checked(store: &dyn ChunkStore, entry: &Entry) -> Result<(Box<dyn BlobRe
 }
 
 /// The first window, then the rest of the blob, one window at a time when it is asked for.
-fn body(reader: Box<dyn BlobReader>, first: Bytes) -> BodyStream {
+/// `timer` adds the time of these reads to the body stage.
+fn body(reader: Box<dyn BlobReader>, first: Bytes, timer: Option<BodyTimer>) -> BodyStream {
     let start = first.len() as u64;
-    let rest = stream::try_unfold((reader, start), |(mut reader, offset)| async move {
+    let state = (reader, start, timer);
+    let rest = stream::try_unfold(state, |(mut reader, offset, mut timer)| async move {
+        // At the end, at a fault and at a drop, the timer is dropped and sends its record.
         if offset == reader.len() {
             return Ok(None);
         }
+        // Only the clock goes to the read: a body that is dropped during it sends at once.
+        let clock = timer.as_ref().map(|timer| timer.tally.clock.clone());
         let read = blocking(move || {
+            let start = time(&clock);
             let window = read_window(&mut *reader, offset)?;
-            Ok((reader, window))
+            Ok((reader, window, since(&clock, start)))
         });
-        let (reader, window) = read.await.map_err(|e| {
+        let (reader, window, took) = read.await.map_err(|e| {
             tracing::warn!("an answer breaks off because of a fault: {e}");
             std::io::Error::other(e)
         })?;
+        if let Some(timer) = &mut timer {
+            timer.tally.stages.body += took;
+        }
         let next = offset + window.len() as u64;
-        Ok(Some((window, (reader, next))))
+        Ok(Some((window, (reader, next, timer))))
     });
     stream::iter([Ok(first)]).chain(rest).boxed()
 }
