@@ -464,6 +464,58 @@ fn entries_survive_the_end_of_the_server() {
     assert_eq!(project.stats("hits", 2)["puts"], 0);
 }
 
+/// A project whose puts are lazy, and whose sync interval and limit never start a batch in a
+/// test: only the drain at the end of the server can commit them.
+fn lazy_project() -> Project {
+    let mut project = Project::new();
+    project.env.extend([
+        ("SLICECACHE_DURABILITY", "lazy".into()),
+        ("SLICECACHE_SYNC_INTERVAL_MS", "3600000".into()),
+        ("SLICECACHE_SYNC_MAX_PENDING", "100000".into()),
+    ]);
+    project
+}
+
+/// Build, and check that the two puts are acknowledged and none is committed yet.
+fn lazy_build(project: &Project) {
+    project.clean_build();
+    let stats = project.stats("puts", 2);
+    assert_eq!(stats["entries"], 0, "{stats}");
+    assert_eq!(stats["pending_puts"], 2, "{stats}");
+}
+
+/// After the end of the server: no put waits in the log, and a new server has all of them.
+fn lazy_puts_are_hits(project: &Project) {
+    let log = std::fs::read(project.sandbox.path("store/pending.log")).unwrap();
+    assert!(log.is_empty(), "{}", String::from_utf8_lossy(&log));
+    project.clean_build();
+    let stats = project.stats("hits", 2);
+    assert_eq!(stats["puts"], 0, "{stats}");
+    assert_eq!(stats["lost_puts"], 0, "{stats}");
+    assert_eq!(stats["entries"], 2, "{stats}");
+}
+
+/// The sccache server never stops its engine: it drops it and calls `exit`. The drop commits
+/// the puts.
+#[test]
+fn lazy_puts_survive_the_end_of_the_server() {
+    let project = lazy_project();
+    lazy_build(&project);
+    assert!(project.sccache("--stop-server").status.success());
+    common::wait_for_unlock(&project.sandbox.path("store/daemon.lock")).unwrap();
+    lazy_puts_are_hits(&project);
+}
+
+#[test]
+fn lazy_puts_survive_the_idle_end_of_the_server() {
+    let mut project = lazy_project();
+    project.env.push(("SCCACHE_IDLE_TIMEOUT", "10".into()));
+    lazy_build(&project);
+    // No request to the server from here: each one starts its idle time again.
+    common::wait_for_unlock(&project.sandbox.path("store/daemon.lock")).unwrap();
+    lazy_puts_are_hits(&project);
+}
+
 #[test]
 fn a_store_that_cannot_open_does_not_stop_a_build() {
     let project = Project::new();
