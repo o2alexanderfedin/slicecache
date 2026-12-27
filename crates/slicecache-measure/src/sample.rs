@@ -84,7 +84,8 @@ fn kind_of(frame: &str) -> usize {
         .strip_suffix("_nocancel")
         .or_else(|| symbol.strip_suffix("$NOCANCEL"))
         .unwrap_or(symbol);
-    let name = if has("ZSTD_") {
+    // zstd spends much of its decode time in its Huffman (`HUF_`) and FSE (`FSE_`) parts.
+    let name = if has("ZSTD_") || has("HUF_") || has("FSE_") {
         "decode"
     } else if has("blake3") {
         "check"
@@ -94,7 +95,12 @@ fn kind_of(frame: &str) -> usize {
         "io"
     } else if has("crc32") {
         "crc"
-    } else if has("malloc") || has("free") || has("realloc") {
+    } else if has("malloc")
+        || has("realloc")
+        || symbol == "free"
+        || has("_free")
+        || symbol.starts_with("free_")
+    {
         "alloc"
     } else {
         "other"
@@ -300,6 +306,15 @@ Sort by top of stack, same collapsed (when >= 5):
         assert_eq!(s["busy"], 10);
         assert_eq!(s["kinds"]["check"], 2);
         assert_eq!(s["kinds"]["other"], 8);
+    }
+
+    #[test]
+    fn sample_zstd_huffman_and_fse_leaves_are_decode_and_free_is_a_whole_word() {
+        let text = "Call graph:\n    10 Thread_1\n    + 10 a  (in x)\n    +   3 HUF_decompress4X1_usingDTable_internal  (in x)\n    +   2 FSE_decompress_wksp  (in x)\n    +   1 _free  (in x)\n    +   1 free_tiny  (in x)\n    +   1 szone_free_definite_size  (in x)\n    +   2 freeze_list  (in x)\n";
+        let s = split(text).unwrap();
+        assert_eq!(s["kinds"]["decode"], 5);
+        assert_eq!(s["kinds"]["alloc"], 3);
+        assert_eq!(s["kinds"]["other"], 2);
     }
 
     #[test]
