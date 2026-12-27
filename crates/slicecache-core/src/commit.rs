@@ -1026,7 +1026,6 @@ mod tests {
         assert_eq!((s.index.len(), s.store.syncs()), (1, 1));
     }
 
-    /// The name has no "fn commit_now" in it, so that the plan's check finds the method only.
     #[tokio::test]
     async fn a_commit_now_commits_what_is_pending() {
         let s = lazy_setup(HOUR, 256);
