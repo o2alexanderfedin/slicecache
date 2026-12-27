@@ -19,6 +19,27 @@
 //! so a later sync can make them durable. Only a sync that returns another epoch shows that a
 //! blob is lost (the store was opened again). Such a slot leaves the map, and when it is of a
 //! client put, it is counted in [`GroupCommit::lost_puts`].
+//!
+//! The end of a lazy engine: [`GroupCommit::stop`] closes the queue, takes every message that
+//! is still in it, runs one last batch and returns only after that batch. A put that comes
+//! after the close is refused (`Unavailable`), so no put is acknowledged and then dropped. The
+//! drop of the last engine commits the pending puts with [`GroupCommit::commit_now`], which
+//! needs no runtime (the sccache server ends its runtime and never stops the engine).
+//!
+//! A reopen of the store drops the blobs of the old handle that have no sync. The rule for each
+//! cause of a reopen:
+//! - The collection (`begin_collect`, the only reopen that the engine starts): the pending
+//!   puts are committed first, under the same lock ([`commit_pending_locked`]). Only puts that
+//!   end their blob inside that window are lost, and the next batch counts them.
+//! - Fault reopens, which the store starts by itself in `SliceStore::writable` when its handle
+//!   is stale: a lost lease (another process may collect, so the old handle must not write any
+//!   more), a failed write or sync (its flush already failed), and a damaged read (the store
+//!   marks the handle stale on purpose). The engine has no hook before these, and a flush of
+//!   the old handle would not help: its blobs keep the old epoch, and the epoch filter keeps
+//!   them out of the index. So the unsynced puts of the old handle are lost, the next batch
+//!   counts them as lost puts, and its warn line says "the store was opened again". This is
+//!   the recorded deviation from the CONTEXT decision [Handle drops], per [Fault reopens]. Such
+//!   a put is always a miss, never wrong bytes.
 
 use crate::engine::{Durability, blocking};
 use crate::room::Held;
@@ -38,6 +59,9 @@ pub struct GroupCommit {
     writes: Arc<IndexWrites>,
     /// `None` in immediate mode.
     lazy: Option<Arc<Lazy>>,
+    /// For [`commit_now`](Self::commit_now), which runs without the loop.
+    store: Arc<dyn ChunkStore>,
+    index: Arc<dyn ActionCache>,
 }
 
 /// Keeps the removal of a bad index entry away from the puts.
@@ -112,7 +136,7 @@ struct Item {
 }
 
 /// The state of lazy mode. The pending map is the truth; the queue only wakes the loop.
-struct Lazy {
+pub(crate) struct Lazy {
     interval: Duration,
     max_pending: usize,
     slots: Mutex<Slots>,
@@ -229,7 +253,8 @@ impl GroupCommit {
         let writes = Arc::new(IndexWrites::default());
         let lazy = match durability {
             Durability::Immediate => {
-                tokio::spawn(run(messages, store, index, writes.clone(), clock, wait));
+                let parts = (store.clone(), index.clone(), writes.clone());
+                tokio::spawn(run(messages, parts.0, parts.1, parts.2, clock, wait));
                 None
             }
             Durability::Lazy {
@@ -239,8 +264,8 @@ impl GroupCommit {
                 let lazy = Arc::new(Lazy::new(interval, max_pending));
                 let parts = LazyLoop {
                     messages,
-                    store,
-                    index,
+                    store: store.clone(),
+                    index: index.clone(),
                     writes: writes.clone(),
                     clock,
                     lazy: lazy.clone(),
@@ -253,11 +278,29 @@ impl GroupCommit {
             queue,
             writes,
             lazy,
+            store,
+            index,
         }
     }
 
     pub fn index_writes(&self) -> Arc<IndexWrites> {
         self.writes.clone()
+    }
+
+    /// The state of lazy mode, for [`commit_pending_locked`]. `None` in immediate mode.
+    pub(crate) fn lazy(&self) -> Option<Arc<Lazy>> {
+        self.lazy.clone()
+    }
+
+    /// Commit the pending lazy puts now, without the loop and without a runtime. It blocks for
+    /// one sync. An empty map makes no sync, and immediate mode has nothing to commit.
+    pub fn commit_now(&self) -> Result<()> {
+        let Some(lazy) = &self.lazy else {
+            return Ok(());
+        };
+        let (done, result) = commit_lazy(&*self.store, &*self.index, &self.writes, lazy);
+        finish(lazy, done);
+        result
     }
 
     /// Put a finished blob in the queue, before this returns. The future ends when the blob
@@ -346,7 +389,8 @@ impl GroupCommit {
     }
 
     /// Answer the puts that are in the queue now and take no more. In lazy mode, commit the
-    /// pending puts first.
+    /// pending puts first: this returns after the last batch has ended, and at once when the
+    /// loop has ended already.
     pub async fn stop(&self) {
         let _ = self.queue.send(Message::Stop);
         match &self.lazy {
@@ -441,7 +485,9 @@ async fn run_lazy(mut parts: LazyLoop) {
     let _ended = Ended(lazy.clone());
     let mut stopping = false;
     loop {
-        if lazy.slots().map.is_empty() {
+        // A wake can be old: a batch may have taken its put before the wake was sent. With an
+        // empty map it must not start an interval, so the loop waits again.
+        while !stopping && lazy.slots().map.is_empty() {
             match parts.messages.recv().await {
                 Some(Message::Stop) | None => stopping = true,
                 Some(_) => (),
@@ -466,8 +512,10 @@ async fn run_lazy(mut parts: LazyLoop) {
         }
         stopping |= take_messages(&mut parts.messages);
         if stopping {
-            // A later put is an error. Each put before this is in the map now.
+            // A later put is an error. Each put whose send worked is in the map now. After the
+            // close, tokio takes every message only with `recv` until `None`.
             parts.messages.close();
+            while parts.messages.recv().await.is_some() {}
         }
 
         let (store, index) = (parts.store.clone(), parts.index.clone());
@@ -501,16 +549,41 @@ fn take_messages(messages: &mut mpsc::UnboundedReceiver<Message>) -> bool {
     stop
 }
 
-/// One lazy batch: sync, then the index entries of the blobs that the sync made durable.
-/// The slots that leave the map come back, so that their space is not given back under a lock.
+/// One lazy batch under the lock of `writes`. The slots that leave the map come back, so that
+/// their space is not given back under the lock.
 fn commit_lazy(
     store: &dyn ChunkStore,
     index: &dyn ActionCache,
     writes: &IndexWrites,
     lazy: &Lazy,
 ) -> (Done, Result<()>) {
-    let mut done = Done::default();
     let _lock = writes.lock();
+    commit_batch(store, index, writes, lazy)
+}
+
+/// Commit the pending puts while the caller holds the lock of `writes`
+/// ([`IndexWrites::between_puts`]); that lock is not re-entrant. The collection calls it before
+/// `begin_collect`, so each slot that is in the map now gets its index entry before the reopen.
+pub(crate) fn commit_pending_locked(
+    store: &dyn ChunkStore,
+    index: &dyn ActionCache,
+    writes: &IndexWrites,
+    lazy: &Lazy,
+) -> Result<()> {
+    let (done, result) = commit_batch(store, index, writes, lazy);
+    finish(lazy, done);
+    result
+}
+
+/// One lazy batch: sync, then the index entries of the blobs that the sync made durable. The
+/// caller holds the lock of `writes`. An empty map makes no sync.
+fn commit_batch(
+    store: &dyn ChunkStore,
+    index: &dyn ActionCache,
+    writes: &IndexWrites,
+    lazy: &Lazy,
+) -> (Done, Result<()>) {
+    let mut done = Done::default();
     // Inside the lock: a put that comes later gets the next batch.
     let batch = lazy.snapshot();
     if batch.is_empty() {
@@ -883,6 +956,106 @@ mod tests {
         assert!(matches!(put.await, Err(Error::Unavailable(_))));
         assert_eq!(s.commit.pending_len(), 0);
         s.commit.stop().await;
+    }
+
+    #[tokio::test]
+    async fn stop_commits_the_pending_puts_without_the_interval() {
+        let s = lazy_setup(HOUR, 256);
+        for name in ["a", "b", "c"] {
+            s.ack(name);
+        }
+        s.commit.stop().await;
+        assert_eq!(s.clock.now(), Duration::ZERO);
+        let counts = (s.index.len(), s.store.syncs(), s.commit.pending_len());
+        assert_eq!(counts, (3, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn stop_returns_after_the_last_batch_ends() {
+        let s = lazy_setup(HOUR, 256);
+        s.store.hold_syncs();
+        for name in ["a", "b", "c"] {
+            s.ack(name);
+        }
+        let mut stop = pin!(s.commit.stop());
+        let early = (&mut stop).now_or_never();
+        s.store.sync_started(1).await;
+        // A future that has ended must not be polled again.
+        let during = match early {
+            Some(()) => None,
+            None => (&mut stop).now_or_never(),
+        };
+        s.store.release_syncs();
+        assert_eq!((early, during), (None, None));
+        stop.await;
+        assert_eq!((s.index.len(), s.commit.pending_len()), (3, 0));
+    }
+
+    #[tokio::test]
+    async fn a_put_that_races_the_stop_is_committed_or_refused() {
+        let s = lazy_setup(HOUR, 256);
+        s.store.hold_syncs();
+        for name in ["a", "b", "c"] {
+            s.ack(name);
+        }
+        let mut stop = pin!(s.commit.stop());
+        let early = (&mut stop).now_or_never();
+        s.store.sync_started(1).await;
+        let late = s.blob(b"late");
+        let raced = s.commit.submit_lazy(key("late"), late, None, Origin::Put);
+        let raced = raced.now_or_never();
+        s.store.release_syncs();
+        assert_eq!(early, None);
+        stop.await;
+        let entry = s.entry("late").map(|entry| entry.root);
+        match raced {
+            Some(Ok(())) => assert_eq!(entry, Some(late.root), "acknowledged and dropped"),
+            Some(Err(Error::Unavailable(_))) => assert_eq!(entry, None),
+            other => panic!("the put that raced the stop gave {other:?}"),
+        }
+        assert_eq!((s.index.len() >= 3, s.commit.pending_len()), (true, 0));
+        assert_eq!(s.commit.lost_puts(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_second_stop_returns_at_once() {
+        let s = lazy_setup(HOUR, 256);
+        s.ack("key");
+        s.commit.stop().await;
+        assert_eq!(s.commit.stop().now_or_never(), Some(()));
+        assert_eq!((s.index.len(), s.store.syncs()), (1, 1));
+    }
+
+    /// The name has no "fn commit_now" in it, so that the plan's check finds the method only.
+    #[tokio::test]
+    async fn a_commit_now_commits_what_is_pending() {
+        let s = lazy_setup(HOUR, 256);
+        s.ack("a");
+        s.ack("b");
+        let committed = std::thread::scope(|scope| scope.spawn(|| s.commit.commit_now()).join());
+        assert_eq!(committed.unwrap(), Ok(()));
+        let counts = (s.index.len(), s.commit.pending_len(), s.store.syncs());
+        assert_eq!(counts, (2, 0, 1));
+        // An empty map makes no sync.
+        assert_eq!(s.commit.commit_now(), Ok(()));
+        assert_eq!(s.store.syncs(), 1);
+        // Immediate mode has nothing to commit.
+        assert_eq!(setup().commit.commit_now(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn an_old_wake_with_an_empty_map_starts_no_interval() {
+        let s = lazy_setup(SECOND, 256);
+        s.ack("a");
+        // The loop has not run yet: the slot is committed, and its wake is still queued.
+        assert_eq!(s.commit.commit_now(), Ok(()));
+        tokio::task::yield_now().await;
+        let waits = s.clock.pending(1).now_or_never().is_some();
+        assert!(!waits, "an old wake started an interval with nothing pending");
+        s.ack("b");
+        s.end_interval().await;
+        s.commit.batches_ended(1).await;
+        assert_eq!((s.index.len(), s.store.syncs()), (2, 2));
     }
 
     #[tokio::test]
