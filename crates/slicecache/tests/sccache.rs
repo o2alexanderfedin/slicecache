@@ -513,7 +513,9 @@ fn lazy_puts_survive_the_end_of_the_server() {
 #[test]
 fn lazy_puts_survive_the_idle_end_of_the_server() {
     let mut project = lazy_project();
-    project.env.push(("SCCACHE_IDLE_TIMEOUT", "10".into()));
+    // Long enough for a build and the poll of its puts on a busy machine: an end in the
+    // build would split its puts between two servers.
+    project.env.push(("SCCACHE_IDLE_TIMEOUT", "30".into()));
     lazy_build(&project);
     // No request to the server from here: each one starts its idle time again.
     common::wait_for_unlock(&project.sandbox.path("store/daemon.lock")).unwrap();
