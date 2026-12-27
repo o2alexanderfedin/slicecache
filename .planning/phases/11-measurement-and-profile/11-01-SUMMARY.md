@@ -29,6 +29,7 @@ key-files:
     - crates/slicecache/src/daemon.rs
     - crates/slicecache/src/lib.rs
     - README.md
+    - docs/cpp.md
 decisions:
   - "A get records Hit for a local hit and Miss for a local miss with no peer copy; a peer copy and a fault get no record yet (plan 11-02 adds Peer and Error)"
   - "find() stays as a thin wrapper over find_timed(), so fetch.rs (not in this plan) is unchanged"
@@ -42,11 +43,11 @@ estimate:
   tokens: 80000
   tasks: 2
 actuals:
-  tokens: 9000
+  tokens: 8900    # git diff f94e45d..ffaa278 | wc -c = 35477, / 4
   tasks: 2
-  commits: 3
+  commits: 5
 plan_head_before: f94e45df28f208ee0abd5b60d0f1ef0b7c50a23f
-plan_head_after: ffaa278217fa79472db139065f3f2dd88111a008
+plan_head_after: 33d3e70d552b08dc6493440f7f90fae6659f3f8d
 ---
 
 # Phase 11 Plan 01: Stage timings (SLICECACHE_TIMINGS) Summary
@@ -69,6 +70,8 @@ With `SLICECACHE_TIMINGS=<absolute file>`, the daemon and the sccache server of 
 | 1 (RED) | 7a532d8 | test(11-01): add failing tests for SLICECACHE_TIMINGS through the daemon and the sccache server |
 | 1 | e601f16 | feat(11-01): write a JSON line of stage times per get to SLICECACHE_TIMINGS |
 | 2 | ffaa278 | feat(11-01): harden the timings writer and add the README row |
+| - | cacfc6a | docs(11-01): add the plan summary |
+| - | 33d3e70 | docs(11-01): list SLICECACHE_TIMINGS among the settings the helper passes to its server |
 
 ## Tests run (all at CARGO_BUILD_JOBS=4, nice 15, RUSTC_WRAPPER empty)
 
@@ -79,8 +82,7 @@ With `SLICECACHE_TIMINGS=<absolute file>`, the daemon and the sccache server of 
 - `cargo test -p slicecache --test stats --test sccache`: 4 + 34 passed (no change in hit, miss and stats behaviour)
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean (only the existing warnings of the sccache fork, which is not a workspace member)
 - `cargo fmt --check` on the changed crates: clean
-
-The RED step was not run against the old code: the test file was written and committed first, then the code; the failure before the change is plain (no file would be written).
+- RED check at 7a532d8 (tests only, old code): `cargo test -p slicecache --test timings` gave 1 passed, 2 failed. The daemon test and the sccache-server test failed with "fewer than N get lines" (timings.rs:48); the no-variable test passed, as expected.
 
 ## Deviations from Plan
 
@@ -97,6 +99,17 @@ The RED step was not run against the old code: the test file was written and com
 - **Issue:** the relative-path behaviour needed a test, and `set_var` is unsafe in edition 2024 and racy between tests.
 - **Fix:** the loop over the env paths is now `check_absolute(&ConfigArgs)`, called by `from_environment`; a unit test calls it.
 - **Commit:** e601f16
+
+**3. [Rule 2 - Docs] docs/cpp.md lists SLICECACHE_TIMINGS among the server settings**
+- **Found during:** final check of other places that list the settings
+- **Issue:** docs/cpp.md named the five settings that the ccache helper passes to its server; `SERVER_SETTINGS` now has six.
+- **Fix:** added `SLICECACHE_TIMINGS` to that sentence. docs/cpp.md is not in the plan's file list.
+- **Commit:** 33d3e70
+
+### TDD order
+
+- Task 1: the RED commit (7a532d8) came first, and the RED run was done afterwards by a checkout of 7a532d8 (result above), not before the code was written.
+- Task 2 has no separate RED commit: its unit tests and its code are both in ffaa278.
 
 ### Plan ambiguity resolved
 
@@ -115,4 +128,4 @@ None. `body`, `peer`, `write` and `sync` stay 0 by design until plan 11-02.
 ## Self-Check: PASSED
 
 - Files: crates/slicecache/src/timings.rs, crates/slicecache/tests/timings.rs exist.
-- Commits 7a532d8, e601f16, ffaa278 are ancestors of HEAD; `git rev-list --count f94e45d..ffaa278` = 3.
+- Commits 7a532d8, e601f16, ffaa278, cacfc6a, 33d3e70 are ancestors of HEAD; `git rev-list --count f94e45d..33d3e70` = 5.
