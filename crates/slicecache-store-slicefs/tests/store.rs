@@ -5,7 +5,7 @@ mod common;
 use chunk_store::file::FileWriter;
 use chunk_store::{ChunkStore as SliceFs, Options};
 use common::{Sandbox, files, open, put, read, write, xorshift};
-use slicecache_api::{ChunkStore, Error};
+use slicecache_api::{ChunkStore, Error, Root};
 use slicecache_core::contract::{check_chunk_store, check_exchange};
 use slicecache_store_slicefs::{FastCdcChunker, StoreFolder};
 use std::path::Path;
@@ -135,4 +135,109 @@ fn a_pack_that_is_cut_short_is_healed_by_the_next_put() {
     put(store, &bytes).unwrap();
     store.sync().unwrap();
     assert!(read(store, &root).unwrap() == bytes);
+}
+
+/// The pack files of the store. None before the first pack is written.
+fn pack_files(sandbox: &Sandbox) -> Vec<std::path::PathBuf> {
+    let dir = sandbox.store().join("chunks/pack");
+    if dir.exists() {
+        files(&dir)
+    } else {
+        Vec::new()
+    }
+}
+
+/// What a read of `root` gives. Any other bytes fail the test.
+fn read_or_error(store: &dyn ChunkStore, root: &Root, bytes: &[u8]) -> Option<Error> {
+    match read(store, root) {
+        Ok(read) if read == bytes => None,
+        Ok(read) => panic!(
+            "other bytes: {} bytes, not the {} stored",
+            read.len(),
+            bytes.len()
+        ),
+        Err(error) => Some(error),
+    }
+}
+
+#[test]
+fn a_blob_reads_before_the_sync() {
+    let sandbox = Sandbox::new();
+    let bytes = xorshift(11, 1 << 20);
+    let opened = open(&sandbox);
+    let root = put(&*opened.store, &bytes).unwrap().root;
+    // 1 MiB is far below the size of a full pack, so no pack is on the disk yet.
+    assert_eq!(pack_files(&sandbox), Vec::<std::path::PathBuf>::new());
+    assert_eq!(read_or_error(&*opened.store, &root, &bytes), None);
+}
+
+#[test]
+fn an_unsynced_put_is_gone_after_the_store_opens_again() {
+    let sandbox = Sandbox::new();
+    let (a, b) = (xorshift(21, 1 << 20), xorshift(22, 1 << 20));
+    let opened = open(&sandbox);
+    let a_root = put(&*opened.store, &a).unwrap().root;
+    opened.store.sync().unwrap();
+    // After the sync, so B is only in the open pack.
+    let b_root = put(&*opened.store, &b).unwrap().root;
+    assert_eq!(read_or_error(&*opened.store, &b_root, &b), None);
+    drop(opened);
+
+    let opened = open(&sandbox);
+    assert_eq!(read_or_error(&*opened.store, &a_root, &a), None);
+    let b_read = read_or_error(&*opened.store, &b_root, &b);
+    eprintln!("the unsynced blob after the store opens again: {b_read:?}");
+    assert_eq!(b_read, Some(Error::Missing));
+}
+
+/// Put and sync 1 MiB, close the store, change each pack file, and open the store again.
+/// Returns the error of the read; other bytes fail the test.
+fn read_after_each_pack_changes(seed: u64, change: impl Fn(&std::fs::File, u64)) -> Error {
+    let sandbox = Sandbox::new();
+    let bytes = xorshift(seed, 1 << 20);
+    let opened = open(&sandbox);
+    let root = put(&*opened.store, &bytes).unwrap().root;
+    opened.store.sync().unwrap();
+    drop(opened);
+    let packs = pack_files(&sandbox);
+    assert!(!packs.is_empty(), "the sync writes a pack");
+    for pack in packs {
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(pack)
+            .unwrap();
+        change(&file, file.metadata().unwrap().len());
+    }
+    let opened = open(&sandbox);
+    let error = read_or_error(&*opened.store, &root, &bytes);
+    error.expect("a changed pack must not give the blob")
+}
+
+#[test]
+fn a_pack_cut_short_is_a_miss_and_never_other_bytes() {
+    let error = read_after_each_pack_changes(31, |file, len| file.set_len(len - 100).unwrap());
+    eprintln!("a read after the packs were cut short: {error:?}");
+    assert!(
+        matches!(error, Error::Missing | Error::Damaged(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_changed_byte_in_the_pack_table_is_a_miss() {
+    use std::os::unix::fs::FileExt;
+    let error = read_after_each_pack_changes(32, |file, len| {
+        // The pack ends with its table and a tail of 56 bytes. This is the last byte of the
+        // table (the kind of its last object).
+        let at = len - 57;
+        let mut byte = [0];
+        file.read_exact_at(&mut byte, at).unwrap();
+        file.write_all_at(&[byte[0] ^ 1], at).unwrap();
+    });
+    eprintln!("a read after a byte of each pack table changed: {error:?}");
+    assert!(
+        matches!(error, Error::Missing | Error::Damaged(_)),
+        "{error:?}"
+    );
 }
