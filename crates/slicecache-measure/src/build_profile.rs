@@ -2,14 +2,53 @@
 //! records that `SLICECACHE_TIMINGS` writes, the `/usr/bin/time -p` files and the slicecache
 //! stats. The profile holds only fixed stage names and numbers: no cache key, no output name and
 //! no path.
+//!
+//! The log lines come from `env_logger`: `[<time> <LEVEL> <module>] [<out>]: <message>`, where
+//! `<out>` is the output path of a C/C++ compile or the crate name of a Rust compile. A compile
+//! is the run of lines of one `<out>` from its first stage line to its last; see [`Parser`].
 
-use anyhow::Result;
-use serde::Serialize;
-use serde_json::Value;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
 
 /// The log messages that the parser reads, as format strings of the fork source
 /// (`third_party/sccache`), with the file that holds each. `{}` stands for a value.
-pub const TEMPLATES: &[(&str, &str)] = &[];
+pub const TEMPLATES: &[(&str, &str)] = &[
+    (KEY, "src/compiler/compiler.rs"),
+    (HASH_KEY, "src/compiler/compiler.rs"),
+    (HIT, "src/compiler/compiler.rs"),
+    (MISS, "src/compiler/compiler.rs"),
+    (COMPILE, "src/compiler/compiler.rs"),
+    (ARTIFACT, "src/compiler/compiler.rs"),
+    (EXTRACT, "src/compiler/compiler.rs"),
+    (CACHE_WRITE, "src/server.rs"),
+    (DEP_INFO, "src/compiler/rust.rs"),
+    (FILE_NAMES, "src/compiler/rust.rs"),
+    (HASH_EXTERNS, "src/compiler/rust.rs"),
+    (HASH_SOURCES, "src/compiler/rust.rs"),
+    (DEP_INFO_REUSED, "src/compiler/rust.rs"),
+];
+
+const KEY: &str = "generate_hash_key took {}";
+const HASH_KEY: &str = "Hash key: {}";
+const HIT: &str = "Cache hit in {}";
+const MISS: &str = "Cache miss in {}";
+const COMPILE: &str = "Compiled in {}, storing in cache";
+const ARTIFACT: &str = "Created cache artifact in {}";
+const EXTRACT: &str = "Extracted outputs in {}";
+const CACHE_WRITE: &str = "Cache write finished in {}";
+const DEP_INFO: &str = "dep-info run took {}";
+const FILE_NAMES: &str = "file-names run took {}";
+const HASH_EXTERNS: &str = "hashing {} externs took {}";
+const HASH_SOURCES: &str = "hashing {} source files took {}";
+const DEP_INFO_REUSED: &str = "dep-info reused";
+
+/// The namespaces in which `slicecache-sccache` stores the entries of sccache.
+const SCCACHE_NAMESPACES: [&str; 2] = ["sccache-plain", "sccache-zstd"];
+
+/// The stage record format version that this parser reads.
+const RECORD_VERSION: u64 = 1;
 
 /// The inputs of one profile. Only the log is required.
 #[derive(Debug, Default)]
@@ -42,23 +81,816 @@ pub struct Dist {
 }
 
 /// Parse a log duration `<secs>.<frac> s` (any number of fraction digits) to microseconds.
-pub fn parse_duration_us(_text: &str) -> Option<u64> {
-    todo!()
+/// Digits after the sixth are cut.
+pub fn parse_duration_us(text: &str) -> Option<u64> {
+    let number = text.strip_suffix(" s")?;
+    let (secs, frac) = number.split_once('.').unwrap_or((number, ""));
+    if secs.is_empty() || !secs.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut micros = String::from(&frac[..frac.len().min(6)]);
+    while micros.len() < 6 {
+        micros.push('0');
+    }
+    Some(secs.parse::<u64>().ok()? * 1_000_000 + micros.parse::<u64>().ok()?)
 }
 
 /// Parse a `ps -o cputime=` text `[[dd-]hh:]mm:ss.ss` to seconds.
-pub fn parse_cputime(_text: &str) -> Result<f64> {
-    todo!()
+pub fn parse_cputime(text: &str) -> Result<f64> {
+    let text = text.trim();
+    let bad = || anyhow::anyhow!("not a ps cputime: {text:?}");
+    let (days, rest) = match text.split_once('-') {
+        Some((d, rest)) => (d.parse::<f64>().map_err(|_| bad())?, rest),
+        None => (0.0, text),
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let num = |s: &str| s.parse::<f64>().map_err(|_| bad());
+    let (hours, mins, secs) = match parts.as_slice() {
+        [m, s] => (0.0, num(m)?, num(s)?),
+        [h, m, s] => (num(h)?, num(m)?, num(s)?),
+        _ => return Err(bad()),
+    };
+    Ok(((days * 24.0 + hours) * 60.0 + mins) * 60.0 + secs)
 }
 
 /// The distribution of durations in microseconds, with nearest-rank percentiles.
-pub fn dist(_values_us: &[u64]) -> Dist {
-    todo!()
+pub fn dist(values_us: &[u64]) -> Dist {
+    let mut sorted = values_us.to_vec();
+    sorted.sort_unstable();
+    let n = sorted.len();
+    let sum: u64 = sorted.iter().sum();
+    let ms = |us: u64| us as f64 / 1000.0;
+    let rank = |p: f64| -> f64 {
+        if n == 0 {
+            return 0.0;
+        }
+        let r = ((p / 100.0) * n as f64).ceil() as usize;
+        ms(sorted[r.clamp(1, n) - 1])
+    };
+    Dist {
+        n,
+        sum_s: sum as f64 / 1e6,
+        mean_ms: if n == 0 { 0.0 } else { ms(sum) / n as f64 },
+        p50_ms: rank(50.0),
+        p90_ms: rank(90.0),
+        max_ms: sorted.last().map_or(0.0, |&v| ms(v)),
+    }
 }
 
 /// Make the profile of one build.
-pub fn profile(_inputs: &Inputs) -> Result<Value> {
-    todo!()
+pub fn profile(inputs: &Inputs) -> Result<Value> {
+    let parsed = Parser::parse(&inputs.log);
+    let records = match &inputs.timings {
+        Some(text) => Some(Records::parse(text)?),
+        None => None,
+    };
+    let stats = match &inputs.stats {
+        Some(text) => Some(serde_json::from_str::<StatsCounts>(text).context("parse the stats")?),
+        None => None,
+    };
+    let cpu = cpu_split(inputs)?;
+
+    let mut groups = Groups::default();
+    for &(stage, us) in &parsed.loose {
+        groups.add("all", stage, us);
+    }
+    for compile in &parsed.compiles {
+        let group = compile.outcome.map(Outcome::group);
+        for &(stage, us) in &compile.stages {
+            groups.add("all", stage, us);
+            if let Some(g) = group {
+                groups.add(g, stage, us);
+            }
+        }
+    }
+
+    // Join the records to the compiles by key.
+    let empty = Records::default();
+    let recs = records.as_ref().unwrap_or(&empty);
+    let mut by_key: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, c) in parsed.compiles.iter().enumerate() {
+        if let (false, Some(key)) = (c.ambiguous, &c.key) {
+            by_key.entry(key.as_str()).or_default().push(i);
+        }
+    }
+    let mut joined: Vec<Vec<&Record>> = vec![Vec::new(); parsed.compiles.len()];
+    let mut unjoined = 0usize;
+    for rec in &recs.list {
+        for (stage, us) in rec.stages() {
+            groups.add("all", stage, us);
+        }
+        let target = SCCACHE_NAMESPACES
+            .contains(&rec.ns.as_str())
+            .then(|| unhex(&rec.key))
+            .flatten()
+            .and_then(|key| by_key.get(key.as_str()))
+            .and_then(|list| {
+                // The first compile of this key with no record of this op, else the last.
+                list.iter()
+                    .copied()
+                    .find(|&i| joined[i].iter().all(|r| r.op != rec.op))
+                    .or(list.last().copied())
+            });
+        match target {
+            Some(i) => joined[i].push(rec),
+            None => unjoined += 1,
+        }
+    }
+    let mut joined_compiles = 0usize;
+    for (compile, recs) in parsed.compiles.iter().zip(&joined) {
+        if recs.is_empty() {
+            continue;
+        }
+        joined_compiles += 1;
+        let Some(outcome) = compile.outcome else {
+            continue;
+        };
+        for rec in recs {
+            for (stage, us) in rec.stages() {
+                groups.add(outcome.group(), stage, us);
+            }
+        }
+        // The time sccache spends around the storage get of a hit: unzip and copy.
+        let get_total: u64 = recs
+            .iter()
+            .filter(|r| r.op == Op::Get)
+            .map(|r| r.total_us)
+            .sum();
+        let hit_us = compile.stage(Stage::Hit);
+        if let (Outcome::Hit, Some(hit_us), true) =
+            (outcome, hit_us, recs.iter().any(|r| r.op == Op::Get))
+        {
+            let other = hit_us.saturating_sub(get_total);
+            groups.add("hit", Stage::Other, other);
+            groups.add("all", Stage::Other, other);
+        }
+    }
+
+    let mut reasons: Vec<&str> = Vec::new();
+    match (&stats, &records) {
+        (Some(stats), _) => reasons.extend(check_records(recs, stats)),
+        (None, Some(_)) => reasons.push("records: no stats"),
+        (None, None) => {}
+    }
+
+    Ok(json!({
+        "v": 1,
+        "cpu": cpu,
+        "compiles": {
+            "count": parsed.compiles.len(),
+            "hits": parsed.hits,
+            "misses": parsed.misses,
+            "joined": joined_compiles,
+            "ambiguous": parsed.compiles.iter().filter(|c| c.ambiguous).count(),
+            "unjoined_records": unjoined,
+        },
+        "stages": groups.finish(),
+        "rust": { "dep_info_reused": parsed.dep_info_reused },
+        "records": {
+            "gets": recs.list.iter().filter(|r| r.op == Op::Get).count(),
+            "puts": recs.list.iter().filter(|r| r.op == Op::Put).count(),
+            "dropped": recs.dropped,
+            "by_outcome": recs.by_outcome(),
+        },
+        "valid": reasons.is_empty(),
+        "invalid_reasons": reasons,
+    }))
+}
+
+/// The record check: each failed rule gives one reason.
+fn check_records(recs: &Records, stats: &StatsCounts) -> Vec<&'static str> {
+    let count = |op: Op, outcomes: &[&str]| {
+        recs.list
+            .iter()
+            .filter(|r| r.op == op && outcomes.contains(&r.outcome.as_str()))
+            .count() as u64
+    };
+    let mut reasons = Vec::new();
+    if count(Op::Get, &["hit", "peer"]) != stats.hits {
+        reasons.push("records: hits");
+    }
+    if count(Op::Put, &["stored"]) != stats.puts {
+        reasons.push("records: puts");
+    }
+    if count(Op::Get, &["miss", "error"]) > stats.misses {
+        reasons.push("records: misses");
+    }
+    if recs.dropped > 0 {
+        reasons.push("records: dropped");
+    }
+    reasons
+}
+
+/// The counts of `slicecache stats --json` that the record check uses.
+#[derive(Deserialize)]
+struct StatsCounts {
+    hits: u64,
+    misses: u64,
+    puts: u64,
+}
+
+/// The CPU split of one build, in seconds. A number whose inputs are missing is `None`.
+#[derive(Debug, Default, Serialize)]
+struct Cpu {
+    wall_s: Option<f64>,
+    build_s: Option<f64>,
+    client_s: Option<f64>,
+    client_files: Option<usize>,
+    build_other_s: Option<f64>,
+    server_total_s: Option<f64>,
+    server_own_s: Option<f64>,
+    compiler_s: Option<f64>,
+    total_s: Option<f64>,
+}
+
+fn cpu_split(inputs: &Inputs) -> Result<Cpu> {
+    let round = |x: f64| (x * 1e6).round() / 1e6;
+    let build = inputs
+        .build_time
+        .as_deref()
+        .map(TimeFile::parse)
+        .transpose()?;
+    let server = inputs
+        .server_time
+        .as_deref()
+        .map(TimeFile::parse)
+        .transpose()?;
+    let own = inputs
+        .server_own
+        .as_deref()
+        .map(parse_cputime)
+        .transpose()?;
+    let client = match &inputs.client_times {
+        Some(texts) => {
+            let mut sum = 0.0;
+            for (i, text) in texts.iter().enumerate() {
+                sum += TimeFile::parse(text)
+                    .with_context(|| format!("client time file {}", i + 1))?
+                    .cpu();
+            }
+            Some(sum)
+        }
+        None => None,
+    };
+    let build_s = build.as_ref().map(TimeFile::cpu);
+    let server_s = server.as_ref().map(TimeFile::cpu);
+    let both = |a: Option<f64>, b: Option<f64>, f: fn(f64, f64) -> f64| Some(f(a?, b?));
+    Ok(Cpu {
+        wall_s: build.as_ref().and_then(|t| t.real).map(round),
+        build_s: build_s.map(round),
+        client_s: client.map(round),
+        client_files: inputs.client_times.as_ref().map(Vec::len),
+        build_other_s: both(build_s, client, |a, b| a - b).map(round),
+        server_total_s: server_s.map(round),
+        server_own_s: own.map(round),
+        compiler_s: both(server_s, own, |a, b| a - b).map(round),
+        total_s: both(build_s, server_s, |a, b| a + b).map(round),
+    })
+}
+
+/// The output of `/usr/bin/time -p`.
+struct TimeFile {
+    real: Option<f64>,
+    user: f64,
+    sys: f64,
+}
+
+impl TimeFile {
+    fn parse(text: &str) -> Result<TimeFile> {
+        let mut values: HashMap<&str, f64> = HashMap::new();
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            if let (Some(name @ ("real" | "user" | "sys")), Some(v), None) =
+                (words.next(), words.next(), words.next())
+                && let Ok(v) = v.parse::<f64>()
+            {
+                values.insert(name, v);
+            }
+        }
+        let (Some(&user), Some(&sys)) = (values.get("user"), values.get("sys")) else {
+            bail!("a time file has no `user` and `sys` lines (expected `/usr/bin/time -p` output)");
+        };
+        Ok(TimeFile {
+            real: values.get("real").copied(),
+            user,
+            sys,
+        })
+    }
+
+    fn cpu(&self) -> f64 {
+        self.user + self.sys
+    }
+}
+
+/// The stages of the profile. The names are the keys of the output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    Key,
+    Hit,
+    Miss,
+    Compile,
+    Artifact,
+    CacheWrite,
+    Extract,
+    DepInfo,
+    FileNames,
+    HashExterns,
+    HashSources,
+    Lookup,
+    Read,
+    Body,
+    Peer,
+    Write,
+    Sync,
+    GetTotal,
+    PutTotal,
+    Other,
+}
+
+impl Stage {
+    fn name(self) -> &'static str {
+        match self {
+            Stage::Key => "key",
+            Stage::Hit => "hit",
+            Stage::Miss => "miss",
+            Stage::Compile => "compile",
+            Stage::Artifact => "artifact",
+            Stage::CacheWrite => "cache_write",
+            Stage::Extract => "extract",
+            Stage::DepInfo => "dep_info",
+            Stage::FileNames => "file_names",
+            Stage::HashExterns => "hash_externs",
+            Stage::HashSources => "hash_sources",
+            Stage::Lookup => "lookup",
+            Stage::Read => "read",
+            Stage::Body => "body",
+            Stage::Peer => "peer",
+            Stage::Write => "write",
+            Stage::Sync => "sync",
+            Stage::GetTotal => "get_total",
+            Stage::PutTotal => "put_total",
+            Stage::Other => "other",
+        }
+    }
+
+    /// A stage that runs before the cache lookup of a compile.
+    fn before_lookup(self) -> bool {
+        matches!(
+            self,
+            Stage::Key
+                | Stage::DepInfo
+                | Stage::FileNames
+                | Stage::HashExterns
+                | Stage::HashSources
+        )
+    }
+
+    /// For a stage after the lookup: the outcome of the compiles it belongs to.
+    fn after_lookup(self) -> Option<Outcome> {
+        match self {
+            Stage::Compile | Stage::Artifact | Stage::CacheWrite => Some(Outcome::Miss),
+            Stage::Extract => Some(Outcome::Hit),
+            _ => None,
+        }
+    }
+
+    /// The last line of a compile with this outcome.
+    fn ends_compile(self) -> bool {
+        matches!(self, Stage::CacheWrite | Stage::Extract)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Hit,
+    Miss,
+}
+
+impl Outcome {
+    fn group(self) -> &'static str {
+        match self {
+            Outcome::Hit => "hit",
+            Outcome::Miss => "miss",
+        }
+    }
+}
+
+/// One line of the log that the parser reads.
+#[derive(Debug, PartialEq)]
+enum Event {
+    Stage(Stage, u64),
+    HashKey(String),
+    DepInfoReused,
+}
+
+/// Split `[<time> <LEVEL> <module>] [<out>]: <message>` into `<out>` and `<message>`.
+fn split_line(line: &str) -> Option<(&str, &str)> {
+    if !line.starts_with('[') {
+        return None;
+    }
+    let rest = &line[line.find("] [")? + 3..];
+    let end = rest.find("]: ")?;
+    Some((&rest[..end], &rest[end + 3..]))
+}
+
+/// Match `message` against a template with `{}` holes; give the text of each hole (not empty).
+fn match_template<'a>(template: &str, message: &'a str) -> Option<Vec<&'a str>> {
+    let mut literals = template.split("{}");
+    let first = literals.next().unwrap_or("");
+    let mut rest = message.strip_prefix(first)?;
+    let literals: Vec<&str> = literals.collect();
+    let mut holes = Vec::new();
+    for (i, lit) in literals.iter().enumerate() {
+        let hole = if i + 1 == literals.len() {
+            let hole = rest.strip_suffix(lit)?;
+            rest = "";
+            hole
+        } else {
+            let at = rest.find(lit)?;
+            let hole = &rest[..at];
+            rest = &rest[at + lit.len()..];
+            hole
+        };
+        if hole.is_empty() {
+            return None;
+        }
+        holes.push(hole);
+    }
+    rest.is_empty().then_some(holes)
+}
+
+fn parse_event(message: &str) -> Option<Event> {
+    const TIMED: [(&str, Stage); 11] = [
+        (KEY, Stage::Key),
+        (HIT, Stage::Hit),
+        (MISS, Stage::Miss),
+        (COMPILE, Stage::Compile),
+        (ARTIFACT, Stage::Artifact),
+        (EXTRACT, Stage::Extract),
+        (CACHE_WRITE, Stage::CacheWrite),
+        (DEP_INFO, Stage::DepInfo),
+        (FILE_NAMES, Stage::FileNames),
+        (HASH_EXTERNS, Stage::HashExterns),
+        (HASH_SOURCES, Stage::HashSources),
+    ];
+    if message == DEP_INFO_REUSED {
+        return Some(Event::DepInfoReused);
+    }
+    if let Some(holes) = match_template(HASH_KEY, message) {
+        return Some(Event::HashKey(holes[0].to_string()));
+    }
+    TIMED.iter().find_map(|&(template, stage)| {
+        let holes = match_template(template, message)?;
+        Some(Event::Stage(stage, parse_duration_us(holes.last()?)?))
+    })
+}
+
+/// One compile: the lines of one `<out>` from its first stage line to its last.
+#[derive(Debug, Default)]
+struct Compile {
+    key: Option<String>,
+    outcome: Option<Outcome>,
+    stages: Vec<(Stage, u64)>,
+    ambiguous: bool,
+}
+
+impl Compile {
+    fn has(&self, stage: Stage) -> bool {
+        self.stages.iter().any(|&(s, _)| s == stage)
+    }
+
+    fn stage(&self, stage: Stage) -> Option<u64> {
+        self.stages
+            .iter()
+            .find(|&&(s, _)| s == stage)
+            .map(|&(_, us)| us)
+    }
+}
+
+/// The log parser. Per `<out>` it keeps one open compile and the compiles that are closed but
+/// still wait for a last line (the write of a miss, the extract of a hit).
+///
+/// - A line from before the lookup (Rust stages, `generate_hash_key took`) opens a new compile
+///   when the open one already had its lookup (the old one closes), or already had this stage or
+///   its key line (then two compiles of the same `<out>` overlap, and both are marked
+///   ambiguous; while the open compile is ambiguous, such lines go into it).
+/// - A hit or miss line goes to the open compile; a second one marks it ambiguous.
+/// - A line from after the lookup goes to the open compile, else to the oldest closed compile of
+///   the same `<out>`, whose outcome fits and that lacks the stage. With no such compile it
+///   counts only in the `all` sums.
+#[derive(Default)]
+struct Parser {
+    compiles: Vec<Compile>,
+    open: HashMap<String, usize>,
+    pending: HashMap<String, Vec<usize>>,
+    loose: Vec<(Stage, u64)>,
+    hits: u64,
+    misses: u64,
+    dep_info_reused: u64,
+}
+
+impl Parser {
+    fn parse(log: &str) -> Parser {
+        let mut parser = Parser::default();
+        for line in log.lines() {
+            if let Some((out, message)) = split_line(line)
+                && let Some(event) = parse_event(message)
+            {
+                parser.event(out, event);
+            }
+        }
+        parser
+    }
+
+    fn new_compile(&mut self, out: &str) -> usize {
+        self.compiles.push(Compile::default());
+        let i = self.compiles.len() - 1;
+        self.open.insert(out.to_string(), i);
+        i
+    }
+
+    fn close(&mut self, out: &str) {
+        if let Some(i) = self.open.remove(out) {
+            let c = &self.compiles[i];
+            if c.outcome.is_some() && !c.stages.iter().any(|&(s, _)| s.ends_compile()) {
+                self.pending.entry(out.to_string()).or_default().push(i);
+            }
+        }
+    }
+
+    /// The compile that takes a line from before the lookup with this stage (`None` for the key
+    /// line and the reuse line, which only open a compile when none is open).
+    fn before_lookup(&mut self, out: &str, stage: Option<Stage>) -> usize {
+        let Some(&i) = self.open.get(out) else {
+            return self.new_compile(out);
+        };
+        let c = &self.compiles[i];
+        if c.outcome.is_some() {
+            self.close(out);
+            return self.new_compile(out);
+        }
+        let again = match stage {
+            Some(s) => c.has(s) || c.has(Stage::Key),
+            None => false,
+        };
+        if again && !c.ambiguous {
+            self.compiles[i].ambiguous = true;
+            let j = self.new_compile(out);
+            self.compiles[j].ambiguous = true;
+            return j;
+        }
+        i
+    }
+
+    fn event(&mut self, out: &str, event: Event) {
+        match event {
+            Event::DepInfoReused => {
+                self.dep_info_reused += 1;
+                self.before_lookup(out, None);
+            }
+            Event::HashKey(key) => {
+                let i = self.before_lookup(out, None);
+                let c = &mut self.compiles[i];
+                match &c.key {
+                    None => c.key = Some(key),
+                    Some(_) => c.ambiguous = true,
+                }
+            }
+            Event::Stage(stage, us) if stage.before_lookup() => {
+                let i = self.before_lookup(out, Some(stage));
+                self.compiles[i].stages.push((stage, us));
+            }
+            Event::Stage(stage @ (Stage::Hit | Stage::Miss), us) => {
+                let outcome = if stage == Stage::Hit {
+                    self.hits += 1;
+                    Outcome::Hit
+                } else {
+                    self.misses += 1;
+                    Outcome::Miss
+                };
+                let i = match self.open.get(out) {
+                    None => self.new_compile(out),
+                    Some(&i) if self.compiles[i].outcome.is_some() => {
+                        self.compiles[i].ambiguous = true;
+                        i
+                    }
+                    Some(&i) => i,
+                };
+                let c = &mut self.compiles[i];
+                c.outcome.get_or_insert(outcome);
+                c.stages.push((stage, us));
+            }
+            Event::Stage(stage, us) => self.after_lookup(out, stage, us),
+        }
+    }
+
+    fn after_lookup(&mut self, out: &str, stage: Stage, us: u64) {
+        let want = stage.after_lookup();
+        let fits = |c: &Compile| c.outcome.is_some() && c.outcome == want && !c.has(stage);
+        let open = self
+            .open
+            .get(out)
+            .copied()
+            .filter(|&i| fits(&self.compiles[i]));
+        let target = open.or_else(|| {
+            let list = self.pending.get(out)?;
+            list.iter().copied().find(|&i| fits(&self.compiles[i]))
+        });
+        let Some(i) = target else {
+            self.loose.push((stage, us));
+            return;
+        };
+        self.compiles[i].stages.push((stage, us));
+        if stage.ends_compile() {
+            if open.is_some() {
+                self.open.remove(out);
+            } else if let Some(list) = self.pending.get_mut(out) {
+                list.retain(|&j| j != i);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Get,
+    Put,
+}
+
+/// One stage record (format version 1).
+#[derive(Debug)]
+struct Record {
+    op: Op,
+    outcome: String,
+    ns: String,
+    key: String,
+    lookup_us: u64,
+    read_us: u64,
+    body_us: u64,
+    peer_us: u64,
+    write_us: u64,
+    sync_us: u64,
+    total_us: u64,
+}
+
+impl Record {
+    /// The stages that ran for this record: a get has lookup and total, a hit also read and
+    /// body, a peer get also peer; a put has write, sync and total.
+    fn stages(&self) -> Vec<(Stage, u64)> {
+        match self.op {
+            Op::Get => {
+                let mut v = vec![(Stage::Lookup, self.lookup_us)];
+                if matches!(self.outcome.as_str(), "hit" | "peer") {
+                    v.push((Stage::Read, self.read_us));
+                    v.push((Stage::Body, self.body_us));
+                }
+                if self.outcome == "peer" {
+                    v.push((Stage::Peer, self.peer_us));
+                }
+                v.push((Stage::GetTotal, self.total_us));
+                v
+            }
+            Op::Put => vec![
+                (Stage::Write, self.write_us),
+                (Stage::Sync, self.sync_us),
+                (Stage::PutTotal, self.total_us),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawRecord {
+    v: u64,
+    op: String,
+    outcome: Option<String>,
+    ns: Option<String>,
+    key: Option<String>,
+    lookup_us: Option<u64>,
+    read_us: Option<u64>,
+    body_us: Option<u64>,
+    peer_us: Option<u64>,
+    write_us: Option<u64>,
+    sync_us: Option<u64>,
+    total_us: Option<u64>,
+    count: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+struct Records {
+    list: Vec<Record>,
+    dropped: u64,
+}
+
+impl Records {
+    fn parse(text: &str) -> Result<Records> {
+        let mut records = Records::default();
+        for (n, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let line_no = n + 1;
+            let raw: RawRecord = serde_json::from_str(line)
+                .with_context(|| format!("stage record line {line_no} is not a record"))?;
+            if raw.v != RECORD_VERSION {
+                bail!(
+                    "stage record line {line_no} has format version {}; this tool reads version {RECORD_VERSION}",
+                    raw.v
+                );
+            }
+            let need = |v: Option<u64>, name: &str| {
+                v.with_context(|| format!("stage record line {line_no} has no `{name}`"))
+            };
+            let op = match raw.op.as_str() {
+                "dropped" => {
+                    records.dropped = records.dropped.max(need(raw.count, "count")?);
+                    continue;
+                }
+                "get" => Op::Get,
+                "put" => Op::Put,
+                other => bail!("stage record line {line_no} has an unknown op {other:?}"),
+            };
+            let text = |v: Option<String>, name: &str| {
+                v.with_context(|| format!("stage record line {line_no} has no `{name}`"))
+            };
+            records.list.push(Record {
+                op,
+                outcome: text(raw.outcome, "outcome")?,
+                ns: text(raw.ns, "ns")?,
+                key: text(raw.key, "key")?,
+                lookup_us: need(raw.lookup_us, "lookup_us")?,
+                read_us: need(raw.read_us, "read_us")?,
+                body_us: need(raw.body_us, "body_us")?,
+                peer_us: need(raw.peer_us, "peer_us")?,
+                write_us: need(raw.write_us, "write_us")?,
+                sync_us: need(raw.sync_us, "sync_us")?,
+                total_us: need(raw.total_us, "total_us")?,
+            });
+        }
+        Ok(records)
+    }
+
+    /// Counts per op and outcome. The outcome names are fixed by the record format; an unknown
+    /// one counts as `other` so that no free text reaches the output.
+    fn by_outcome(&self) -> Value {
+        const KNOWN: [&str; 6] = ["hit", "peer", "miss", "error", "stored", "refused"];
+        let mut get: BTreeMap<&str, u64> = BTreeMap::new();
+        let mut put: BTreeMap<&str, u64> = BTreeMap::new();
+        for r in &self.list {
+            let name = KNOWN
+                .iter()
+                .find(|&&k| k == r.outcome)
+                .copied()
+                .unwrap_or("other");
+            let map = if r.op == Op::Get { &mut get } else { &mut put };
+            *map.entry(name).or_default() += 1;
+        }
+        json!({ "get": get, "put": put })
+    }
+}
+
+/// Decode lowercase hex to text; `None` if it is not hex of UTF-8.
+fn unhex(hex: &str) -> Option<String> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// Stage values per group (`hit`, `miss`, `all`) and stage.
+#[derive(Default)]
+struct Groups(BTreeMap<&'static str, BTreeMap<Stage, Vec<u64>>>);
+
+impl Groups {
+    fn add(&mut self, group: &'static str, stage: Stage, us: u64) {
+        self.0
+            .entry(group)
+            .or_default()
+            .entry(stage)
+            .or_default()
+            .push(us);
+    }
+
+    fn finish(&self) -> Value {
+        let mut out = serde_json::Map::new();
+        for group in ["hit", "miss", "all"] {
+            let mut stages = serde_json::Map::new();
+            if let Some(map) = self.0.get(group) {
+                for (stage, values) in map {
+                    stages.insert(stage.name().to_string(), json!(dist(values)));
+                }
+            }
+            out.insert(group.to_string(), Value::Object(stages));
+        }
+        Value::Object(out)
+    }
 }
 
 #[cfg(test)]
@@ -124,7 +956,12 @@ mod tests {
             record("get", "hit", "abc123", [100, 2000, 0, 0, 0, 0, 30_000]),
             record("get", "hit", "def456", [100, 2000, 500, 0, 0, 0, 40_000]),
             record("get", "miss", "0f0f99", [80, 0, 0, 0, 0, 0, 500]),
-            record("put", "stored", "0f0f99", [0, 0, 0, 0, 3000, 100_000, 110_000]),
+            record(
+                "put",
+                "stored",
+                "0f0f99",
+                [0, 0, 0, 0, 3000, 100_000, 110_000],
+            ),
             record("get", "hit", "zzz", [100, 2000, 0, 0, 0, 0, 9000]),
             record("get", "hit", "77aa", [100, 2000, 0, 0, 0, 0, 9000]),
         ]
@@ -317,7 +1154,8 @@ mod tests {
 
     #[test]
     fn build_profile_splits_the_cpu_time() {
-        let time = |real: f64, user: f64, sys: f64| format!("real {real}\nuser {user}\nsys {sys}\n");
+        let time =
+            |real: f64, user: f64, sys: f64| format!("real {real}\nuser {user}\nsys {sys}\n");
         let p = run(&Inputs {
             build_time: Some(time(10.0, 6.0, 1.0)),
             server_time: Some(time(30.0, 20.0, 2.0)),
@@ -421,8 +1259,16 @@ mod tests {
         });
         let text = p.to_string();
         for secret in [
-            "obj/", "a.o", "abc123", "def456", "0f0f99", "77aa", "88bb", "build_script_build",
-            &hex("abc123"), &hex("0f0f99"),
+            "obj/",
+            "a.o",
+            "abc123",
+            "def456",
+            "0f0f99",
+            "77aa",
+            "88bb",
+            "build_script_build",
+            &hex("abc123"),
+            &hex("0f0f99"),
         ] {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
@@ -430,7 +1276,8 @@ mod tests {
 
     #[test]
     fn build_profile_every_template_is_in_the_fork_source() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/sccache");
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/sccache");
         assert!(TEMPLATES.len() >= 13);
         for (template, file) in TEMPLATES {
             let source = std::fs::read_to_string(root.join(file))
