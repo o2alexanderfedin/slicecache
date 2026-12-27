@@ -16,9 +16,9 @@ affects: [11-05 harness, 11-06 report, 11-07 report]
 actuals:
   tokens: 17743
   tasks: 3
-  commits: 5
+  commits: 7
 plan_head_before: f94e45df28f208ee0abd5b60d0f1ef0b7c50a23f
-plan_head_after: 752bbd1
+plan_head_after: 2064bf02fe92be7e9ca206497b12c9d3e6e0f24b
 
 tech-stack:
   added: []
@@ -73,7 +73,7 @@ coverage:
     requirement: MEAS-03
     verification:
       - kind: unit
-        ref: "cargo test -p slicecache-measure sample (7 tests)"
+        ref: "cargo test -p slicecache-measure sample (8 tests)"
         status: pass
 
 duration: 20min
@@ -105,19 +105,20 @@ completed: 2026-12-26
 - Sample split:
   - The tree depth comes from the column of the count.
   - Self samples go to the nearest matching ancestor region: `store_read`, `store_write`, `sync`, `index`, `key`, `extract`, `disk_cache` or `other`.
-  - Leaf kinds: `decode`, `check`, `copy`, `io`, `crc`, `alloc` and `other`. `io` matches only the whole names `read` and `pread`, so `pthread` frames do not count as io.
+  - Leaf kinds: `decode`, `check`, `copy`, `io`, `crc`, `alloc` and `other`. `io` matches only the whole names `read` and `pread`, so `pthread` frames do not count as io. `decode` also counts the zstd `HUF_` and `FSE_` leaves. `free` matches only as a word in the name, so `freeze_list` is not `alloc`.
   - Wait leaves are idle samples and are not in the shares. The output has `"kind": "sampled shares"`.
 
 ## Task Commits
 
 1. Task 1 (fork lines and submodule pointer): fork `8e29192c`, then here `0524461` (chore)
 2. Task 2 (profile-build): `51c4ec8` (test, RED), `a85ec24` (feat, GREEN)
-3. Task 3 (sample split): `a726698` (test, RED), `752bbd1` (feat, GREEN)
+3. Task 3 (sample split): `a726698` (test, RED), `752bbd1` (feat, GREEN), `2064bf0` (fix: zstd `HUF_`/`FSE_` leaves count as decode; `free` matches as a word)
+4. Summary: `b8a5121`, updated after the fix
 
 ## TDD Gate Compliance
 
 - Task 2: in RED, the 19 unit tests failed on `todo!()` stubs (commit `51c4ec8`). In GREEN, all 19 tests pass, and the 2 CLI tests also pass.
-- Task 3: in RED, the 7 tests failed (commit `a726698`). In GREEN, all 7 pass.
+- Task 3: in RED, the 7 tests failed (commit `a726698`). In GREEN, all 7 pass. The fix commit added 1 more test.
 - No refactor commit was needed.
 
 ## Tests Run
@@ -125,7 +126,7 @@ completed: 2026-12-26
 - Fork: `cargo build --manifest-path third_party/sccache/Cargo.toml --no-default-features --locked` passes. The 6 warnings it gives were there before this change.
 - Fork: `cargo test ... --lib compiler::rust` gives 67 passed, `test_get_compiler_outputs*` included.
 - Fork: `cargo fmt -- --check` is clean.
-- `cargo test -p slicecache-measure` passes: 69 lib tests, and all integration tests (with `build_profile_cli`: 2).
+- `cargo test -p slicecache-measure` passes: 70 lib tests, and all integration tests (with `build_profile_cli`: 2).
 - `cargo clippy -p slicecache-measure --all-targets -- -D warnings` is clean.
 - I also ran `profile-build --sample` by hand on a real `sample` file of a Python process with threads. The parse is correct: 821 busy and 1642 idle samples. The file is not in the repository.
 - All cargo runs used `RUSTC_WRAPPER=`, `CARGO_BUILD_JOBS=4` and `nice -n 15`. There was no timed build.
@@ -140,7 +141,8 @@ completed: 2026-12-26
    - `compiles.count`
    - `records.by_outcome` is split into `get` and `put`, because `error` is an outcome of both
    - the sample has top-level `kinds`
-5. **Join and compile rules that the plan does not define:**
+5. **More `decode` leaves:** zstd does much of its decode work in its `HUF_` and `FSE_` functions. Without them, `decode` would be too low for MEAS-03, so they count as `decode` (commit `2064bf0`).
+6. **Join and compile rules that the plan does not define:**
    - A record joins at most one compile: the first compile with that key that has no record of the same op yet, else the last one.
    - A record that matches only an ambiguous compile counts as `unjoined_records`.
    - `compiles.joined` counts the compiles that have one or more joined records.
@@ -148,6 +150,7 @@ completed: 2026-12-26
 
 ## Known Limits
 
+- `-p slicecache` was not built with the new fork pointer here (plan 11-01 changes that crate in the same wave). Plan 11-05 builds it.
 - If a compile has its key line but no hit or miss line (a process error, `Cache none`, a timeout), the next compile with the same name is marked ambiguous. The log has no way to separate this from a real overlap. This changes only the join, not the stage sums.
 
 ## Threat Flags
@@ -157,4 +160,4 @@ None. The output has only fixed names and numbers, and tests check this (T-11-07
 ## Self-Check: PASSED
 
 - The new files exist: build_profile.rs, sample.rs and tests/build_profile_cli.rs.
-- Commits 0524461, 51c4ec8, a85ec24, a726698 and 752bbd1 are on the branch. Fork commit 8e29192c is on `origin/feature/stage-log-lines`, and fork PR #8 is open.
+- Commits 0524461, 51c4ec8, a85ec24, a726698, 752bbd1, b8a5121 and 2064bf0 are on the branch. Fork commit 8e29192c is on `origin/feature/stage-log-lines`, and fork PR #8 is open.
