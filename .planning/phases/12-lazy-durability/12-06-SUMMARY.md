@@ -16,9 +16,9 @@ affects: [12-07]
 actuals:
   tokens: 5500
   tasks: 3
-  commits: 3
+  commits: 5
 plan_head_before: eddc15e3c4983a0d55764b0dde993b19c6243508
-plan_head_after: c3a4f1b130b0671613a1535a60de1c34677f0aa5
+plan_head_after: d02e4baefbdb484066e3f5752bc405892c17e552
 tech-stack:
   added: []
   patterns:
@@ -63,19 +63,24 @@ So `lost_puts` was equal to the misses in each run. The tests check the range `m
 1. **Task 1: SliceFS crash behaviour at store level** - `cf6f46b` (test)
 2. **Task 2: real SIGKILL tests of lazy mode** - `50bf58f` (test)
 3. **Task 3: docs/durability.md and the README line** - `c3a4f1b` (docs)
+4. **First summary** - `d9713a0` (docs)
+5. **Doc fixes found in review** - `d02e4ba` (docs): a failed batch is a warn line, not an `errors` count; the sccache server is a process of its own; the over-count list is examples and has the removed-entry case; a cut pack is `Missing` after a reopen and can be `Damaged` in an open store.
+
+`commits` and `plan_head_after` in the frontmatter are measured at `d02e4ba`; the commit of this updated summary comes after it.
 
 ## Tests run
 
-All cargo runs used `RUSTC_WRAPPER=`, `CARGO_BUILD_JOBS=4` and `nice -n 15`, between 01:50 and 02:02 local time. The load average was 37 to 72.
+All cargo runs used `RUSTC_WRAPPER=`, `CARGO_BUILD_JOBS=4` and `nice -n 15`, between 01:50 and 02:06 local time. The load average was 37 to 72.
 
 | Command | Result |
 |---|---|
 | `cargo test -p slicecache-store-slicefs --test store -- --nocapture` | 12 passed (8 old, 4 new) |
 | `cargo test -p slicecache --test durability -- --nocapture` (before fmt) | 4 passed |
 | `cargo test -p slicecache --test durability --test daemon --test damage -- --nocapture` (committed code) | 4 + 19 + 3 passed |
-| `cargo fmt -p slicecache -p slicecache-store-slicefs --check` | first a diff in durability.rs (long `assert!` lines); `cargo fmt` fixed it before the commit |
+| `cargo fmt -p slicecache -p slicecache-store-slicefs --check` | first a diff in durability.rs (long `assert!` lines); `cargo fmt` fixed it before the commit; the check after it: exit 0 |
+| `cargo test -p slicecache-store-slicefs --test store` (committed code, after fmt) | 12 passed |
 | `cargo clippy -p slicecache-store-slicefs -p slicecache --tests -- -D warnings` | exit 0 (only the 11 old warnings of the `third_party/sccache` lib, which are not denied) |
-| Acceptance greps | each test name 1; `lost_puts` in durability.rs 9; docs: `SIGKILL` 4, `lost_puts` 10, `pending.log` 6, `stop-server` 1, `older acknowledged` 2, `lost lease` 1; README `durability.md` 1 |
+| Acceptance greps | each test name 1; `lost_puts` in durability.rs 9; docs: `SIGKILL` 5, `lost_puts` 10, `pending.log` 6, `stop-server` 1, `older acknowledged` 2, `lost lease` 1; README `durability.md` 1 |
 
 No load flake failed.
 
@@ -83,7 +88,7 @@ No load flake failed.
 
 ### Launcher overrides
 
-- The launcher's cargo cutoff of 05:30 replaces the plan's rule of no cargo from 00:00 to 06:00. All cargo runs were between 01:50 and 02:02.
+- The launcher's cargo cutoff of 05:30 replaces the plan's rule of no cargo from 00:00 to 06:00. All cargo runs were between 01:50 and 02:06.
 - The commits are on the worktree branch `worktree-agent-a8c60670c8d189557`, not on `feature/phase-12-lazy-durability`. Nothing was pushed.
 - STATE.md, ROADMAP.md and REQUIREMENTS.md were not changed. `windows append` was not run. Plan 12-02 has not run (the orchestrator's order); its file docs/measurements/durability.md was not created.
 
@@ -124,4 +129,4 @@ None. Only tests and docs changed. T-12-15 and T-12-16 are mitigated as planned:
 ## Self-Check: PASSED
 
 - FOUND: crates/slicecache-store-slicefs/tests/store.rs, crates/slicecache/tests/durability.rs, docs/durability.md, README.md
-- FOUND: cf6f46b, 50bf58f, c3a4f1b (ancestors of HEAD)
+- FOUND: cf6f46b, 50bf58f, c3a4f1b, d9713a0, d02e4ba (ancestors of HEAD)
