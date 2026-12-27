@@ -58,7 +58,7 @@ The function `measure_gate MINUTES` in [lib.sh](../../scripts/measure/lib.sh) ru
 ## Build budget
 
 - The abseil cold check is one pair: slicecache, then stock sccache 0.21.0, at the same commit of abseil and one after the other. A `sample` profile of each server runs in the same time window of its build.
-- The stock binary: an offline build (`cargo build --release --locked --offline`) of the crates.io package `sccache-0.21.0.crate` from the local cargo cache, with its own `Cargo.lock` and release profile, and strip off. The package names commit `3d067ceb` ("prepare 0.21.0", the release commit of v0.21.0) in its `.cargo_vcs_info.json`, and its `src` is the same as the `src` of that commit in the fork. `--version` prints `sccache 0.21.0`.
+- The stock binary: an offline build (`cargo build --release --locked --offline`) of the crates.io package `sccache-0.21.0.crate` from the local cargo cache, with its own `Cargo.lock` and release profile, and strip off. The package names commit `3d067ceb` ("prepare 0.21.0") in its `.cargo_vcs_info.json`, and its `src` is the same as the `src` of that commit in the fork. Tag v0.21.0 is not in the fork clone, so the tag itself was not compared. `--version` prints `sccache 0.21.0`.
 - One warm clang2rust hit set.
 - One warm SliceFS Rust build.
 - One tiny smoke run (a tiny CMake project and a two-crate Cargo workspace). It counts in the budget.
@@ -103,7 +103,7 @@ One pair ran on 2026-12-27 from 21:44 to 22:10 UTC (slicecache, then stock sccac
 - The CPU gap of the matrix (+20%) is not in this pair: of the +11.3 s that is left, the largest part is the compiler (+49.2 s, about 3% of the CPU of the child processes at different loads, which the profile cannot tie to slicecache code), and the server's own CPU goes the other way (−39.3 s).
 - The server's own CPU is lower with slicecache (14.2 s against 53.4 s), because 84% of the busy samples of stock sccache are in `key` (its preprocessor cache mode hashes the headers), so the release profile of stock sccache (`lto = true`, `codegen-units = 1`) does not make slicecache slower here.
 - For the wall time, the candidate is the cache write, which both servers complete before they send a result: summed over the 437 puts it takes 76.6 s with slicecache (71.8 s of it in `sync`, `File::sync_all` that waits in `fcntl`) against 0.5 s with stock sccache, and the `compile` stage sums are 2,598 s against 2,483 s (elapsed time over 4 parallel jobs, not CPU).
-- The 65% of the busy samples of slicecache in `sync` are these `fcntl` waits, not CPU.
+- 81% of the busy samples of slicecache (in `sync` and `index`) are waits in `fcntl` (the sync of the store and the commit of the redb index), not CPU.
 - One pair on one Mac at loads of 157 to 201 (not a quiet machine) cannot separate these causes from the noise of the load.
 
 ## Results: clang2rust warm hits
