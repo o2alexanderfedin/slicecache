@@ -332,6 +332,24 @@ pub trait Timings: Send + Sync {
     fn record(&self, record: StageRecord);
 }
 
+/// The lazy client puts that wait for their sync. After a crash, the next start compares the
+/// records with the index and counts the puts that were lost.
+///
+/// The log is for that count only, and it is never synced. After a power loss it can miss
+/// records, so the count is then a lower bound.
+pub trait PendingLog: Send + Sync {
+    /// Add one record. A put calls it after its slot is in the pending map and before its ack.
+    fn append(&self, key: &EntryKey, root: &Root) -> Result<()>;
+
+    /// Replace all records with the snapshot that `pending` gives. `pending` runs while the
+    /// log holds its own lock. A put adds its slot before its record, so a rewrite at the same
+    /// time has the slot in its snapshot, or the record comes after the rewrite and is kept.
+    fn rewrite(&self, pending: &dyn Fn() -> Vec<(EntryKey, Root)>) -> Result<()>;
+
+    /// The last record of each key.
+    fn read(&self) -> Result<Vec<(EntryKey, Root)>>;
+}
+
 /// The name of a peer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PeerId(pub String);

@@ -78,6 +78,11 @@ impl StoreFolder {
         self.path.join("index.redb")
     }
 
+    /// The lazy puts that wait for their sync, for the count of lost puts after a crash.
+    pub fn pending_log_path(&self) -> PathBuf {
+        self.path.join("pending.log")
+    }
+
     /// The private key that gives this machine its name in the network.
     pub fn peer_key_path(&self) -> PathBuf {
         self.path.join("peer.key")

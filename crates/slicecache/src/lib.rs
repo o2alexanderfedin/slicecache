@@ -8,6 +8,7 @@ mod cpp_paths;
 mod daemon;
 mod http;
 mod late_cache;
+mod pending_log;
 mod sccache_main;
 mod setup;
 mod share_target;
