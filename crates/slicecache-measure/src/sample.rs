@@ -33,8 +33,9 @@ const REGIONS: [&str; 8] = [
 const KINDS: [&str; 7] = ["decode", "check", "copy", "io", "crc", "alloc", "other"];
 
 /// Leaves where a thread waits; their samples are idle and not in the region shares.
-const IDLE: [&str; 8] = [
+const IDLE: [&str; 9] = [
     "__psynch_cvwait",
+    "semaphore_wait_trap",
     "kevent",
     "__semwait",
     "mach_msg",
@@ -62,7 +63,8 @@ fn region_of(frame: &str) -> Option<usize> {
         "store_write"
     } else if has("ActionCache") {
         "index"
-    } else if has("generate_hash_key") {
+    } else if has("generate_hash_key") || (has("Digest") && has("update_from_file")) {
+        // The file hashing of a key runs on the blocking pool, without generate_hash_key above.
         "key"
     } else if has("extract_objects") {
         "extract"
@@ -315,6 +317,18 @@ Sort by top of stack, same collapsed (when >= 5):
         assert_eq!(s["kinds"]["decode"], 5);
         assert_eq!(s["kinds"]["alloc"], 3);
         assert_eq!(s["kinds"]["other"], 2);
+    }
+
+    #[test]
+    fn sample_semaphore_wait_is_idle_and_file_digest_is_key_in_v0_names() {
+        // `sample` prints Rust v0 names mangled. The file hashing of a key runs on the tokio
+        // blocking pool, so generate_hash_key is not its ancestor; Digest::update_from_file is.
+        let text = "Call graph:\n    10 Thread_1\n    + 10 a  (in x)\n    +   4 semaphore_wait_trap  (in libsystem_kernel.dylib) + 10  [0x1]\n    +   6 _RNvMNtCsiHqlOmTX6ou_7sccache4utilNtB2_6Digest16update_from_file  (in sccache) + 1  [0x2]\n    +     5 read  (in libsystem_kernel.dylib) + 10  [0x3]\n";
+        let s = split(text).unwrap();
+        assert_eq!(s["idle"], 4);
+        assert_eq!(s["busy"], 6);
+        assert_eq!(s["regions"]["key"]["samples"], 6);
+        assert_eq!(s["regions"]["key"]["kinds"]["io"], 5);
     }
 
     #[test]
