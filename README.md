@@ -145,6 +145,32 @@ peers = ["desk.local:4655", "192.168.1.20:4655"]
 - **What is shared.** sccache finds an entry on another machine only if the compiler and the paths in the build are the same. So use the same home folder for cargo on all machines. The project folder can differ, because slicecache sets `SCCACHE_BASEDIRS`.
 - **A slow or dead peer** holds up one request for at most 1 second when slicecache asks for an entry, or 30 seconds during a copy. Then it is not asked for 30 seconds.
 
+### Without a config file
+
+The variables do the same as the file. Make a key once, and give it to each machine:
+
+```sh
+openssl rand -hex 32
+```
+
+On each machine, with the same key:
+
+```sh
+export SLICECACHE_GROUP_KEY=<the 64 characters>
+RUSTC_WRAPPER=~/.local/share/slicecache/bin/sccache CARGO_INCREMENTAL=0 cargo build
+```
+
+If the machines do not find each other, add a fixed port and the list:
+
+```sh
+export SLICECACHE_PEER_PORT=4655
+export SLICECACHE_PEERS=desk.local:4655,192.168.1.20:4655
+```
+
+- A server that started without the key keeps running without it. Stop it once with `~/.local/share/slicecache/bin/sccache --stop-server`; the next build starts a server with the key.
+- `~/.local/share/slicecache/bin/slicecache stats` shows the number of connected peers.
+- For C and C++, set `CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER` to the same `sccache` path.
+
 ## Try the local daemon
 
 You can also store and get files by hand.
