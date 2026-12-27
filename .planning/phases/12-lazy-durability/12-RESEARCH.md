@@ -497,14 +497,16 @@ fn default_durability(os: &str) -> Durability { if os == "macos" { Durability::L
 | A9 | Copies from peers use the lazy path and are not logged or counted | Flag 1 | If counted, `lost_puts` would include data that a peer still has |
 | A10 | The per-put mode for `slicecache put` is not needed | Pitfall 5 | If the owner needs it, add about five edits and change the lazy tests to use another client |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **Lookup order (A8).** CONTEXT says "a get checks the index, then the pending map". The research recommends the map first. Needs a yes from the planner (it is a refinement with the same intent).
-2. **`slicecache put` mode (A10).** CONTEXT says "Immediate stays the mode for tests and for `slicecache put`". Engine-wide mode cannot do that for one front end. Recommend: the mode is daemon-wide, `slicecache put` follows the daemon, the docs say so, and tests set `immediate`. The alternative needs a per-put flag through `Cache`.
-3. **sccache server drain (F2).** Which of options (a) `Drop for Engine`, (b) fork hook, (c) accept and document? Recommend (a) with a spike first, plus a test through the real `sccache --stop-server`.
-4. **Count of runtime losses vs SIGKILL losses.** One counter `lost_puts` or two (`lost_on_restart`, `lost_in_run`)? Recommend one counter plus the warn log lines that say which; add `pending_puts` (now) to stats because the tests need a "batch ended" signal without a sleep.
-5. **Linux threshold (A2).** Owner to confirm 10 ms or give another number.
-6. **Phase 11 timings.** Success criterion 2 wants the Phase 11 harness. Its stage records are not in the code yet (C5). The plan should depend on Phase 11 plan 02, or check the criterion with wall time of a miss in the harness and leave the stage view for later.
+All six are answered in 12-CONTEXT.md, section "Revised after research".
+
+1. **Lookup order (A8).** RESOLVED: [Reads before sync, revised] — map first. CONTEXT says "a get checks the index, then the pending map". The research recommends the map first. Needs a yes from the planner (it is a refinement with the same intent).
+2. **`slicecache put` mode (A10).** RESOLVED: [Mode scope] — daemon-wide. CONTEXT says "Immediate stays the mode for tests and for `slicecache put`". Engine-wide mode cannot do that for one front end. Recommend: the mode is daemon-wide, `slicecache put` follows the daemon, the docs say so, and tests set `immediate`. The alternative needs a per-put flag through `Cache`.
+3. **sccache server drain (F2).** RESOLVED: [sccache-server stop] — option (a) with a spike. Which of options (a) `Drop for Engine`, (b) fork hook, (c) accept and document? Recommend (a) with a spike first, plus a test through the real `sccache --stop-server`.
+4. **Count of runtime losses vs SIGKILL losses.** RESOLVED: [Stats] — one `lost_puts` plus `pending_puts`. One counter `lost_puts` or two (`lost_on_restart`, `lost_in_run`)? Recommend one counter plus the warn log lines that say which; add `pending_puts` (now) to stats because the tests need a "batch ended" signal without a sleep.
+5. **Linux threshold (A2).** RESOLVED: [Linux default] — 10 ms. Owner to confirm 10 ms or give another number.
+6. **Phase 11 timings.** RESOLVED: [Dependency] — Phase 12 code starts after 11-01 and 11-02 merge. Success criterion 2 wants the Phase 11 harness. Its stage records are not in the code yet (C5). The plan should depend on Phase 11 plan 02, or check the criterion with wall time of a miss in the harness and leave the stage view for later.
 
 ## Environment Availability
 
