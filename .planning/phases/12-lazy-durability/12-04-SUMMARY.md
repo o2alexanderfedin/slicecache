@@ -19,11 +19,11 @@ provides:
   - "slicecache stats: 'lost puts' after 'errors', 'pending puts' in the Store section; JSON keys lost_puts and pending_puts"
 affects: [12-05, 12-06, 12-07]
 actuals:
-  tokens: 13900
+  tokens: 14000
   tasks: 2
-  commits: 2
+  commits: 4
 plan_head_before: 836b2c4d5d9b2743916d779266761c5060035c9f
-plan_head_after: dcb4792696f84bca05389b642be414ac0de76c23
+plan_head_after: d38336ece92bd7b93883fcccd09970eb1a45fbbe
 tech-stack:
   added: []
   patterns:
@@ -92,7 +92,7 @@ coverage:
         ref: "crates/slicecache/tests/stats.rs (4 tests)"
         status: pass
     human_judgment: false
-duration: 25min
+duration: 40min
 completed: 2026-12-27
 ---
 
@@ -102,7 +102,7 @@ completed: 2026-12-27
 
 ## Performance
 
-- **Duration:** about 25 min (00:36 to 01:01 local)
+- **Duration:** about 40 min (00:36 to 01:15 local)
 - **Tasks:** 2 of 2
 - **Files modified:** 15 (1 created)
 
@@ -128,6 +128,8 @@ completed: 2026-12-27
 
 1. **Task 1: PendingLog trait, MemPendingLog, FilePendingLog, pending_log_path** - `d807704` (feat)
 2. **Task 2: the engine writes the log, counts lost puts at the start, stats fields** - `dcb4792` (feat). It also has the rustfmt changes of `pending_log.rs`.
+3. **First summary** - `44e55cd` (docs).
+4. **Fix found in review: no append to a replaced log after a failed re-open** - `d38336e` (fix).
 
 ## Tests run
 
@@ -143,6 +145,8 @@ All runs used `RUSTC_WRAPPER=`, `CARGO_BUILD_JOBS=4` and `nice -n 15`. The load 
 | `cargo clippy -p slicecache-api -p slicecache-core -p slicecache-store-slicefs -p slicecache --all-targets -- -D warnings` | exit 0. The only warnings are the 11 old ones of the `third_party/sccache` lib, which are not denied |
 | `cargo check --workspace --all-targets` | exit 0 |
 | `cargo fmt --all -- --check` | clean |
+| `cargo test -p slicecache --no-fail-fast` (at `d38336e`, 01:04 to 01:10, load about 40) | all 19 binaries pass except `the_installed_setup_ccache_stops_when_the_installed_helper_cannot_start` (setup.rs), the known load flake; run alone at 01:13 it passes |
+| `cargo clippy -p slicecache --all-targets -- -D warnings` (at `d38336e`) | exit 0 |
 
 The slicefs run was before the rustfmt pass and a change to one doc comment. `cargo check`, clippy and the core tests ran after both.
 
@@ -153,7 +157,7 @@ Mutation checks. Each change was made on purpose, tested, and then put back:
 - No `count_lost` at the start: `the_start_counts_the_lost_puts_of_the_pending_log_and_clears_it` and `a_failed_last_batch_leaves_the_put_in_the_log_for_the_next_start` fail.
 - Copies in the rewrite snapshot: `each_batch_rewrites_the_log_with_the_client_puts_that_are_pending` fails.
 
-The full `cargo test --workspace` was not run. The known load flakes (`the_installed_setup_ccache_stops_when_the_installed_helper_cannot_start`, `a_server_that_ends_during_the_wait_is_started_again`) did not come up, because their binaries were not in these runs.
+The full `cargo test --workspace` was not run. All binaries of the crates that this plan changed were run: core, slicefs, and every binary of `slicecache` (it starts the sccache server, the ccache helper and setup, which now all open `pending.log`).
 
 ## Deviations from Plan
 
@@ -178,18 +182,26 @@ The tests and the code went into the same commit of each task, with no separate 
 
 ### Auto-fixed Issues
 
-None.
+**1. [Rule 1 - Bug] An append could go to the replaced file after a failed re-open**
+- **Found during:** review after Task 2.
+- **Issue:** when the open of the append handle failed after the rename, `rewrite` returned an error but kept the old handle. Later appends went into the unlinked file with no error, which breaks T-12-11.
+- **Fix:** the handle is an `Option<File>`. It is set to `None` before the open, so each append fails (and is counted in `errors`) until a later rewrite opens the file again.
+- **Test:** none. No test can make the open fail right after a rename in the same folder.
+- **Files modified:** crates/slicecache/src/pending_log.rs
+- **Commit:** `d38336e`
 
 ## Notes for 12-05
 
 - `Parts` has a new required field `pending_log`. Each new `Parts { .. }` needs `Arc::new(MemPendingLog::default())`, or `FilePendingLog` through `daemon::engine`.
 - `GroupCommit::start` has a sixth argument, the log.
 - The sccache server uses `daemon::engine`, so it writes `pending.log` in the store folder too. `Drop for Engine` calls `commit_now`, and `commit_now` rewrites the log. So a server that ends through the drop leaves an empty log when the last sync worked. The test through the real `--stop-server` and the idle exit can check that `pending.log` is empty after the exit, and that `lost_puts` is 0 at the next start.
-- `Drop for Engine` returns at once when nothing is pending. In that case it does not rewrite, so a stale record can stay. That record is of a put that its batch committed while its append was still running. At the next start the index has its root, so it is not counted.
+- `Drop for Engine` returns at once when nothing is pending. In that case it does not rewrite, so a stale record can stay. That record is of a put that its batch committed while its append was still running. At the next start the index has its root, so it is not counted, unless the entry was evicted before the end (an allowed over-count, below).
+- **The `sync` stage of a lazy put is no longer exactly 0 on a real clock.** `Engine::store` times `commit_blob` as the `sync` stage, and `commit_blob` now waits for the `blocking` append (one thread hop and one `write`). `a_lazy_put_has_no_sync_stage` still passes, because the virtual clock does not move. A measurement plan that reads `sync_us` of lazy puts (phase criterion 2) must expect a small non-zero value, not assert 0.
 - **Over-counts (allowed: no acknowledged put is dropped without a count):**
   - After a failed last batch at a stop, the old process counts the puts and the log keeps them, so the next start counts them again.
   - A refused put whose slot replaced a pending one (12-03 fix `b2ad489`) can be counted by `give_up`.
   - A crash between the read and the clear at the start counts the same puts two times.
+  - A stale record of a committed put (see the `Drop` note above) is counted when its entry was evicted before a SIGKILL or before an exit through `Drop` with nothing pending.
   - Each case is in the module doc of `commit.rs`.
 - **Under-counts:** the log has no sync, so a power loss can lose records. A failed append (counted in `errors`) and an index error at the start check also give a lower count. Plan 12-06 must say in `docs/durability.md` that the count is a lower bound after a power loss.
 - **For the SIGKILL test of 12-06:** the range `misses among acked <= lost_puts <= attempted` holds. A record is written only after the put is accepted. The ack comes after the record, so a put killed between them can be counted without an ack.
@@ -208,4 +220,4 @@ None beyond the plan's register. The new file `pending.log` is in the plan's thr
 
 - FOUND: crates/slicecache/src/pending_log.rs
 - FOUND: `pub trait PendingLog` = 1, `pub struct MemPendingLog` = 1, `pub fn pending_log_path` = 1, `pub lost_puts` = 1, `pub pending_puts` = 1, `lost_puts` in tests/stats.rs = 3, `lost puts` in src/lib.rs = 1, `pending_log` in daemon.rs = 4
-- FOUND: d807704, dcb4792 (ancestors of HEAD)
+- FOUND: d807704, dcb4792, 44e55cd, d38336e (ancestors of HEAD)
