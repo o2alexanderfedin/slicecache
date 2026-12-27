@@ -22,7 +22,7 @@
 
 use crate::engine::{Durability, blocking};
 use crate::room::Held;
-use futures_util::future::select;
+use futures_util::future::{Either, select};
 use slicecache_api::{ActionCache, Blob, ChunkStore, Clock, Entry, EntryKey, Error, Result};
 use std::collections::HashMap;
 use std::pin::pin;
@@ -448,12 +448,23 @@ async fn run_lazy(mut parts: LazyLoop) {
             }
         }
         if !stopping {
-            let woken = pin!(lazy.wake.notified());
-            select(parts.clock.sleep(lazy.interval), woken).await;
+            let mut sleep = parts.clock.sleep(lazy.interval);
+            loop {
+                let woken = pin!(lazy.wake.notified());
+                if let Either::Left(_) = select(&mut sleep, woken).await {
+                    break;
+                }
+                // A wake can be old: it may come from puts that the last batch took.
+                if take_messages(&mut parts.messages) {
+                    stopping = true;
+                    break;
+                }
+                if lazy.slots().map.len() >= lazy.max_pending {
+                    break;
+                }
+            }
         }
-        while let Ok(message) = parts.messages.try_recv() {
-            stopping |= matches!(message, Message::Stop);
-        }
+        stopping |= take_messages(&mut parts.messages);
         if stopping {
             // A later put is an error. Each put before this is in the map now.
             parts.messages.close();
@@ -478,6 +489,16 @@ async fn run_lazy(mut parts: LazyLoop) {
             return;
         }
     }
+}
+
+/// Take the messages of the queue. True when one of them is the stop. The pending map has
+/// the puts, so the wakes are not needed.
+fn take_messages(messages: &mut mpsc::UnboundedReceiver<Message>) -> bool {
+    let mut stop = false;
+    while let Ok(message) = messages.try_recv() {
+        stop |= matches!(message, Message::Stop);
+    }
+    stop
 }
 
 /// One lazy batch: sync, then the index entries of the blobs that the sync made durable.
@@ -887,6 +908,27 @@ mod tests {
         assert_eq!(s.clock.now(), Duration::ZERO);
         let counts = (s.store.syncs(), s.index.len(), s.commit.pending_len());
         assert_eq!(counts, (1, 4, 0));
+    }
+
+    #[tokio::test]
+    async fn a_wake_of_the_last_batch_does_not_start_the_next_one_early() {
+        let s = lazy_setup(SECOND, 2);
+        s.store.hold_syncs();
+        s.ack("a");
+        s.ack("b");
+        s.store.sync_started(1).await;
+        // The map has 3 puts, so this wakes the loop, but "c" is alone after the batch.
+        s.ack("c");
+        s.store.release_syncs();
+        s.commit.batches_ended(1).await;
+        // The loop ran up to its next wait in the poll that ended the batch. An early batch would
+        // have dropped the sleep of the interval.
+        let waits = s.clock.pending(1).now_or_never().is_some();
+        assert!(waits, "a batch started before its interval");
+        assert_eq!((s.store.syncs(), s.commit.pending_len()), (1, 1));
+        s.end_interval().await;
+        s.commit.batches_ended(2).await;
+        assert_eq!((s.store.syncs(), s.index.len()), (2, 3));
     }
 
     #[tokio::test]
