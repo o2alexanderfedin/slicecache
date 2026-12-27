@@ -67,6 +67,8 @@ pub struct Inputs {
     pub client_times: Option<Vec<String>>,
     /// The `slicecache stats --json` output after the build.
     pub stats: Option<String>,
+    /// A macOS `sample` file of the server, split into sampled shares.
+    pub sample: Option<String>,
 }
 
 /// The distribution of one stage.
@@ -1272,6 +1274,20 @@ mod tests {
         ] {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
+    }
+
+    #[test]
+    fn build_profile_adds_the_sample_split_only_when_given() {
+        let graph = "Call graph:\n    10 Thread_1\n    + 10 secret_frame  (in x)\n    +   4 ZSTD_decompress  (in x)\n";
+        let p = run(&Inputs {
+            sample: Some(graph.into()),
+            ..with_log()
+        });
+        assert_eq!(p["sample"]["kind"], "sampled shares");
+        assert_eq!(p["sample"]["busy"], 10);
+        assert_eq!(p["sample"]["kinds"]["decode"], 4);
+        assert!(!p.to_string().contains("secret_frame"));
+        assert!(run(&with_log()).get("sample").is_none());
     }
 
     #[test]

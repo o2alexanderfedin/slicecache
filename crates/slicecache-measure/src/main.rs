@@ -90,6 +90,9 @@ enum Cmd {
         /// The `slicecache stats --json` output after the build.
         #[arg(long)]
         stats: Option<PathBuf>,
+        /// A macOS `sample <server pid> <secs> -file <file>` output, split into sampled shares.
+        #[arg(long)]
+        sample: Option<PathBuf>,
         /// Where to write the JSON profile.
         #[arg(long)]
         out: PathBuf,
@@ -201,6 +204,7 @@ fn main() -> Result<()> {
             server_own,
             client_times,
             stats,
+            sample,
             out,
         } => {
             let inputs = build_profile::Inputs {
@@ -211,6 +215,7 @@ fn main() -> Result<()> {
                 server_own,
                 client_times: client_times.as_deref().map(read_dir_texts).transpose()?,
                 stats: read_opt(stats.as_ref())?,
+                sample: read_opt(sample.as_ref())?,
             };
             let profile = build_profile::profile(&inputs)?;
             std::fs::write(&out, serde_json::to_string_pretty(&profile)? + "\n")

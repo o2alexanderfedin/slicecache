@@ -7,4 +7,5 @@ pub mod cache;
 pub mod compare;
 pub mod entry;
 pub mod packs;
+pub mod sample;
 pub mod store;
