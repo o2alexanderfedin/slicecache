@@ -109,12 +109,30 @@ fn an_unknown_key_in_the_file_is_an_error() {
 
 #[test]
 fn a_relative_path_in_the_file_is_an_error() {
-    for (key, path) in [("store", "~/cache"), ("socket", "run/d.sock")] {
+    for (key, path) in [
+        ("store", "cache"),
+        ("store", "~other/cache"),
+        ("socket", "run/d.sock"),
+    ] {
         let (config, text) = refused_file(&format!("{key} = {path:?}"));
         for part in [config.to_str().unwrap(), key, path, "must be absolute"] {
             assert!(text.contains(part), "{text}");
         }
     }
+}
+
+#[test]
+fn a_path_in_the_file_can_start_at_the_home_folder() {
+    let sandbox = Sandbox::new();
+    let config = sandbox.path("config.toml");
+    write_config(
+        &config,
+        "store = \"~/stores/one\"\nsocket = \"~/run/d.sock\"",
+    );
+    let daemon = sandbox.client().flag("--config", &config).start();
+    assert_eq!(daemon.socket, sandbox.path("home/run/d.sock"));
+    assert!(sandbox.path("home/stores/one/store.json").exists());
+    assert!(!sandbox.path("~").exists());
 }
 
 #[test]

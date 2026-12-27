@@ -154,29 +154,36 @@ The store limit counts the disk bytes of the store, not the plain entry bytes. I
 
 ### With the tests
 
-The full matrix with the tests (`C2R_TESTS=ON`) ran on the night of 2026-12-25 (`time_utc` 11:02:01Z to 15:02:49Z), each step once: the slicecache arm cold, warm, second folder and series c2 to c4, then stock ccache 4.14.3 cold, warm and second folder. Each build used 8 jobs at nice 15, slicecache at `2671d71`, LLVM 22.1.4. The load of the Mac before the builds was 11 to 39 (32 threads). Rows: the 9 rows with `"run": "night-mac"` in `cmake-front/clang2rust-macos.jsonl`. The commits c1 to c4 are the 4 newest commits of develop that change `cpp/src` on that night, so they are not the commits of the src part above.
+The tests (`C2R_TESTS=ON`) were measured on two nights. Each build used 8 jobs at nice 15 and LLVM 22.1.4, and each step ran once.
 
-| Arm | Step | N | Hits | Misses | Cache on disk (MiB) | Disk added (MiB) | Wall (s) | CPU (s) | of it server (s) |
-|---|---|---|---|---|---|---|---|---|---|
-| slicecache | cold c1 | 1,142 | 0 | 1,141 | 3,257 | - | 3,827 | 24,793 | 21,785 |
-| slicecache | warm c1 | 1,142 | 1,141 | 0 | 3,257 | - | 793 | 4,886 | 1,405 |
-| slicecache | folder c1 | 1,142 | 462 | 679 | 3,866 | 610 | 2,110 | 14,175 | 11,368 |
-| slicecache | series c2 | 1,142 | 1,139 | 2 | 3,875 | 8.9 | 671 | 3,981 | 1,288 |
-| slicecache | series c3 | 1,141 | 1,136 | 4 | 3,879 | 3.2 | 678 | 3,970 | 1,299 |
-| slicecache | series c4 | 1,178 | 0 | 1,177 | 6,228 | 2,349 | 3,481 | 22,387 | 19,836 |
-| ccache | cold c1 | 1,142 | 14 | 1,127 | 3,745 | - | 3,313 | 23,600 | - |
-| ccache | warm c1 | 1,142 | 1,141 (306 direct) | 0 | 3,745 | - | 691 | 3,886 | - |
-| ccache | folder c1 | 1,142 | 462 (35 direct) | 679 | 5,488 | 1,744 | 2,059 | 14,943 | - |
+- **Night of 2026-12-26 (`"run": "night2"`, 6 rows, `time_utc` 09:41:54Z to 11:44:20Z):** the cold build and 2 warm builds of each arm: slicecache, then stock ccache 4.14.3. slicecache was at `c62425f`, with the N rule of `e307d6a`. c1 is the same commit as on the night before (the script took it from develop again). A configure-only `count` before the builds gave N = 1,141. The load of the Mac before the builds was 15.9 to 26.8 (32 threads). These rows supersede the cold and warm rows of the night before.
+- **Night of 2026-12-25 (`"run": "night-mac"`, 9 rows, `time_utc` 11:02:01Z to 15:02:49Z):** the slicecache arm cold, warm, second folder and series c2 to c4, then ccache cold, warm and second folder, with slicecache at `2671d71`. The load before the builds was 11 to 39. Its cold and warm rows are superseded by the night2 rows. Its folder and series rows are still the current data.
 
-- **"Valid: no" in every row:** N counts 1,142 entries of `compile_commands.json`, but the server got 1,141 compile requests, so hits + misses = 1,141 (1,140 at c3, 1,177 at c4). The entry that is missing is a test helper program whose target has `EXCLUDE_FROM_ALL`: CMake writes it to `compile_commands.json`, but `ninja` does not build it (a configure-only check at c1 found 1,141 compile commands in `ninja -t commands` for 1,142 entries). So it is the same entry in every step and in the ccache arm. This is not a cache error: the server stats of each row have 0 errors, and no compile failed. Since this fix, `cmake-front.sh` counts in N only the entries that the default build compiles.
-- **Warm:** all 1,141 compiles came from the cache in both arms. A warm build still took 12 to 13 minutes: most of the CPU (3,481 s of 4,886 s with slicecache) is outside the server, in the links of several hundred test programs, which a compiler cache does not make faster. ccache used 20% less CPU on the warm build (3,886 s against 4,886 s); 306 of its 1,141 hits were direct hits.
-- **Second folder (462 of 1,141 hits, the same in both arms):** in this build 767 compiles have a `-D` define whose value is an absolute path inside the build tree (test scratch, fixture and tmp folders). Where the code uses the path, rule K keeps the compile in the key per folder: 679 compiles (all 679 misses). Rule K shares 87 whose code does not use the value. This is the known case in [cpp-relocatable-paths.md](../cpp-relocatable-paths.md) ("a `-D` value with an absolute path of the project, used by the code"), and the fix belongs in the project, not in slicecache. ccache has the same misses for the same reason.
-- **Series c4 (0 of 1,177 hits):** between c3 and c4 there are 605 commits, and the top CMake file adds one compile option for all targets. So the command line of every compile unit changes, and every key is new. This is a correct miss, not a cache fault. The tests-off series above covered another range of commits, so it does not show this. c2 and c3 had 2 and 4 misses.
-- **Disk:** after the cold build the store keeps 17,974 MiB of plain entries in 3,257 MiB (0.181). The per-file zstd-1 baseline needs 3,727 MiB and ccache 3,745 MiB, so the store is 13% smaller than both. The second folder added 610 MiB to the store and 1,744 MiB to ccache: the objects of the 679 per-folder compiles differ from the first folder only in a few bytes, and chunk dedup keeps the rest once. After c4 the store is 6,228 MiB against 8,694 MiB for the baseline (baseline/disk 1.40).
-- **Cold:** slicecache used 5% more CPU than ccache (24,793 s against 23,600 s), the same gap as in the src part.
-- **Checks:** the main program ran with `--help` (exit 0) on each build from the cache. The path gate found no object of the second folder with a path of the first folder, in both arms. No eviction and no refused entry.
+The commits c1 to c4 are the 4 newest commits of develop that change `cpp/src` on the night of 2026-12-25, so they are not the commits of the src part above.
 
-Superseded: the partial tests-ON rows of 2026-12-23 (cold and 2 warm, 4 jobs, N = 1,141), which stopped by owner decision.
+| Run | Arm | Step | Rep | N | Hits | Misses | Cache on disk (MiB) | Disk added (MiB) | Wall (s) | CPU (s) | of it server (s) | Valid |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| night2 | slicecache | cold c1 | 1 | 1,141 | 0 | 1,141 | 3,256 | - | 3,814 | 21,953 | 19,508 | yes |
+| night2 | slicecache | warm c1 | 1 | 1,141 | 1,141 | 0 | 3,256 | - | 852 | 3,860 | 1,272 | yes |
+| night2 | slicecache | warm c1 | 2 | 1,141 | 1,141 | 0 | 3,256 | - | 644 | 3,613 | 1,116 | yes |
+| night2 | ccache | cold c1 | 1 | 1,141 | 14 | 1,127 | 3,745 | - | 4,452 | 25,458 | - | yes |
+| night2 | ccache | warm c1 | 1 | 1,141 | 1,141 (306 direct) | 0 | 3,745 | - | 679 | 3,545 | - | yes |
+| night2 | ccache | warm c1 | 2 | 1,141 | 1,141 (306 direct) | 0 | 3,745 | - | 607 | 3,543 | - | yes |
+| night-mac | slicecache | folder c1 | 1 | 1,142 | 462 | 679 | 3,866 | 610 | 2,110 | 14,175 | 11,368 | no (N) |
+| night-mac | slicecache | series c2 | 1 | 1,142 | 1,139 | 2 | 3,875 | 8.9 | 671 | 3,981 | 1,288 | no (N) |
+| night-mac | slicecache | series c3 | 1 | 1,141 | 1,136 | 4 | 3,879 | 3.2 | 678 | 3,970 | 1,299 | no (N) |
+| night-mac | slicecache | series c4 | 1 | 1,178 | 0 | 1,177 | 6,228 | 2,349 | 3,481 | 22,387 | 19,836 | no (N) |
+| night-mac | ccache | folder c1 | 1 | 1,142 | 462 (35 direct) | 679 | 5,488 | 1,744 | 2,059 | 14,943 | - | no (N) |
+
+- **Valid:** the 6 night2 rows are valid: N = 1,141, hits + misses = N, 0 cache errors, 0 failed compiles, no eviction and no refused entry. The night-mac rows have `valid: false` because their N was counted with the old rule, which was one too high. In each of them hits + misses = N - 1 (1,141 of 1,142, 1,140 of 1,141 at c3, 1,177 of 1,178 at c4). The entry that is not compiled is a test helper program whose target has `EXCLUDE_FROM_ALL`: CMake writes it to `compile_commands.json`, but `ninja` does not build it. So each night-mac row has a hit or a miss for every compile of its build; only its N is wrong. Since `e307d6a`, `cmake-front.sh` counts in N only the entries that the default build compiles.
+- **Warm (4 builds, 2 per arm):** all 1,141 compiles came from the cache in each build. slicecache used 3,860 and 3,613 s of CPU, ccache 3,545 and 3,543 s, so ccache used 2% to 8% less. Most of the CPU of a warm build is outside the cache: with slicecache, 2,587 and 2,497 s are outside the server (the links of several hundred test programs, the Rust part, ninja), and the server used 1,272 and 1,116 s. A compiler cache does not make the links faster. 306 of the 1,141 hits of ccache were direct hits. Wall: 852 and 644 s with slicecache, 679 and 607 s with ccache.
+- **Cold:** slicecache used 14% less CPU than ccache (21,953 s against 25,458 s), and 3,814 s against 4,452 s of wall time. On the night before, slicecache used 5% more (24,793 s against 23,600 s). The two arms run the same compiles on a cold build, and the difference between the two nights is larger than the difference between the arms. So the cold CPU time follows the load of the Mac more than the arm. In its cold build ccache had 14 hits on both nights.
+- **Disk:** after the cold build the store keeps 17,973 MiB of plain entries in 3,256 MiB (0.181). The per-file zstd-1 baseline needs 3,727 MiB and ccache 3,745 MiB, so the store is 13% smaller than both. These figures are the same as on the night before. The warm builds added nothing to the store or to ccache.
+- **Second folder (night-mac, 462 of 1,141 hits, the same in both arms):** in this build 767 compiles have a `-D` define whose value is an absolute path inside the build tree (test scratch, fixture and tmp folders). Where the code uses the path, rule K keeps the compile in the key per folder: 679 compiles (all 679 misses). Rule K shares 87 whose code does not use the value. This is the known case in [cpp-relocatable-paths.md](../cpp-relocatable-paths.md) ("a `-D` value with an absolute path of the project, used by the code"), and the fix belongs in the project, not in slicecache. ccache has the same misses for the same reason. The folder added 610 MiB to the store and 1,744 MiB to ccache, against the cold build of night-mac (3,257 and 3,745 MiB): the objects of the 679 per-folder compiles differ from the first folder only in a few bytes, and chunk dedup keeps the rest once.
+- **Series (night-mac):** c2 and c3 had 2 and 4 misses. c4 had 0 of 1,177 hits: between c3 and c4 there are 605 commits, and the top CMake file adds one compile option for all targets. So the command line of every compile unit changes, and every key is new. This is a correct miss, not a cache fault. The tests-off series above covered another range of commits, so it does not show this. After c4 the store is 6,228 MiB against 8,694 MiB for the baseline (baseline/disk 1.40).
+- **Checks:** the main program ran with `--help` (exit 0) after the last warm build of each arm, and after the night-mac folder builds. The ccache arm used its own `CCACHE_DIR` and `CCACHE_CONFIGPATH` in the work folder (no remote storage). The path gate found no object of the second folder with a path of the first folder, in both arms.
+
+Superseded: the partial tests-ON rows of 2026-12-23 (cold and 2 warm, 4 jobs, N = 1,141), which stopped by owner decision, and the cold and warm rows of night-mac (see above).
 
 ### What the owner can do
 
