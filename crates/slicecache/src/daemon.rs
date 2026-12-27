@@ -3,6 +3,7 @@
 
 use crate::config::{self, Config, Network};
 use crate::http::{HttpFrontend, PrivateSocket};
+use crate::pending_log::FilePendingLog;
 use crate::timings::JsonlTimings;
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
@@ -100,6 +101,10 @@ pub fn engine(
             path.display()
         )
     })?;
+    let pending_log = FilePendingLog::open(&folder.pending_log_path()).with_context(|| {
+        let path = folder.pending_log_path();
+        format!("open the pending log {}", path.display())
+    })?;
     let network = config.network.as_ref();
     let node = network.and_then(|network| match node(folder, network, clock.clone()) {
         Ok(node) => Some(Arc::new(node)),
@@ -128,6 +133,7 @@ pub fn engine(
             floor_bytes: FLOOR_BYTES,
         })),
         timings: config.timings.as_deref().and_then(timings),
+        pending_log: Arc::new(pending_log),
     };
     let limits = Limits {
         max_entry_bytes: config.max_entry_bytes,

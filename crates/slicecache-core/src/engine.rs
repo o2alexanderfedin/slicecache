@@ -7,8 +7,8 @@ use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{
     ActionCache, Blob, BlobReader, BodyStream, Cache, ChunkStore, Chunker, Clock, Entry, EntryKey,
-    Error, EvictionPolicy, Hit, Namespace, Op, Outcome, PeerLookup, Result, StageRecord, Stages,
-    Stats, Timings, Transport,
+    Error, EvictionPolicy, Hit, Namespace, Op, Outcome, PeerLookup, PendingLog, Result,
+    StageRecord, Stages, Stats, Timings, Transport,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -49,6 +49,8 @@ pub struct Parts {
     pub eviction: Option<Arc<dyn EvictionPolicy>>,
     /// Takes the stage times of each request. `None`: no time is taken for it.
     pub timings: Option<Arc<dyn Timings>>,
+    /// The lazy client puts that wait for their sync, for the count of lost puts.
+    pub pending_log: Arc<dyn PendingLog>,
 }
 
 pub struct Limits {
@@ -108,15 +110,21 @@ pub(crate) struct Counters {
 
 impl Engine {
     /// Call it inside a tokio runtime, and [`stop`](Self::stop) at the end.
+    ///
+    /// Before it serves, it reads the pending log, counts the lost puts of the last run, and
+    /// clears the log. This blocks, like the open of the store.
     pub fn start(parts: Parts, limits: Limits) -> Arc<Engine> {
+        let counters = Arc::new(Counters::default());
+        let lost = lost_at_start(&*parts.pending_log, &*parts.index, &counters);
         let commit = GroupCommit::start(
             parts.store.clone(),
             parts.index.clone(),
             parts.clock.clone(),
             limits.commit_wait,
             limits.durability,
+            parts.pending_log.clone(),
         );
-        let counters = Arc::new(Counters::default());
+        commit.count_lost(lost);
         let mut loops = Vec::new();
         if let Some(every) = parts.store.maintain_every() {
             let (store, clock) = (parts.store.clone(), parts.clock.clone());
@@ -330,9 +338,15 @@ impl Engine {
         }
         if let Durability::Lazy { .. } = self.limits.durability {
             // The slot keeps the space until its index entry is written.
-            return (self.commit)
+            let submitted = (self.commit)
                 .submit_lazy(key.clone(), blob, space, origin)
                 .await;
+            // After the slot and before the ack. A refused put has no record. A peer still has
+            // its copy, so a copy is no lost put.
+            if submitted.is_ok() && origin == Origin::Put {
+                self.log_pending(key, blob).await;
+            }
+            return submitted;
         }
         self.commit.submit(key.clone(), blob).await?;
         if let Some(space) = &mut space {
@@ -340,6 +354,49 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+impl Engine {
+    /// Append a lazy client put to the pending log. The log is for the count of lost puts only,
+    /// so a fault is counted and the put goes on.
+    async fn log_pending(&self, key: &EntryKey, blob: Blob) {
+        let (log, key) = (self.parts.pending_log.clone(), key.clone());
+        let appended = blocking(move || log.append(&key, &blob.root)).await;
+        if let Err(e) = appended {
+            tracing::warn!("a put is not in the pending log, so its loss is not counted: {e}");
+            add(&self.counters.errors, 1);
+        }
+    }
+}
+
+/// The acknowledged puts of the last run that are lost: each key of the pending log that has
+/// no index entry, or one with another root. Then the log is cleared. A fault is a warn line
+/// and an error, and the start goes on.
+fn lost_at_start(log: &dyn PendingLog, index: &dyn ActionCache, counters: &Counters) -> u64 {
+    let fault = |what: &str, e: Error| {
+        tracing::warn!("{what} the pending log failed, so lost puts may not be counted: {e}");
+        add(&counters.errors, 1);
+    };
+    let records = log.read().unwrap_or_else(|e| {
+        fault("the read of", e);
+        Vec::new()
+    });
+    let mut lost = 0;
+    for (key, root) in &records {
+        match index.get(key) {
+            Ok(Some(entry)) if entry.root == *root => (),
+            Ok(_) => lost += 1,
+            // Not known, so not counted: the count is a lower bound.
+            Err(e) => fault("a check of", e),
+        }
+    }
+    if let Err(e) = log.rewrite(&Vec::new) {
+        fault("the clear of", e);
+    }
+    if lost > 0 {
+        tracing::warn!("{lost} acknowledged puts were lost when the daemon ended without a stop");
+    }
+    lost
 }
 
 impl Drop for Engine {
@@ -428,7 +485,7 @@ impl Cache for Engine {
             hits: counters.hits.load(Relaxed),
             misses: counters.misses.load(Relaxed),
             puts: counters.puts.load(Relaxed),
-            errors: counters.errors.load(Relaxed),
+            errors: counters.errors.load(Relaxed) + self.commit.log_faults(),
             evicted: counters.evicted.load(Relaxed),
             refused: counters.refused.load(Relaxed),
             bytes_served_local: counters.bytes_served_local.load(Relaxed),
@@ -441,6 +498,8 @@ impl Cache for Engine {
             entries: totals.entries,
             entry_bytes: totals.entry_bytes,
             disk_bytes: totals.disk_bytes + chunk_bytes,
+            lost_puts: self.commit.lost_puts(),
+            pending_puts: self.commit.pending_len() as u64,
         })
     }
 }

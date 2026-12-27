@@ -468,7 +468,7 @@ fn error(e: chunk_store::Error) -> Error {
 mod tests {
     use super::*;
     use slicecache_api::{EntryKey, Namespace};
-    use slicecache_core::{Durability, GroupCommit, MemIndex, VirtualClock};
+    use slicecache_core::{Durability, GroupCommit, MemIndex, MemPendingLog, VirtualClock};
     use std::sync::mpsc;
     use tempfile::TempDir;
 
@@ -570,6 +570,7 @@ mod tests {
             clock,
             Duration::ZERO,
             immediate,
+            Arc::new(MemPendingLog::default()),
         );
         let key = EntryKey::new(Namespace::parse("test").unwrap(), b"key".into()).unwrap();
 

@@ -146,6 +146,7 @@ fn stats_text(stats: &Stats) -> String {
         line("misses", stats.misses),
         line("puts", stats.puts),
         line("errors", stats.errors),
+        line("lost puts", stats.lost_puts),
         line("evicted entries", stats.evicted),
         line("not stored (full)", stats.refused),
         line("served from local store", stats.bytes_served_local),
@@ -159,6 +160,7 @@ fn stats_text(stats: &Stats) -> String {
         line("entries", stats.entries),
         line("entry bytes", stats.entry_bytes),
         line("bytes on disk", stats.disk_bytes),
+        line("pending puts", stats.pending_puts),
     ]
     .concat()
 }

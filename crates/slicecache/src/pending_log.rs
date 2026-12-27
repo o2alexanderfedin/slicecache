@@ -77,7 +77,10 @@ impl PendingLog for FilePendingLog {
 
     fn rewrite(&self, pending: &dyn Fn() -> Vec<(EntryKey, Root)>) -> Result<()> {
         let mut file = self.file();
-        let text: String = pending().iter().map(|(key, root)| line(key, root)).collect();
+        let text: String = pending()
+            .iter()
+            .map(|(key, root)| line(key, root))
+            .collect();
         let new_path = self.new_path();
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC;
         let made = open_with(&new_path, flags).and_then(|fd| {
@@ -195,7 +198,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (log, path) = open_in(&folder);
         log.append(&records()[0].0, &records()[0].1).unwrap();
-        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
         let torn = line(&records()[1].0, &records()[1].1);
         file.write_all(&torn.as_bytes()[..torn.len() - 1]).unwrap();
         assert_eq!(log.read().unwrap(), records()[..1]);
@@ -208,15 +214,15 @@ mod tests {
         let good = |i: usize| line(&records()[i].0, &records()[i].1);
         let root = hex::encode([1; 33]);
         let bad = [
-            format!("test 6g {root}\n"),                 // bad hex
-            format!("test 6A {root}\n"),                 // upper case
-            format!("Test 61 {root}\n"),                 // a namespace that does not parse
-            format!("test 61 {}\n", hex::encode([1; 32])), // a root of 32 bytes
-            format!("test 61 {}\n", hex::encode([1; 34])), // a root of 34 bytes
-            "test 61\n".to_owned(),                     // 2 fields
-            format!("test 61 {root} 00\n"),              // 4 fields
-            format!("test  61 {root}\n"),                // two spaces
-            format!("test  {root}\n"),                   // an empty key
+            format!("test 6g {root}\n"),                    // bad hex
+            format!("test 6A {root}\n"),                    // upper case
+            format!("Test 61 {root}\n"),                    // a namespace that does not parse
+            format!("test 61 {}\n", hex::encode([1; 32])),  // a root of 32 bytes
+            format!("test 61 {}\n", hex::encode([1; 34])),  // a root of 34 bytes
+            "test 61\n".to_owned(),                         // 2 fields
+            format!("test 61 {root} 00\n"),                 // 4 fields
+            format!("test  61 {root}\n"),                   // two spaces
+            format!("test  {root}\n"),                      // an empty key
             format!("test {} {root}\n", "61".repeat(1025)), // a key of 1025 bytes
             format!("test {} {root}\n", "61".repeat(3000)), // a line over 4096 bytes
             "\n".to_owned(),

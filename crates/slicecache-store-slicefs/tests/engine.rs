@@ -10,7 +10,7 @@ use slicecache_api::{
     Result, Root, Volume,
 };
 use slicecache_core::{
-    AskAllPeers, Chunkers, Durability, Engine, Limits, MemIndex, MemTransport, Parts,
+    AskAllPeers, Chunkers, Durability, Engine, Limits, MemIndex, MemPendingLog, MemTransport, Parts,
 };
 use slicecache_store_slicefs::{FastCdcChunker, SliceStore};
 use std::collections::HashMap;
@@ -91,6 +91,7 @@ async fn a_slow_get_does_not_remove_an_entry_that_was_stored_again() {
             clock: opened.clock.clone(),
             eviction: None,
             timings: None,
+            pending_log: Arc::new(MemPendingLog::default()),
         };
         let limits = Limits {
             max_entry_bytes: u64::MAX,

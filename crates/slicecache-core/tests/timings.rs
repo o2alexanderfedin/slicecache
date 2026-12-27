@@ -8,7 +8,7 @@ use slicecache_api::{
 };
 use slicecache_core::{
     AskAllPeers, CHECK_EVERY, Chunkers, Durability, Engine, FixedChunker, Limits, LruLimit,
-    MemIndex, MemStore, MemTimings, MemTransport, Parts, SizeLimit, VirtualClock,
+    MemIndex, MemPendingLog, MemStore, MemTimings, MemTransport, Parts, SizeLimit, VirtualClock,
 };
 use std::collections::HashMap;
 use std::pin::pin;
@@ -60,6 +60,7 @@ fn start_with(eviction: Option<LruLimit>, limits: Limits) -> Setup {
         clock: clock.clone(),
         eviction: eviction.map(|policy| Arc::new(policy) as _),
         timings: Some(timings.clone()),
+        pending_log: Arc::new(MemPendingLog::default()),
     };
     Setup {
         engine: Engine::start(parts, limits),

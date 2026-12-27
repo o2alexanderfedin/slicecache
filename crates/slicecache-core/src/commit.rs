@@ -40,11 +40,27 @@
 //!   counts them as lost puts, and its warn line says "the store was opened again". This is
 //!   the recorded deviation from the CONTEXT decision [Handle drops], per [Fault reopens]. Such
 //!   a put is always a miss, never wrong bytes.
+//!
+//! The pending log ([`PendingLog`]) has a record of each acknowledged lazy client put until its
+//! batch: the engine appends it after the slot is in the map and before the ack, and each batch
+//! rewrites the log with the client puts that are still in the map. So after a SIGKILL the next
+//! start finds the puts that may be lost, and counts each one that has no index entry with its
+//! root. That count adds to [`GroupCommit::lost_puts`]. The count is too low only after a
+//! power loss (the log has no sync) or a failed write of the log (counted in the errors). It
+//! can be too high:
+//! - When the last batch at a stop fails, the old process counts its slots as lost, and they
+//!   stay in the log, so the next start counts them again.
+//! - A put that is refused at the stop can be counted: its slot can be in the map when the last
+//!   batch fails, or it can replace a slot that the last batch commits.
+//! - A crash between the read of the log at the start and its clear counts the same puts again
+//!   at the next start.
 
 use crate::engine::{Durability, blocking};
 use crate::room::Held;
 use futures_util::future::{Either, select};
-use slicecache_api::{ActionCache, Blob, ChunkStore, Clock, Entry, EntryKey, Error, Result};
+use slicecache_api::{
+    ActionCache, Blob, ChunkStore, Clock, Entry, EntryKey, Error, PendingLog, Result, Root,
+};
 use std::collections::HashMap;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
@@ -62,6 +78,11 @@ pub struct GroupCommit {
     /// For [`commit_now`](Self::commit_now), which runs without the loop.
     store: Arc<dyn ChunkStore>,
     index: Arc<dyn ActionCache>,
+    /// Acknowledged client puts that were lost: found at the start, or shown by a sync. It is
+    /// here and not in [`Lazy`], because a start in immediate mode can find them too.
+    lost: Arc<AtomicU64>,
+    /// Writes of the pending log that failed.
+    log_faults: Arc<AtomicU64>,
 }
 
 /// Keeps the removal of a bad index entry away from the puts.
@@ -144,8 +165,11 @@ pub(crate) struct Lazy {
     wake: Notify,
     /// The number of batches that have ended.
     batches: watch::Sender<u64>,
-    /// Acknowledged client puts that a sync showed to be lost.
-    lost: AtomicU64,
+    /// See [`GroupCommit::lost_puts`].
+    lost: Arc<AtomicU64>,
+    /// Each batch writes the client puts of the map to it.
+    log: Arc<dyn PendingLog>,
+    log_faults: Arc<AtomicU64>,
     /// True when the loop has ended.
     ended: watch::Sender<bool>,
 }
@@ -177,20 +201,26 @@ struct Done {
 }
 
 impl Lazy {
-    fn new(interval: Duration, max_pending: usize) -> Lazy {
-        Lazy {
-            interval,
-            max_pending: max_pending.max(1),
-            slots: Mutex::default(),
-            wake: Notify::new(),
-            batches: watch::Sender::new(0),
-            lost: AtomicU64::new(0),
-            ended: watch::Sender::new(false),
-        }
-    }
-
     fn slots(&self) -> MutexGuard<'_, Slots> {
         self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Write the client puts of the map to the pending log. The snapshot is taken under the
+    /// lock of the log, so a record that is appended later is not lost from it.
+    fn rewrite_log(&self) {
+        let pending = || {
+            let slots = self.slots();
+            let puts = slots
+                .map
+                .iter()
+                .filter(|(_, slot)| slot.origin == Origin::Put);
+            puts.map(|(key, slot)| (key.clone(), slot.blob.root))
+                .collect::<Vec<(EntryKey, Root)>>()
+        };
+        if let Err(e) = self.log.rewrite(&pending) {
+            tracing::warn!("the pending log was not written, so a loss may not be counted: {e}");
+            self.log_faults.fetch_add(1, SeqCst);
+        }
     }
 
     /// Remove the slot of `key` if it is still the one with `seq`.
@@ -240,17 +270,20 @@ fn reopened() -> Error {
 
 impl GroupCommit {
     /// Each group waits for `wait` after its first put, so that more puts can join (immediate
-    /// mode). In lazy mode, the interval and the count limit of `durability` start a batch.
-    /// Call it inside a tokio runtime.
+    /// mode). In lazy mode, the interval and the count limit of `durability` start a batch,
+    /// and each batch rewrites `log`. Call it inside a tokio runtime.
     pub fn start(
         store: Arc<dyn ChunkStore>,
         index: Arc<dyn ActionCache>,
         clock: Arc<dyn Clock>,
         wait: Duration,
         durability: Durability,
+        log: Arc<dyn PendingLog>,
     ) -> GroupCommit {
         let (queue, messages) = mpsc::unbounded_channel();
         let writes = Arc::new(IndexWrites::default());
+        let lost = Arc::new(AtomicU64::new(0));
+        let log_faults = Arc::new(AtomicU64::new(0));
         let lazy = match durability {
             Durability::Immediate => {
                 let parts = (store.clone(), index.clone(), writes.clone());
@@ -261,7 +294,17 @@ impl GroupCommit {
                 interval,
                 max_pending,
             } => {
-                let lazy = Arc::new(Lazy::new(interval, max_pending));
+                let lazy = Arc::new(Lazy {
+                    interval,
+                    max_pending: max_pending.max(1),
+                    slots: Mutex::default(),
+                    wake: Notify::new(),
+                    batches: watch::Sender::new(0),
+                    lost: lost.clone(),
+                    log,
+                    log_faults: log_faults.clone(),
+                    ended: watch::Sender::new(false),
+                });
                 let parts = LazyLoop {
                     messages,
                     store: store.clone(),
@@ -280,6 +323,8 @@ impl GroupCommit {
             lazy,
             store,
             index,
+            lost,
+            log_faults,
         }
     }
 
@@ -389,9 +434,20 @@ impl GroupCommit {
         self.lazy.as_ref().map_or(0, |lazy| lazy.slots().map.len())
     }
 
-    /// The acknowledged client puts that a sync showed to be lost.
+    /// The acknowledged client puts that were lost: the ones that the start found in the
+    /// pending log, and the ones that a sync showed to be lost.
     pub fn lost_puts(&self) -> u64 {
-        self.lazy.as_ref().map_or(0, |lazy| lazy.lost.load(SeqCst))
+        self.lost.load(SeqCst)
+    }
+
+    /// Add the lost puts that the start found.
+    pub(crate) fn count_lost(&self, n: u64) {
+        self.lost.fetch_add(n, SeqCst);
+    }
+
+    /// The writes of the pending log that failed.
+    pub(crate) fn log_faults(&self) -> u64 {
+        self.log_faults.load(SeqCst)
     }
 
     /// Answer the puts that are in the queue now and take no more. In lazy mode, commit the
@@ -555,16 +611,21 @@ fn take_messages(messages: &mut mpsc::UnboundedReceiver<Message>) -> bool {
     stop
 }
 
-/// One lazy batch under the lock of `writes`. The slots that leave the map come back, so that
-/// their space is not given back under the lock.
+/// One lazy batch under the lock of `writes`, then the rewrite of the pending log, also when the
+/// batch was empty or failed. The slots that leave the map come back, so that their space is
+/// not given back under the lock.
 fn commit_lazy(
     store: &dyn ChunkStore,
     index: &dyn ActionCache,
     writes: &IndexWrites,
     lazy: &Lazy,
 ) -> (Done, Result<()>) {
-    let _lock = writes.lock();
-    commit_batch(store, index, writes, lazy)
+    let committed = {
+        let _lock = writes.lock();
+        commit_batch(store, index, writes, lazy)
+    };
+    lazy.rewrite_log();
+    committed
 }
 
 /// Commit the pending puts while the caller holds the lock of `writes`
@@ -577,6 +638,7 @@ pub(crate) fn commit_pending_locked(
     lazy: &Lazy,
 ) -> Result<()> {
     let (done, result) = commit_batch(store, index, writes, lazy);
+    lazy.rewrite_log();
     finish(lazy, done);
     result
 }
@@ -658,7 +720,8 @@ fn finish(lazy: &Lazy, done: Done) {
     }
 }
 
-/// After the last batch: a slot that is still in the map cannot be committed any more.
+/// After the last batch: a slot that is still in the map cannot be committed any more. The
+/// pending log keeps its record (the last batch wrote it), so the next start counts it again.
 fn give_up(lazy: &Lazy) {
     let left: Vec<Slot> = lazy.slots().map.drain().map(|(_, slot)| slot).collect();
     let lost = left
@@ -679,7 +742,7 @@ fn give_up(lazy: &Lazy) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FixedChunker, MemIndex, MemStore, VirtualClock};
+    use crate::{FixedChunker, MemIndex, MemPendingLog, MemStore, VirtualClock};
     use futures_util::FutureExt;
     use futures_util::future::{BoxFuture, join_all};
     use slicecache_api::{Namespace, Root};
@@ -693,37 +756,35 @@ mod tests {
         store: MemStore,
         index: Arc<MemIndex>,
         clock: Arc<VirtualClock>,
+        log: Arc<MemPendingLog>,
         commit: GroupCommit,
     }
 
     fn setup() -> Setup {
-        let store = MemStore::default();
-        let index = Arc::new(MemIndex::default());
-        let clock = VirtualClock::new();
-        let parts = (Arc::new(store.clone()), index.clone(), clock.clone());
-        Setup {
-            store,
-            index,
-            clock,
-            commit: GroupCommit::start(parts.0, parts.1, parts.2, WAIT, Durability::Immediate),
-        }
+        start(Durability::Immediate)
     }
 
     /// A setup in lazy mode.
     fn lazy_setup(interval: Duration, max_pending: usize) -> Setup {
+        start(Durability::Lazy {
+            interval,
+            max_pending,
+        })
+    }
+
+    fn start(durability: Durability) -> Setup {
         let store = MemStore::default();
         let index = Arc::new(MemIndex::default());
         let clock = VirtualClock::new();
+        let log = Arc::new(MemPendingLog::default());
         let parts = (Arc::new(store.clone()), index.clone(), clock.clone());
-        let durability = Durability::Lazy {
-            interval,
-            max_pending,
-        };
+        let commit = GroupCommit::start(parts.0, parts.1, parts.2, WAIT, durability, log.clone());
         Setup {
             store,
             index,
             clock,
-            commit: GroupCommit::start(parts.0, parts.1, parts.2, WAIT, durability),
+            log,
+            commit,
         }
     }
 
@@ -1237,6 +1298,32 @@ mod tests {
         s.end_interval().await;
         s.commit.batches_ended(1).await;
         assert_eq!((s.commit.pending_len(), s.commit.lost_puts()), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn each_batch_rewrites_the_log_with_the_client_puts_that_are_pending() {
+        let s = lazy_setup(SECOND, 256);
+        let blob = s.blob(b"copy");
+        let copy = s.commit.submit_lazy(key("copy"), blob, None, Origin::Copy);
+        assert_eq!(copy.now_or_never(), Some(Ok(())));
+        let put = s.ack("put");
+        // The engine appends; here an older record of a committed put stands for that.
+        s.log.append(&key("old"), &Root([9; 33])).unwrap();
+        s.store.fail_next_sync();
+        s.end_interval().await;
+        s.commit.batches_ended(1).await;
+        assert_eq!(s.log.read().unwrap(), [(key("put"), put.root)]);
+        s.end_interval().await;
+        s.commit.batches_ended(2).await;
+        assert_eq!(s.log.read().unwrap(), []);
+        assert_eq!(s.commit.log_faults(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_start_can_count_lost_puts_in_immediate_mode() {
+        let s = setup();
+        s.commit.count_lost(2);
+        assert_eq!(s.commit.lost_puts(), 2);
     }
 
     #[tokio::test]
