@@ -231,6 +231,8 @@ load_avg() {
 # Settings (environment, with defaults):
 #   LOAD_START          (24)    a build starts at this 1-minute load or less, or after the wait
 #   GATE_WAIT_MIN       (30)    the gate waits at most this many minutes for the load to fall
+#   MEASURE_NO_LOAD_WAIT (0)    1: never wait for the load (as --no-wait); the owner's decision of
+#                               2026-12-27 for a machine that is always busy (profile.md, "The gate")
 #   LOAD_PAIR_MAX       (8)     the mean loads of the two arms of a pair may differ by this much
 #   MEASURE_QUIET_HOURS (00-06) local hours with no measurement build; "none" turns it off
 # Test inputs (only for test-lib.sh): GATE_PS_FILE, GATE_SELF_PID, GATE_NOW_HM, GATE_LOAD.
@@ -376,6 +378,7 @@ measure_gate() {
   fi
   start="${LOAD_START:-24}"
   maxwait="${GATE_WAIT_MIN:-30}"
+  [ "${MEASURE_NO_LOAD_WAIT:-0}" != 1 ] || nowait=1
 
   # 1. Other measurements.
   _gate_check_others || return 1

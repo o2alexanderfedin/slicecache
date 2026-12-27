@@ -40,7 +40,7 @@ The function `load_rule` in [lib.sh](../../scripts/measure/lib.sh) is the one ru
 
 - A build uses at most 4 jobs, or at most 8 jobs at nice 15.
 - Each row records the 1-minute load before and after its build, and their mean.
-- A row of a pair is not valid when its mean load differs from the mean load of the other arm by more than `LOAD_PAIR_MAX` = 8.
+- The arms of a pair run in turn. When the mean loads of the two arms differ by more than `LOAD_PAIR_MAX` = 8, the pair is kept: each row gets the flag in `pair_flags`, and the report shows the loads next to the times (owner's decision of 2026-12-27; before it, such a row was not valid).
 - A row with no other arm (a warm set) shows its load. It is not marked not valid because of its load.
 - The record check of `profile-build` passes, and the build has no cache errors.
 
@@ -51,6 +51,7 @@ The function `measure_gate MINUTES` in [lib.sh](../../scripts/measure/lib.sh) ru
 - The gate refuses when another measurement runs. It does not count its own run: the top-most measurement script of its own process chain and all children of that script.
 - The gate refuses when the interval from now to now + MINUTES overlaps 00:00 to 06:00 local time (`MEASURE_QUIET_HOURS`). The clang2rust night run uses the Mac at that time.
 - When the 1-minute load is above `LOAD_START` = 24, the gate waits in steps of 60 s, at most `GATE_WAIT_MIN` = 30 minutes. Then the build starts at any load, and the row records the load. The load never makes the gate refuse.
+- `MEASURE_NO_LOAD_WAIT=1` skips this wait. The owner decided on 2026-12-27 that the Mac is almost always busy, so each build starts at once at any load; `profile.sh` sets it by default. The quiet hours and the check for other measurements stay.
 - When the gate refuses, the driver stops. It writes the reason and the UTC time to `gate-refused.txt` in its work folder, and it tells which steps ran. It runs no further step and does not retry. The owner decides on a new run.
 - No build is repeated.
 
@@ -67,11 +68,11 @@ The function `measure_gate MINUTES` in [lib.sh](../../scripts/measure/lib.sh) ru
 This rule was written before the pair ran.
 
 - G = (CPU of slicecache − CPU of stock sccache) / CPU of stock sccache. G for the wall time is calculated in the same way.
-- When both rows are valid (their mean loads differ by 8 or less):
+- When both rows are valid and have no pair flag (their mean loads differ by 8 or less):
   - G of +10% or more means "the gap repeats".
   - G from −5% to +5% means "the gap was noise".
   - Any other G means "one pair cannot tell".
-- When a row is not valid, or one arm did not run, the verdict is "one pair cannot tell".
+- When a row is not valid, the pair has a load flag, or one arm did not run, the verdict is "one pair cannot tell".
 - "One pair cannot tell" is an accepted result. No extra build runs.
 - In each case the report names the most likely cause from the profile. First it names the part with the largest share of the CPU difference: build other, client, server own or compiler. Then it names the stage sums and the `sample` regions that explain that part.
 

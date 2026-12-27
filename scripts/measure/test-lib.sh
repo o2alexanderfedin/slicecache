@@ -126,6 +126,10 @@ if [ $((t1 - t0)) -lt 30 ]; then echo "ok $N - measure_gate with GATE_WAIT_MIN=0
   echo "not ok $N - measure_gate with GATE_WAIT_MIN=0 does not sleep ($((t1 - t0)) s)"; FAILED=1; fi
 check "measure_gate load 30 --no-wait prints the load" 0 "load 30" \
   env GATE_LOAD=30 GATE_WAIT_MIN=30 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10 --no-wait"
+check "measure_gate MEASURE_NO_LOAD_WAIT=1 does not wait" 0 "(no wait)" \
+  env GATE_LOAD=30 GATE_WAIT_MIN=30 MEASURE_NO_LOAD_WAIT=1 "$BASH" -c ". '$HERE/lib.sh'; sleep() { exit 9; }; measure_gate 10"
+check "measure_gate MEASURE_NO_LOAD_WAIT=1 keeps the quiet hours" 1 "quiet hours" \
+  env GATE_LOAD=30 MEASURE_NO_LOAD_WAIT=1 GATE_NOW_HM=23:50 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 20"
 
 check "load_rule pair differs by exactly 8" 0 - load_rule 4 15 30.1 22.1
 check "measure_gate empty process list refuses" 1 "process list is empty" \

@@ -22,6 +22,10 @@
 # FORCE=1. The driver never repeats a call: a gate refusal (gate-refused.txt) or a failed build
 # ends it with exit 1 and a line with the steps that ran and the steps that did not.
 # Expected minutes (EXPECT_*): the gate gets them, and each script call gets them as EXPECT_MIN.
+# Load (owner's decision of 2026-12-27: the machine is almost always busy): MEASURE_NO_LOAD_WAIT
+# defaults to 1 here, so each build starts at once at any load; the quiet hours and the check for
+# other measurements stay. The arms run in turn; each row records its mean load. A pair whose
+# mean loads differ by more than 8 is kept: its rows get "pair_flags", and "valid" stays as is.
 set -euo pipefail
 NICE=15
 nice_now=$(ps -o nice= -p $$ | tr -d ' ')
@@ -60,6 +64,7 @@ chmod 700 "$W"
 echo "profile.sh $MODE: work folder $W"
 DOCS=$repo/docs/measurements/profile
 export PROFILE=1 JOBS=4 NICE=15
+export MEASURE_NO_LOAD_WAIT=${MEASURE_NO_LOAD_WAIT:-1}
 
 PLANNED=""  # the steps of this mode, in order
 DONE=""     # the steps that ran
@@ -209,9 +214,9 @@ for r in rows:
     else:
         la, lb = ra.get("load_mean"), rb.get("load_mean")
         r["pair_load_diff"] = None if la is None or lb is None else round(abs(la - lb), 2)
-        if rs:
-            r["valid"] = False
-            r.setdefault("invalid_reasons", []).extend("pair: " + x for x in rs)
+        # Owner's decision of 2026-12-27: a pair with a load difference above 8 is kept and
+        # flagged, not made not valid.
+        r["pair_flags"] = ["pair: " + x for x in rs]
 with open(out, "a") as f:
     for r in rows:
         f.write(json.dumps(r, sort_keys=True) + "\n")
