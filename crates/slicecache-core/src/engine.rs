@@ -158,7 +158,7 @@ impl Engine {
     /// this get has just copied it from a peer.
     ///
     /// The times of the stages `lookup` and `read` go into `tally`. On a hit, the body takes
-    /// `tally` and sends its record when it ends or is dropped.
+    /// `tally`, so the record is sent when the body ends or is dropped.
     pub(crate) async fn find(
         &self,
         key: &EntryKey,
@@ -214,27 +214,40 @@ impl Engine {
             true => Outcome::Peer,
             false => Outcome::Hit,
         };
-        let timer = tally.take().map(|tally| BodyTimer {
-            tally,
-            outcome,
-            bytes: len,
-        });
+        if let Some(tally) = tally {
+            (tally.outcome, tally.bytes) = (outcome, len);
+        }
         let hit = Hit {
             len,
-            body: body(reader, first, timer).inspect_ok(count).boxed(),
+            body: body(reader, first, tally.take()).inspect_ok(count).boxed(),
         };
         Ok(Some(hit))
     }
 
-    async fn store(&self, key: &EntryKey, len: Option<u64>, mut body: BodyStream) -> Result<()> {
+    /// `tally` takes the bytes received so far and the times of the stages `write` (in the
+    /// calls of the writer, not the wait for the bytes of the client) and `sync`.
+    async fn store(
+        &self,
+        key: &EntryKey,
+        len: Option<u64>,
+        mut body: BodyStream,
+        tally: &mut Option<Tally>,
+    ) -> Result<()> {
         let store = self.parts.store.clone();
         let chunker = self.parts.chunkers.for_namespace(key.namespace());
         let mut space = self.room.as_ref().map(Room::for_put);
-        let begin = blocking(move || {
+        let clock = tally.as_ref().map(|tally| tally.clock.clone());
+        let write = |tally: &mut Option<Tally>, took: Duration| {
+            if let Some(tally) = tally {
+                tally.stages.write += took;
+            }
+        };
+        let begin = timed(&clock, move || {
             reach(&mut space, len.unwrap_or(0))?;
             Ok((store.begin(chunker)?, space))
         });
-        let (mut writer, mut space) = begin.await?;
+        let ((mut writer, mut space), took) = begin.await?;
+        write(tally, took);
 
         let limit = self.limits.max_entry_bytes;
         let mut len = 0;
@@ -242,28 +255,39 @@ impl Engine {
         while let Some(piece) = body.next().await {
             let piece = piece.map_err(|e| Error::Incomplete(e.to_string()))?;
             len += piece.len() as u64;
+            if let Some(tally) = tally {
+                tally.bytes = len;
+            }
             if len > limit {
                 return Err(Error::TooLarge { limit });
             }
             held.extend_from_slice(&piece);
             if held.len() >= PIECE {
-                (writer, held, space) = blocking(move || {
+                let took;
+                ((writer, held, space), took) = timed(&clock, move || {
                     reach(&mut space, len)?;
                     writer.write(&held)?;
                     held.clear();
                     Ok((writer, held, space))
                 })
                 .await?;
+                write(tally, took);
             }
         }
 
-        let blob = blocking(move || {
+        let blob = timed(&clock, move || {
             reach(&mut space, len)?;
             writer.write(&held)?;
             Ok((writer.finish()?, space))
         });
-        let (blob, space) = blob.await?;
-        self.commit_blob(key, blob, space).await
+        let ((blob, space), took) = blob.await?;
+        write(tally, took);
+        let start = time(&clock);
+        let committed = self.commit_blob(key, blob, space).await;
+        if let Some(tally) = tally {
+            tally.stages.sync += since(&clock, start);
+        }
+        committed
     }
 
     /// Make a finished blob the entry of `key`. It is durable after that.
@@ -306,28 +330,38 @@ impl Cache for Engine {
             None => &self.counters.misses,
         };
         add(counter, 1);
-        // The body of a copy has taken the tally.
-        if let Some(tally) = &tally {
-            let outcome = match tally.fault {
+        // The body of a copy has taken the tally. Else it is sent here, at its drop.
+        if let Some(tally) = &mut tally {
+            tally.outcome = match tally.fault {
                 true => Outcome::Error,
                 false => Outcome::Miss,
             };
-            tally.send(outcome, 0);
         }
         copied
     }
 
     async fn put(&self, key: &EntryKey, len: Option<u64>, body: BodyStream) -> Result<()> {
-        let stored = self.store(key, len, body).await;
-        match &stored {
-            Ok(()) => add(&self.counters.puts, 1),
-            Err(Error::Full) => add(&self.counters.refused, 1),
+        let mut tally = self.tally(Op::Put, key);
+        let stored = self.store(key, len, body, &mut tally).await;
+        let outcome = match &stored {
+            Ok(()) => {
+                add(&self.counters.puts, 1);
+                Outcome::Stored
+            }
+            Err(Error::Full) => {
+                add(&self.counters.refused, 1);
+                Outcome::Refused
+            }
             Err(e) => {
                 tracing::warn!("a put was not stored: {e}");
                 add(&self.counters.errors, 1);
+                Outcome::Error
             }
+        };
+        if let Some(tally) = &mut tally {
+            tally.outcome = outcome;
         }
-        stored
+        stored // the tally is sent at its drop
     }
 
     async fn stats(&self) -> Result<Stats> {
@@ -370,12 +404,16 @@ impl Engine {
             op,
             key: key.clone(),
             stages: Stages::default(),
+            outcome: Outcome::Error,
+            bytes: 0,
             fault: false,
         })
     }
 }
 
-/// The record of a get or a put while it runs.
+/// The record of a get or a put while it runs. It is sent when it is dropped, so exactly one
+/// time: at the end of the request, or at the end or drop of the body of a hit. A request
+/// that is dropped before its end is an error.
 pub(crate) struct Tally {
     timings: Arc<dyn Timings>,
     pub(crate) clock: Arc<dyn Clock>,
@@ -384,6 +422,8 @@ pub(crate) struct Tally {
     /// The time of the clock at the start.
     at: Duration,
     pub(crate) stages: Stages,
+    outcome: Outcome,
+    bytes: u64,
     /// The request had a fault.
     pub(crate) fault: bool,
 }
@@ -403,16 +443,18 @@ impl Tally {
         stages.write += more.write;
         stages.sync += more.sync;
     }
+}
 
+impl Drop for Tally {
     /// Give the record to the [`Parts::timings`]. Its total ends now.
-    fn send(&self, outcome: Outcome, bytes: u64) {
+    fn drop(&mut self) {
         self.timings.record(StageRecord {
             op: self.op,
-            outcome,
+            outcome: self.outcome,
             key: self.key.clone(),
-            bytes,
+            bytes: self.bytes,
             at: self.at,
-            stages: self.stages.clone(),
+            stages: std::mem::take(&mut self.stages),
             total: self.since(self.at),
         });
     }
@@ -425,23 +467,23 @@ pub(crate) fn fault(tally: &mut Option<Tally>) {
     }
 }
 
-/// Adds the time of the reads of a body to the record of its hit, and sends the record when
-/// the body ends or is dropped, so exactly one time.
-struct BodyTimer {
-    tally: Tally,
-    outcome: Outcome,
-    bytes: u64,
-}
-
-impl Drop for BodyTimer {
-    fn drop(&mut self) {
-        self.tally.send(self.outcome, self.bytes);
-    }
-}
-
 /// The time of `clock`. `None` when there is no clock, because there are no timings.
 fn time(clock: &Option<Arc<dyn Clock>>) -> Option<Duration> {
     clock.as_ref().map(|clock| clock.now())
+}
+
+/// [`blocking`], and the time of `clock` inside `call`. Zero when there is no clock.
+async fn timed<T: Send + 'static>(
+    clock: &Option<Arc<dyn Clock>>,
+    call: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<(T, Duration)> {
+    let clock = clock.clone();
+    blocking(move || {
+        let start = time(&clock);
+        let out = call()?;
+        Ok((out, since(&clock, start)))
+    })
+    .await
 }
 
 /// The time of `clock` since `start`. Zero when there is no clock.
@@ -497,31 +539,30 @@ fn open_checked(store: &dyn ChunkStore, entry: &Entry) -> Result<(Box<dyn BlobRe
 }
 
 /// The first window, then the rest of the blob, one window at a time when it is asked for.
-/// `timer` adds the time of these reads to the body stage.
-fn body(reader: Box<dyn BlobReader>, first: Bytes, timer: Option<BodyTimer>) -> BodyStream {
+/// The time of these reads goes to the body stage of `tally`.
+fn body(reader: Box<dyn BlobReader>, first: Bytes, tally: Option<Tally>) -> BodyStream {
     let start = first.len() as u64;
-    let state = (reader, start, timer);
-    let rest = stream::try_unfold(state, |(mut reader, offset, mut timer)| async move {
-        // At the end, at a fault and at a drop, the timer is dropped and sends its record.
+    let state = (reader, start, tally);
+    let rest = stream::try_unfold(state, |(mut reader, offset, mut tally)| async move {
+        // At the end, at a fault and at a drop, the tally is dropped and sends its record.
         if offset == reader.len() {
             return Ok(None);
         }
         // Only the clock goes to the read: a body that is dropped during it sends at once.
-        let clock = timer.as_ref().map(|timer| timer.tally.clock.clone());
-        let read = blocking(move || {
-            let start = time(&clock);
+        let clock = tally.as_ref().map(|tally| tally.clock.clone());
+        let read = timed(&clock, move || {
             let window = read_window(&mut *reader, offset)?;
-            Ok((reader, window, since(&clock, start)))
+            Ok((reader, window))
         });
-        let (reader, window, took) = read.await.map_err(|e| {
+        let ((reader, window), took) = read.await.map_err(|e| {
             tracing::warn!("an answer breaks off because of a fault: {e}");
             std::io::Error::other(e)
         })?;
-        if let Some(timer) = &mut timer {
-            timer.tally.stages.body += took;
+        if let Some(tally) = &mut tally {
+            tally.stages.body += took;
         }
         let next = offset + window.len() as u64;
-        Ok(Some((window, (reader, next, timer))))
+        Ok(Some((window, (reader, next, tally))))
     });
     stream::iter([Ok(first)]).chain(rest).boxed()
 }

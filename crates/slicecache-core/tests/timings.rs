@@ -314,3 +314,19 @@ async fn timings_a_put_whose_body_breaks_is_an_error() {
     assert_eq!((record.op, record.outcome), (Op::Put, Outcome::Error));
     assert_eq!(record.bytes, 300 * KIB as u64);
 }
+
+#[tokio::test]
+async fn timings_a_put_that_is_dropped_before_its_end_gives_one_error_record() {
+    let s = setup();
+    s.store.hold_syncs();
+    let engine = s.engine.clone();
+    let put = tokio::spawn(async move { engine.put(&key("k"), None, body(b"bytes")).await });
+    s.store.sync_started(1).await;
+    put.abort();
+    assert!(put.await.unwrap_err().is_cancelled());
+    s.store.release_syncs();
+
+    let record = s.one(Op::Put);
+    assert_eq!((record.op, record.outcome), (Op::Put, Outcome::Error));
+    assert_eq!(record.bytes, 5);
+}
