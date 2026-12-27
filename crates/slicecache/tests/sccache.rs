@@ -513,6 +513,8 @@ fn lazy_puts_survive_the_idle_end_of_the_server() {
     lazy_build(&project);
     // No request to the server from here: each one starts its idle time again.
     common::wait_for_unlock(&project.sandbox.path("store/daemon.lock")).unwrap();
+    // The next server must not end by itself before its stats are read.
+    project.env.pop();
     lazy_puts_are_hits(&project);
 }
 
