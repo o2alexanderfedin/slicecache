@@ -30,6 +30,7 @@ decisions:
   - "peer is the time of within(COPY_WAIT, copy_from_any) only, with the commit of the copy. The lookup and the verify read after the copy add to lookup and read, so they are not counted twice."
   - "Outcome error when the get had any fault that the errors counter counts (local find, peer copy other than Full, or the read after a copy) and no entry came back. A copy refused as Full is a miss."
   - "write is the time inside the blocking writer closures (begin, each 256 KiB write, last write and finish, with the room reach() in them); sync is the time of commit_blob in store(), not inside commit_blob, because the copy of a peer also calls it."
+  - "For a cancelled request, outcome error means that the caller got no answer, not that nothing was stored: a put cancelled during its group commit still has its entry stored."
   - "find_timed() is folded into find(key, is_copy, &mut Option<Tally>); the old find wrapper is gone."
 metrics:
   duration: 45 min
@@ -73,7 +74,7 @@ The engine now gives exactly one stage record per get and per put: a hit has its
 - GREEN: `cargo test -p slicecache-core --test timings` gave 11 passed: read 7 ms exact, body 4 ms exact, drop gives one record, miss, peer 20 ms exact, index fault gives error, put sync 50 ms with write 0, client wait not in write, refused, broken body is error with 300 KiB, and a cancelled put gives one error record.
 - `cargo test -p slicecache-core`: 23 + 3 + 48 + 11 passed (tests/engine.rs unchanged, `timings: None`).
 - `cargo test -p slicecache --test timings`: 3 passed (the daemon put line: op put, outcome stored, bytes 1048576, `sync_us` > 0).
-- `cargo test --workspace --no-fail-fast`: all passed except `setup::the_installed_setup_ccache_stops_when_the_installed_helper_cannot_start` (see Deferred Issues). It then passed in a full `--test setup` run of the same code (23 passed).
+- `cargo test --workspace` (exit 101) and `cargo test --workspace --no-fail-fast` (exit 101): all test binaries passed except `--test setup`. In both runs only `the_installed_setup_ccache_stops_when_the_installed_helper_cannot_start` failed, and the base code fails the same way under load (see Deferred Issues). A later full `--test setup` run of this code passed (23 passed).
 - `cargo clippy --workspace --all-targets -- -D warnings`: exit 0. The only warnings are the existing ones of the sccache fork in `third_party/sccache`.
 - `cargo fmt -p slicecache-core -p slicecache --check`: clean.
 
@@ -102,7 +103,11 @@ Both tasks had a RED commit first, run failing before the GREEN code (results ab
 
 ## Deferred Issues
 
-- `crates/slicecache/tests/setup.rs::the_installed_setup_ccache_stops_when_the_installed_helper_cannot_start` failed in 4 of 5 full runs of `--test setup` on this code: "a first run of .../sccache did not end within 30 s". In 1 full run of the base code (717bf1a engine and fetch, same test binary otherwise) it passed. On this code it passed alone (6.8 s) and in the fifth full run (23 passed). The load average was 30 to 90, from other projects. During the run, about 10 copies of the 95 MB sccache binary waited in `sccache --version` at the same time. The first run of a new 95 MB copy takes about 1.7 s on an idle disk. This plan does not change setup, the sccache fork or `--version`. The check (30 s from before the copy of the programs) is sensitive to load. Not fixed here, because it is outside the scope of this plan.
+- `crates/slicecache/tests/setup.rs` fails under heavy load, also on the base code, so this plan did not cause it. The message is "a first run of .../sccache (or the helper) did not end within 30 s". The two `cargo test --workspace` runs of this plan exited 101 only because of it, so the acceptance line "`cargo test --workspace` exits 0" is not met on this machine at this load. All other test binaries passed.
+  - With this plan's code: `the_installed_setup_ccache_stops_when_the_installed_helper_cannot_start` failed in 4 of 5 full runs of `--test setup` (load average 30 to 90). It passed alone (6.8 s) and in the fifth full run (23 passed).
+  - With the base code (717bf1a `engine.rs` and `fetch.rs` swapped in, then restored): 1 of 3 full runs passed. Run 2 (load 48 rising to 538) failed `setup_ccache_stops_when_the_helper_cannot_start` and `a_guarded_cmake_project_in_two_worktrees_uses_slicecache_and_shares_the_objects`. Run 3 (load 538 to 193) failed the same test as above, `the_installed_setup_ccache_stops_when_the_installed_helper_cannot_start`.
+  - Cause: the 30 s limit starts before the copy of the programs, and with load about 10 copies of the 95 MB sccache binary wait in their first `--version` at the same time. One first run of a new copy takes about 1.7 s when the machine is not busy. This plan does not change setup, the sccache fork or `--version`.
+  - Not fixed here (out of scope). Run `cargo test -p slicecache --test setup` again when the load is low.
 
 ## Threat Flags
 
