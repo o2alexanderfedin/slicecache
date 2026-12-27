@@ -3,16 +3,214 @@
 //!
 //! These are shares of a sampling profile, not timed stages. The output holds only the fixed
 //! region and kind names and counts: no frame text.
+//!
+//! A line of the call graph is `<indent><tree marks> <count> <frame>  (in <image>) ...`, where
+//! the tree marks are `+`, `!`, `:`, `|` and spaces. The column of the count is the depth: the
+//! parent of a node is the nearest line above it with a smaller column. The self samples of a
+//! node (its count minus the counts of its children) are the samples whose top of stack is that
+//! frame.
 
-use anyhow::Result;
-use serde_json::Value;
+use anyhow::{Result, bail};
+use serde_json::{Map, Value, json};
 
 /// The kind of every split, so that a report says these are sampled shares.
 pub const KIND: &str = "sampled shares";
 
+/// The regions, in output order. A self sample goes to the region of its nearest ancestor frame
+/// (the frame itself included) that matches a rule, else to `other`.
+const REGIONS: [&str; 8] = [
+    "store_read",
+    "store_write",
+    "sync",
+    "index",
+    "key",
+    "extract",
+    "disk_cache",
+    "other",
+];
+
+/// The leaf kinds, in output order.
+const KINDS: [&str; 7] = ["decode", "check", "copy", "io", "crc", "alloc", "other"];
+
+/// Leaves where a thread waits; their samples are idle and not in the region shares.
+const IDLE: [&str; 8] = [
+    "__psynch_cvwait",
+    "kevent",
+    "__semwait",
+    "mach_msg",
+    "__select",
+    "__wait4",
+    "__workq_kernreturn",
+    "__ulock_wait",
+];
+
+/// The section headers that end the call graph.
+const END: [&str; 3] = [
+    "Total number in stack",
+    "Sort by top of stack",
+    "Binary Images",
+];
+
+/// The region of one frame, if it matches a rule.
+fn region_of(frame: &str) -> Option<usize> {
+    let has = |s: &str| frame.contains(s);
+    let name = if has("ChunkStore") && has("sync") {
+        "sync"
+    } else if (has("BlobReader") && has("read_at")) || (has("ChunkStore") && has("open")) {
+        "store_read"
+    } else if has("BlobWriter") {
+        "store_write"
+    } else if has("ActionCache") {
+        "index"
+    } else if has("generate_hash_key") {
+        "key"
+    } else if has("extract_objects") {
+        "extract"
+    } else if has("DiskCache") || has("lru_disk_cache") {
+        "disk_cache"
+    } else {
+        return None;
+    };
+    REGIONS.iter().position(|&r| r == name)
+}
+
+/// The kind of a leaf frame.
+fn kind_of(frame: &str) -> usize {
+    let has = |s: &str| frame.contains(s);
+    // `read` and `pread` match only as whole symbol names (with leading underscores and a
+    // `_nocancel` end), since `pthread` and `thread_start` also hold "read".
+    let symbol = frame.trim_start_matches('_');
+    let symbol = symbol
+        .strip_suffix("_nocancel")
+        .or_else(|| symbol.strip_suffix("$NOCANCEL"))
+        .unwrap_or(symbol);
+    let name = if has("ZSTD_") {
+        "decode"
+    } else if has("blake3") {
+        "check"
+    } else if has("memmove") || has("memcpy") {
+        "copy"
+    } else if matches!(symbol, "read" | "pread" | "readv" | "preadv") {
+        "io"
+    } else if has("crc32") {
+        "crc"
+    } else if has("malloc") || has("free") || has("realloc") {
+        "alloc"
+    } else {
+        "other"
+    };
+    KINDS
+        .iter()
+        .position(|&k| k == name)
+        .unwrap_or(KINDS.len() - 1)
+}
+
+/// One line of the call graph: the column of its count, the count and the frame name.
+fn parse_line(line: &str) -> Option<(usize, u64, &str)> {
+    let column = line.find(|c: char| !matches!(c, ' ' | '+' | '!' | ':' | '|'))?;
+    let rest = &line[column..];
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if digits == 0 || !rest[digits..].starts_with(' ') {
+        return None;
+    }
+    let count = rest[..digits].parse().ok()?;
+    let frame = rest[digits..].trim_start();
+    let name = frame.split("  (in ").next().unwrap_or(frame).trim_end();
+    Some((column, count, name))
+}
+
+struct Node {
+    count: u64,
+    children: u64,
+    region: Option<usize>,
+    kind: usize,
+    idle: bool,
+}
+
 /// Split the "Call graph:" section of a `sample` text file.
-pub fn split(_text: &str) -> Result<Value> {
-    todo!()
+pub fn split(text: &str) -> Result<Value> {
+    let mut lines = text.lines();
+    if !lines.any(|l| l.trim() == "Call graph:") {
+        bail!("the sample file has no \"Call graph:\" section");
+    }
+    let mut nodes: Vec<Node> = Vec::new();
+    // The open ancestors: (column, node index).
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for line in lines {
+        let trimmed = line.trim_start();
+        if END.iter().any(|h| trimmed.starts_with(h)) {
+            break;
+        }
+        let Some((column, count, name)) = parse_line(line) else {
+            continue;
+        };
+        while stack.last().is_some_and(|&(c, _)| c >= column) {
+            stack.pop();
+        }
+        let parent = stack.last().map(|&(_, i)| i);
+        if let Some(p) = parent {
+            nodes[p].children += count;
+        }
+        let region = region_of(name).or_else(|| parent.and_then(|p| nodes[p].region));
+        nodes.push(Node {
+            count,
+            children: 0,
+            region,
+            kind: kind_of(name),
+            idle: IDLE.iter().any(|w| name.contains(w)),
+        });
+        stack.push((column, nodes.len() - 1));
+    }
+
+    let other = REGIONS.len() - 1;
+    let mut busy = 0u64;
+    let mut idle = 0u64;
+    let mut per_region = vec![[0u64; KINDS.len()]; REGIONS.len()];
+    let mut kinds = [0u64; KINDS.len()];
+    for node in &nodes {
+        let own = node.count.saturating_sub(node.children);
+        if own == 0 {
+            continue;
+        }
+        if node.idle {
+            idle += own;
+            continue;
+        }
+        busy += own;
+        per_region[node.region.unwrap_or(other)][node.kind] += own;
+        kinds[node.kind] += own;
+    }
+
+    let kind_map = |counts: &[u64; KINDS.len()]| -> Value {
+        let map: Map<String, Value> = KINDS
+            .iter()
+            .zip(counts)
+            .map(|(k, n)| (k.to_string(), json!(n)))
+            .collect();
+        Value::Object(map)
+    };
+    let mut regions = Map::new();
+    for (name, counts) in REGIONS.iter().zip(&per_region) {
+        let samples: u64 = counts.iter().sum();
+        let share = if busy == 0 {
+            0.0
+        } else {
+            (samples as f64 / busy as f64 * 1e6).round() / 1e6
+        };
+        regions.insert(
+            name.to_string(),
+            json!({ "share": share, "samples": samples, "kinds": kind_map(counts) }),
+        );
+    }
+    Ok(json!({
+        "kind": KIND,
+        "busy": busy,
+        "idle": idle,
+        "regions": regions,
+        "kinds": kind_map(&kinds),
+    }))
 }
 
 #[cfg(test)]

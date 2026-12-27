@@ -238,7 +238,7 @@ pub fn profile(inputs: &Inputs) -> Result<Value> {
         (None, None) => {}
     }
 
-    Ok(json!({
+    let mut out = json!({
         "v": 1,
         "cpu": cpu,
         "compiles": {
@@ -259,7 +259,12 @@ pub fn profile(inputs: &Inputs) -> Result<Value> {
         },
         "valid": reasons.is_empty(),
         "invalid_reasons": reasons,
-    }))
+    });
+    if let Some(text) = &inputs.sample {
+        // Sampled shares, not timed stages: `kind` says so.
+        out["sample"] = crate::sample::split(text)?;
+    }
+    Ok(out)
 }
 
 /// The record check: each failed rule gives one reason.
