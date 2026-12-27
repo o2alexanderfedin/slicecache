@@ -583,6 +583,7 @@ mod tests {
     use futures_util::FutureExt;
     use futures_util::future::{BoxFuture, join_all};
     use slicecache_api::{Namespace, Root};
+    use std::pin::pin;
 
     const WAIT: Duration = Duration::from_millis(10);
     const SECOND: Duration = Duration::from_secs(1);
@@ -861,5 +862,143 @@ mod tests {
         assert!(matches!(put.await, Err(Error::Unavailable(_))));
         assert_eq!(s.commit.pending_len(), 0);
         s.commit.stop().await;
+    }
+
+    #[tokio::test]
+    async fn lazy_sync_starts_on_the_injected_clock() {
+        let s = lazy_setup(SECOND, 256);
+        s.ack("key");
+        s.clock.pending(1).await;
+        s.clock.advance(SECOND - Duration::from_nanos(1));
+        s.clock.pending(1).await;
+        assert_eq!((s.store.syncs(), s.index.len()), (0, 0));
+        s.clock.advance(Duration::from_nanos(1));
+        s.commit.batches_ended(1).await;
+        assert_eq!((s.store.syncs(), s.index.len()), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn lazy_sync_starts_at_the_pending_limit() {
+        let s = lazy_setup(HOUR, 4);
+        for i in 0..4 {
+            s.ack(&format!("key {i}"));
+        }
+        s.commit.batches_ended(1).await;
+        assert_eq!(s.clock.now(), Duration::ZERO);
+        let counts = (s.store.syncs(), s.index.len(), s.commit.pending_len());
+        assert_eq!(counts, (1, 4, 0));
+    }
+
+    #[tokio::test]
+    async fn the_newest_put_of_a_key_wins_and_a_put_during_a_sync_waits_for_the_next_batch() {
+        let s = lazy_setup(SECOND, 256);
+        let (a, b) = (s.blob(b"a"), s.blob(b"b"));
+        s.store.hold_syncs();
+        s.ack_blob("key", a);
+        s.end_interval().await;
+        s.store.sync_started(1).await;
+        s.ack_blob("key", b);
+        s.store.release_syncs();
+        s.commit.batches_ended(1).await;
+        assert_eq!(s.pending_root("key"), Some(b.root));
+        s.end_interval().await;
+        s.commit.batches_ended(2).await;
+        assert_eq!(s.entry("key").map(|entry| entry.root), Some(b.root));
+        assert_eq!((s.pending_root("key"), s.store.syncs()), (None, 2));
+    }
+
+    #[tokio::test]
+    async fn a_slot_goes_only_after_the_index_write() {
+        let s = lazy_setup(SECOND, 256);
+        s.index.hold_commits();
+        let blob = s.ack("key");
+        s.end_interval().await;
+        s.index.commit_started(1).await;
+        let during = s.pending_root("key");
+        s.index.release_commits();
+        s.commit.batches_ended(1).await;
+        assert_eq!(during, Some(blob.root));
+        let after = (s.pending_root("key"), s.entry("key").map(|e| e.root));
+        assert_eq!(after, (None, Some(blob.root)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_lazy_sync_keeps_its_puts_for_the_next_batch() {
+        let s = lazy_setup(SECOND, 256);
+        s.store.fail_next_sync();
+        check_kept_after_a_fault(&s).await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_lazy_index_write_keeps_its_puts_for_the_next_batch() {
+        let s = lazy_setup(SECOND, 256);
+        s.index.fail_next_commit();
+        check_kept_after_a_fault(&s).await;
+    }
+
+    /// The first batch fails. The next one, with no new put, commits all.
+    async fn check_kept_after_a_fault(s: &Setup) {
+        for name in ["a", "b", "c"] {
+            s.ack(name);
+        }
+        s.end_interval().await;
+        s.commit.batches_ended(1).await;
+        let counts = (s.index.len(), s.commit.lost_puts(), s.commit.pending_len());
+        assert_eq!(counts, (0, 0, 3));
+        s.end_interval().await;
+        s.commit.batches_ended(2).await;
+        let counts = (s.index.len(), s.commit.lost_puts(), s.commit.pending_len());
+        assert_eq!(counts, (3, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_reopen_before_the_sync_loses_and_counts_the_put() {
+        let s = lazy_setup(SECOND, 256);
+        s.ack("key");
+        s.store.reopen();
+        s.end_interval().await;
+        s.commit.batches_ended(1).await;
+        let after = (s.entry("key"), s.commit.pending_len(), s.commit.lost_puts());
+        assert_eq!(after, (None, 0, 1));
+
+        let again = s.ack("key");
+        s.end_interval().await;
+        s.commit.batches_ended(2).await;
+        assert_eq!(s.entry("key").map(|entry| entry.root), Some(again.root));
+        assert_eq!(s.commit.lost_puts(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_lost_copy_is_not_a_lost_put() {
+        let s = lazy_setup(SECOND, 256);
+        let blob = s.blob(b"copy");
+        let copy = s.commit.submit_lazy(key("copy"), blob, None, Origin::Copy);
+        assert_eq!(copy.now_or_never(), Some(Ok(())));
+        s.store.reopen();
+        s.end_interval().await;
+        s.commit.batches_ended(1).await;
+        assert_eq!((s.commit.pending_len(), s.commit.lost_puts()), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_put_waits_when_four_times_the_limit_is_pending() {
+        let s = lazy_setup(HOUR, 2);
+        s.store.hold_syncs();
+        for i in 0..8 {
+            s.ack(&format!("key {i}"));
+        }
+        let blob = s.blob(b"ninth");
+        let mut ninth = pin!(s.commit.submit_lazy(key("ninth"), blob, None, Origin::Put));
+        let early = (&mut ninth).now_or_never();
+        s.store.sync_started(1).await;
+        // A future that has ended must not be polled again.
+        let during = match early {
+            Some(_) => None,
+            None => (&mut ninth).now_or_never(),
+        };
+        s.store.release_syncs();
+        assert_eq!((early, during), (None, None));
+        assert_eq!(ninth.await, Ok(()));
+        assert_eq!((s.index.len(), s.commit.pending_len()), (9, 0));
     }
 }

@@ -489,7 +489,10 @@ impl Gate {
 
 /// An [`ActionCache`] in memory.
 #[derive(Default)]
-pub struct MemIndex(Mutex<IndexState>);
+pub struct MemIndex {
+    state: Mutex<IndexState>,
+    commits: Gate,
+}
 
 #[derive(Default)]
 struct IndexState {
@@ -503,7 +506,21 @@ struct IndexState {
 
 impl MemIndex {
     fn state(&self) -> MutexGuard<'_, IndexState> {
-        self.0.lock().unwrap()
+        self.state.lock().unwrap()
+    }
+
+    /// Each `put_many` waits at its start until [`release_commits`](Self::release_commits).
+    pub fn hold_commits(&self) {
+        self.commits.hold();
+    }
+
+    pub fn release_commits(&self) {
+        self.commits.release();
+    }
+
+    /// Wait until `n` calls of `put_many` have started since the index was made.
+    pub async fn commit_started(&self, n: usize) {
+        self.commits.started(n).await;
     }
 
     pub fn fail_next_commit(&self) {
@@ -536,6 +553,8 @@ impl ActionCache for MemIndex {
     }
 
     fn put_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()> {
+        // Not under the lock: a get must not wait for a held commit.
+        self.commits.pass();
         let mut state = self.state();
         if std::mem::take(&mut state.fail_next_commit) {
             return Err(Error::Unavailable("a test made the commit fail".into()));
