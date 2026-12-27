@@ -354,10 +354,16 @@ impl GroupCommit {
             slots.map.insert(key.clone(), slot);
             (seq, slots.map.len(), waits, older)
         };
+        let replaced = older.is_some();
         drop(older); // its space was not stored; not under the lock of the map
         // Send after the insert: a closed queue means that the last batch may have run.
         if self.queue.send(Message::Wake).is_err() {
-            drop(lazy.remove_if(&key, seq));
+            // The slot of a put that replaced an older one stays: that older put may be
+            // acknowledged, and the last batch must still commit the key (or count it as lost).
+            // The entry of this refused put is then harmless, as it has the same key.
+            if !replaced {
+                drop(lazy.remove_if(&key, seq));
+            }
             return Err(stopped());
         }
         if pending >= lazy.max_pending {
@@ -1015,6 +1021,42 @@ mod tests {
         }
         assert_eq!((s.index.len() >= 3, s.commit.pending_len()), (true, 0));
         assert_eq!(s.commit.lost_puts(), 0);
+    }
+
+    /// A put that comes after the close replaces the acknowledged put of its key in the map.
+    /// The refusal must not take that key out of the last batch.
+    #[tokio::test]
+    async fn a_refused_put_does_not_drop_the_acknowledged_put_of_its_key() {
+        let s = lazy_setup(HOUR, 256);
+        let (a, b) = (s.blob(b"a"), s.blob(b"b"));
+        // The last batch waits for this lock after the close, before its snapshot.
+        let writes = s.commit.index_writes();
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            writes.between_puts(|| {
+                held.send(()).unwrap();
+                let _ = released.recv();
+            })
+        });
+        is_held.recv().unwrap();
+        s.ack_blob("key", a);
+        let mut stop = pin!(s.commit.stop());
+        let early = (&mut stop).now_or_never();
+        s.commit.queue.closed().await;
+        let refused = s.commit.submit_lazy(key("key"), b, None, Origin::Put);
+        let refused = refused.now_or_never();
+        drop(release);
+        holder.join().unwrap();
+        assert_eq!(early, None);
+        assert!(
+            matches!(refused, Some(Err(Error::Unavailable(_)))),
+            "{refused:?}"
+        );
+        stop.await;
+        let entry = s.entry("key").map(|entry| entry.root);
+        assert!(entry == Some(a.root) || entry == Some(b.root), "{entry:?}");
+        assert_eq!((s.commit.pending_len(), s.commit.lost_puts()), (0, 0));
     }
 
     #[tokio::test]
