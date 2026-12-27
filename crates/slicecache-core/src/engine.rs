@@ -140,6 +140,7 @@ impl Engine {
                     room: room.clone(),
                     collected: Arc::default(),
                     writes: commit.index_writes(),
+                    lazy: commit.lazy(),
                     uses: uses.clone(),
                     stopping: Arc::new(AtomicBool::new(false)),
                     counters: counters.clone(),
@@ -338,6 +339,25 @@ impl Engine {
             space.is_stored = true;
         }
         Ok(())
+    }
+}
+
+impl Drop for Engine {
+    /// The sccache server ends its runtime and never stops the engine, so the pending lazy
+    /// puts are committed here. It needs no runtime and blocks for one sync, at the end of the
+    /// process only. It does nothing while the thread panics, or when no put is pending.
+    fn drop(&mut self) {
+        let pending = self.commit.pending_len();
+        if pending == 0 || std::thread::panicking() {
+            return;
+        }
+        match self.commit.commit_now() {
+            Ok(()) => {
+                let committed = pending.saturating_sub(self.commit.pending_len());
+                tracing::info!("{committed} pending puts were committed at the end");
+            }
+            Err(e) => tracing::warn!("{pending} pending puts were not committed at the end: {e}"),
+        }
     }
 }
 

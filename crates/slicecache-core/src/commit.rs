@@ -1051,7 +1051,10 @@ mod tests {
         assert_eq!(s.commit.commit_now(), Ok(()));
         tokio::task::yield_now().await;
         let waits = s.clock.pending(1).now_or_never().is_some();
-        assert!(!waits, "an old wake started an interval with nothing pending");
+        assert!(
+            !waits,
+            "an old wake started an interval with nothing pending"
+        );
         s.ack("b");
         s.end_interval().await;
         s.commit.batches_ended(1).await;

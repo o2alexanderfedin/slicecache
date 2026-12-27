@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use slicecache_api::{
-    ActionCache, BodyStream, Cache, ChunkId, Entry, EntryKey, Error, Frontend, Namespace, Offer,
-    PeerId, PeerService, Root, Stats,
+    ActionCache, BodyStream, Cache, ChunkId, Clock, Entry, EntryKey, Error, Frontend, Namespace,
+    Offer, PeerId, PeerService, Root, Stats,
 };
 use slicecache_core::{
     AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Durability, Engine, FIND_WAIT,
@@ -1063,7 +1063,10 @@ async fn the_newest_put_wins_over_an_older_index_entry() {
     assert_eq!(put, Ok(()));
     assert_eq!(got.as_deref(), Some(&b"newer bytes"[..]));
     s.engine.stop().await;
-    assert_eq!(s.get(&key("key")).await.as_deref(), Some(&b"newer bytes"[..]));
+    assert_eq!(
+        s.get(&key("key")).await.as_deref(),
+        Some(&b"newer bytes"[..])
+    );
 }
 
 #[tokio::test]
@@ -1094,4 +1097,85 @@ async fn a_bad_pending_blob_is_a_miss_and_the_get_changes_nothing() {
     // The slot is still there: the last batch commits it.
     s.engine.stop().await;
     assert_eq!(s.entry(&key("key")).root, root);
+}
+
+/// Three lazy puts of other lengths. They have no sync yet.
+async fn three_lazy_puts(s: &Setup) -> [(EntryKey, Vec<u8>); 3] {
+    let puts =
+        [("a", 1000), ("b", 70_000), ("c", MIB + 1)].map(|(name, len)| (key(name), data(len)));
+    for (key, bytes) in &puts {
+        s.put(key, bytes).await;
+    }
+    assert_eq!((s.index.len(), s.store.syncs()), (0, 0));
+    puts
+}
+
+/// After a reopen, which drops each blob that has no sync, a new engine on the same store and
+/// index has each put.
+async fn check_durable(store: MemStore, index: Arc<MemIndex>, puts: &[(EntryKey, Vec<u8>)]) {
+    store.reopen();
+    let again = start_on(NO_LIMITS, store, index, None);
+    for (key, bytes) in puts {
+        assert!(again.get(key).await.as_ref() == Some(bytes), "{key:?}");
+    }
+}
+
+#[tokio::test]
+async fn engine_stop_syncs_every_lazy_put() {
+    let s = start(LAZY, MemStore::default());
+    let puts = three_lazy_puts(&s).await;
+    s.engine.stop().await;
+    assert_eq!(s.clock.now(), Duration::ZERO);
+    check_durable(s.store.clone(), s.index.clone(), &puts).await;
+}
+
+/// The sccache server drops the engine when its runtime ends, and never stops it.
+#[tokio::test]
+async fn the_drop_of_the_engine_syncs_every_lazy_put() {
+    let s = start(LAZY, MemStore::default());
+    let puts = three_lazy_puts(&s).await;
+    let Setup {
+        engine,
+        store,
+        index,
+        ..
+    } = s;
+    tokio::task::spawn_blocking(move || drop(engine))
+        .await
+        .unwrap();
+    assert_eq!((index.len(), store.syncs()), (3, 1));
+    check_durable(store, index, &puts).await;
+}
+
+#[tokio::test]
+async fn a_collection_commits_the_pending_puts_first() {
+    let s = start_with(LAZY, MemStore::default(), Some(u64::MAX));
+    let names = ["a", "b", "c"];
+    for name in names {
+        s.put(&key(name), &one()).await;
+    }
+    assert_eq!(s.index.len(), 0);
+    // Other programs need the disk, so the cache is at its limit and a collection runs. Its
+    // reopen drops each blob that has no sync.
+    s.store.set_disk(100 * MB, 96 * MB);
+    s.clock.pending(3).await; // the interval of the batch, and the two waits of the evictor
+    s.clock.advance(CHECK_EVERY);
+    s.clock.pending(3).await; // the evictor waits again, so its check has ended
+    assert_eq!(s.store.collects(), 1);
+    let stats = s.stats().await;
+    assert_eq!((stats.evicted, stats.errors), (0, 0));
+    assert_eq!(s.index.len(), names.len() - stats.evicted as usize);
+    for name in names {
+        assert!(s.get(&key(name)).await == Some(one()), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_store_reopen_before_the_batch_makes_the_put_a_miss() {
+    let s = start(LAZY, MemStore::default());
+    s.put(&key("key"), b"bytes").await;
+    s.store.reopen();
+    s.engine.stop().await; // the last batch
+    assert_eq!(s.index.len(), 0);
+    assert_eq!(s.get(&key("key")).await, None);
 }
