@@ -96,10 +96,10 @@ A flag wins over a variable, a variable wins over the config file, and the confi
 | Port for other machines (UDP and TCP) | `--peer-port PORT` | `SLICECACHE_PEER_PORT` | `peer_port` | any free port |
 | Find machines in the local network | `--mdns BOOL` | `SLICECACHE_MDNS` | `mdns` | `true` |
 
-The config file is TOML. Paths in it must be absolute, and `~` does not work there:
+The config file is TOML. A path in it must be absolute, or start with `~/` for the home folder of the user. So one file can serve all users:
 
 ```toml
-store = "/Users/me/slicecache-store"
+store = "~/slicecache-store"
 max_entry_bytes = 500000000
 ```
 

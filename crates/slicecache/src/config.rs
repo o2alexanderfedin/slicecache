@@ -400,22 +400,31 @@ fn read_file(path: &Path) -> Result<Option<FileConfig>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(name),
     };
-    let file: FileConfig = toml::from_str(&text).map_err(|e| {
+    let mut file: FileConfig = toml::from_str(&text).map_err(|e| {
         // Not the whole error: it shows the line, which can have the group key.
         let start = e.span().map_or(0, |span| span.start);
         let before = text.get(..start).unwrap_or_default();
         let line = before.matches('\n').count() + 1;
         anyhow!("{}, line {line}: {}", name(), e.message())
     })?;
-    // The daemon and a client can run in different folders, so a relative path would give
-    // them different stores.
-    for (key, value) in [("store", &file.store), ("socket", &file.socket)] {
-        if let Some(value) = value.as_ref().filter(|value| !value.is_absolute()) {
+    // `~/` is the home folder of the user, so one file can serve all users. Other relative
+    // paths are refused: the daemon and a client can run in different folders, so they would
+    // get different stores.
+    for (key, value) in [("store", &mut file.store), ("socket", &mut file.socket)] {
+        let Some(path) = value.take() else { continue };
+        let path = match path.strip_prefix("~") {
+            Ok(rest) => home()
+                .with_context(|| format!("{}: `{key}` starts with `~`", name()))?
+                .join(rest),
+            Err(_) => path,
+        };
+        if !path.is_absolute() {
             bail!(
-                "{}: the path {value:?} of `{key}` must be absolute, and `~` is not expanded",
+                "{}: the path {path:?} of `{key}` must be absolute or start with `~/`",
                 name()
             );
         }
+        *value = Some(path);
     }
     Ok(Some(file))
 }
