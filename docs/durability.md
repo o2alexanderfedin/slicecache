@@ -29,7 +29,7 @@ When the number of waiting puts reaches 4 times the limit, a put waits for the s
 
 Today the default is `immediate` on all systems.
 
-The mode is a setting of the daemon, not of one put. All front ends of one daemon use the same mode: `slicecache put`, the sccache server, the ccache helper and the HTTP fronts. The sccache server reads the same settings when it starts.
+The mode is a setting of the process that serves the store, not of one put. All front ends of that process use the same mode. The slicecache daemon serves `slicecache put` and `get` and the ccache helper. The sccache server is a process of its own: it reads the same settings when it starts, and its mode applies to its compiles and to `slicecache put` while it runs.
 
 ## What happens at each event
 
@@ -43,7 +43,7 @@ This table is for lazy mode. In immediate mode, each acknowledged put is synced 
 | SIGKILL (of the daemon or of the sccache server), a crash, or a power loss | The puts of the batch that was not synced are lost as a whole: the data and the index entry. Each one is a miss. | `lost_puts` at the next start (a lower bound after a power loss, see below) |
 | Removal of old entries (collection) | The cache syncs the waiting puts first. A put that ends its data in the short time between this sync and the start of the collection is lost. | `lost_puts` |
 | The store opens again after a fault: a lost lease, a failed write or sync, or a damaged read | The store opens again by itself, and the old store handle goes. The puts of the old handle that were not synced go with it. The cache has no step before such a reopen, so it cannot sync them first. | `lost_puts`, and the warning "acknowledged puts are lost, because the store was opened again" |
-| A failed write of the index after a good sync | The puts stay in the waiting list, and a get still finds them. The next batch writes their index entries again. (A failed sync makes the store open again: see the row above.) | Nothing to count while the puts wait. `errors` counts the fault. |
+| A failed write of the index after a good sync | The puts stay in the waiting list, and a get still finds them. The next batch writes their index entries again. (A failed sync makes the store open again: see the row above.) | Nothing to count while the puts wait. The daemon logs the warning "a batch of puts was not committed; the next batch tries again". |
 
 Notes:
 
@@ -63,7 +63,7 @@ Before its sync, a lazy put lives only in the open pack of the store, in memory.
 
 - A blob reads with the exact bytes before its sync, through the same store.
 - A blob that was never synced is `Missing` after the store opens again.
-- A pack that is cut short by 100 bytes, or that has a changed byte in its table, gives `Missing` for its blobs.
+- A pack that is cut short by 100 bytes, or that has a changed byte in its table, gives a miss for its blobs (`Missing` after the store opens again; a store that is still open can give `Damaged`).
 
 A real SIGKILL of a lazy daemon during puts gives the same result: each acknowledged key gives its exact bytes or is a miss.
 
@@ -92,7 +92,7 @@ The pending log is the file `<store>/pending.log`. The cache writes one line for
 - After a failed write of a line of the pending log. `errors` counts the failed write.
 - After an index error during the check at the start.
 
-In rare cases `lost_puts` can be too high: a put that was in the log but whose answer never came, a put that was refused at a stop, or a crash during the check at the start. No acknowledged put is lost without a count, except in the lower-bound cases above.
+In rare cases `lost_puts` can be too high, for example: a put that was in the log but whose answer never came, a put that was refused at a stop, a crash during the check at the start, or a put that was synced but whose entry was removed (collection) before the log was written again. No acknowledged put is lost without a count, except in the lower-bound cases above.
 
 You can delete `pending.log` when no daemon and no sccache server uses the store. You then lose only the count of the lost puts.
 
