@@ -1,0 +1,205 @@
+//! `SLICECACHE_TIMINGS`: one JSON line of stage times per request, through the real daemon and
+//! the real sccache server.
+
+mod common;
+
+use common::{Sandbox, xorshift};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::Duration;
+
+const MIB: usize = 1024 * 1024;
+
+/// The names of the fields of a request line, in the order of the format.
+const FIELDS: [&str; 14] = [
+    "v",
+    "op",
+    "outcome",
+    "ns",
+    "key",
+    "bytes",
+    "at_us",
+    "lookup_us",
+    "read_us",
+    "body_us",
+    "peer_us",
+    "write_us",
+    "sync_us",
+    "total_us",
+];
+
+/// The lines of `file` whose `op` is `get`. The file may not exist yet.
+fn gets(file: &Path) -> Vec<Value> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let lines = text.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    lines.filter(|line| line["op"] == "get").collect()
+}
+
+/// Wait at most 5 s until `file` has at least `count` get lines.
+fn wait_for_gets(file: &Path, count: usize) -> Vec<Value> {
+    for _ in 0..100 {
+        let lines = gets(file);
+        if lines.len() >= count {
+            return lines;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("{} has fewer than {count} get lines", file.display());
+}
+
+fn us(line: &Value, field: &str) -> u64 {
+    line[field].as_u64().unwrap_or_else(|| panic!("{field} in {line}"))
+}
+
+fn assert_fields(line: &Value) {
+    let mut names: Vec<&str> = line.as_object().unwrap().keys().map(String::as_str).collect();
+    let mut expected = FIELDS.to_vec();
+    names.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(names, expected, "{line}");
+    assert_eq!(line["v"], 1);
+}
+
+#[test]
+fn timings_a_get_through_the_daemon_writes_one_line_with_its_stages() {
+    let sandbox = Sandbox::new();
+    let file = sandbox.path("timings.jsonl");
+    let daemon = sandbox
+        .store("store")
+        .env("SLICECACHE_TIMINGS", &file)
+        .start();
+    let bytes = xorshift(7, MIB);
+    daemon.put("k1", &bytes);
+    assert!(daemon.get("k1").as_ref() == Some(&bytes));
+    assert_eq!(daemon.get("unknown"), None);
+    let lines = wait_for_gets(&file, 2);
+    daemon.terminate();
+
+    let (hit, miss) = (&lines[0], &lines[1]);
+    assert_fields(hit);
+    assert_fields(miss);
+    assert_eq!(hit["outcome"], "hit", "{hit}");
+    assert_eq!(hit["bytes"], MIB as u64);
+    assert_eq!(hit["ns"], "test");
+    assert_eq!(hit["key"], hex::encode("k1"));
+    assert!(us(hit, "total_us") >= us(hit, "lookup_us") + us(hit, "read_us"), "{hit}");
+    assert_eq!(miss["outcome"], "miss", "{miss}");
+    assert_eq!(miss["bytes"], 0);
+    assert_eq!(miss["key"], hex::encode("unknown"));
+    assert!(us(miss, "at_us") >= us(hit, "at_us"));
+}
+
+#[test]
+fn timings_without_the_variable_no_file_is_written() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.store("store").start();
+    let bytes = xorshift(8, 1000);
+    daemon.put("k1", &bytes);
+    assert!(daemon.get("k1").as_ref() == Some(&bytes));
+    daemon.terminate();
+    let mut found = Vec::new();
+    let mut folders = vec![sandbox.path("")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.to_string_lossy().contains("timings") {
+                found.push(path);
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A cargo project with one library and a program, built through the sccache server of
+/// slicecache. The server ends with the test.
+struct Project {
+    sandbox: Sandbox,
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = self.sccache("--stop-server");
+        if std::thread::panicking() {
+            return;
+        }
+        let lock = self.sandbox.path("store/daemon.lock");
+        if lock.exists() {
+            common::wait_for_unlock(&lock).unwrap(); // the server has it to its end
+        }
+    }
+}
+
+impl Project {
+    fn new() -> Project {
+        let sandbox = Sandbox::new();
+        let file = |name: &str, text: &str| {
+            let path = sandbox.path("src").join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let package = |name: &str| format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n");
+        file(
+            "Cargo.toml",
+            &(package("app") + "[dependencies]\none = { path = \"one\" }\n[workspace]\n"),
+        );
+        file("src/main.rs", "fn main() { print!(\"{}\", one::text()) }");
+        file("one/Cargo.toml", &package("one"));
+        file("one/src/lib.rs", "pub fn text() -> String { \"ab\".into() }");
+        std::fs::create_dir_all(sandbox.path("home")).unwrap();
+        Project { sandbox }
+    }
+
+    fn timings(&self) -> PathBuf {
+        self.sandbox.path("timings.jsonl")
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut c = Command::new(program);
+        c.current_dir(self.sandbox.path("src"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", self.sandbox.path("home"))
+            .env("RUSTUP_HOME", rustup_home())
+            .env("SCCACHE_DIR", self.sandbox.path("sccache-dir"))
+            .env("CARGO_INCREMENTAL", "0")
+            .env("RUSTC_WRAPPER", env!("CARGO_BIN_EXE_sccache"))
+            .env("SLICECACHE_STORE", self.sandbox.path("store"))
+            .env("SCCACHE_CACHE_LINKED", "0")
+            .env("SLICECACHE_TIMINGS", self.timings());
+        if let Some(toolchain) = std::env::var_os("RUSTUP_TOOLCHAIN") {
+            c.env("RUSTUP_TOOLCHAIN", toolchain);
+        }
+        c
+    }
+
+    fn sccache(&self, flag: &str) -> Output {
+        let out = self.command(env!("CARGO_BIN_EXE_sccache")).arg(flag).output();
+        out.unwrap()
+    }
+
+    fn build(&self) {
+        let out = self.command(env!("CARGO")).arg("build").output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+    }
+}
+
+fn rustup_home() -> PathBuf {
+    let home = || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".rustup");
+    std::env::var_os("RUSTUP_HOME").map_or_else(home, PathBuf::from)
+}
+
+#[test]
+fn timings_the_sccache_server_writes_a_line_per_get() {
+    let project = Project::new();
+    project.build();
+    let lines = wait_for_gets(&project.timings(), 1);
+    for line in &lines {
+        assert_fields(line);
+    }
+    let sccache = |line: &&Value| line["ns"] == "sccache-plain" || line["ns"] == "sccache-zstd";
+    assert!(lines.iter().any(|line| sccache(&line)), "{lines:?}");
+}
