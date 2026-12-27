@@ -15,9 +15,9 @@ affects: [12-06, 12-07]
 actuals:
   tokens: 1600
   tasks: 2
-  commits: 3
+  commits: 5
 plan_head_before: ee22985e02c387ebe6295de1cae33023b413f354
-plan_head_after: ae46ff66ca9f2731fe61fdbf40ccf841f47e4b6f
+plan_head_after: f1142b3
 tech-stack:
   added: []
   patterns:
@@ -35,7 +35,7 @@ decisions:
   - "In the sccache Project the immediate pin is the second entry of env, not the first: tests change env[0] (the store) and pop the last entry (SCCACHE_CACHE_LINKED)"
   - "timings.rs is a fifth harness with env_clear; it gets the pin too"
 metrics:
-  duration: "about 25 min"
+  duration: "about 35 min"
   completed: 2026-12-27
 ---
 
@@ -49,12 +49,21 @@ metrics:
 
 The fork's `SccacheServer::run` drops the server future (and with it the `SccacheService` that holds the `Arc<dyn Storage>`), waits for the connections, and then drops its runtime, which drops the tasks of `sccache_main::open` (HTTP and CRSH sockets, the commit loop). `start_server` returns, and only then does `main_with_hooks` call `exit()`. So the last `Arc<Engine>` goes before `exit()`, and `Drop for Engine` calls `commit_now`.
 
-The evidence is the state, not a log line:
+The server log shows the drain. One run of `lazy_puts_survive_the_end_of_the_server` with `SCCACHE_LOG=info` and `SCCACHE_ERROR_LOG` set (a temporary change, not committed) wrote:
+
+```
+INFO  sccache::server] shutting down due to being idle or request
+INFO  sccache::server] moving into the shutdown phase now, waiting at most 10 seconds for all client requests to complete
+INFO  sccache::server] ok, fully shutting down now
+INFO  slicecache_core::engine] 2 pending puts were committed at the end
+```
+
+The `tracing` events of slicecache reach the `log`/`env_logger` output of the fork, so `SCCACHE_ERROR_LOG` has them. The tests check the state:
 - Before the end, in the same stats JSON as `puts == 2`: `entries == 0` and `pending_puts == 2`. Lazy mode reached the server and nothing was committed yet. With the 1 h interval and the limit of 100000, the timer and the count cannot start a batch.
 - After the end (`wait_for_unlock` on `store/daemon.lock`): `store/pending.log` is empty. `commit_now` rewrites the log after its batch, so an empty log means the drain ran and its sync worked. Without the drain the log would hold 2 records.
 - After a restart: `hits == 2`, `puts == 0`, `lost_puts == 0`, `entries == 2`.
 
-The log line of the drain (`"{n} pending puts were committed at the end"`, info) does not show in the sccache server: the server has no `tracing` subscriber. Only `slicecache daemon` installs one (`daemon::run`). The `SCCACHE_ERROR_LOG` of the fork is `log`/`env_logger` output, so it does not have the line.
+`--stop-server` returns when the server has answered the shutdown request with its stats. The drain comes after that: after the wait for the connections (at most 10 s) and after "ok, fully shutting down now". So the puts are committed when the server releases `store/daemon.lock`, not when `--stop-server` returns. That is why the test waits for the lock.
 
 ## SIGTERM to the sccache server is not a graceful stop
 
@@ -62,12 +71,12 @@ The fork has no signal handler. SIGTERM ends the process at once: the engine is 
 
 ## Tasks
 
-1. **Task 1: lazy puts survive --stop-server and the idle end** - `c66e33d` (test), with the fix `cd20220`.
+1. **Task 1: lazy puts survive --stop-server and the idle end** - `c66e33d` (test), with the fixes `cd20220` and `f1142b3`.
    - `lazy_project()`: `Project::new()` plus `SLICECACHE_DURABILITY=lazy`, `SLICECACHE_SYNC_INTERVAL_MS=3600000`, `SLICECACHE_SYNC_MAX_PENDING=100000`.
    - `lazy_build()`: `clean_build`; `stats("puts", 2)` with `entries` 0 and `pending_puts` 2.
    - `lazy_puts_are_hits()`: `pending.log` is empty; `clean_build`; `stats("hits", 2)` with `puts` 0, `lost_puts` 0, `entries` 2.
    - `lazy_puts_survive_the_end_of_the_server`: `--stop-server`, then `wait_for_unlock`.
-   - `lazy_puts_survive_the_idle_end_of_the_server`: `SCCACHE_IDLE_TIMEOUT=10`, no request to the sccache server after the build, `wait_for_unlock`. Then the idle setting is removed for the next server (the fix, see Deviations).
+   - `lazy_puts_survive_the_idle_end_of_the_server`: `SCCACHE_IDLE_TIMEOUT=30` (the plan said 10; see Deviations), no request to the sccache server after the build, `wait_for_unlock`. Then the idle setting is removed for the next server (the fix `cd20220`). The 30 s is the fix `f1142b3`.
 2. **Task 2: immediate mode in each harness** - `ae46ff6` (test).
    - `Sandbox::client()` starts with `("SLICECACHE_DURABILITY", Some("immediate"))`; `.env(.., "lazy")` adds a later entry, which wins. The daemon test that copies the environment of `store.command` gets it too.
    - `CppSandbox::command`: with the base variables, before `self.extra`.
@@ -77,19 +86,21 @@ The fork has no signal handler. SIGTERM ends the process at once: the engine is 
 
 ## Verification
 
-All runs with `RUSTC_WRAPPER=`, `CARGO_BUILD_JOBS=4`, `nice -n 15`, between 01:15 and 01:36.
+All runs with `RUSTC_WRAPPER=`, `CARGO_BUILD_JOBS=4`, `nice -n 15`, between 01:15 and 01:46.
 
 | Command | Result |
 |---------|--------|
 | `cargo test -p slicecache --test sccache lazy_puts_survive` | 2 passed (run 2 times) |
-| `cargo test -p slicecache --test sccache` (final gate, the full file) | 36 passed, after the fixes below. The first full run had 3 failures, all fixed (see Deviations) |
+| `cargo test -p slicecache --test sccache` (final gate, the full file) | 4 full runs. Run 1 (pin first, idle 10 s): 3 failures (Deviations 1 and 2). Run 2 (pin second, idle 10 s, next server without idle): 36 passed. Run 3 (same code): 1 failure, the idle test at "puts is not 2" (Deviation 2). Runs 4 and 5 (idle 30 s, the committed code): 36 passed each |
 | `cargo test -p slicecache --test durability --test daemon --test stats --test config --test timings` | 1 + 19 + 4 + 10 + 3 passed |
 | `cargo test -p slicecache --test setup --test cpp --test cpp_faults --test ccache --test ccache_helper --test ccache_faults` | 23 + 24 + 9 + 11 + 11 + 7 passed |
 | `cargo test -p slicecache --lib --test damage --test peers --test share_target` | 133 + 3 + 4 + 12 passed |
 | `cargo clippy -p slicecache --all-targets -- -D warnings` | exit 0 (only the 11 old warnings of the `third_party/sccache` lib, which are not denied) |
 | `cargo fmt -p slicecache --check` | exit 0 |
 
-Every test binary of the `slicecache` crate was run and passed. The two known load flakes did not fail. `entries_survive_the_end_of_the_server` passed in the full sccache run.
+Every test binary of the `slicecache` crate was run and passed. The two known load flakes did not fail. `entries_survive_the_end_of_the_server` passed in each full sccache run.
+
+**Load-sensitive test:** `lazy_puts_survive_the_idle_end_of_the_server` depends on the idle timer of the real server. With 10 s it failed in 2 of 3 full parallel runs; with 30 s it passed in 2 of 2. Two samples are not much: if it fails again under load, raise the idle time before you look for a drain fault, and look at `pending.log` first.
 
 ## Deviations from Plan
 
@@ -102,13 +113,13 @@ Every test binary of the `slicecache` crate was run and passed. The two known lo
 - **Files modified:** crates/slicecache/tests/sccache.rs
 - **Commit:** `ae46ff6`
 
-**2. [Rule 1 - Bug] The server after the idle end could end before its stats were read**
-- **Found during:** the first full sccache run (all 36 tests in parallel, with a busy machine)
-- **Issue:** `lazy_puts_survive_the_idle_end_of_the_server` failed with "hits is not 2"; the `--show-stats` in the message showed "Local disk", which the fork prints when no server runs. So the second server had ended by its 10 s idle timer before the poll saw 2 hits. The probable cause is load: the poll (up to 200 runs of `slicecache stats`) or the build took longer than 10 s, and the stats of the server went away with it. The drain itself was not the fault: the `pending.log` check before the restart had passed.
-- **Fix:** after `wait_for_unlock`, the test removes `SCCACHE_IDLE_TIMEOUT` from `env`, so the next server stays until `Drop for Project` stops it. The idle end that the test proves is the first one.
+**2. [Rule 1 - Bug] A 10 s idle time is too short for the idle test on a busy machine**
+- **Found during:** full sccache runs (all 36 tests in parallel, with a busy machine)
+- **Issue:** `lazy_puts_survive_the_idle_end_of_the_server` failed twice. Run 1: "hits is not 2" after the restart. Run 3: "puts is not 2" before the end. The drain was not the fault: in run 1 the `pending.log` check before the restart had passed, and the test passes with the fixes. The probable cause is load: with 10 s the server can end during the build (its puts are then split between two servers) or during the poll of its stats (at least 10 s: 200 runs of `slicecache stats`). The "Local disk" in the panic message does not show when the server ended: the message comes after the poll, and the server is always gone by then.
+- **Fix:** (a) after `wait_for_unlock`, the test removes `SCCACHE_IDLE_TIMEOUT` from `env`, so the next server stays until `Drop for Project` stops it (`cd20220`); (b) the idle time is 30 s, not 10 s (`f1142b3`). The idle end that the test proves is the first one.
 - **Files modified:** crates/slicecache/tests/sccache.rs
-- **Commit:** `cd20220`
-- **Verification:** the full sccache file then passed (36 of 36).
+- **Commits:** `cd20220`, `f1142b3`
+- **Verification:** two full sccache runs with the committed code passed (36 of 36 each).
 
 **3. [Rule 2 - Missing] timings.rs is a fifth harness**
 - **Issue:** `grep env_clear crates/slicecache/tests` also lists `timings.rs`. Its `Project` starts a real sccache server and is not in the plan's list. Its daemon test asserts `sync_us > 0` for a put, which is true only in immediate mode (through `Sandbox::client`, which has the pin now).
@@ -126,13 +137,15 @@ None.
 ## Notes for 12-06
 
 - docs/durability.md: SIGTERM (and SIGKILL) to the sccache server loses its unsynced lazy puts, and the next start counts them in `lost_puts`. `--stop-server` and the idle end commit them through `Drop for Engine`. A `slicecache daemon` commits them at SIGTERM and SIGINT (`Engine::stop`).
-- The drain log line of `Drop for Engine` is not visible for the sccache server (no `tracing` subscriber there). A user who wants to see that the drain worked can read `pending.log` (empty after a good drain) or `lost_puts` at the next start. If a visible line matters, a later plan can add a subscriber that writes to the sccache error log; this plan did not.
-- The drain runs before `exit()`, so `--stop-server` takes the time of one sync of all pending puts. With the default count limit this is one batch.
+- With `SCCACHE_LOG=info` and `SCCACHE_ERROR_LOG`, the sccache server log has the drain line `"{n} pending puts were committed at the end"` (from `slicecache_core::engine`). Other signs: `pending.log` is empty after a good drain, and `lost_puts` is 0 at the next start.
+- `--stop-server` returns before the drain. The puts are safe when the server releases `store/daemon.lock` (the process has ended), not when the command returns. A user who stops the server and then kills it or turns the machine off at once can still lose puts. The drain is one batch of all pending puts, after a wait of at most 10 s for open connections.
 
 ## Notes for 12-07
 
 - Each harness pins `SLICECACHE_DURABILITY=immediate` through the environment. A test that sets the mode in a config file would be overridden by this pin if the environment wins over the file. No test does that today.
 - The ccache helper forwards `SLICECACHE_DURABILITY` (`SERVER_SETTINGS`), so the pin reaches servers that the helper starts.
+- A test of the per-OS default must remove the pin. `Client::without_env("SLICECACHE_DURABILITY")` does that for `Sandbox::client`. The other harnesses (cpp.rs, sccache.rs, setup.rs, timings.rs) can only add variables; such a test needs `env_remove` on the command, or a pop of the entry in sccache.rs.
+- `share_target.rs` uses `env_remove`, not `env_clear`, and starts only cargo and git, no slicecache or sccache server. So it needs no pin.
 
 ## Threat Flags
 
@@ -142,4 +155,4 @@ None. Only test files changed.
 
 - FOUND: `fn lazy_puts_survive_the_end_of_the_server` = 1, `fn lazy_puts_survive_the_idle_end_of_the_server` = 1, `3600000` = 1 in crates/slicecache/tests/sccache.rs
 - FOUND: `SLICECACHE_DURABILITY` in common/mod.rs = 1, common/cpp.rs = 1, sccache.rs = 2, setup.rs = 1, timings.rs = 1
-- FOUND: commits c66e33d, cd20220, ae46ff6 on HEAD
+- FOUND: commits c66e33d, cd20220, ae46ff6, f1142b3 on HEAD
