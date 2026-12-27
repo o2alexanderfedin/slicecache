@@ -68,11 +68,12 @@ The function `measure_gate MINUTES` in [lib.sh](../../scripts/measure/lib.sh) ru
 This rule was written before the pair ran.
 
 - G = (CPU of slicecache − CPU of stock sccache) / CPU of stock sccache. G for the wall time is calculated in the same way.
-- When both rows are valid and have no pair flag (their mean loads differ by 8 or less):
+- When both rows are valid:
   - G of +10% or more means "the gap repeats".
   - G from −5% to +5% means "the gap was noise".
   - Any other G means "one pair cannot tell".
-- When a row is not valid, the pair has a load flag, or one arm did not run, the verdict is "one pair cannot tell".
+- When a row is not valid, or one arm did not run, the verdict is "one pair cannot tell".
+- When the mean loads of the arms differ by more than 8 (`pair_flags`), the verdict uses the same G limits, and the report shows the flag and both loads next to it (owner's decision of 2026-12-27).
 - "One pair cannot tell" is an accepted result. No extra build runs.
 - In each case the report names the most likely cause from the profile. First it names the part with the largest share of the CPU difference: build other, client, server own or compiler. Then it names the stage sums and the `sample` regions that explain that part.
 
