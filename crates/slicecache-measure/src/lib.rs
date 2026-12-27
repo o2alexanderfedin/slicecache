@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod baseline;
+pub mod build_profile;
 pub mod cache;
 pub mod compare;
 pub mod entry;
