@@ -11,6 +11,7 @@ mod late_cache;
 mod sccache_main;
 mod setup;
 mod share_target;
+mod timings;
 
 pub use sccache_main::sccache_main;
 

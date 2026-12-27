@@ -32,7 +32,9 @@ const FIELDS: [&str; 14] = [
 /// The lines of `file` whose `op` is `get`. The file may not exist yet.
 fn gets(file: &Path) -> Vec<Value> {
     let text = std::fs::read_to_string(file).unwrap_or_default();
-    let lines = text.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let lines = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
     lines.filter(|line| line["op"] == "get").collect()
 }
 
@@ -49,11 +51,18 @@ fn wait_for_gets(file: &Path, count: usize) -> Vec<Value> {
 }
 
 fn us(line: &Value, field: &str) -> u64 {
-    line[field].as_u64().unwrap_or_else(|| panic!("{field} in {line}"))
+    line[field]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{field} in {line}"))
 }
 
 fn assert_fields(line: &Value) {
-    let mut names: Vec<&str> = line.as_object().unwrap().keys().map(String::as_str).collect();
+    let mut names: Vec<&str> = line
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     let mut expected = FIELDS.to_vec();
     names.sort_unstable();
     expected.sort_unstable();
@@ -83,7 +92,10 @@ fn timings_a_get_through_the_daemon_writes_one_line_with_its_stages() {
     assert_eq!(hit["bytes"], MIB as u64);
     assert_eq!(hit["ns"], "test");
     assert_eq!(hit["key"], hex::encode("k1"));
-    assert!(us(hit, "total_us") >= us(hit, "lookup_us") + us(hit, "read_us"), "{hit}");
+    assert!(
+        us(hit, "total_us") >= us(hit, "lookup_us") + us(hit, "read_us"),
+        "{hit}"
+    );
     assert_eq!(miss["outcome"], "miss", "{miss}");
     assert_eq!(miss["bytes"], 0);
     assert_eq!(miss["key"], hex::encode("unknown"));
@@ -147,7 +159,10 @@ impl Project {
         );
         file("src/main.rs", "fn main() { print!(\"{}\", one::text()) }");
         file("one/Cargo.toml", &package("one"));
-        file("one/src/lib.rs", "pub fn text() -> String { \"ab\".into() }");
+        file(
+            "one/src/lib.rs",
+            "pub fn text() -> String { \"ab\".into() }",
+        );
         std::fs::create_dir_all(sandbox.path("home")).unwrap();
         Project { sandbox }
     }
@@ -176,7 +191,10 @@ impl Project {
     }
 
     fn sccache(&self, flag: &str) -> Output {
-        let out = self.command(env!("CARGO_BIN_EXE_sccache")).arg(flag).output();
+        let out = self
+            .command(env!("CARGO_BIN_EXE_sccache"))
+            .arg(flag)
+            .output();
         out.unwrap()
     }
 

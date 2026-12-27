@@ -59,6 +59,7 @@ fn start_with(limits: Limits, store: MemStore, max_bytes: Option<u64>) -> Setup 
         transport: transport.clone(),
         clock: clock.clone(),
         eviction: max_bytes.map(|max_bytes| Arc::new(policy(max_bytes)) as _),
+        timings: None,
     };
     Setup {
         engine: Engine::start(parts, limits),

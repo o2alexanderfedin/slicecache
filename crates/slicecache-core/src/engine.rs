@@ -7,7 +7,8 @@ use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{
     ActionCache, Blob, BlobReader, BodyStream, Cache, ChunkStore, Chunker, Clock, Entry, EntryKey,
-    Error, EvictionPolicy, Hit, Namespace, PeerLookup, Result, Stats, Transport,
+    Error, EvictionPolicy, Hit, Namespace, Op, Outcome, PeerLookup, Result, StageRecord, Stages,
+    Stats, Timings, Transport,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -46,6 +47,8 @@ pub struct Parts {
     pub clock: Arc<dyn Clock>,
     /// `None`: the cache only grows.
     pub eviction: Option<Arc<dyn EvictionPolicy>>,
+    /// Takes the stage times of each request. `None`: no time is taken for it.
+    pub timings: Option<Arc<dyn Timings>>,
 }
 
 pub struct Limits {
@@ -154,27 +157,50 @@ impl Engine {
     /// Read an entry of the store. `Ok(None)` when the index does not have the key. `is_copy`:
     /// this get has just copied it from a peer.
     pub(crate) async fn find(&self, key: &EntryKey, is_copy: bool) -> Result<Option<Hit>> {
+        Ok(self.find_timed(key, is_copy).await?.0)
+    }
+
+    /// [`find`](Self::find), and the times of the stages `lookup` and `read`. They are zero
+    /// when there are no [`Parts::timings`].
+    async fn find_timed(&self, key: &EntryKey, is_copy: bool) -> Result<(Option<Hit>, Stages)> {
         let (store, index) = (self.parts.store.clone(), self.parts.index.clone());
         let writes = self.commit.index_writes();
         let (key, uses) = (key.clone(), self.uses.clone());
         let now = self.parts.clock.now();
+        let clock = self
+            .parts
+            .timings
+            .as_ref()
+            .map(|_| self.parts.clock.clone());
         let found = blocking(move || {
+            let mut stages = Stages::default();
+            let time = || clock.as_ref().map(|clock| clock.now());
+            let since = |start: Option<Duration>| match (start, time()) {
+                (Some(start), Some(end)) => end.saturating_sub(start),
+                _ => Duration::ZERO,
+            };
             let before = writes.ended();
-            let Some(entry) = index.get(&key)? else {
-                return Ok(None);
+            let start = time();
+            let found = index.get(&key)?;
+            stages.lookup = since(start);
+            let Some(entry) = found else {
+                return Ok((None, stages));
             };
             if let Some(uses) = uses {
                 uses.hit(&key, now);
             }
+            let start = time();
             let checked = open_checked(&*store, &entry);
+            stages.read = since(start);
             if let Err(Error::Missing | Error::Damaged(_)) = checked {
                 // Only this entry: a put may have stored a new one meanwhile.
                 writes.remove(&*index, &key, &entry, before)?;
             }
-            checked.map(Some)
+            Ok((Some(checked?), stages))
         });
-        let Some((reader, first)) = found.await? else {
-            return Ok(None);
+        let (found, stages) = found.await?;
+        let Some((reader, first)) = found else {
+            return Ok((None, stages));
         };
         let len = reader.len();
         let counters = self.counters.clone();
@@ -185,10 +211,11 @@ impl Engine {
             };
             add(served, piece.len() as u64);
         };
-        Ok(Some(Hit {
+        let hit = Hit {
             len,
             body: body(reader, first).inspect_ok(count).boxed(),
-        }))
+        };
+        Ok((Some(hit), stages))
     }
 
     async fn store(&self, key: &EntryKey, len: Option<u64>, mut body: BodyStream) -> Result<()> {
@@ -252,12 +279,15 @@ impl Engine {
 #[async_trait]
 impl Cache for Engine {
     async fn get(&self, key: &EntryKey) -> Option<Hit> {
-        match self.find(key, false).await {
-            Ok(Some(hit)) => {
+        let start = self.parts.timings.as_ref().map(|_| self.parts.clock.now());
+        let mut local = None; // the stages of a local miss with no fault
+        match self.find_timed(key, false).await {
+            Ok((Some(hit), stages)) => {
                 add(&self.counters.hits, 1);
+                self.record(start, key, Outcome::Hit, hit.len, stages);
                 return Some(hit);
             }
-            Ok(None) => (),
+            Ok((None, stages)) => local = Some(stages),
             Err(e) => {
                 tracing::warn!("an entry is a miss because of a fault: {e}");
                 add(&self.counters.errors, 1);
@@ -269,6 +299,10 @@ impl Cache for Engine {
             None => &self.counters.misses,
         };
         add(counter, 1);
+        // A copy from a peer and a fault get their records later.
+        if let (None, Some(stages)) = (&copied, local) {
+            self.record(start, key, Outcome::Miss, 0, stages);
+        }
         copied
     }
 
@@ -310,6 +344,32 @@ impl Cache for Engine {
             entry_bytes: totals.entry_bytes,
             disk_bytes: totals.disk_bytes + chunk_bytes,
         })
+    }
+}
+
+impl Engine {
+    /// Give the record of a get that started at `start` to the [`Parts::timings`]. `start` is
+    /// `None` when there are none.
+    fn record(
+        &self,
+        start: Option<Duration>,
+        key: &EntryKey,
+        outcome: Outcome,
+        bytes: u64,
+        stages: Stages,
+    ) {
+        let (Some(timings), Some(at)) = (&self.parts.timings, start) else {
+            return;
+        };
+        timings.record(StageRecord {
+            op: Op::Get,
+            outcome,
+            key: key.clone(),
+            bytes,
+            at,
+            stages,
+            total: self.parts.clock.now().saturating_sub(at),
+        });
     }
 }
 

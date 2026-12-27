@@ -36,6 +36,8 @@ pub struct Config {
     pub size_limit: SizeLimit,
     /// `None`: this machine is alone, and nothing listens.
     pub network: Option<Network>,
+    /// The file for one JSON line of stage times per request. `None`: no times are taken.
+    pub timings: Option<PathBuf>,
 }
 
 /// How to share the cache with other machines.
@@ -96,17 +98,21 @@ pub struct ConfigArgs {
     /// Find other machines in the local network [default: true]
     #[arg(long, global = true, value_name = "BOOL", env = "SLICECACHE_MDNS")]
     mdns: Option<bool>,
+    /// A file for one JSON line of stage times per request [default: none, off]
+    #[arg(long, global = true, value_name = "FILE", env = "SLICECACHE_TIMINGS")]
+    timings: Option<PathBuf>,
 }
 
 /// The settings of the environment that the ccache helper gives to the server that it starts.
 /// They decide how the server shares, so a user who shares only through the environment gets a
-/// server that shares.
-pub const SERVER_SETTINGS: [&str; 5] = [
+/// server that shares. A server that the helper starts also writes the stage times.
+pub const SERVER_SETTINGS: [&str; 6] = [
     "SLICECACHE_GROUP_KEY",
     "SLICECACHE_PEERS",
     "SLICECACHE_PEER_PORT",
     "SLICECACHE_MDNS",
     "SLICECACHE_MAX_STORE_BYTES",
+    "SLICECACHE_TIMINGS",
 ];
 
 /// The settings that the helper does not give to that server: the store and the config come
@@ -147,16 +153,20 @@ pub fn from_environment() -> Result<Config> {
         config: ConfigArgs,
     }
     let args = NoFlags::try_parse_from(["slicecache"])?.config;
-    // cargo starts this program in many folders, and the server runs in another one.
-    for path in [&args.config, &args.store, &args.socket]
-        .into_iter()
-        .flatten()
-    {
+    check_absolute(&args)?;
+    resolve(args)
+}
+
+/// cargo starts a program with no flags in many folders, and the server runs in another one,
+/// so each path of the environment must be absolute.
+fn check_absolute(args: &ConfigArgs) -> Result<()> {
+    let paths = [&args.config, &args.store, &args.socket, &args.timings];
+    for path in paths.into_iter().flatten() {
         if !path.is_absolute() {
             bail!("the path {path:?} in the environment must be absolute");
         }
     }
-    resolve(args)
+    Ok(())
 }
 
 /// The config file, and the group key in it. The file may be absent.
@@ -373,12 +383,15 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         None if peers.is_empty() => None,
         None => bail!("there is a list of peers, but no group key"),
     };
+    // A measurement switch: only a flag or a variable sets it, and no config file.
+    let timings = args.timings.as_deref().map(absolute).transpose()?;
     Ok(Config {
         store,
         socket,
         max_entry_bytes: max_entry_bytes.unwrap_or(MAX_ENTRY_BYTES),
         size_limit,
         network,
+        timings,
     })
 }
 
@@ -460,6 +473,7 @@ mod tests {
             peers: None,
             peer_port: None,
             mdns: None,
+            timings: None,
         }
     }
 
@@ -579,6 +593,17 @@ mod tests {
             }
         }
         names
+    }
+
+    #[test]
+    fn config_a_relative_timings_file_in_the_environment_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut args = args(folder.path().join("config.toml"), None);
+        args.timings = Some(PathBuf::from("timings.jsonl"));
+        let text = format!("{:#}", check_absolute(&args).unwrap_err());
+        assert!(text.contains("must be absolute"), "{text}");
+        args.timings = Some(folder.path().join("timings.jsonl"));
+        check_absolute(&args).unwrap();
     }
 
     #[test]

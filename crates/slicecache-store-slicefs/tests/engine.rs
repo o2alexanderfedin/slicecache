@@ -88,6 +88,7 @@ async fn a_slow_get_does_not_remove_an_entry_that_was_stored_again() {
             transport,
             clock: opened.clock.clone(),
             eviction: None,
+            timings: None,
         };
         let limits = Limits {
             max_entry_bytes: u64::MAX,
