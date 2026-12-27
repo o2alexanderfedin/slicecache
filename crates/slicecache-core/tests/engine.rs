@@ -5,7 +5,7 @@ use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use slicecache_api::{
     ActionCache, BodyStream, Cache, ChunkId, Entry, EntryKey, Error, Frontend, Namespace, Offer,
-    PeerId, PeerService, Stats,
+    PeerId, PeerService, Root, Stats,
 };
 use slicecache_core::{
     AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Durability, Engine, FIND_WAIT,
@@ -36,6 +36,17 @@ const NO_LIMITS: Limits = Limits {
     durability: Durability::Immediate,
 };
 
+/// Lazy durability with an interval that a test ends only on purpose.
+const LAZY: Limits = Limits {
+    durability: Durability::Lazy {
+        interval: HOUR,
+        max_pending: 1000,
+    },
+    ..NO_LIMITS
+};
+
+const HOUR: Duration = Duration::from_secs(3600);
+
 fn setup() -> Setup {
     start(NO_LIMITS, MemStore::default())
 }
@@ -45,7 +56,16 @@ fn start(limits: Limits, store: MemStore) -> Setup {
 }
 
 fn start_with(limits: Limits, store: MemStore, max_bytes: Option<u64>) -> Setup {
-    let index = Arc::new(MemIndex::default());
+    start_on(limits, store, Arc::new(MemIndex::default()), max_bytes)
+}
+
+/// An engine on a store and an index that another engine may have used.
+fn start_on(
+    limits: Limits,
+    store: MemStore,
+    index: Arc<MemIndex>,
+    max_bytes: Option<u64>,
+) -> Setup {
     let clock = VirtualClock::new();
     let transport = Arc::new(MemTransport::default());
     let go = Arc::new(FixedChunker(4096));
@@ -1011,4 +1031,67 @@ async fn a_lazy_engine_serves_its_puts_and_peer_copies_before_their_sync() {
     b.engine.stop().await;
     assert_eq!((b.stats().await.entries, b.store.syncs()), (2, 1));
     assert!(b.get(&key("own")).await.unwrap() == own);
+}
+
+#[tokio::test]
+async fn a_lazy_put_is_a_hit_before_its_sync() {
+    let s = start(LAZY, MemStore::default());
+    let bytes = data(100 * KIB);
+    s.store.hold_syncs();
+    let put = s.engine.put(&key("key"), None, body(&bytes)).await;
+    let before = (s.index.len(), s.get(&key("key")).await);
+    s.clock.pending(1).await;
+    s.clock.advance(HOUR);
+    s.store.sync_started(1).await; // the batch of the interval
+    s.store.release_syncs();
+    assert_eq!(put, Ok(()));
+    assert!(before == (0, Some(bytes.clone())), "before the sync");
+    s.engine.stop().await; // waits for the end of that batch
+    assert_eq!((s.index.len(), s.store.syncs()), (1, 1));
+    assert!(s.get(&key("key")).await == Some(bytes));
+}
+
+#[tokio::test]
+async fn the_newest_put_wins_over_an_older_index_entry() {
+    let old = setup();
+    old.put(&key("key"), b"older bytes").await;
+    let s = start_on(LAZY, old.store.clone(), old.index.clone(), None);
+    s.store.hold_syncs();
+    let put = s.engine.put(&key("key"), None, body(b"newer bytes")).await;
+    let got = s.get(&key("key")).await;
+    s.store.release_syncs();
+    assert_eq!(put, Ok(()));
+    assert_eq!(got.as_deref(), Some(&b"newer bytes"[..]));
+    s.engine.stop().await;
+    assert_eq!(s.get(&key("key")).await.as_deref(), Some(&b"newer bytes"[..]));
+}
+
+#[tokio::test]
+async fn a_lazy_peer_copy_is_a_hit_before_its_sync() {
+    let (a, b) = (setup(), start(LAZY, MemStore::default()));
+    b.connect("a", a.engine.clone());
+    let bytes = data(MIB + 7);
+    a.put(&key("key"), &bytes).await;
+    b.store.hold_syncs();
+    let got = b.get(&key("key")).await;
+    let entries = b.index.len();
+    b.store.release_syncs();
+    assert!(got == Some(bytes), "the copy");
+    assert_eq!((entries, b.stats().await.hits), (0, 1));
+}
+
+#[tokio::test]
+async fn a_bad_pending_blob_is_a_miss_and_the_get_changes_nothing() {
+    let s = start(LAZY, MemStore::default());
+    let root = Root([7; 33]);
+    s.store.set_next_root(root);
+    s.put(&key("key"), &data(100 * KIB)).await;
+    s.store.lose_chunk(&root, 0);
+    assert_eq!(s.engine.get(&key("key")).await.map(|hit| hit.len), None);
+    assert_eq!((s.stats().await.errors, s.index.len()), (1, 0));
+    assert_eq!(s.engine.get(&key("key")).await.map(|hit| hit.len), None);
+    assert_eq!((s.stats().await.errors, s.index.len()), (2, 0));
+    // The slot is still there: the last batch commits it.
+    s.engine.stop().await;
+    assert_eq!(s.entry(&key("key")).root, root);
 }
