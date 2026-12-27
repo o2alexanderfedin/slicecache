@@ -20,6 +20,19 @@
 # The target folder is in the folder of each build, so the root of the folder covers it.
 # Each folder step counts the rustc outputs in target/debug of the second folder that hold the path
 # of the first folder (path_gate_objects), and as a control those that hold the path of the second.
+# Each row has load_before, load_after (the three load averages), load (the first value after),
+# load_mean (the mean of the two 1-minute values), valid and invalid_reasons: the reasons of
+# lib.sh `load_rule JOBS NICE load_mean` (the pair check of two arms is in the driver,
+# profile.sh) and, in profile mode, the "profile:" reasons. NO_TESTS=1: warm runs no tests (the row has "tests": null).
+# Profile mode (plan 11-05), PROFILE=1 with EXPECT_MIN, the same names and files as in
+# cmake-front.sh: each build keeps its raw inputs in WORK/raw/<step>-<UTC time> (never cleared):
+# the server log (SCCACHE_LOG=PROFILE_LOG), the stage records (SLICECACHE_TIMINGS, slicecache
+# arm), the client times (RUSTC_WRAPPER=client-time.sh with CLIENT_TIME_PROG = the sccache of the
+# arm), the time, stats and load files, the own CPU of the server (ps cputime just before it
+# stops), the sample (SAMPLE_SECS > 0, SAMPLE_AT s after the start) and profile-cmd.txt. The
+# profile-build JSON goes into the row as "profile" (null with "profile: tool failed" when the
+# tool fails). measure_gate EXPECT_MIN --no-wait runs just before each timed build; a refusal
+# writes WORK/gate-refused.txt and stops the script.
 set -euo pipefail
 JOBS=${JOBS:-4}
 NICE=${NICE:-15}
@@ -68,6 +81,27 @@ for v in $(env | sed -n 's/^\(SCCACHE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CCACHE_[A-Za
 done
 unset CARGO_TARGET_DIR CARGO_BUILD_JOBS RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 export RUSTC_WRAPPER= CARGO_INCREMENTAL=0 TMPDIR=$WORK/tmp
+# Profile mode (plan 11-05); read after the scrub: SCCACHE_LOG and SLICECACHE_TIMINGS are set per
+# build, in WORK.
+PROFILE=${PROFILE:-0}
+PROFILE_LOG=${PROFILE_LOG:-warn,sccache::compiler=debug,sccache::server=debug}
+SAMPLE_AT=${SAMPLE_AT:-120}
+SAMPLE_SECS=${SAMPLE_SECS:-0}
+NO_TESTS=${NO_TESTS:-0}
+EXPECT_MIN=${EXPECT_MIN:-}
+MEASURE=${MEASURE_BIN:-${MEASURE:-$repo/target/release/slicecache-measure}}
+case "$PROFILE" in 0 | 1) ;; *) die "PROFILE must be 0 or 1" ;; esac
+if [ "$PROFILE" = 1 ]; then
+  case "$EXPECT_MIN" in "" | *[!0-9]*) die "PROFILE=1 needs EXPECT_MIN (the expected minutes of a build)" ;; esac
+  for v in "$SAMPLE_AT" "$SAMPLE_SECS"; do
+    case "$v" in "" | *[!0-9]*) die "SAMPLE_AT and SAMPLE_SECS must be whole numbers" ;; esac
+  done
+  [ -x "$MEASURE" ] || die "missing program $MEASURE"
+fi
+RAW=          # the raw folder of the current build (profile mode)
+SERVER_REAL=  # the pid of the server itself (the child of the /usr/bin/time pid)
+PROFILE_BUILD=0 # 1 while a timed build of profile mode runs (its server logs into RAW)
+CUR_STEP=step
 SRC=$WORK/src
 F2=$WORK/second-folder # another length than src
 T=$WORK/tmp
@@ -151,13 +185,28 @@ server_start() { # time-file: a fresh server in the foreground of /usr/bin/time
   local i=0
   server_stop
   [ "$ARM" != sccache ] || rm -f "$SCCACHE_SERVER_UDS"
-  SCCACHE_START_SERVER=1 SCCACHE_NO_DAEMON=1 /usr/bin/time -p -o "$1" "$PROG" >>"$LOGS/server-$ARM.out" 2>&1 &
+  SERVER_REAL=
+  if [ "$PROFILE_BUILD" = 1 ] && [ "$ARM" = slicecache ]; then
+    SCCACHE_LOG=$PROFILE_LOG SLICECACHE_TIMINGS=$RAW/timings.jsonl SCCACHE_START_SERVER=1 \
+      SCCACHE_NO_DAEMON=1 /usr/bin/time -p -o "$1" "$PROG" >"$RAW/server.log" 2>&1 &
+  elif [ "$PROFILE_BUILD" = 1 ]; then
+    SCCACHE_LOG=$PROFILE_LOG SCCACHE_START_SERVER=1 SCCACHE_NO_DAEMON=1 \
+      /usr/bin/time -p -o "$1" "$PROG" >"$RAW/server.log" 2>&1 &
+  else
+    SCCACHE_START_SERVER=1 SCCACHE_NO_DAEMON=1 /usr/bin/time -p -o "$1" "$PROG" >>"$LOGS/server-$ARM.out" 2>&1 &
+  fi
   SERVER_PID=$!
   until server_alive; do
     i=$((i + 1))
-    [ $i -le 120 ] || die "the $ARM server does not start (see $LOGS/server-$ARM.out)"
+    [ $i -le 120 ] || die "the $ARM server does not start (see $LOGS/server-$ARM.out or RAW/server.log)"
     sleep 0.5
   done
+  # The server itself is the child of the /usr/bin/time process (a pid filter, not a text match).
+  SERVER_REAL=$(pgrep -P "$SERVER_PID" 2>/dev/null | sed -n 1p || true)
+  if [ "$PROFILE_BUILD" = 1 ]; then
+    [ -n "$SERVER_REAL" ] || echo "warning: no server pid under $SERVER_PID; no own CPU and no sample" >&2
+    printf '%s\n' "$SERVER_REAL" >"$RAW/server-pid.txt"
+  fi
 }
 KEEP_SERVER=0
 trap '[ "$KEEP_SERVER" = 1 ] || server_stop' EXIT
@@ -198,25 +247,102 @@ toolchain_text() { { rustc -V; cargo -V; uname -sm; } | tr '\n' ';'; }
 # build DIR NAME: the timed build in DIR with its target folder DIR/target; then the stats of the
 # server, the server stopped (its time in $T/server-time) and the disk bytes of the cache.
 build() {
-  local dir=$1 log=$LOGS/$2.log
+  local dir=$1 log=$LOGS/$2.log wrapper=$PROG sampler="" t0
   rm -f "$T"/time "$T"/server-time "$T"/stats.json "$T"/slicecache.json "$T"/tests.json "$T"/cache-kib
+  rm -f "$T"/profile.json "$T"/raw.txt
   export CARGO_TARGET_DIR=$dir/target
   safe_rm "$CARGO_TARGET_DIR"
   if [ "$ARM_LABEL" = sccache ]; then export SCCACHE_BASEDIRS=$dir; fi
+  RAW=
+  PROFILE_BUILD=0
+  if [ "$PROFILE" = 1 ] && [ -n "$PROG" ]; then
+    RAW=$WORK/raw/$CUR_STEP-$(date -u +%Y%m%dT%H%M%SZ)
+    [ ! -e "$RAW" ] || RAW=$RAW-$$-$RANDOM
+    mkdir -p "$RAW/client-times"
+    PROFILE_BUILD=1
+    # Both arms: client-time.sh records the CPU of each client call.
+    wrapper=$here/client-time.sh
+    export CLIENT_TIME_PROG=$PROG CLIENT_TIMES_DIR=$RAW/client-times
+  fi
   [ -z "$PROG" ] || server_start "$T/server-time"
   [ "${PEER_WAIT:-0}" != 1 ] || wait_peer # before the timed build: each entry from the peer
+  [ "$PROFILE_BUILD" != 1 ] || gate_now
   uptime | sed 's/.*load average[s]*: //' >"$T/load-before"
   host_load >"$T/host-load-before"
-  (cd "$dir" && RUSTC_WRAPPER=$PROG /usr/bin/time -p -o "$T/time" \
+  t0=$(date +%s)
+  if [ "$PROFILE_BUILD" = 1 ] && [ "$SAMPLE_SECS" -gt 0 ] && [ -n "$SERVER_REAL" ]; then
+    (
+      sleep "$SAMPLE_AT"
+      [ ! -e "$RAW/build.done" ] || exit 0 # the build ended first: no sample
+      exec sample "$SERVER_REAL" "$SAMPLE_SECS" 1 -file "$RAW/sample.txt"
+    ) >"$RAW/sample.out" 2>&1 &
+    sampler=$!
+  fi
+  (cd "$dir" && RUSTC_WRAPPER=$wrapper /usr/bin/time -p -o "$T/time" \
     cargo build --locked --workspace --all-targets -j "$JOBS" >"$log" 2>&1) || { tail -40 "$log"; die "build $2 failed"; }
+  if [ -n "$sampler" ]; then
+    # The build ended before SAMPLE_AT: end the wait of the sampler (its sleep, a child of the
+    # sampler pid); the sampler then sees build.done and exits. Else wait for the sample.
+    : >"$RAW/build.done"
+    [ $(($(date +%s) - t0)) -ge "$SAMPLE_AT" ] || pkill -P "$sampler" 2>/dev/null || true
+    wait "$sampler" 2>/dev/null || true
+    [ -s "$RAW/sample.txt" ] || echo "no sample: the build ended before SAMPLE_AT=$SAMPLE_AT s" >"$RAW/sample.none"
+  fi
   uptime | sed 's/.*load average[s]*: //' >"$T/load"
   host_load >"$T/host-load"
   if [ -n "$PROG" ]; then
     [ "$ARM" != slicecache ] || settle
     "$PROG" --show-stats --stats-format=json >"$T/stats.json"
     [ "$ARM" != slicecache ] || "$SLICECACHE" stats --json >"$T/slicecache.json"
+    if [ "$PROFILE_BUILD" = 1 ] && [ -n "$SERVER_REAL" ]; then
+      ps -o cputime= -p "$SERVER_REAL" 2>/dev/null | tr -d ' ' >"$RAW/server-own.txt" || true
+    fi
     server_stop
     du -sk "$(cache_dir)" | awk '{print $1}' >"$T/cache-kib"
+  fi
+  PROFILE_BUILD=0
+  unset CLIENT_TIME_PROG CLIENT_TIMES_DIR
+  [ -z "$RAW" ] || profile_run
+}
+
+# gate_now: measure_gate just before a timed build; a refusal stops the script.
+gate_now() {
+  local out rc=0
+  out=$(measure_gate "$EXPECT_MIN" --no-wait) || rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out"
+  if [ "$rc" != 0 ]; then
+    {
+      printf '%s\n' "$out"
+      echo "time_utc: $(now_iso)"
+      echo "script: rust-matrix.sh, step $CUR_STEP (not run)"
+    } >"$WORK/gate-refused.txt"
+    die "measure_gate refused the build of step $CUR_STEP (see $WORK/gate-refused.txt); no retry"
+  fi
+}
+
+# profile_run: after the server stopped. Copies the inputs into RAW, writes profile-cmd.txt and
+# runs profile-build into $T/profile.json. A tool failure leaves no $T/profile.json.
+profile_run() {
+  local own="" rc=0
+  [ ! -e "$T/time" ] || cp "$T/time" "$RAW/build-time"
+  [ ! -e "$T/server-time" ] || cp "$T/server-time" "$RAW/server-time"
+  cp "$T"/stats.json "$T"/slicecache.json "$T"/load-before "$T"/load "$RAW"/ 2>/dev/null || true
+  [ ! -s "$RAW/server-own.txt" ] || own=$(cat "$RAW/server-own.txt")
+  set -- "$MEASURE" profile-build --log "$RAW/server.log" --build-time "$RAW/build-time" \
+    --server-time "$RAW/server-time" --client-times "$RAW/client-times"
+  [ -z "$own" ] || set -- "$@" --server-own "$own"
+  [ ! -e "$RAW/timings.jsonl" ] || set -- "$@" --timings "$RAW/timings.jsonl"
+  [ "$ARM" != slicecache ] || set -- "$@" --stats "$RAW/slicecache.json"
+  [ ! -s "$RAW/sample.txt" ] || set -- "$@" --sample "$RAW/sample.txt"
+  set -- "$@" --out "$RAW/profile.json"
+  printf '%q ' "$@" | sed 's/ $//' >"$RAW/profile-cmd.txt"
+  echo >>"$RAW/profile-cmd.txt"
+  "$@" >"$RAW/profile.out" 2>&1 || rc=$?
+  echo "${RAW#"$WORK"/}" >"$T/raw.txt"
+  if [ "$rc" = 0 ] && [ -s "$RAW/profile.json" ]; then
+    cp "$RAW/profile.json" "$T/profile.json"
+  else
+    echo "profile-build failed (exit $rc), see $RAW/profile.out; the row says profile: tool failed" >&2
   fi
 }
 
@@ -251,9 +377,12 @@ PY
 
 # row STEP [key=value ...]: one JSON row from the files in T
 row() {
-  local step=$1
+  local step=$1 load_mean load_reasons
   shift
-  python3 -I - "$ROWS" "$T" "step=$step" "arm=$ARM_LABEL" "machine=${MACHINE:-mac}" \
+  load_mean=$(cat "$T/load-before" "$T/load" 2>/dev/null | tr ',' ' ' |
+    awk 'NF { v[++n] = $1 } END { if (n == 2) printf "%.2f\n", (v[1] + v[2]) / 2 }')
+  load_reasons=$(load_rule "$JOBS" "$(ps -o nice= -p $$ | tr -d ' ')" "${load_mean:-none}" | paste -sd '|' - || true)
+  python3 -I - "$ROWS" "$T" "load_mean=$load_mean" "load_reasons=$load_reasons" "step=$step" "arm=$ARM_LABEL" "machine=${MACHINE:-mac}" \
     "platform=$(uname -s) $(uname -m)" "toolchain=$(toolchain_text)" "toolchain_peer=${TOOLCHAIN_PEER:-}" \
     "slicefs_tag=$SLICEFS_TAG" "slicefs_commit=$(git -C "$SRC" rev-parse HEAD)" \
     "slicecache_sha=$SLICECACHE_SHA" "program=$([ -z "$PROG" ] || "$PROG" --version)" \
@@ -288,6 +417,8 @@ for key, name in (("load_before", "load-before"), ("load_after", "load"),
     v = text(name)
     if v:
         r[key] = v.replace(",", " ").split()[:3]
+# load: the 1-minute load after the build, as a number (the name of cmake-front.sh rows)
+r["load"] = float(r["load_after"][0]) if r.get("load_after") else None
 st = jload("stats.json")
 if st:
     st = st.get("info", st)["stats"]
@@ -309,15 +440,33 @@ if sc:
 tests = jload("tests.json")
 if tests:
     r["tests"] = tests
+if kv.get("x_no_tests") == "1":
+    r["tests"] = None
 if kv.get("toolchain_peer"):
     r["toolchain_equal"] = kv["toolchain_peer"] == kv["toolchain"]
 for k, v in kv.items():
-    if k.startswith("x_"):
+    if k.startswith("x_") and k != "x_no_tests":
         r[k[2:]] = int(v) if v.isdigit() else v
+# The load rule of lib.sh (jobs, nice, a load value); the pair check is in the driver.
+reasons = [x for x in kv.get("load_reasons", "").split("|") if x]
+r["load_mean"] = float(kv["load_mean"]) if kv.get("load_mean") else None
+raw = text("raw.txt")
+if raw:  # profile mode (plan 11-05)
+    r["raw"] = raw
+    pf = jload("profile.json")
+    if pf:
+        r["profile"] = pf
+        reasons.extend("profile: " + x for x in pf.get("invalid_reasons", []))
+    else:
+        r["profile"] = None
+        reasons.append("profile: tool failed")
+r["valid"] = not reasons
+r["invalid_reasons"] = reasons
 with open(rows, "a") as f:
     f.write(json.dumps(r, sort_keys=True) + "\n")
 print("row", r["arm"], r["step"], "hits", r.get("hits"), "misses", r.get("misses"), "wall", r["wall"],
-      "cpu", r["cpu"], "bytes", r["cache_bytes"], "tests", (tests or {}).get("passed"))
+      "cpu", r["cpu"], "bytes", r["cache_bytes"], "tests", (tests or {}).get("passed"),
+      "valid", r["valid"], reasons)
 PY
 }
 
@@ -341,8 +490,12 @@ step_warm() { # arm
   arm_env "$1"
   [ -d "$(cache_dir)" ] || die "warm needs the cache of cold"
   build "$SRC" "$1-warm"
-  tests "$SRC" "$1-warm"
-  row warm
+  if [ "$NO_TESTS" = 1 ]; then
+    row warm "x_no_tests=1"
+  else
+    tests "$SRC" "$1-warm"
+    row warm
+  fi
   safe_rm "$SRC/target"
 }
 # path_gate DIR FIRST SECOND [MAX_MTIME]: of the rustc outputs in DIR/target/debug (rlib, rmeta,
@@ -440,6 +593,7 @@ step_peer() { # an empty store; each entry comes from the peer
 
 for s in "$@"; do
   echo "== $s ($(date -u +%H:%M:%S))"
+  CUR_STEP=$s
   case "$s" in
     nocache) step_nocache ;;
     cold | warm | folder) "step_$s" slicecache ;;
