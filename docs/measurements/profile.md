@@ -58,6 +58,7 @@ The function `measure_gate MINUTES` in [lib.sh](../../scripts/measure/lib.sh) ru
 ## Build budget
 
 - The abseil cold check is one pair: slicecache, then stock sccache 0.21.0, at the same commit of abseil and one after the other. A `sample` profile of each server runs in the same time window of its build.
+- The stock binary: an offline build (`cargo build --release --locked --offline`) of the crates.io package `sccache-0.21.0.crate` from the local cargo cache, with its own `Cargo.lock` and release profile, and strip off. The package names commit `3d067ceb` ("prepare 0.21.0", the release commit of v0.21.0) in its `.cargo_vcs_info.json`, and its `src` is the same as the `src` of that commit in the fork. `--version` prints `sccache 0.21.0`.
 - One warm clang2rust hit set.
 - One warm SliceFS Rust build.
 - One tiny smoke run (a tiny CMake project and a two-crate Cargo workspace). It counts in the budget.
