@@ -36,6 +36,27 @@
 #             cache folder, the config file and the server socket stay in WORK
 #   ident     a build with no cache in two folders (c1 and a git worktree), with the map flag of
 #             the arms; the objects of the two folders must be equal (WORK/ident.json)
+#   hits-fill (plan 11-05) as cold up to the configure (fresh store and build folder, c1), then
+#             K = SAMPLE_K outputs of the default build (sorted, every m-th, m = floor(N / K)) go
+#             to hits.txt (PUBLIC=0: private/hits.txt), and only they are built; row n = K
+#   hits-warm needs hits.txt and the store of hits-fill (or, with HITS_FROM_COLD=1, the store and
+#             build folder of cold: the list is made then, SAMPLE_K=0 means all outputs); deletes
+#             the K objects and builds them again with a fresh server; valid needs K hits, 0 misses
+# Profile mode (plan 11-05, docs/measurements/profile.md), PROFILE=1, needs EXPECT_MIN (the
+# expected minutes of each build, for measure_gate). Each build keeps its raw inputs in its own
+# folder RAW = WORK/raw/<step>-<UTC time> (PUBLIC=0: WORK/private/raw/...), never cleared: the
+# server log (SCCACHE_LOG=PROFILE_LOG, default warn,sccache::compiler=debug,sccache::server=debug),
+# the stage records (SLICECACHE_TIMINGS, slicecache arm), the client times (the launcher is
+# client-time.sh before the sccache of the arm), copies of the time, stats and load files, the
+# own CPU of the server (ps cputime), the sample (SAMPLE_SECS > 0: `sample` of the server,
+# SAMPLE_AT seconds after the build starts) and profile-cmd.txt, the exact profile-build command.
+# Its JSON goes into the row as "profile" (null with "profile: tool failed" when the tool fails;
+# "raw" names RAW so it can run again). measure_gate EXPECT_MIN --no-wait runs just before each
+# timed build; a refusal writes WORK/gate-refused.txt and stops the script. MEASURE (or
+# MEASURE_BIN) names slicecache-measure.
+# Load rule (lib.sh load_rule): each row has load_before, load (after) and load_mean (their mean);
+# the reasons of `load_rule JOBS NICE load_mean` make it not valid. The pair check of two arms is
+# done by the driver (profile.sh), not here.
 # Each folder step also compares the objects of its second folder with those of its first folder.
 # The map flag: -ffile-prefix-map=<root>=. is in the flags of the no-cache, ccache, sccache-ref
 # and ccache+slicecache builds (not with REF_DEFAULT=1); the slicecache arm adds the same map
@@ -127,7 +148,7 @@ need_space() {
 # ---------------------------------------------------------------- binaries
 SCCACHE=${SCCACHE_BIN:-$repo/target/release/sccache}
 SLICECACHE=${SLICECACHE_BIN:-$repo/target/release/slicecache}
-MEASURE=${MEASURE_BIN:-$repo/target/release/slicecache-measure}
+MEASURE=${MEASURE_BIN:-${MEASURE:-$repo/target/release/slicecache-measure}}
 SCCACHE_REF=${SCCACHE_REF_BIN:-} # stock sccache of the sccache-ref arm; read before SCCACHE_* go
 REF_DEFAULT=${REF_DEFAULT:-0}    # 1: the reference arms out of the box (see the header)
 for b in "$SCCACHE" "$SLICECACHE" "$MEASURE"; do
@@ -180,6 +201,84 @@ fi
 ROWS=$WORK/runs.jsonl
 T=$WORK/tmp
 
+# ---------------------------------------------------------------- profile mode (plan 11-05)
+# Read after the scrub above: SCCACHE_LOG and SLICECACHE_TIMINGS are set per build, in WORK.
+PROFILE=${PROFILE:-0}
+PROFILE_LOG=${PROFILE_LOG:-warn,sccache::compiler=debug,sccache::server=debug}
+SAMPLE_AT=${SAMPLE_AT:-120}
+SAMPLE_SECS=${SAMPLE_SECS:-0}
+SAMPLE_K=${SAMPLE_K:-64}
+EXPECT_MIN=${EXPECT_MIN:-}
+case "$PROFILE" in 0 | 1) ;; *) die "PROFILE must be 0 or 1" ;; esac
+if [ "$PROFILE" = 1 ]; then
+  case "$EXPECT_MIN" in "" | *[!0-9]*) die "PROFILE=1 needs EXPECT_MIN (the expected minutes of a build)" ;; esac
+  for v in "$SAMPLE_AT" "$SAMPLE_SECS" "$SAMPLE_K"; do
+    case "$v" in "" | *[!0-9]*) die "SAMPLE_AT, SAMPLE_SECS and SAMPLE_K must be whole numbers" ;; esac
+  done
+fi
+RAW=           # the raw folder of the current build (profile mode)
+RAW_LOG=       # its server log
+SERVER_REAL=   # the pid of the server itself (the child of the /usr/bin/time pid)
+CUR_STEP=step  # the step that runs, for the name of RAW
+ROW_N=         # n of the next row when it is not count_n (hits-fill, hits-warm)
+# raw_new: a fresh raw folder for the next build; never cleared by this script.
+raw_new() {
+  local base name
+  if [ "$PUBLIC" = 1 ]; then base=$WORK/raw; else base=$WORK/private/raw; fi
+  name=$CUR_STEP-$(date -u +%Y%m%dT%H%M%SZ)
+  [ ! -e "$base/$name" ] || name=$name-$$-$RANDOM
+  RAW=$base/$name
+  mkdir -p "$RAW/client-times"
+}
+# gate_now: measure_gate just before a timed build; a refusal stops the script.
+gate_now() {
+  local out rc=0
+  out=$(measure_gate "$EXPECT_MIN" --no-wait) || rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out"
+  if [ "$rc" != 0 ]; then
+    {
+      printf '%s\n' "$out"
+      echo "time_utc: $(now_iso)"
+      echo "script: cmake-front.sh, project $PROJECT, step $CUR_STEP (not run)"
+    } >"$WORK/gate-refused.txt"
+    die "measure_gate refused the build of step $CUR_STEP (see $WORK/gate-refused.txt); no retry"
+  fi
+}
+# profile_own: the own CPU time of the server, just before it stops.
+profile_own() {
+  [ "$PROFILE" = 1 ] && [ -n "$RAW" ] || return 0
+  if [ -n "$SERVER_REAL" ]; then
+    ps -o cputime= -p "$SERVER_REAL" 2>/dev/null | tr -d ' ' >"$RAW/server-own.txt" || true
+  fi
+}
+# profile_run KIND: after the server stopped. Copies the inputs into RAW, writes profile-cmd.txt,
+# runs profile-build into $T/profile.json and RAW/profile.json. A tool failure leaves no
+# $T/profile.json; the row then says so.
+profile_run() {
+  local kind=$1 own="" rc=0
+  rm -f "$T/profile.json"
+  [ "$PROFILE" = 1 ] && [ -n "$RAW" ] || return 0
+  [ ! -e "$T/time" ] || cp "$T/time" "$RAW/build-time"
+  [ ! -e "$T/server-time" ] || cp "$T/server-time" "$RAW/server-time"
+  cp "$T"/sccache.json "$T"/slicecache.json "$T"/load-before "$T"/load "$RAW"/ 2>/dev/null || true
+  [ ! -s "$RAW/server-own.txt" ] || own=$(cat "$RAW/server-own.txt")
+  set -- "$MEASURE" profile-build --log "$RAW_LOG" --build-time "$RAW/build-time" \
+    --server-time "$RAW/server-time" --client-times "$RAW/client-times"
+  [ -z "$own" ] || set -- "$@" --server-own "$own"
+  [ ! -e "$RAW/timings.jsonl" ] || set -- "$@" --timings "$RAW/timings.jsonl"
+  [ "$kind" != cache ] || set -- "$@" --stats "$RAW/slicecache.json"
+  [ ! -s "$RAW/sample.txt" ] || set -- "$@" --sample "$RAW/sample.txt"
+  set -- "$@" --out "$RAW/profile.json"
+  printf '%q ' "$@" | sed 's/ $//' >"$RAW/profile-cmd.txt"
+  echo >>"$RAW/profile-cmd.txt"
+  "$@" >"$RAW/profile.out" 2>&1 || rc=$?
+  if [ "$rc" = 0 ] && [ -s "$RAW/profile.json" ]; then
+    cp "$RAW/profile.json" "$T/profile.json"
+  else
+    echo "profile-build failed (exit $rc), see $RAW/profile.out; the row says profile: tool failed" >&2
+  fi
+}
+
 # ---------------------------------------------------------------- server
 store_alive() { "$SLICECACHE" stats --json >/dev/null 2>&1; }
 # The server runs in the foreground of /usr/bin/time, as a child of this script, so its CPU time
@@ -203,8 +302,22 @@ server_start() {
   local i=0
   server_stop
   rm -f "$T/server-time"
+  SERVER_REAL=
+  RAW=
+  RAW_LOG=
+  if [ "$PROFILE" = 1 ]; then
+    raw_new
+    RAW_LOG=${1:-$RAW/server.log}
+  fi
   # ${1}: a debug log of this one server (the second-folder split); else the usual log level.
-  if [ -n "${1:-}" ]; then
+  if [ "$PROFILE" = 1 ] && [ -z "${1:-}" ] && [ "$SREF_READY" = 0 ]; then
+    # The slicecache arm: the stage records of this server in RAW.
+    SCCACHE_LOG=$PROFILE_LOG SLICECACHE_TIMINGS=$RAW/timings.jsonl SCCACHE_START_SERVER=1 \
+      SCCACHE_NO_DAEMON=1 /usr/bin/time -p -o "$T/server-time" "$SCCACHE" >"$RAW_LOG" 2>&1 &
+  elif [ "$PROFILE" = 1 ] && [ -z "${1:-}" ]; then
+    SCCACHE_LOG=$PROFILE_LOG SCCACHE_START_SERVER=1 SCCACHE_NO_DAEMON=1 \
+      /usr/bin/time -p -o "$T/server-time" "$SCCACHE" >"$RAW_LOG" 2>&1 &
+  elif [ -n "${1:-}" ]; then
     SCCACHE_LOG=debug SCCACHE_START_SERVER=1 SCCACHE_NO_DAEMON=1 \
       /usr/bin/time -p -o "$T/server-time" "$SCCACHE" >"$1" 2>&1 &
   else
@@ -227,6 +340,12 @@ server_start() {
     sleep 0.5
   done
   kill -0 "$SERVER_PID" 2>/dev/null || die "another server answers, not the timed server"
+  # The server itself is the child of the /usr/bin/time process (a pid filter, not a text match).
+  SERVER_REAL=$(pgrep -P "$SERVER_PID" 2>/dev/null | sed -n 1p || true)
+  if [ "$PROFILE" = 1 ]; then
+    [ -n "$SERVER_REAL" ] || echo "warning: no server pid under $SERVER_PID; no own CPU and no sample" >&2
+    printf '%s\n' "$SERVER_REAL" >"$RAW/server-pid.txt"
+  fi
 }
 KEEP_SERVER=0 # serve: the server stays for the peer after this script ends
 HELPERS_ON=0 # 1: the ccache arm ran, so ccache can have helpers to stop
@@ -443,8 +562,16 @@ n_commits() { wc -l <"$WORK/commits.txt" | tr -d ' '; }
 # configure ROOT BUILDDIR LAUNCHER [ARG...]: ROOT is the root of the source tree (SUB is added)
 # make: the ARGs go into CFLAGS, and the launcher into BUILDDIR/.launcher for the build.
 configure() {
-  local extra root=$1 b=$2 launcher=$3
+  local extra root=$1 b=$2 launcher=$3 sep=";"
   shift 3
+  if [ "$PROFILE" = 1 ] && [ "$launcher" = "$SCCACHE" ]; then
+    # Both arms: client-time.sh records the CPU of each client call. The configure may run the
+    # launcher too: its times go to a throwaway folder; build() sets a fresh one per build.
+    [ "$BUILD_SYS" != make ] || sep=" "
+    launcher=$here/client-time.sh$sep$launcher
+    export CLIENT_TIMES_DIR=$T/configure-client-times
+    mkdir -p "$CLIENT_TIMES_DIR"
+  fi
   if [ "$BUILD_SYS" = make ]; then
     mkdir -p "$b"
     printf '%s\n' "$launcher" >"$b/.launcher"
@@ -496,26 +623,59 @@ print(n)
 ' "$1/compile_commands.json" "$T/default-commands"
 }
 
-# build BUILDDIR NAME: timed build step; writes $T/time and the log
+# build BUILDDIR NAME [TARGET...]: timed build step; writes $T/time and the log. TARGETs (ninja
+# only) build just those outputs (hits-fill, hits-warm).
 build() {
-  local log=$LOGS/$2.log
+  local log=$LOGS/$2.log bdir=$1 sampler="" t0
+  shift 2
+  if [ "$PROFILE" = 1 ]; then
+    [ -n "$RAW" ] || raw_new
+    export CLIENT_TIMES_DIR=$RAW/client-times
+    mkdir -p "$CLIENT_TIMES_DIR"
+    gate_now
+  fi
+  set -- "$bdir" "$log" "$@"
   uptime | sed 's/.*load average[s]*: //' >"$T/load-before"
   host_load >"$T/host-load-before"
-  if [ "$BUILD_SYS" = make ]; then
-    local cc
-    cc="$(cat "$1/.launcher") $CC"
-    /usr/bin/time -p -o "$T/time" make -C "$1" -j "$JOBS" CC="$cc" sqlite3d >"$log" 2>&1 || { tail -40 "$log"; die "build $2 failed"; }
-    # N: the calls of CC (the launcher) in the log of this build
-    awk -v p="$cc " 'index($0, p) == 1 { n++ } END { print n + 0 }' "$log" >"$1/.compiles"
-    # No call through the launcher: the build measured nothing (a row would hold 0 == 0 as valid).
-    [ "$(cat "$1/.compiles")" -gt 0 ] || die "build $2: no compiler call through the launcher '$cc' in $log"
-  else
-    # keepdepfile: ninja removes each dependency file after it reads it, but the cache entry
-    # holds it, so the baseline must see it.
-    /usr/bin/time -p -o "$T/time" cmake --build "$1" -j "$JOBS" -- -d keepdepfile >"$log" 2>&1 || { tail -40 "$log"; die "build $2 failed"; }
+  t0=$(date +%s)
+  if [ "$PROFILE" = 1 ] && [ "$SAMPLE_SECS" -gt 0 ] && [ -n "$SERVER_REAL" ]; then
+    (
+      sleep "$SAMPLE_AT"
+      [ ! -e "$RAW/build.done" ] || exit 0 # the build ended first: no sample
+      exec sample "$SERVER_REAL" "$SAMPLE_SECS" 1 -file "$RAW/sample.txt"
+    ) >"$RAW/sample.out" 2>&1 &
+    sampler=$!
+  fi
+  build_timed "$@"
+  if [ -n "$sampler" ]; then
+    # The build ended before SAMPLE_AT: end the wait of the sampler (its sleep, a child of the
+    # sampler pid); the sampler then sees build.done and exits. Else wait for the sample.
+    : >"$RAW/build.done"
+    [ $(($(date +%s) - t0)) -ge "$SAMPLE_AT" ] || pkill -P "$sampler" 2>/dev/null || true
+    wait "$sampler" 2>/dev/null || true
+    [ -s "$RAW/sample.txt" ] || echo "no sample: the build ended before SAMPLE_AT=$SAMPLE_AT s" >"$RAW/sample.none"
   fi
   uptime | sed 's/.*load average[s]*: //' >"$T/load"
   host_load >"$T/host-load"
+}
+
+build_timed() { # builddir log [target...]
+  local bdir=$1 log=$2
+  shift 2
+  if [ "$BUILD_SYS" = make ]; then
+    [ $# -eq 0 ] || die "build targets are for ninja builds only"
+    local cc
+    cc="$(cat "$bdir/.launcher") $CC"
+    /usr/bin/time -p -o "$T/time" make -C "$bdir" -j "$JOBS" CC="$cc" sqlite3d >"$log" 2>&1 || { tail -40 "$log"; die "build $log failed"; }
+    # N: the calls of CC (the launcher) in the log of this build
+    awk -v p="$cc " 'index($0, p) == 1 { n++ } END { print n + 0 }' "$log" >"$bdir/.compiles"
+    # No call through the launcher: the build measured nothing (a row would hold 0 == 0 as valid).
+    [ "$(cat "$bdir/.compiles")" -gt 0 ] || die "build $log: no compiler call through the launcher '$cc' in $log"
+  else
+    # keepdepfile: ninja removes each dependency file after it reads it, but the cache entry
+    # holds it, so the baseline must see it.
+    /usr/bin/time -p -o "$T/time" cmake --build "$bdir" -j "$JOBS" -- -d keepdepfile "$@" >"$log" 2>&1 || { tail -40 "$log"; die "build $log failed"; }
+  fi
 }
 
 # The load of the host of an OrbStack machine (its processor is shared), or nothing.
@@ -555,7 +715,7 @@ row() {
   local step=$1 label=$2 bdir=$3 kind=$4
   shift 4
   local n sha=""
-  n=$(count_n "$bdir")
+  if [ -n "$ROW_N" ]; then n=$ROW_N; else n=$(count_n "$bdir"); fi
   if [ "$PUBLIC" = 1 ]; then
     if [ "$bdir" = "$B2" ]; then sha=$(git -C "$M2" rev-parse HEAD); else sha=$(git -C "$SRC" rev-parse HEAD); fi
   fi
@@ -569,10 +729,12 @@ row() {
     "$SCCACHE" --show-stats --stats-format=json >"$T/sccache.json"
     "$SLICECACHE" stats --json >"$T/slicecache.json"
     grep -oE '"disk_bytes": *[0-9]+' "$T/slicecache.json" | grep -oE '[0-9]+$' >"$WORK/last-disk.txt" || true
+    profile_own
     server_stop # writes $T/server-time
   elif [ "$kind" = sccache ]; then
     "$SCCACHE" --show-stats --stats-format=json >"$T/sccache.json"
     echo '{}' >"$T/slicecache.json"
+    profile_own
     server_stop
   else
     rm -f "$T/server-time"
@@ -605,6 +767,18 @@ row() {
   if [ -s "$WORK/ident.json" ] && [ "$(cat "$WORK/ident.key" 2>/dev/null)" = "$(ident_key)" ]; then
     set -- "$@" "ident=$(cat "$WORK/ident.json")"
   fi
+  # Profile mode: profile-build on the raw inputs of this build (after the server stopped).
+  local load_mean load_reasons
+  rm -f "$T/profile.json"
+  if [ "$PROFILE" = 1 ] && [ -n "$RAW" ]; then
+    profile_run "$kind"
+    set -- "$@" "profile_raw=${RAW#"$WORK"/}"
+  fi
+  # The load rule (lib.sh): the mean of the 1-minute load before and after the build.
+  load_mean=$(cat "$T/load-before" "$T/load" 2>/dev/null | tr ',' ' ' |
+    awk 'NF { v[++n] = $1 } END { if (n == 2) printf "%.2f\n", (v[1] + v[2]) / 2 }')
+  load_reasons=$(load_rule "$JOBS" "$(ps -o nice= -p $$ | tr -d ' ')" "${load_mean:-none}" | paste -sd '|' - || true)
+  set -- "$@" "load_mean=$load_mean" "load_reasons=$load_reasons"
   # The raw inputs of the row stay in WORK/private, also when the row is refused.
   local raw
   raw=$WORK/private/raw/$(date -u +%Y%m%dT%H%M%S)-$kind-$step-$label-$RANDOM
@@ -838,6 +1012,24 @@ if sm:
     r["smoke"] = sm
     if not sm.get("total"):
         reasons.append("smoke result not read")
+# The load rule of lib.sh (jobs, nice, a load value); the pair check is in the driver.
+r["load_mean"] = float(kv["load_mean"]) if kv.get("load_mean") else None
+reasons.extend(x for x in kv.get("load_reasons", "").split("|") if x)
+if "sample_k" in kv:  # hits-fill, hits-warm: the size of the sampled set
+    r["sample_k"] = int(kv["sample_k"])
+if "expect_hits" in kv:  # hits-warm: each of the K outputs is a hit
+    k = int(kv["expect_hits"])
+    if r.get("hits") != k or r.get("misses") != 0:
+        reasons.append("hits-warm needs %d hits and 0 misses" % k)
+if "profile_raw" in kv:  # profile mode (plan 11-05)
+    r["raw"] = kv["profile_raw"]
+    pf = load("profile.json")
+    if pf:
+        r["profile"] = pf
+        reasons.extend("profile: " + x for x in pf.get("invalid_reasons", []))
+    else:
+        r["profile"] = None
+        reasons.append("profile: tool failed")
 r["valid"] = not reasons
 r["invalid_reasons"] = reasons
 line = json.dumps(r, sort_keys=True)
@@ -851,7 +1043,10 @@ with open(rows, "a") as f:
 print("row", r["step"], r["label"], "rep", r["rep"], "n", r["n"], "hits", r["hits"],
       "misses", r["misses"], "wall", r["wall"], "cpu", r["cpu"], "valid", r["valid"], reasons)
 PY
-  rm -f "$T/baseline.json" "$T/smoke.json"
+  rm -f "$T/baseline.json" "$T/smoke.json" "$T/profile.json"
+  RAW=
+  RAW_LOG=
+  ROW_N=
 }
 
 baseline() { # builddir: cumulative per-file zstd baseline of the cache arm
@@ -907,6 +1102,104 @@ step_warm() {
     row warm c1 "$B1" cache "rep=$i"
     i=$((i + 1))
   done
+}
+
+# The outputs (relative to BUILDDIR) of the compile entries that the default build compiles, the
+# same filter as count_n, sorted.
+default_outputs() { # builddir
+  [ "$BUILD_SYS" != make ] || die "hits-fill and hits-warm need a ninja build"
+  ninja -C "$1" -t commands >"$T/default-commands" 2>/dev/null || : >"$T/default-commands"
+  python3 -I -c '
+import json, os, re, sys
+c = json.load(open(sys.argv[1]))
+build = os.path.dirname(os.path.abspath(sys.argv[1]))
+ext = {".c", ".cc", ".cpp", ".cxx", ".c++", ".C", ".m", ".mm"}
+outs = set()
+for line in open(sys.argv[2]):
+    m = re.search(r" -o (\S+)", line)
+    if m:
+        outs.add(os.path.normpath(m.group(1)))
+res = set()
+for e in c:
+    if os.path.splitext(e["file"])[1] not in ext:
+        continue
+    o = e.get("output")
+    if o is None:
+        m = re.search(r" -o (\S+)", e.get("command") or " ".join(e.get("arguments", [])))
+        o = m.group(1) if m else None
+    if o is None:
+        continue
+    o = os.path.relpath(os.path.normpath(os.path.join(e.get("directory", build), o)), build)
+    if not outs or o in outs:
+        res.add(o)
+for o in sorted(res):
+    print(o)
+' "$1/compile_commands.json" "$T/default-commands"
+}
+
+# hits_pick BUILDDIR K FILE: K outputs of the default build, every m-th (m = floor(N / K)) of the
+# sorted list; K = 0 or K >= N takes all. Prints K.
+hits_pick() {
+  local all=$T/all-outputs n m k=$2
+  default_outputs "$1" >"$all"
+  n=$(wc -l <"$all" | tr -d ' ')
+  [ "$n" -gt 0 ] || die "no compile outputs in $1"
+  if [ "$k" -eq 0 ] || [ "$k" -ge "$n" ]; then k=$n; fi
+  m=$((n / k))
+  awk -v m="$m" -v k="$k" '(NR - 1) % m == 0 && c < k { print; c++ }' "$all" >"$3"
+  rm -f "$all"
+  wc -l <"$3" | tr -d ' '
+}
+hits_file() { if [ "$PUBLIC" = 1 ]; then echo "$WORK/hits.txt"; else echo "$WORK/private/hits.txt"; fi; }
+
+# hits-fill: as cold up to the configure, then only the K sampled outputs are built.
+step_hits_fill() {
+  local k list
+  list=$(hits_file)
+  need_space
+  src_prepare
+  server_stop
+  [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
+  git -C "$SRC" worktree prune
+  safe_rm "$WORK/store"
+  safe_rm "$B1"
+  rm -f "$WORK/baseline-cache.json" "$list" "$WORK/hits-fill.done"
+  git -C "$SRC" checkout -qf "$(commit_of 1)"
+  configure "$SRC" "$B1" "$SCCACHE"
+  k=$(hits_pick "$B1" "$SAMPLE_K" "$list")
+  echo "hits-fill: $k sampled outputs"
+  server_start
+  "$SCCACHE" --zero-stats >/dev/null 2>&1
+  # shellcheck disable=SC2046 # one output per line, no spaces in the outputs of CMake
+  build "$B1" hits-fill $(cat "$list")
+  ROW_N=$k
+  row hits-fill c1 "$B1" cache "sample_k=$k"
+  touch "$WORK/hits-fill.done"
+}
+
+# hits-warm: the K outputs again, from the store of hits-fill (or of cold with HITS_FROM_COLD=1).
+step_hits_warm() {
+  local k list o
+  list=$(hits_file)
+  [ -d "$B1" ] && [ -d "$WORK/store" ] || die "hits-warm needs the build folder and the store of hits-fill"
+  [ "$(git -C "$SRC" rev-parse HEAD)" = "$(commit_of 1)" ] || die "hits-warm runs at c1"
+  if [ "${HITS_FROM_COLD:-0}" = 1 ]; then
+    k=$(hits_pick "$B1" "$SAMPLE_K" "$list")
+  else
+    [ -e "$WORK/hits-fill.done" ] && [ -s "$list" ] || die "hits-warm needs the list of hits-fill"
+    k=$(wc -l <"$list" | tr -d ' ')
+  fi
+  need_space
+  while IFS= read -r o; do
+    [ -n "$o" ] || continue
+    rm -f -- "${B1:?}/$o"
+  done <"$list"
+  server_start
+  "$SCCACHE" --zero-stats >/dev/null 2>&1
+  # shellcheck disable=SC2046
+  build "$B1" hits-warm $(cat "$list")
+  ROW_N=$k
+  row hits-warm c1 "$B1" cache "sample_k=$k" "expect_hits=$k"
 }
 
 # Objects of DIR that hold a spelling of ROOT, except where the match goes on with SUFFIX.
@@ -1601,6 +1894,7 @@ done
 
 for s in "$@"; do
   echo "== $PROJECT: $s ($(now_iso))"
+  CUR_STEP=$s
   case "$s" in
     count) step_count ;;
     cold) step_cold ;;
@@ -1622,6 +1916,8 @@ for s in "$@"; do
     ccache-folder) helper_folder ;;
     ccache-peer) helper_peer ;;
     ident) step_ident ;;
+    hits-fill) step_hits_fill ;;
+    hits-warm) step_hits_warm ;;
     sccache-ref) sref_cold && sref_warm && sref_folder ;;
     sccache-ref-cold) sref_cold ;;
     sccache-ref-warm) sref_warm ;;
