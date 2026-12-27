@@ -12,16 +12,17 @@ provides:
   - "slicecache-core: pub(crate) commit_pending_locked (batch + finish for a caller that holds the IndexWrites lock) and GroupCommit::lazy()"
   - "slicecache-core: the lazy stop closes the queue, calls recv until None, runs one last batch, and returns after it"
   - "slicecache-core: an old wake with an empty map starts no interval (the race listed in 12-01-SUMMARY)"
+  - "slicecache-core: a put refused at the stop keeps its slot when it replaced an older one, so an acknowledged put of the same key is not dropped"
   - "slicecache-core: impl Drop for Engine (commit_now; skips while panicking or when nothing is pending)"
   - "slicecache-core: Evictor::collect commits the pending puts under between_puts before begin_collect"
   - "slicecache-core: module doc of commit.rs states the loss rule of each store reopen cause"
 affects: [12-04, 12-05, 12-06, 12-07]
 actuals:
-  tokens: 6500
+  tokens: 7000
   tasks: 3
-  commits: 4
+  commits: 6
 plan_head_before: 98380e5cfd53b31b436ffd4d07a3b6e00137e4f7
-plan_head_after: b9011da94172ffb24778bad7b82c4ddbec40ca7c
+plan_head_after: b2ad489522666cbca54425d86a0def5785230b43
 tech-stack:
   added: []
   patterns:
@@ -40,7 +41,10 @@ key-decisions:
   - "commit_pending_locked includes finish (count lost puts, mark the space as stored, answer back-pressure waiters), so no caller can drop a Done by mistake"
   - "Drop for Engine logs the number of committed puts (pending before minus after) at info, and an error at warn; a failed drain is not counted, because the process ends"
   - "A stale Wake with an empty map: the loop goes back to recv; the fix is a while in place of an if at the top of run_lazy"
+  - "A put whose send fails after the close removes its own slot only when it replaced nothing; else the slot stays for the last batch (its entry is harmless, same key) or give_up counts it"
 requirements-completed: [DUR-01, DUR-02]
+requirements-partial:
+  - "DUR-03: the loss rule of each reopen cause is in the module doc of commit.rs, and the count of a reopen loss is proven by a_reopen_before_the_sync_loses_and_counts_the_put (12-01). The lost_puts stat, the pending log and the SIGKILL count belong to 12-04, so DUR-03 is not complete here"
 coverage:
   - id: D1
     description: "At engine level a lazy put and a lazy peer copy are hits with the exact bytes before their sync; the newest put wins over an older index entry; a bad pending blob is a miss and the get changes neither the map nor the index; the Phase 11 put record has sync 0 in lazy mode"
@@ -54,11 +58,11 @@ coverage:
         status: pass
     human_judgment: false
   - id: D2
-    description: "A stop commits without the interval, returns only after the last batch, refuses a put that races it (never Ok and dropped), and a second stop returns at once; commit_now commits what is pending; an old wake starts no interval"
+    description: "A stop commits without the interval, returns only after the last batch, refuses a put that races it (never Ok and dropped), keeps the acknowledged put of a key that a refused put replaced, and a second stop returns at once; commit_now commits what is pending; an old wake starts no interval"
     requirement: DUR-02
     verification:
       - kind: unit
-        ref: "cargo test -p slicecache-core --lib commit:: (29 tests)"
+        ref: "cargo test -p slicecache-core --lib commit:: (30 tests)"
         status: pass
     human_judgment: false
   - id: D3
@@ -69,7 +73,7 @@ coverage:
         ref: "crates/slicecache-core/tests/engine.rs#engine_stop_syncs_every_lazy_put, the_drop_of_the_engine_syncs_every_lazy_put, a_collection_commits_the_pending_puts_first, a_store_reopen_before_the_batch_makes_the_put_a_miss"
         status: pass
     human_judgment: false
-duration: 25min
+duration: 30min
 completed: 2026-12-27
 ---
 
@@ -79,7 +83,7 @@ completed: 2026-12-27
 
 ## Performance
 
-- **Duration:** about 25 min (00:06 to 00:31 local)
+- **Duration:** about 30 min (00:06 to 00:36 local)
 - **Tasks:** 3 of 3
 - **Files modified:** 5
 
@@ -89,7 +93,8 @@ completed: 2026-12-27
 - Module doc of `commit.rs`: the end of a lazy engine, and the loss rule of each reopen cause. The collection commits first. The fault reopens of `SliceStore::writable` (lost lease, failed write or sync, damaged read) lose the unsynced puts of the old handle, and the next batch counts them. This is the recorded deviation from [Handle drops], per [Fault reopens].
 - `engine.rs`: `impl Drop for Engine`. It does nothing when `pending_len()` is 0 or the thread panics. Otherwise it calls `commit_now()` and logs the count (info) or the error (warn). The `Evictor` gets `commit.lazy()`.
 - `evict.rs`: inside `between_puts` and before `store.begin_collect()`, `commit_pending_locked(...)?` runs. A failure stops the collection, so the puts stay pending for the next batch.
-- Tests: 6 new unit tests in `commit.rs`, 8 new engine tests, 1 new timings test.
+- `submit_lazy`: when the `send` fails after the close, the put removes its own slot only when it replaced no older slot. If it did replace one, the slot stays for the last batch. That older put may have been acknowledged.
+- Tests: 7 new unit tests in `commit.rs`, 8 new engine tests, 1 new timings test.
 
 ## Task Commits
 
@@ -97,23 +102,26 @@ completed: 2026-12-27
 2. **Task 1: reads of pending puts at engine level, sync stage 0** - `bf429cf` (test). All 5 tests passed on the 12-01 code, as the plan expected. No production change was needed.
 3. **Task 3: Drop for Engine, the commit before a collection, the stop/drop/collection/reopen tests** - `9204fec` (feat).
 4. **Fix of a doc comment that made the acceptance grep count 2** - `b9011da` (test).
+5. **Fix found in review: a refused put dropped the acknowledged put of its key** - `b2ad489` (fix).
 
 ## Tests run
 
 | Command | Result |
 |---|---|
-| `cargo test -p slicecache-core --lib commit::` | 29 pass (6 new) |
-| `cargo test -p slicecache-core` (final code) | lib 41, contract 3, engine 57, timings 12: all pass |
+| `cargo test -p slicecache-core --lib commit::` | 30 pass (7 new), run 3 times on the final code |
+| `cargo test -p slicecache-core` (final code) | lib 42, contract 3, engine 57, timings 12: all pass |
+| `cargo clippy -p slicecache-core -p slicecache --all-targets -- -D warnings` (final code) | exit 0 |
 | `cargo test -p slicecache-store-slicefs` | 9, 10, 1, 6, 8, 8: all pass (includes `--test engine --test reopen`) |
 | `cargo test -p slicecache --test durability --test daemon` | 1, 19: all pass (load about 64) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | exit 0. The only warnings are the existing ones of the `third_party/sccache` lib, which are not denied |
 
-The slicefs, slicecache and clippy runs were on the tree of `9204fec`. `b9011da` only removes one comment line in a test module.
+The slicefs, slicecache and workspace clippy runs were on the tree of `9204fec`. `b9011da` only removes one comment line in a test module. `b2ad489` changes only the failure path of `submit_lazy`, after which the core tests and core clippy were run again.
 
 Mutation checks (code broken on purpose, then put back):
 - The top of `run_lazy` as `if` in place of `while`: `an_old_wake_with_an_empty_map_starts_no_interval` fails.
 - No `commit_pending_locked` call in `Evictor::collect`: `a_collection_commits_the_pending_puts_first` fails.
 - A `Drop for Engine` that does nothing: `the_drop_of_the_engine_syncs_every_lazy_put` fails.
+- `a_refused_put_does_not_drop_the_acknowledged_put_of_its_key` failed (entry `None`) on the code before `b2ad489`.
 
 The tests of the stop (`stop_commits_…`, `stop_returns_after_the_last_batch_ends`, `a_put_that_races_the_stop_…`, `a_second_stop_…`) pass on the 12-01 code too. Plan 12-01 had already closed the queue before the last snapshot and waited on the `ended` signal. The `recv`-until-`None` drain follows the tokio rule. No test can show it, because in lazy mode the queue carries only wakes and the stop.
 
@@ -145,9 +153,18 @@ The full `cargo test --workspace` was not run, because the load was 64. The new 
 - **Files modified:** crates/slicecache-core/src/commit.rs
 - **Commit:** `9efea3f`
 
+**2. [Rule 1 - Bug] A refused put dropped the acknowledged put of its key**
+- **Found during:** review after Task 3.
+- **Issue:** put A of key k is acknowledged and pending. The stop closes the queue. Before the last snapshot, put B of k replaces A's slot (and takes A's waiters). B's `send` fails, and B removes its own slot. The snapshot then has no k, so A was dropped with no index entry and no count. The race test used a new key, so it did not see this.
+- **Fix:** a refused put removes its slot only when it replaced nothing. Else the slot stays: the last batch commits B's bytes for k (a valid entry of that key, and B's client was refused), or `give_up` counts it.
+- **Test:** `a_refused_put_does_not_drop_the_acknowledged_put_of_its_key`. A std thread holds the `IndexWrites` lock, so the last batch waits after the close and before its snapshot. The test waits on `queue.closed()`, and then the put of B is refused.
+- **Files modified:** crates/slicecache-core/src/commit.rs
+- **Commit:** `b2ad489`
+
 ## Notes for 12-04
 
 - **A refused put can be counted as lost.** Say the last batch at a stop fails and `give_up` runs between the slot insert and the failed `send` of a racing `submit_lazy`. Then that slot is counted in `lost_puts` even though its client got `Unavailable`. This is rare (it needs a failed last sync). If the pending log of 12-04 counts at start time, check that a refused put is not logged before its `send` worked, or accept the over-count and document it.
+- **A second possible over-count comes from the fix in `b2ad489`.** The last batch can hold A in its snapshot when B replaces it. A is then committed, but B's slot stays, and `give_up` counts it as lost. Also, after the loop has ended, a slot that a refused put leaves can stay in the map until `Drop for Engine` commits it. For this, two refused puts of the same key must race after the stop. Both cases are over-counts or harmless entries. None of them is an acknowledged put dropped without a count.
 - **The `lost_puts` stat and its check in `a_collection_commits_the_pending_puts_first` belong to 12-04.** After the collection the count should still be 0. For `a_store_reopen_before_the_batch_makes_the_put_a_miss` it should be 1.
 - **A failed commit before a collection is a warn line plus `errors` +1** (the evictor's "did not shrink" path). The collection runs again at the next check.
 - **`commit_now` does not add to the `batches` watch.** Only the loop does. A future test that waits on `batches_ended` after a `commit_now` must allow for this.
@@ -167,4 +184,4 @@ None. There is no new endpoint, file or trust boundary. The mitigations of the p
 - FOUND: crates/slicecache-core/src/commit.rs (`fn commit_now` = 1, "Fault reopens" >= 1, "lost lease" >= 1)
 - FOUND: crates/slicecache-core/src/engine.rs (`impl Drop for Engine` = 1)
 - FOUND: crates/slicecache-core/src/evict.rs (`commit_pending_locked` >= 1)
-- FOUND: 9efea3f, bf429cf, 9204fec, b9011da (ancestors of HEAD)
+- FOUND: 9efea3f, bf429cf, 9204fec, b9011da, b2ad489 (ancestors of HEAD)
