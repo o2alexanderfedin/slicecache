@@ -124,7 +124,7 @@ max_entry_bytes = 500000000
 
 You can also store and get files by hand.
 
-[Build the programs](../README.md#build-the-programs), then start the daemon. It prints `ready` and the path of its socket, and it runs until you press Ctrl-C:
+[Build the programs](development.md#build-the-programs), then start the daemon. It prints `ready` and the path of its socket, and it runs until you press Ctrl-C:
 
 ```sh
 target/release/slicecache daemon

@@ -2,9 +2,58 @@
 
 A build cache that keeps each piece of data one time and shares it peer to peer.
 
-**Status: early.** slicecache works as the cache of cargo builds through sccache, and of C and C++ builds through the CMake compiler launcher and through ccache ([C and C++ builds](docs/cpp.md)). Machines with the same group key share their caches. The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
+**Status: early.** It works today for cargo builds, and for C and C++ builds through CMake or ccache ([Tools](#tools)). The design is in [issue #1](https://github.com/o2alexanderfedin/slicecache/issues/1).
 
-The reasons for the main design choices are in [Why slicecache](docs/why.md).
+## What it is for
+
+slicecache is for groups of any size that want to share build results without running a cache service:
+
+- one developer with several machines (a laptop, a desktop, a build box);
+- a team, a startup or a large organisation;
+- an open-source project whose contributors and CI runners help each other.
+
+Each machine keeps a local cache. Machines that run slicecache find each other and send each other the data that they do not have. Today this works when the machines can connect to each other directly, for example in one local network. Planned: machines in different networks, and an optional object store (S3 or a compatible store) as an always-on copy.
+
+## Install
+
+On macOS or Linux, run one command on each machine:
+
+```sh
+curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh
+```
+
+That is all. All cargo projects of your user now share one cache, also in an IDE, and no project needs a change. CMake projects use the cache too, in new build folders ([C and C++ builds](docs/cpp.md)).
+
+| To do this | Run |
+|---|---|
+| Use it for C and C++ | read [C and C++ builds](docs/cpp.md) |
+| Use it as the remote storage of ccache (4.13 or later) | the same command, with `-s -- --ccache` at its end ([ccache](docs/cpp.md#ccache)) |
+| Share the cache with your other machines | the same command, with `-s -- --share` at its end. It shows a group key |
+| Add a machine to the group | the same command on that machine, with `-s -- --join` at its end. It asks for the key |
+| Share disk space between the worktrees of a Rust project | `~/.local/share/slicecache/bin/slicecache share-target` ([details](docs/share-target.md)) |
+| Update | the same command again |
+| See the numbers | `~/.local/share/slicecache/bin/slicecache stats` |
+| Switch it off | `~/.local/share/slicecache/bin/slicecache setup --off` |
+| Remove it | switch it off, then delete `~/.local/share/slicecache` and the [store folder](docs/setup.md#settings) |
+
+What setup changes, how to keep one project out, all settings and what to know: [Setup and settings](docs/setup.md). To build the programs from source: [Development](docs/development.md).
+
+## Share the cache between machines
+
+Machines share their caches when they have the same group key. Without a key, nothing listens on the network.
+
+1. On the first machine, run `slicecache setup --share`. It makes a key and shows it.
+2. On each other machine, run `slicecache setup --join` and give it the key.
+
+Both write the key into `~/.config/slicecache/config.toml`, which only your user can read:
+
+```toml
+group_key = "the 64 characters"
+```
+
+`slicecache stats` shows the number of connected peers. To add a machine, give it the key.
+
+Without the config file, without multicast, the firewall and who can read what: [Setup and settings](docs/setup.md#share-the-cache-between-machines).
 
 ## Performance
 
@@ -42,83 +91,6 @@ For Rust, slicecache also caches the linked test programs. For C and C++, sccach
 
 All rows, disk use and setups: [Rust](docs/measurements/matrix/rust.md), [C and C++](docs/measurements/matrix/c-cpp.md).
 
-## Install
-
-On macOS or Linux, run one command on each machine:
-
-```sh
-curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh
-```
-
-That is all. All cargo projects of your user now share one cache, also in an IDE, and no project needs a change. CMake projects use the cache too, in new build folders ([C and C++ builds](docs/cpp.md)).
-
-| To do this | Run |
-|---|---|
-| Use it for C and C++ | read [C and C++ builds](docs/cpp.md) |
-| Use it as the remote storage of ccache (4.13 or later) | the same command, with `-s -- --ccache` at its end ([ccache](docs/cpp.md#ccache)) |
-| Share the cache with your other machines | the same command, with `-s -- --share` at its end. It shows a group key |
-| Add a machine to the group | the same command on that machine, with `-s -- --join` at its end. It asks for the key |
-| Update | the same command again |
-| See the numbers | `~/.local/share/slicecache/bin/slicecache stats` |
-| Switch it off | `~/.local/share/slicecache/bin/slicecache setup --off` |
-| Remove it | switch it off, then delete `~/.local/share/slicecache` and the [store folder](docs/setup.md#settings) |
-
-What setup changes, how to keep one project out, and what to know: [Setup and settings](docs/setup.md).
-
-## What it is for
-
-slicecache is for groups of any size that want to share build results without running a cache service:
-
-- one developer with several machines (a laptop, a desktop, a build box);
-- a team, a startup or a large organisation;
-- an open-source project whose contributors and CI runners help each other.
-
-Each machine keeps a local cache. Machines that run slicecache find each other and send each other the data that they do not have. Today this works when the machines can connect to each other directly, for example in one local network. Planned: machines in different networks, and an optional object store (S3 or a compatible store) as an always-on copy.
-
-## Build the programs
-
-You need a C compiler and `rustup`, which reads the Rust version from `rust-toolchain.toml`:
-
-```sh
-git submodule update --init      # our fork of sccache, in third_party/sccache
-cargo build --release -p slicecache    # makes the programs slicecache and sccache
-```
-
-Then `target/release/slicecache setup` installs them and switches the cache on. `slicecache --help` shows all commands and settings.
-
-## Share the cache between machines
-
-Machines share their caches when they have the same group key. Without a key, nothing listens on the network.
-
-1. On the first machine, run `slicecache setup --share`. It makes a key and shows it.
-2. On each other machine, run `slicecache setup --join` and give it the key.
-
-Both write the key into `~/.config/slicecache/config.toml`, which only your user can read:
-
-```toml
-group_key = "the 64 characters"
-```
-
-`slicecache stats` shows the number of connected peers. To add a machine, give it the key.
-
-Without the config file, without multicast, the firewall and who can read what: [Setup and settings](docs/setup.md#share-the-cache-between-machines).
-
-## Share disk space between worktrees
-
-Each git worktree of a Rust project has its own `target/` folder, and most modules in them are the same. This command makes equal disk blocks use the disk one time. It needs no daemon:
-
-```sh
-slicecache share-target                          # the target/ of each worktree of this repository
-slicecache share-target one/target two/target    # or the folders that you name
-```
-
-- The files stay separate. Contents, dates, permissions and hard links do not change, so cargo compiles nothing again, and a build in one worktree never changes another one.
-- It refuses to run while cargo compiles in one of the folders. A build that starts during the run waits. Cargo has no lock while tests or programs run, so do not run the command while they write files into `target/debug` or `target/release`.
-- New builds make new files, so run it again from time to time. It skips the files that it has shared before, so name all folders in the first run.
-- If you stop the command in the middle, all files stay complete and correct. Some hard links can become separate files, and cargo can compile a few crates again.
-- It leaves a file alone when the file has another group or its own extended attributes. On macOS it does not see an access control list (ACL) on a file, and the file loses it.
-- It needs a file system that can share blocks, with all folders on one volume: APFS on macOS, or Btrfs or XFS on Linux. On another one it says so and changes nothing.
-
 ## How it works
 
 - **Chunks.** slicecache cuts each cache entry into chunks of 4 to 32 KiB, which the content of the entry decides (FastCDC). It keeps each chunk one time, compressed with zstd. The ID of a chunk is its BLAKE3 hash. Thus the same bytes in two builds, two versions or two machines are kept and sent one time.
@@ -129,25 +101,26 @@ slicecache share-target one/target two/target    # or the folders that you name
 
 ## Tools
 
-slicecache does not replace your build tools. It gives them a cache in the forms that they already use:
+slicecache does not replace your build tools. It gives them a cache in the forms that they already use.
 
-- [sccache](https://github.com/mozilla/sccache), as its storage layer, in one process;
+Today:
+
+- [sccache](https://github.com/mozilla/sccache), as its storage layer, in one process: cargo builds, and C and C++ builds through the CMake compiler launcher;
+- [ccache](https://ccache.dev) 4.13 or later, as its remote storage, through the helper program `ccache-storage-slicecache` ([C and C++ builds](docs/cpp.md#ccache)).
+
+Planned:
+
 - the cache of the [Remote Execution API](https://github.com/bazelbuild/remote-apis), for Bazel, Buck2 and other clients;
-- [ccache](https://ccache.dev) 4.13 or later, as its remote storage, through the helper program `ccache-storage-slicecache` ([C and C++ builds](docs/cpp.md#ccache));
-- other tools later (for example Gradle), if there is a need.
+- other tools (for example Gradle), if there is a need.
 
-## Design rules
+## Documentation
 
-- Each part is a trait with implementations that one composition root injects: the chunk store, the chunker, the transport, the peer discovery, the lookup of entries among peers, the object store, the action cache, the trust policy, the eviction policy, the front end of each tool, and the clock. There are no globals.
-- Tests use in-memory parts and a virtual clock.
-- The parts that other projects can use (the exchange of chunks by content ID, signed cache entries, the eviction policy) go into small crates with stable traits.
-- slicecache uses the SliceFS crates as dependencies, not as copies. It uses existing protocols and libraries where they fit.
-
-## More measurements
-
-- [Rust and C/C++ across cache setups](docs/measurements/matrix/)
-- [C/C++ through CMake: abseil, a private C++ project, Linux, two machines](docs/measurements/cmake-front.md)
-- [Rust through sccache](docs/measurements/sccache-front.md) and [across folders](docs/measurements/share-across-folders.md)
+- [Setup and settings](docs/setup.md): what setup changes, all settings, sharing without the config file, the store, the local daemon
+- [C and C++ builds](docs/cpp.md) and [what to change in a C/C++ project to share between folders](docs/cpp-relocatable-paths.md)
+- [Share disk space between worktrees](docs/share-target.md)
+- [Why slicecache](docs/why.md): the reasons for the main design choices
+- [Development](docs/development.md): build from source, design rules
+- Measurements: [Rust and C/C++ across cache setups](docs/measurements/matrix/), [C/C++ through CMake](docs/measurements/cmake-front.md), [Rust through sccache](docs/measurements/sccache-front.md) and [across folders](docs/measurements/share-across-folders.md)
 
 ## License
 
