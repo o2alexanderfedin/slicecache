@@ -21,7 +21,9 @@ const MAX_FILE: u64 = 16 << 20;
 /// file that a rewrite has replaced.
 pub struct FilePendingLog {
     path: PathBuf,
-    file: Mutex<File>,
+    /// `None` after a rewrite that could not open the new file. Then each append fails until a
+    /// later rewrite opens it.
+    file: Mutex<Option<File>>,
 }
 
 impl FilePendingLog {
@@ -31,11 +33,11 @@ impl FilePendingLog {
         let file = open_append(path)?;
         Ok(FilePendingLog {
             path: path.to_path_buf(),
-            file: Mutex::new(file),
+            file: Mutex::new(Some(file)),
         })
     }
 
-    fn file(&self) -> MutexGuard<'_, File> {
+    fn file(&self) -> MutexGuard<'_, Option<File>> {
         self.file.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -71,6 +73,10 @@ impl PendingLog for FilePendingLog {
     fn append(&self, key: &EntryKey, root: &Root) -> Result<()> {
         let line = line(key, root);
         let mut file = self.file();
+        let Some(file) = file.as_mut() else {
+            let e = std::io::Error::other("the last rewrite could not open it again");
+            return Err(self.fault("append to", e));
+        };
         let written = file.write_all(line.as_bytes());
         written.map_err(|e| self.fault("append to", e))
     }
@@ -91,8 +97,9 @@ impl PendingLog for FilePendingLog {
         made.map_err(|e| self.fault("write", e))?;
         let renamed = std::fs::rename(&new_path, &self.path);
         renamed.map_err(|e| self.fault("rename over", e))?;
-        // The old handle names the replaced file. If the open fails, the log is not used again.
-        *file = open_append(&self.path).map_err(|e| self.fault("open", e))?;
+        // The old handle names the replaced file, so it must not be used any more.
+        *file = None;
+        *file = Some(open_append(&self.path).map_err(|e| self.fault("open", e))?);
         Ok(())
     }
 
