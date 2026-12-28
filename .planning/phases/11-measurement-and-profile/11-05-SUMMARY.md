@@ -176,4 +176,4 @@ None. All servers used sockets in the work folder, and the slicecache arm used S
 - FOUND: scripts/measure/profile.sh (executable), and the changed cmake-front.sh, rust-matrix.sh, lib.sh, test-lib.sh, profile.md and sample.rs.
 - FOUND: 4ee8619, 5e776ce, 39c734c, b440e44, d90c60f, eac72b8 and a941014, all ancestors of HEAD.
 - `/bin/bash -n` passes for the three scripts and lib.sh. `test-lib.sh` gives 37 ok and 0 not ok.
-- Smoke rows: /Users/alexanderfedin/.claude/jobs/107ba55a/tmp/w05r/p/tiny-smoke/{cmake,rust}/runs.jsonl.
+- Smoke rows: ~/.claude/jobs/107ba55a/tmp/w05r/p/tiny-smoke/{cmake,rust}/runs.jsonl.

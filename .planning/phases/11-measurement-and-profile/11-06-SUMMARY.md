@@ -99,8 +99,8 @@ plan_head_after: 40e76c8664151a8220045133fe579e7bc5fcd6e2
 - Client CPU is 0.18 s against 0.00 s for 439 calls. Most client calls are below the 0.01 s resolution of `/usr/bin/time -p`. Read the client column as "below resolution", not as a measured difference.
 - The stock arm's profile path works: no stats, no timings, `profile.valid` true. Its log gives the `key`, `compile`, `cache_write` and `artifact` stages.
 - The machine load was 90 to 240 all afternoon. Expect `pair_flags` and wide load ranges in the clang2rust and SliceFS sets too.
-- Binaries to reuse: `/Users/alexanderfedin/.claude/jobs/107ba55a/tmp/w06/bin/{sccache,slicecache,slicecache-measure}` (built from c710465 code), and the stock binary `.../w06/sccache-0.21.0-src/sccache-0.21.0/target/release/sccache`.
-- `PROFILE_ROOT` of this plan: `/Users/alexanderfedin/.claude/jobs/107ba55a/tmp/w06/p`. The RAW folders are under `p/abseil-pair/raw/`.
+- Binaries to reuse: `~/.claude/jobs/107ba55a/tmp/w06/bin/{sccache,slicecache,slicecache-measure}` (built from c710465 code), and the stock binary `.../w06/sccache-0.21.0-src/sccache-0.21.0/target/release/sccache`.
+- `PROFILE_ROOT` of this plan: `~/.claude/jobs/107ba55a/tmp/w06/p`. The RAW folders are under `p/abseil-pair/raw/`.
 
 ## Commits
 
