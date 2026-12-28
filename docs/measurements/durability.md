@@ -132,3 +132,31 @@ load avg: 81.00 90.55 97.56
 processes: 1155
 group median ms: 82.47
 ```
+
+## Miss without the sync wait
+
+This is the check of roadmap success criterion 2 of Phase 12: a miss does not wait for the disk sync of its put when the mode is lazy. In the sccache fork, `start_compile_task` (third_party/sccache/src/server.rs) awaits the cache write before it sends `CompileFinished` to the client, so the put is on the wall-time path of a miss.
+
+- Command: `MEASURE_NO_LOAD_WAIT=1 bash -c 'source scripts/measure/lib.sh && measure_gate 3 --no-wait'`, then (the gate passed) `python3 -I scripts/measure/lazy-miss.py target/debug/sccache`. The binary is in the target folder of the main checkout of the repo.
+- Date: 2026-12-27, start 22:54:52 PST, end 22:55:21 PST. One run, not repeated.
+- Binaries: debug build of `-p slicecache --bins` at commit ff6b329. The sync time comes from the disk (`F_FULLFSYNC` on APFS), not from the build profile.
+- Files: 40 small C files, each compiled one time with `sccache cc -c` (each compile is a miss and a put), first with `SLICECACHE_DURABILITY=immediate`, then with `lazy`. Each mode has its own store, HOME and server.
+- Load: `gate: load 84.92 is above LOAD_START 24 (no wait)`. Load avg at the start 83.72 88.81 108.93, at the end 80.00 87.45 107.74. The Mac was not quiet.
+- Raw output: `$HOME/slicecache-measure/lazy-miss/result.json` and `$HOME/slicecache-measure/lazy-miss/<mode>/timings.jsonl`.
+
+The put values are from the stage records of the server (`op` put, `outcome` stored). The wall time is the time of one `sccache cc -c` call.
+
+| Mode | Puts | Put sync median us | Put sync p95 us | Put sync max us | Put total median us | Miss wall median ms | Miss wall p95 ms |
+|---|---|---|---|---|---|---|---|
+| immediate | 40 | 165872.5 | 191254 | 200888 | 166285.5 | 365.33 | 394.59 |
+| lazy | 40 | 183.0 | 259 | 13556 | 598.0 | 192.50 | 215.49 |
+
+Lazy put sync median us: 183.0
+Immediate put sync median us: 165872.5
+Lazy miss wall median ms: 192.50
+Immediate miss wall median ms: 365.33
+
+The rule is: (a) the lazy median put sync is below 1000 us and below the immediate median, and (b) the lazy median miss wall time is lower than the immediate one by at least half of the immediate median put sync; both parts hold (183.0 us < 1000 us and < 165872.5 us; 365.33 - 192.50 = 172.83 ms >= 82.94 ms), so a lazy miss has no sync wait and roadmap success criterion 2 is met on this Mac.
+
+- p95 and the largest values have no rule. The largest lazy put sync (13556 us) is one put; it is less than one tenth of the immediate median.
+- The immediate put sync median (165.9 ms) is about two times the macOS group median of the fsync script (82.47 ms) and near the in-daemon value of profile.md (about 164 ms per put). One put of the daemon syncs more than one group of the script.
