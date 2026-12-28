@@ -1230,7 +1230,12 @@ mod tests {
                  exit 0\n",
                 runs = root.join("runs").display(),
             );
-            crate::compiler_version::tests::write_program(&root.join("bin/gcc"), &script);
+            let gcc = root.join("bin/gcc");
+            crate::compiler_version::tests::write_program(&gcc, &script);
+            // Else the probe can see the first exec of the new file as a slow compiler. The
+            // count of runs starts after it.
+            crate::compiler_version::tests::first_run(&gcc, "--version");
+            std::fs::remove_file(root.join("runs")).unwrap();
             FakeGcc { dir }
         }
 
