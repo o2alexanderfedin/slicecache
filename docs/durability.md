@@ -104,7 +104,7 @@ The pending log is the file `<store>/pending.log`. The cache writes one line for
 `lost_puts` is a lower bound in these cases:
 
 - After a power loss. The pending log is not synced, so a power loss can lose its last lines.
-- After a failed write of a line of the pending log. `errors` counts the failed write.
+- After a failed write of a line of the pending log. `errors` counts the failed write. The log has a limit of 16 MiB: when the rewrites of the log fail again and again, a line that would pass the limit is not written, and this is a failed write too. At the start the daemon reads at most 16 MiB of the log, and logs a warning when the file is larger.
 - After an index error during the check at the start.
 
 In rare cases `lost_puts` can be too high, for example: a put that was in the log but whose answer never came, a put that was refused at a stop, a put that waited at the limit and got the error of a failed batch, a crash during the check at the start, or a put that was synced but whose entry was removed (collection) before the log was written again. No acknowledged put is lost without a count, except in the lower-bound cases above.

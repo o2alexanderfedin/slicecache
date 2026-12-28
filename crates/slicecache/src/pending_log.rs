@@ -14,7 +14,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// A longer line is skipped. The longest good line has about 2.2 KB.
 const MAX_LINE: usize = 4096;
 
-/// The reader stops after this many bytes. A longer file is not one that the daemon wrote.
+/// The size limit of the log. An append that would make the file at the path larger is refused,
+/// so the file cannot grow without end when each rewrite fails. A rewrite writes its whole
+/// snapshot (at most 4 times `sync_max_pending` lines). The reader stops at the limit, with a
+/// warning.
 const MAX_FILE: u64 = 16 << 20;
 
 /// The pending log as a file. A rewrite writes its snapshot to a new file and renames that
@@ -29,14 +32,20 @@ pub struct FilePendingLog {
     rewrites: Mutex<()>,
     /// `std::fs::rename`. A test gives one that waits or fails.
     rename: Rename,
+    /// [`MAX_FILE`]. A test gives a smaller one.
+    max_file: u64,
 }
 
 /// The open files of the log.
 struct Files {
     /// The file at the path.
     current: File,
+    /// The size of `current`.
+    len: u64,
     /// The new file of a rewrite, from its snapshot to the end of its rename.
     next: Option<File>,
+    /// The size of `next`.
+    next_len: u64,
 }
 
 /// Renames a file over another.
@@ -46,20 +55,44 @@ impl FilePendingLog {
     /// Open `path` to append to it. A new file gets mode 0600. A symbolic link at `path` is
     /// refused, and no folder is made.
     pub fn open(path: &Path) -> std::io::Result<FilePendingLog> {
-        Self::open_with_rename(path, Box::new(|from, to| std::fs::rename(from, to)))
+        let rename = Box::new(|from: &Path, to: &Path| std::fs::rename(from, to));
+        Self::open_limited(path, rename, MAX_FILE)
     }
 
-    fn open_with_rename(path: &Path, rename: Rename) -> std::io::Result<FilePendingLog> {
+    fn open_limited(path: &Path, rename: Rename, max_file: u64) -> std::io::Result<FilePendingLog> {
         let current = open_append(path)?;
+        let len = current.metadata()?.len();
         Ok(FilePendingLog {
             path: path.to_path_buf(),
             files: Mutex::new(Files {
                 current,
+                len,
                 next: None,
+                next_len: 0,
             }),
             rewrites: Mutex::new(()),
             rename,
+            max_file,
         })
+    }
+
+    #[cfg(test)]
+    fn open_with_rename(path: &Path, rename: Rename) -> std::io::Result<FilePendingLog> {
+        Self::open_limited(path, rename, MAX_FILE)
+    }
+
+    /// The bytes of the file at the path, up to the limit, and true when the file has more.
+    fn read_bytes(&self) -> Result<(Vec<u8>, bool)> {
+        let opened = open_with(&self.path, OFlags::RDONLY);
+        let fd = opened.map_err(|e| self.fault("open", e))?;
+        let mut bytes = Vec::new();
+        let read = File::from(fd)
+            .take(self.max_file + 1)
+            .read_to_end(&mut bytes);
+        read.map_err(|e| self.fault("read", e))?;
+        let cut = bytes.len() as u64 > self.max_file;
+        bytes.truncate(self.max_file as usize);
+        Ok((bytes, cut))
     }
 
     fn files(&self) -> MutexGuard<'_, Files> {
@@ -98,11 +131,28 @@ impl PendingLog for FilePendingLog {
     /// the call keeps it.
     fn append(&self, key: &EntryKey, root: &Root) -> Result<()> {
         let line = line(key, root);
+        let added = line.len() as u64;
         let mut files = self.files();
-        let Files { current, next } = &mut *files;
-        for file in std::iter::once(current).chain(next.as_mut()) {
-            let written = file.write_all(line.as_bytes());
+        if files.len + added > self.max_file {
+            let max = self.max_file;
+            let path = self.path.display();
+            return Err(Error::Unavailable(format!(
+                "{path} has its limit of {max} bytes, because the rewrites failed"
+            )));
+        }
+        let Files {
+            current,
+            len,
+            next,
+            next_len,
+        } = &mut *files;
+        let written = current.write_all(line.as_bytes());
+        written.map_err(|e| self.fault("append to", e))?;
+        *len += added;
+        if let Some(next) = next {
+            let written = next.write_all(line.as_bytes());
             written.map_err(|e| self.fault("append to", e))?;
+            *next_len += added;
         }
         Ok(())
     }
@@ -128,13 +178,17 @@ impl PendingLog for FilePendingLog {
             let written = new.write_all(text.as_bytes());
             written.map_err(|e| self.fault("write", e))?;
             files.next = Some(new);
+            files.next_len = text.len() as u64;
         }
         let renamed = (self.rename)(&new_path, &self.path);
         let mut files = self.files();
         let new = files.next.take();
         // After a failed rename the old file is still at the path, and it has each line.
         let closed = match (&renamed, new) {
-            (Ok(()), Some(new)) => Some(std::mem::replace(&mut files.current, new)),
+            (Ok(()), Some(new)) => {
+                files.len = files.next_len;
+                Some(std::mem::replace(&mut files.current, new))
+            }
             (_, new) => new,
         };
         drop(files);
@@ -146,14 +200,17 @@ impl PendingLog for FilePendingLog {
     /// is skipped.
     fn read(&self) -> Result<Vec<(EntryKey, Root)>> {
         let _files = self.files();
-        let opened = open_with(&self.path, OFlags::RDONLY);
-        let fd = opened.map_err(|e| self.fault("open", e))?;
-        let mut bytes = Vec::new();
-        let read = File::from(fd).take(MAX_FILE).read_to_end(&mut bytes);
-        read.map_err(|e| self.fault("read", e))?;
+        let (bytes, cut) = self.read_bytes()?;
+        let path = self.path.display();
+        if cut {
+            let max = self.max_file;
+            tracing::warn!(
+                "{path} has more than {max} bytes, and only these were read, so the count of \
+                 lost puts can be wrong"
+            );
+        }
         let (records, skipped) = parse(&bytes);
         if skipped > 0 {
-            let path = self.path.display();
             tracing::warn!("{skipped} lines of {path} do not parse and were skipped");
         }
         Ok(records)
@@ -438,6 +495,71 @@ mod tests {
         fails.store(false, SeqCst);
         log.rewrite(&|| vec![c.clone()]).unwrap();
         assert_eq!(log.read().unwrap(), vec![c]);
+    }
+
+    /// When each rewrite fails, the appends stop at the limit, so the file does not grow without
+    /// end. A good rewrite makes room again.
+    #[test]
+    fn pending_log_an_append_over_the_limit_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("pending.log");
+        let fails = Arc::new(AtomicBool::new(true));
+        let rename: Rename = {
+            let fails = fails.clone();
+            Box::new(move |from, to| {
+                if fails.load(SeqCst) {
+                    return Err(std::io::Error::other("no rename"));
+                }
+                std::fs::rename(from, to)
+            })
+        };
+        let [a, b, c]: [(EntryKey, Root); 3] = records().try_into().unwrap();
+        let max = (line(&a.0, &a.1).len() + line(&b.0, &b.1).len()) as u64;
+        let log = FilePendingLog::open_limited(&path, rename, max).unwrap();
+        log.append(&a.0, &a.1).unwrap();
+        log.append(&b.0, &b.1).unwrap();
+        assert!(log.rewrite(&Vec::new).is_err());
+        assert!(matches!(log.append(&c.0, &c.1), Err(Error::Unavailable(_))));
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), max);
+        assert_eq!(log.read().unwrap(), vec![a.clone(), b.clone()]);
+        fails.store(false, SeqCst);
+        log.rewrite(&|| vec![b.clone()]).unwrap();
+        log.append(&a.0, &a.1).unwrap();
+        assert_eq!(log.read().unwrap(), vec![b, a]);
+    }
+
+    /// The limit counts the file that was there at the open.
+    #[test]
+    fn pending_log_the_limit_counts_an_old_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("pending.log");
+        let [a, b, _]: [(EntryKey, Root); 3] = records().try_into().unwrap();
+        std::fs::write(&path, line(&a.0, &a.1)).unwrap();
+        let rename: Rename = Box::new(|from, to| std::fs::rename(from, to));
+        let max = line(&a.0, &a.1).len() as u64;
+        let log = FilePendingLog::open_limited(&path, rename, max).unwrap();
+        assert!(log.append(&b.0, &b.1).is_err());
+        assert_eq!(log.read().unwrap(), vec![a]);
+    }
+
+    /// A file over the limit is read up to the limit, and the read says that it cut the file.
+    #[test]
+    fn pending_log_a_file_over_the_limit_is_cut() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("pending.log");
+        let [a, b, _]: [(EntryKey, Root); 3] = records().try_into().unwrap();
+        let first = line(&a.0, &a.1);
+        std::fs::write(&path, first.clone() + &line(&b.0, &b.1)).unwrap();
+        let rename: Rename = Box::new(|from, to| std::fs::rename(from, to));
+        let max = first.len() as u64;
+        let log = FilePendingLog::open_limited(&path, rename, max).unwrap();
+        assert_eq!(log.read_bytes().unwrap(), (first.into_bytes(), true));
+        assert_eq!(log.read().unwrap(), vec![a]);
+        // A file at the limit is not cut.
+        let size = std::fs::metadata(&path).unwrap().len();
+        let at_limit = FilePendingLog::open_limited(&path, Box::new(|_, _| Ok(())), size);
+        let (bytes, cut) = at_limit.unwrap().read_bytes().unwrap();
+        assert_eq!((bytes.len() as u64, cut), (size, false));
     }
 
     #[test]
