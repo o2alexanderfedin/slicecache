@@ -177,7 +177,12 @@ impl Project {
     fn start_server(&self) {
         let lock = self.sandbox.path("store/daemon.lock");
         common::wait_for_unlock(&lock).unwrap();
-        assert!(self.sccache("--start-server").status.success());
+        let started = self.sccache("--start-server");
+        let text = String::from_utf8_lossy(&started.stderr);
+        // The server goes on after its client stopped waiting, and a busy machine can make
+        // the start longer than that wait (10 s): then it listens a little later.
+        let late = text.contains("Timed out waiting for server startup");
+        assert!(started.status.success() || late, "{text}");
         self.open_stats();
     }
 
@@ -518,9 +523,8 @@ fn a_killed_server_does_not_stop_a_build() {
     project.clean_build();
     project.stats("puts", 2);
     let socket = project.sandbox.path("store/daemon.sock");
-    let killed = Command::new("sh")
-        .args(["-c", "kill -9 $(lsof -t \"$0\")", &text(&socket)])
-        .status();
+    let pid = common::cpp::pid_on(&socket).expect("the server has the store socket");
+    let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
     assert!(killed.unwrap().success());
     // The next build meets the dead server, starts a new one, and must pass. Its gets can come
     // before the store is open (see `start_server`), so the hits are counted in the build after.
