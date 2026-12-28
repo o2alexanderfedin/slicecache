@@ -193,7 +193,7 @@ fn ccache_stays_in_the_sandbox() {
 
 /// `sccache cc <args>` in `cwd`, with more variables for this compile only. It must pass.
 fn compile_with(cache: &CppSandbox, cwd: &Path, args: &[&str], env: &[(&str, &str)]) {
-    cache.serve(cwd, env);
+    cache.ready("cc", cwd, env);
     let mut c = cache.command(env!("CARGO_BIN_EXE_sccache"), cwd);
     c.arg("cc").args(args).envs(env.iter().copied());
     let out = c.output().unwrap();
@@ -573,7 +573,7 @@ fn ninja_flow(cache: &CppSandbox, before: u64, env: &[(&str, &str)]) -> PathBuf 
             env!("CARGO_BIN_EXE_sccache"),
         );
         std::fs::write(build.join("build.ninja"), ninja).unwrap();
-        cache.serve(&build, env);
+        cache.ready("cc", &build, env);
         let mut c = cache.command("ninja", &build);
         let out = c.envs(env.iter().copied()).output().unwrap();
         assert!(
@@ -601,7 +601,7 @@ fn make_flow(cache: &CppSandbox, before: u64, env: &[(&str, &str)]) -> PathBuf {
     std::fs::write(one.join("Makefile"), makefile).unwrap();
     copy_tree(&one, &two);
     for clone in [&one, &two] {
-        cache.serve(clone, env);
+        cache.ready("cc", clone, env);
         let mut c = cache.command("make", clone);
         let out = c.envs(env.iter().copied()).output().unwrap();
         assert!(

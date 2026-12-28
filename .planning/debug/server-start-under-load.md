@@ -2,7 +2,7 @@
 status: investigating
 trigger: "Root-cause and fix the remaining failures under load: (1) the sccache server exits when its start notice fails (client stopped waiting), leaving stale sockets; (2) the kill line of tests/sccache.rs a_killed_server... (`kill -9 $(lsof -t ...)`) fails sometimes, lsof sometimes gives no PID; (3) builds whose compiles do not reach the server ('Compile requests 0', 'puts is not N'); (4) one put error in tests/cpp.rs (the server failed one put at once)."
 created: 2026-12-28T10:20:00Z
-updated: 2026-12-28T12:40:00Z
+updated: 2026-12-28T13:30:00Z
 ---
 
 ## Current Focus
@@ -120,4 +120,31 @@ started: "seen in the full runs of sccache-idle-and-self-wrap.md and timings-and
     5 tests: 'got 1880 bytes, wanted 1832; got holds root true; wanted holds root false; answers []' - the object has no prefix map, and no probe answer was kept. One of them is a_compile_runs_locally_when_no_server_can_start, so it is not the server or its start.
     Two socket-folder tests: 'the server does not listen after 600s': with no server possible, `--start-server` said 'Timed out' (the client stopped waiting before the failure came), and CppSandbox::serve waited for a server that cannot come.
   implication: "the missing map is a client-side fault (the hook or its probe), not items 1 to 4. serve() now gives up after 120 s with an error and does not panic, and the tests where no server can start opt out"
+
+- timestamp: 2026-12-28T13:00:00Z
+  checked: "the same cpp_faults run with a temporary print in ProbedCompilers::output (time, and timeout, exit status or spawn error): one copy at load 460 to 600 (debug2), three copies at once (debug3)"
+  found: |
+    debug2: 9/9 pass. debug3: each object that differs comes with 'PROBE "/usr/bin/cc" --version: Err(timeout) after 26.3 s' (and 26.6 s), or once 'exit status 0, then no text: timed out waiting on channel after 10.14 s' (the child ended just before the 10 s limit, and the reader thread had not sent its text yet). 'answers []': no probe answer was kept. The objects hold the folder of the compile (no -ffile-prefix-map).
+    a_paused_peer with three copies at once: machine one got 2 hits on its first compiles: the copies share 127.0.0.1 ports from free_port and the group key, so one copy reached a peer of another copy. Not seen with one copy.
+  implication: |
+    The objects differ because the compiler probe took longer than PROBE_TIME (10 s), which by design gives no map and keeps no answer (compiler_version.rs); the client then waited up to 26 s for it. The tests compare with a reference that has the map, so they need a kept probe answer first, as a used machine has. Not a fault of items 1 to 4.
+    Seen beside it, not fixed here: a probe whose child ends just before the limit can lose its text to the reader thread (recv_timeout with almost no time left), and the 10 s limit can stretch to 26 s (2 ms poll sleeps and kill/wait on a starved machine).
+
+- timestamp: 2026-12-28T13:15:00Z
+  checked: "the coordinator: 1250 `yes` processes pushed the shared machine to load 900 and stalled other work"
+  found: "they were killed. From now on: at most 32 `yes`, started as children of scripts/load.sh, which kills them by PID in a trap; the machine is busy from other work already"
+  implication: "the later runs use the load that exists plus 32 `yes`, and all five test binaries at once (scripts/run_parallel.sh), which is more load than one after the other"
+
+- timestamp: 2026-12-28T13:20:00Z
+  checked: "stress1: the five test binaries at once, 32 `yes`, load 90 to 210 (1 min), with the probe warm-up (CppSandbox::ready / keep_probe_answer) in the tests"
+  found: |
+    ccache_faults 8/8, cpp_faults 9/9 (no object differs; the busy-store compile in its limit), sccache 34/34.
+    cpp 25/26: a_user_basedir_switches_the_rule_off 'the probe gives no answer after 600s': with SCCACHE_BASEDIRS the rule is off, there is no probe, and the first warm-up waited for an object with no folder in it.
+    ccache_helper 11/13: ccache_frames_keep_the_sccache_server_alive 'Connection refused (os error 61)' on the first connect to the CRSH socket, which Owner::start had found as a file. a_get_with_no_owner_starts_the_server_and_then_round_trips: the put after the server ran: Refused('the store owner did not answer in 8 s').
+  implication: "the warm-up must end on a kept answer file and skip a sandbox with SCCACHE_BASEDIRS. The two ccache_helper faults are new at this load (green1 had neither)"
+
+- timestamp: 2026-12-28T13:25:00Z
+  checked: "a Unix socket: bind, then connect before listen (python, /tmp)"
+  found: "the file exists after bind; a connect before listen gets [Errno 61] Connection refused; after listen it connects. std UnixListener::bind makes the same two calls (bind, then listen), so a thread that loses the CPU between them shows a file on which nobody listens"
+  implication: "Owner::start (ccache_helper.rs) took the file for a listener. The product clients retry a refused connect (sccache connect_with_retry; the helper treats refused as no owner and waits), so only the test was wrong. Owner::start now waits until a connect works"
 

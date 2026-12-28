@@ -245,8 +245,8 @@ fn a_full_store_does_not_stop_a_compile_and_stores_nothing() {
 /// check the object against its reference. Returns how long the compile took.
 fn timed_compile(cache: &CppSandbox, root: &Path, name: &str) -> Duration {
     let (source, object) = (format!("src/{name}.c"), format!("{name}.o"));
-    // Not in the time: the start of the server before the first compile.
-    cache.serve(root, &[]);
+    // Not in the time: the probe answer and the start of the server before the first compile.
+    cache.ready("cc", root, &[]);
     let start = Instant::now();
     cache.cc(root, "cc", &["-g", "-c", &source, "-o", &object]);
     let took = start.elapsed();
@@ -293,12 +293,25 @@ fn a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time() {
     cache.wait_at_least("puts", puts + 1);
 }
 
+/// The group key of the two machines of one test. Two runs of these tests at once (two copies,
+/// or the tests of two worktrees) can dial the peer port of the other run. With one key for
+/// all, a machine of one run then got hits from a machine of the other (seen with three copies
+/// at once).
+fn group_key(ports: [u16; 2]) -> String {
+    let mut key = blake3::Hasher::new();
+    key.update(&std::process::id().to_le_bytes());
+    for port in ports {
+        key.update(&port.to_le_bytes());
+    }
+    key.finalize().to_hex().to_string()
+}
+
 /// A sandbox of one of two machines in one group, with its peer port `ports[own]`.
 fn machine(ports: [u16; 2], own: usize) -> CppSandbox {
     let mut cache = CppSandbox::new();
     let peers = ports.map(|port| format!("127.0.0.1:{port}")).join(",");
     cache
-        .env("SLICECACHE_GROUP_KEY", common::GROUP_KEY)
+        .env("SLICECACHE_GROUP_KEY", group_key(ports))
         .env("SLICECACHE_MDNS", "false")
         .env("SLICECACHE_PEERS", peers)
         .env("SLICECACHE_PEER_PORT", ports[own].to_string())

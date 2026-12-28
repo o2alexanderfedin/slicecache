@@ -2,12 +2,13 @@
 
 use super::Sandbox;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,8 @@ pub struct CppSandbox {
     stopped: bool,
     /// The first compile found its server, or the test lets it start one (see [`Self::serve`]).
     served: AtomicBool,
+    /// The compilers that have a kept probe answer (see [`Self::keep_probe_answer`]).
+    probed: Mutex<BTreeSet<String>>,
 }
 
 impl CppSandbox {
@@ -44,6 +47,7 @@ impl CppSandbox {
             ccache: false,
             stopped: false,
             served: AtomicBool::new(false),
+            probed: Mutex::default(),
         }
     }
 
@@ -165,10 +169,66 @@ impl CppSandbox {
         self.served.store(true, Ordering::Relaxed);
     }
 
+    /// Before a compile with `compiler` in `cwd` with the variables `env`: the probe of the
+    /// compiler has a kept answer, and the first compile finds the server. See
+    /// [`Self::keep_probe_answer`] and [`Self::serve`].
+    pub fn ready(&self, compiler: &str, cwd: &Path, env: &[(&str, &str)]) {
+        self.keep_probe_answer(compiler);
+        self.serve(cwd, env);
+    }
+
+    /// Compile until the probe of `compiler` has a kept answer, once per compiler and sandbox.
+    ///
+    /// The client of a compile asks the compiler (`--version`) if it takes `-ffile-prefix-map`,
+    /// and keeps the answer under the HOME of the sandbox (compiler_version.rs). A probe that
+    /// takes more than 10 s gives no map, by design, and is not kept: on a busy machine (load
+    /// 500 to 800) `cc --version` took 10 to 26 s. The object then holds the folder of the
+    /// compile and differs from a compile with the map. A user machine keeps the first answer
+    /// that comes; the test does so before it compiles what it checks. These compiles run
+    /// without a server (a socket folder that others can open), so they store nothing. With a
+    /// basedir of the user, the rule is off and there is no probe.
+    pub fn keep_probe_answer(&self, compiler: &str) {
+        let mut probed = self.probed.lock().unwrap();
+        let rule_off = self
+            .extra
+            .iter()
+            .any(|(name, _)| name == "SCCACHE_BASEDIRS");
+        if rule_off || probed.contains(compiler) {
+            return;
+        }
+        let dir = self.path(&format!("probe-{compiler}"));
+        let sockets = dir.join("sockets");
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::create_dir_all(&sockets).unwrap();
+        std::fs::set_permissions(&sockets, PermissionsExt::from_mode(0o777)).unwrap();
+        let source = if compiler.contains("++") {
+            "p.cpp"
+        } else {
+            "p.c"
+        };
+        std::fs::write(dir.join(source), "int p(void) { return 0; }\n").unwrap();
+        // One file per compiler.
+        let answers = self.path("home/.local/state/slicecache/compilers");
+        let kept = || std::fs::read_dir(&answers).map_or(0, |files| files.count());
+        let before = kept();
+        // Only against a test that never ends.
+        let what = format!("the probe of {compiler} keeps no answer");
+        poll(Duration::from_secs(600), &what, || {
+            let mut c = self.command(env!("CARGO_BIN_EXE_sccache"), &dir);
+            c.env("SLICECACHE_OLD_SERVER_SOCKET", sockets.join("s.sock"));
+            let out = c.args([compiler, "-g", "-c", source, "-o", "p.o"]);
+            let out = out.output().unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{compiler} failed: {stderr}");
+            kept() > before
+        });
+        probed.insert(compiler.to_owned());
+    }
+
     /// Compile through the linked `sccache`: `sccache <compiler> <args>` in `cwd`. The compile
-    /// must pass. The first compile finds the server (see [`Self::serve`]).
+    /// must pass. See [`Self::ready`].
     pub fn cc<S: AsRef<OsStr>>(&self, cwd: &Path, compiler: &str, args: &[S]) -> Output {
-        self.serve(cwd, &[]);
+        self.ready(compiler, cwd, &[]);
         let mut c = self.command(env!("CARGO_BIN_EXE_sccache"), cwd);
         let out = c.arg(compiler).args(args).output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -434,9 +494,9 @@ pub const JOBS: usize = 4;
 /// Run `make -j4` ([`JOBS`]) in `root` and return its stderr. `during` runs while make runs. The build must
 /// exit with 0 in at most 120 s.
 pub fn make(cache: &CppSandbox, root: &Path, during: impl FnOnce(&mut Child)) -> String {
-    // With ccache, the storage helper starts the server.
+    // With ccache, the storage helper starts the server, and ccache compiles.
     if !cache.ccache {
-        cache.serve(root, &[]);
+        cache.ready("cc", root, &[]);
     }
     let mut c = cache.command("make", root);
     let mut child = c

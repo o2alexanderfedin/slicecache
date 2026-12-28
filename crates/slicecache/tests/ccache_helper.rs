@@ -5,7 +5,7 @@
 mod common;
 
 use bytes::Bytes;
-use common::cpp::{CppSandbox, wait_for_file, warm_up};
+use common::cpp::{CppSandbox, connects, wait_for_file, warm_up};
 use futures_util::FutureExt;
 use slicecache_crsh::{Backend, Client, ClientError, Fault, Key, Server, StopMode};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -152,7 +152,9 @@ fn the_helper_binds_first_and_greets() {
 
 #[test]
 fn a_get_with_no_owner_starts_the_server_and_then_round_trips() {
-    let cache = CppSandbox::new();
+    let mut cache = CppSandbox::new();
+    // The helper gives it to the server: the stage times of each request, for a fault.
+    cache.env("SLICECACHE_TIMINGS", cache.path("timings.jsonl"));
     warm_up(&Path::new(HELPER).with_file_name("sccache"));
     let helper = Helper::start(&cache, "0");
     let mut client = helper.client();
@@ -175,8 +177,19 @@ fn a_get_with_no_owner_starts_the_server_and_then_round_trips() {
     std::thread::sleep(Duration::from_secs(3));
     let mut client = helper.client();
     let value = Bytes::from_static(b"the value of the entry");
+    let start = Instant::now();
     let stored = helper.block(client.put(&key("k"), value.clone(), true));
-    assert!(stored.unwrap());
+    let read = |name: &str| std::fs::read_to_string(cache.path(name)).unwrap_or_default();
+    let stored = stored.unwrap_or_else(|e| {
+        panic!(
+            "{e:?} after {:?}; owner listens: {}\nhelper log:\n{}\nserver timings:\n{}",
+            start.elapsed(),
+            connects(&cache.crsh_socket()),
+            read("home/.local/state/slicecache/ccache-storage-slicecache.log"),
+            read("timings.jsonl")
+        )
+    });
+    assert!(stored);
     assert_eq!(helper.block(client.get(&key("k"))).unwrap(), Some(value));
 }
 
@@ -441,9 +454,21 @@ impl Owner {
             child: c.spawn().unwrap(),
             log,
         };
+        // Not the socket file: it comes at the bind, a moment before the listen, and a connect
+        // between the two is refused.
         let socket = cache.crsh_socket();
-        let bound = wait_for_file(&socket, Duration::from_secs(30));
-        assert!(bound, "no socket {}: {}", socket.display(), owner.log());
+        let start = Instant::now();
+        while !connects(&socket) {
+            let waited = start.elapsed();
+            let limit = Duration::from_secs(30);
+            assert!(
+                waited < limit,
+                "nobody listens on {}: {}",
+                socket.display(),
+                owner.log()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
         owner
     }
 
