@@ -18,9 +18,9 @@ affects: [phase-12-verification]
 actuals:
   tokens: 8846
   tasks: 3
-  commits: 9
+  commits: 11
 plan_head_before: e9d34d7eac3eca167296cf372e4a82a319cab5e3
-plan_head_after: 5692fcdd382db9de5eb4410bdaffa44954a0c279
+plan_head_after: 06dce6d971737bd7535de0a0fec42820facfd26b
 tech-stack:
   added: []
   patterns:
@@ -36,7 +36,6 @@ key-files:
     - docs/measurements/durability.md
     - README.md
     - .planning/phases/12-lazy-durability/12-CONTEXT.md
-  deleted:
     - .planning/WINDOWS.md
 decisions:
   - "Owner decision 2026-12-27: the default durability is lazy on macOS and on Linux. Reason in the owner's words: 'on different hardware it can be quite beneficial, while for cache we do not care that much to store reliably.' A lost put is only a miss (counted in lost_puts); durability = \"immediate\" / SLICECACHE_DURABILITY=immediate keeps the old behavior"
@@ -45,7 +44,7 @@ decisions:
   - "The settings rows go into docs/setup.md, because README has no Settings table any more (it links docs/setup.md#settings)"
   - "The miss check (Task 2) ran once on 2026-12-27 at 22:54, after the owner allowed it: lazy put sync median 183.0 us vs immediate 165872.5 us; miss wall median 192.50 ms lazy vs 365.33 ms immediate; both parts of the rule hold, so roadmap success criterion 2 is met"
 metrics:
-  duration: "about 40 min (22:10 to 22:50), then the Task 2 run (22:50 to 23:05)"
+  duration: "about 40 min (22:10 to 22:50), then the Task 2 run and its docs (22:50 to 23:01)"
   completed: 2026-12-27
 ---
 
@@ -80,7 +79,7 @@ Owner decision (2026-12-27, overrides the plan text where it differs): the defau
 The owner allowed the run later on 2026-12-27. Before the run (read only): in third_party/sccache/src/server.rs, `start_compile_task` still awaits `cache_write` before it returns `Ok(res)` (`CompileFinished`), so the put is on the wall-time path of a miss.
 
 - Build (not timed): `RUSTC_WRAPPER= CARGO_BUILD_JOBS=4 nice -n 15 cargo build -p slicecache --bins` at ff6b329, target folder of the main checkout, ended 22:52.
-- Gate at 22:54: `MEASURE_NO_LOAD_WAIT=1 bash -c 'source scripts/measure/lib.sh && measure_gate 3 --no-wait'` printed `gate: load 84.92 is above LOAD_START 24 (no wait)` and no refusal.
+- Gate at 22:54: `MEASURE_NO_LOAD_WAIT=1 bash -c 'source scripts/measure/lib.sh && measure_gate 3 --no-wait'` printed `gate: load 84.92 is above LOAD_START 24 (no wait)`. Its exit code was not captured (the shell was zsh, so `${PIPESTATUS[0]}` was empty). The pass is read from the output: there is no `gate refused` line, and 22:54 plus 3 minutes does not touch the quiet hours 00-06.
 - Run, one time, 22:54:52 to 22:55:21 PST: `python3 -I scripts/measure/lazy-miss.py <main checkout>/target/debug/sccache`, exit 0. Load avg at the start 83.72 88.81 108.93, at the end 80.00 87.45 107.74.
 
 | Mode | Puts | Put sync median us | p95 | max | Put total median us | Miss wall median ms | p95 |
@@ -92,7 +91,7 @@ The owner allowed the run later on 2026-12-27. Before the run (read only): in th
 - Rule (b): 365.33 - 192.50 = 172.83 ms >= 0.5 x 165.87 ms = 82.94 ms: holds.
 - Verdict: roadmap success criterion 2 is met on this Mac.
 - The plan's Python check on docs/measurements/durability.md prints `183.0 165872.5 192.5 365.33 True` (exit 0); each of the five grep acceptance checks gives 1; `$HOME/slicecache-measure/lazy-miss/result.json` exists. `cargo test -p slicecache --lib config` after the doc change: 20 passed (the `Linux default:` and `macOS default:` lines are not changed).
-- .planning/WINDOWS.md had only the item of this unrun check, so the file is removed.
+- .planning/WINDOWS.md had only the item of this unrun check. The item is removed (the ledger file stays, with no item). A first commit (`5692fcd`) removed the whole file by mistake; `06dce6d` restored it with no item.
 
 ## Verification
 
@@ -113,6 +112,7 @@ All cargo runs with `RUSTC_WRAPPER=`, `CARGO_BUILD_JOBS=4`, `nice -n 15`, betwee
 - The script got the binary path as its first argument (the target folder of the main checkout), because the worktree has no `target` folder.
 - The run was at 22:54 local time, not in daytime as the plan says. The gate's quiet hours (00-06) did not refuse, and the run ended at 22:55, before 00:00, as the owner set.
 - The script had no bug: its first run completed with exit 0, so no fix was needed.
+- The exit code of the gate was not captured (see "Task 2 run").
 
 **2. [Rule 3 - Blocking] Settings rows in docs/setup.md, not README.** README has no "Settings" section any more (moved to docs/setup.md#settings before this phase). The three rows went into docs/setup.md. README gets one link line that names `SLICECACHE_DURABILITY` and the default, so the README acceptance check for `SLICECACHE_DURABILITY` holds. `SLICECACHE_SYNC_MAX_PENDING` is not in README (only in docs/setup.md and docs/durability.md).
 
@@ -153,7 +153,9 @@ None. The script removes only `<work>/<mode>` and `<work>/src`, and refuses a wo
 - `ff6b329` docs(12-07): summary states the open criterion; script env as the harness
 - `1341c00` docs(12-07): the miss check shows no sync wait in a lazy miss
 - `5692fcd` chore(12-07): remove the ledger item of the unrun miss check
-- a later commit: this summary update
+- `60b6551` docs(12-07): summary of the miss check run
+- `06dce6d` chore(12-07): keep the ledger file, with no item
+- a later commit: this summary fix
 
 ## Self-Check: PASSED
 
