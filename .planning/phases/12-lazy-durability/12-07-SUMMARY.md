@@ -15,8 +15,8 @@ provides:
   - "scripts/measure/lazy-miss.py: the miss check of roadmap success criterion 2 (written, not run)"
 affects: [phase-12-verification]
 actuals:
-  tokens: 9000
-  tasks: 3
+  tokens: 8846
+  tasks: 2
   commits: 5
 plan_head_before: e9d34d7eac3eca167296cf372e4a82a319cab5e3
 plan_head_after: 273421819c7d3a48e67ea1ee781827805d87c7fe
@@ -48,7 +48,7 @@ metrics:
 
 # Phase 12 Plan 07: Default durability per OS Summary
 
-**Lazy is now the default sync mode on macOS and Linux (immediate on other systems). A unit test ties the Linux default to the measured line, a real-daemon test with the harness pin removed checks the default, and docs/durability.md gives the owner's reason next to the measured medians. The miss-check script exists, but its gated run did not happen (no timed builds in this run).**
+**Roadmap success criterion 2 (no sync wait in a miss) is NOT verified yet: the Task 2 run did not happen. Lazy is now the default sync mode on macOS and Linux (immediate on other systems). A unit test ties the Linux default to the measured line, a real-daemon test with the harness pin removed checks the default, and docs/durability.md gives the owner's reason next to the measured medians. The miss-check script exists, but its gated run did not happen (no timed builds in this run).**
 
 ## Owner decision
 
@@ -85,7 +85,7 @@ All cargo runs with `RUSTC_WRAPPER=`, `CARGO_BUILD_JOBS=4`, `nice -n 15`, betwee
 
 ## Deviations from Plan
 
-**1. [Instruction] Task 2 measurement not run.** The launching instructions say "No timed builds". The gated run of `lazy-miss.py` (40 compiles through the real sccache server, timed) is a timed build, so it was not run, and the `sleep 300` and `measure_gate` steps were not done. The section `## Miss without the sync wait` and its four median lines are not in docs/measurements/durability.md, because there are no real numbers. The Task 2 Python verify and the `result.json` check are unrun. Roadmap success criterion 2 is still open. To run it later (daytime, owner approval): `bash -c 'source scripts/measure/lib.sh && measure_gate 3 --no-wait' && python3 -I scripts/measure/lazy-miss.py`. Before the run, check again that the fork's `start_compile_task` awaits `cache_write` before it returns `CompileFinished` (not checked in this run).
+**1. [Instruction] Task 2 measurement not run.** The launching instructions say "No timed builds". The gated run of `lazy-miss.py` (40 compiles through the real sccache server, timed) is a timed build, so it was not run, and the `sleep 300` and `measure_gate` steps were not done. The section `## Miss without the sync wait` and its four median lines are not in docs/measurements/durability.md, because there are no real numbers. The Task 2 Python verify and the `result.json` check are unrun. Roadmap success criterion 2 is still open. To run it later (daytime, owner approval): `bash -c 'source scripts/measure/lib.sh && measure_gate 3 --no-wait' && python3 -I scripts/measure/lazy-miss.py`. Checked (read only) in this run: in third_party/sccache/src/server.rs, `start_compile_task` awaits `cache_write` before it returns `Ok(res)` (the `CompileFinished`), so the put is on the wall-time path of a miss. The script was never run, so the owner's gated run is also its first run.
 
 **2. [Rule 3 - Blocking] Settings rows in docs/setup.md, not README.** README has no "Settings" section any more (moved to docs/setup.md#settings before this phase). The three rows went into docs/setup.md. README gets one link line that names `SLICECACHE_DURABILITY` and the default, so the README acceptance check for `SLICECACHE_DURABILITY` holds. `SLICECACHE_SYNC_MAX_PENDING` is not in README (only in docs/setup.md and docs/durability.md).
 
@@ -113,6 +113,8 @@ None. The script removes only `<work>/<mode>` and `<work>/src`, and refuses a wo
 
 1. Run the Task 2 miss check (timed; daytime; through `measure_gate`) when the owner allows it, then add the section `## Miss without the sync wait` to docs/measurements/durability.md.
 2. Other systems (not macOS or Linux) stay `immediate`, as the plan says. Change `default_durability` if the owner wants lazy there too.
+3. The plan's README acceptance check for `SLICECACHE_SYNC_MAX_PENDING` is not met: README has no settings table, so the rows are in docs/setup.md, and README only links docs/durability.md.
+4. docs/durability.md quotes the owner's sentence word for word and names "the owner of the project". Change it to plain doc text if the owner prefers.
 
 ## Commits
 
@@ -121,6 +123,8 @@ None. The script removes only `<work>/<mode>` and `<work>/src`, and refuses a wo
 - `de97bc3` docs(12-07): the default per OS and the owner decision
 - `94219b3` chore(12-07): the miss check script (not run yet)
 - `2734218` docs(12-07): setup notes say lazy is the default on macOS and Linux
+- `3376779` docs(12-07): summary
+- a later commit: the XDG folders of the script environment (as tests/common/cpp.rs), and this summary fix
 
 ## Self-Check: PASSED
 

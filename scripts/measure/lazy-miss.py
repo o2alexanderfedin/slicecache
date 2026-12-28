@@ -61,6 +61,10 @@ def environment(work, mode):
     return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": os.path.join(base, "home"),
+        # As the test harness (tests/common/cpp.rs): no XDG folder of the user.
+        "XDG_CACHE_HOME": os.path.join(base, "home", "cache"),
+        "XDG_CONFIG_HOME": os.path.join(base, "home", "config"),
+        "XDG_DATA_HOME": os.path.join(base, "home", "data"),
         "TMPDIR": os.path.join(base, "tmp"),
         "SCCACHE_DIR": os.path.join(base, "sccache"),
         "SCCACHE_CONF": empty,
