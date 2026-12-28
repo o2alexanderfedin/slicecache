@@ -78,11 +78,29 @@ I did not report the ratified rules as bugs. These are: the older entry of an ov
 
 Not read in full (only listed in the diff stat): `docs/cpp.md`, `docs/measurements/*.md`, `scripts/measure/fsync-bench.py`, `crates/slicecache-core/tests/*.rs`, `crates/slicecache/tests/{ccache,config,cpp,setup,share_target,stats,timings}.rs`, and the store tests `engine.rs` and `reopen.rs`. These files are not in `files_reviewed_list`. Of docs/setup.md I read only the Settings section, and of lazy-miss.py lines 1-60 and 120-200.
 
+## Fix Status
+
+Fixed on 2026-12-28 on top of 61cb777, one commit per finding. Each WR fix has a test that failed before the fix. All seven findings are fixed. WR-01 to WR-03 change logic, so they are marked "requires human verification".
+
+| Finding | Status | Commit |
+|---|---|---|
+| WR-01 | fixed: requires human verification | 9099c66 |
+| WR-02 | fixed: requires human verification | 36644a3 |
+| WR-03 | fixed: requires human verification | 110b891 |
+| IN-01 | fixed | bb8484d |
+| IN-02 | fixed (docs) | f71e61a |
+| IN-03 | fixed (docs) | a32f9f3 |
+| IN-04 | fixed | 9840a4a |
+
+Checks (in this worktree, with a private target folder): `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean. `cargo test --workspace --no-fail-fast` on the final commit: 676 passed, 0 failed (load 77 to 190). A first full run, before the `epoch` read moved into `blocking`, at load 470 to 830: 673 passed, 3 failed. These were sccache.rs `a_killed_server_does_not_stop_a_build` (`kill -9 $(lsof -t daemon.sock)` found no PID), setup.rs `a_guarded_cmake_project_in_two_worktrees_uses_slicecache_and_shares_the_objects` ("no slicecache daemon listens") and timings.rs `timings_the_sccache_server_writes_a_line_per_get` (`sccache --start-server` failed). All three fail before the code that these fixes change runs. They passed in the second run. The same kinds of failure under load are open in `.planning/debug/sccache-idle-and-self-wrap.md` and `setup-tests-under-load.md`. Their root cause is not found yet.
+
 ## Narrative Findings (AI reviewer)
 
 ## Warnings
 
 ### WR-01: A lazy put that started before a collection is acknowledged, but it is already lost
+
+**Fix status:** fixed: requires human verification (commit 9099c66). The store trait has `epoch()` (MemStore, SliceStore and the test store `SlowToFail`). In lazy mode, `commit_blob` refuses a put when the epoch of its blob is not the epoch of the store, before the ack, for a client put and for a copy. It reads the epoch in `blocking`, because a reopen of `SliceStore` holds the lock of the current handle for the whole open. `find` reads the index when a pending slot gives `Missing`: an older entry is then a hit, and when the index has no entry the get stays an error as before. The text in commit.rs and durability.md now names the remaining short window. Tests that failed before the fix: `a_lazy_put_that_is_open_across_a_reopen_is_refused` (the put gave `Ok(())`) and `a_lost_pending_put_falls_back_to_the_older_index_entry` (the get gave `None`), in crates/slicecache-core/tests/engine.rs.
 
 **File:** `crates/slicecache-core/src/engine.rs:339-350`, `crates/slicecache-core/src/commit.rs:367-401`, `crates/slicecache-store-slicefs/src/lib.rs:232-237,426-436`, `crates/slicecache-core/src/commit.rs:31-33`, `docs/durability.md:59`
 
@@ -113,6 +131,8 @@ A reopen after this check is still the documented short window. Also make `find`
 
 ### WR-02: A put that waits at the back-pressure limit hangs while batches keep failing
 
+**Fix status:** fixed: requires human verification (commit 36644a3). `commit_batch` answers the waiters of the slots of the failed batch (same key and sequence number) with the error of the sync or of the index write. The slots stay, so a later batch commits them. Because this is in `commit_batch`, it applies to the loop, to `commit_now` and to the commit before a collection. When the blocking task of a batch fails, the loop answers all waiters. The docs (commit.rs, durability.md) say this, and list the new over-count case: a put that got the error keeps its slot. Tests that failed before the fix: `a_put_that_waits_gets_the_error_of_a_failed_sync`, `a_put_that_waits_gets_the_error_of_a_failed_index_write` and `a_failed_commit_now_answers_the_puts_that_wait` (each waiter gave `None`), in commit.rs.
+
 **File:** `crates/slicecache-core/src/commit.rs:381,396-398,420,660-663,686-690`, `docs/durability.md:22`
 
 **Issue:** When 4 × `sync_max_pending` puts are pending, `submit_lazy` pushes the answer of the put onto its slot and waits (line 420). Only `finish` (after a good index write or a lost epoch) and `give_up` (at the stop) answer the waiters.
@@ -139,6 +159,8 @@ Alternative: put a time limit on the wait in `submit_lazy`, and return `Err` whe
 
 ### WR-03: A peer copy that replaces a pending client put can make that put's loss uncounted
 
+**Fix status:** fixed: requires human verification (commit 110b891). The review fix as written: a slot that replaces a client put keeps `Origin::Put`. Test that failed before the fix: `a_copy_that_replaces_a_pending_client_put_keeps_its_count` (the log was empty after the failed batch); it also checks `lost_puts == 1` after a reopen.
+
 **File:** `crates/slicecache-core/src/commit.rs:383-395`, `crates/slicecache-core/src/commit.rs:210-222,699-705,725-731`
 
 **Issue:** `submit_lazy` gives the new slot its own `origin`. Suppose a get misses and starts a copy from a peer. While the copy runs, a client put of the same key is acknowledged (`Origin::Put`, with a log line). Then the copy replaces that slot with `Origin::Copy`.
@@ -164,6 +186,8 @@ Then add a unit test: a pending client put, a copy of the same key, a failed bat
 
 ### IN-01: The read of the pending log stops at 16 MiB with no warning, and the log can grow without a limit
 
+**Fix status:** fixed (commit bb8484d). `FilePendingLog` keeps the size of the file at the path. An append that would make it larger than 16 MiB is refused (the engine counts it in `errors`), and a good rewrite makes room again. A read of a larger file logs a warning. Tests: `pending_log_an_append_over_the_limit_is_refused`, `pending_log_the_limit_counts_an_old_file`, `pending_log_a_file_over_the_limit_is_cut`. durability.md names the limit in the lower-bound list.
+
 **File:** `crates/slicecache/src/pending_log.rs:18,152`, `crates/slicecache-core/src/commit.rs:224-227`
 
 **Issue:** Only a good rewrite makes the log smaller. Suppose each rewrite fails: the `.new` file cannot be made, or the rename fails each time. Then appends go on, and the file grows with no limit. A large `sync_max_pending` (the tests use 100000, so up to 400000 records) can also pass 16 MiB. `read` then cuts the file at 16 MiB with no message. The records after that point are not counted. The "last root of each key" can also be an older root, which gives a count that is too high. Each failed rewrite counts in `errors`, but the cut is silent.
@@ -171,6 +195,8 @@ Then add a unit test: a pending client put, a copy of the same key, a failed bat
 **Fix:** Log a warning when `bytes.len() as u64 == MAX_FILE`. Also limit the growth, for example: when the file is larger than a limit, skip the append and count an error.
 
 ### IN-02: The loss count counts keys, not puts, but the docs say "puts"
+
+**Fix status:** fixed (commit f71e61a). The docs now say what is true: `lost_puts` counts keys whose newest acknowledged lazy put was lost, not each put (docs/durability.md, `Stats::lost_puts`, `GroupCommit::lost_puts`). The code is unchanged.
 
 **File:** `crates/slicecache/src/pending_log.rs:166-187`, `crates/slicecache-core/src/commit.rs:391-400`, `docs/durability.md:106-110`
 
@@ -184,6 +210,8 @@ So two acknowledged lazy puts of one key that a SIGKILL loses give `lost_puts` 1
 
 ### IN-03: CONTEXT and DUR-04 still say "default per OS from measured numbers", but the code uses lazy on every OS
 
+**Fix status:** fixed (commit a32f9f3). DUR-04 in REQUIREMENTS.md and 12-CONTEXT (phase boundary, the owner decision, [Default per OS] and [Linux default]) now say `lazy` on every OS by the owner decision of 2026-12-27, with the measured times as the reason. 12-07-SUMMARY is a record of that plan and was not changed.
+
 **File:** `crates/slicecache/src/config.rs:30-35`, `.planning/phases/12-lazy-durability/12-CONTEXT.md` (owner decision 2026-12-27), `.planning/REQUIREMENTS.md:25`
 
 **Issue:** The owner asked for "lazy on every OS" in quick task `20261227-settings-help-config` (PLAN.md line 28), and commit 089f08e made it so. So the code follows the owner. But 12-CONTEXT still says "other systems stay `immediate`", 12-07-SUMMARY still describes `default_durability(os)`, and DUR-04 says "the default per OS is set from measured numbers". FreeBSD and other systems now get lazy with no measured number. The test `the_linux_default_follows_the_measurement` checks two doc lines against one constant, so the "per OS" lines no longer decide anything.
@@ -191,6 +219,8 @@ So two acknowledged lazy puts of one key that a SIGKILL loses give `lost_puts` 1
 **Fix:** Change the text of DUR-04 and 12-CONTEXT to match the owner decision: lazy everywhere, with the measured medians as the reason. Or keep the two doc lines and say that they are only for information.
 
 ### IN-04: Dead code: `NoFlag::key` is never `None`
+
+**Fix status:** fixed (commit 9840a4a). `NoFlag::key` is a `&'static str`. The `None` branch and `no_file_key` are removed. `NO_FILE_KEY` is `#[cfg(test)]`, and the test checks that the key of each `NO_FLAG` row is the name of its setting.
 
 **File:** `crates/slicecache/src/config.rs:217,273-275,296-299`
 
