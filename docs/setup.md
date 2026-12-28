@@ -95,6 +95,9 @@ A flag wins over a variable, a variable wins over the config file, and the confi
 | List of machines | `--peers HOST:PORT,...` | `SLICECACHE_PEERS` | `peers` | empty |
 | Port for other machines (UDP and TCP) | `--peer-port PORT` | `SLICECACHE_PEER_PORT` | `peer_port` | any free port |
 | Find machines in the local network | `--mdns BOOL` | `SLICECACHE_MDNS` | `mdns` | `true` |
+| Stage times, one JSON line per get and put (for measurement) | `--timings FILE` | `SLICECACHE_TIMINGS` | - | none: off |
+
+The timings file gets one line per request: the stage times in microseconds, the entry length and the hex key. It holds no file contents. See [the profile method](measurements/profile.md) for the fields.
 
 The config file is TOML. A path in it must be absolute, or start with `~/` for the home folder of the user. So one file can serve all users:
 

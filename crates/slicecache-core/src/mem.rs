@@ -6,8 +6,8 @@ use bytes::{Bytes, BytesMut};
 use futures_util::future::BoxFuture;
 use slicecache_api::{
     ActionCache, Blob, BlobReader, BlobWriter, Cache, ChunkId, ChunkStore, Chunker, Collection,
-    Discovery, Entry, EntryKey, Error, Frontend, Offer, PeerId, PeerService, Result, Root, Target,
-    Totals, Traffic, Transport, Volume,
+    Discovery, Entry, EntryKey, Error, Frontend, Offer, PeerId, PeerService, Result, Root,
+    StageRecord, Target, Timings, Totals, Traffic, Transport, Volume,
 };
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -585,6 +585,23 @@ impl ActionCache for MemIndex {
             entry_bytes: state.entries.values().map(|entry| entry.len).sum(),
             disk_bytes: 0,
         })
+    }
+}
+
+/// [`Timings`] that keeps each record in memory.
+#[derive(Default)]
+pub struct MemTimings(Mutex<Vec<StageRecord>>);
+
+impl MemTimings {
+    /// The records so far, in the order they came.
+    pub fn records(&self) -> Vec<StageRecord> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Timings for MemTimings {
+    fn record(&self, record: StageRecord) {
+        self.0.lock().unwrap().push(record);
     }
 }
 

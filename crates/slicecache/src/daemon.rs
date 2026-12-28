@@ -3,11 +3,12 @@
 
 use crate::config::{self, Config, Network};
 use crate::http::{HttpFrontend, PrivateSocket};
+use crate::timings::JsonlTimings;
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use rustix::process::{Resource, getrlimit, setrlimit};
-use slicecache_api::{Cache, Clock, Discovery, Frontend, PeerService, Transport};
+use slicecache_api::{Cache, Clock, Discovery, Frontend, PeerService, Timings, Transport};
 use slicecache_core::{
     AskAllPeers, Chunkers, Engine, Limits, LruLimit, MemTransport, Parts, SystemClock,
 };
@@ -126,6 +127,7 @@ pub fn engine(
             free_bytes: FREE_BYTES,
             floor_bytes: FLOOR_BYTES,
         })),
+        timings: config.timings.as_deref().and_then(timings),
     };
     let limits = Limits {
         max_entry_bytes: config.max_entry_bytes,
@@ -138,6 +140,17 @@ pub fn engine(
         node.discover(discoveries(&node, network));
     }
     Ok(engine)
+}
+
+/// The writer of the stage times to `path`. A fault here never stops the cache.
+fn timings(path: &std::path::Path) -> Option<Arc<dyn Timings>> {
+    match JsonlTimings::open(path) {
+        Ok(timings) => Some(timings),
+        Err(e) => {
+            tracing::warn!("no stage times are written to {}: {e}", path.display());
+            None
+        }
+    }
 }
 
 fn node(folder: &StoreFolder, network: &Network, clock: Arc<SystemClock>) -> Result<Node> {

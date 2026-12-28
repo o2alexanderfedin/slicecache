@@ -40,6 +40,7 @@ fn setup() -> Setup {
         transport,
         clock: opened.clock.clone(),
         eviction: None,
+        timings: None,
     };
     let limits = Limits {
         max_entry_bytes: u64::MAX,

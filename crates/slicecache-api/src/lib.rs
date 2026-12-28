@@ -271,6 +271,67 @@ pub trait Clock: Send + Sync {
     fn sleep_blocking(&self, d: Duration);
 }
 
+/// The kind of request in a [`StageRecord`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Get,
+    Put,
+}
+
+/// How a request ended, in a [`StageRecord`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// A get found the entry in the local store.
+    Hit,
+    /// A get copied the entry from a peer.
+    Peer,
+    /// A get found the entry nowhere.
+    Miss,
+    /// A fault stopped the request.
+    Error,
+    /// A put stored the entry.
+    Stored,
+    /// A put was not stored, because the cache was full.
+    Refused,
+}
+
+/// The time of each stage of one request. A stage that did not run is zero.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stages {
+    /// Find the key in the index.
+    pub lookup: Duration,
+    /// Open the blob and read all of it one time.
+    pub read: Duration,
+    /// Receive or send the body.
+    pub body: Duration,
+    /// Ask peers and copy the entry from them.
+    pub peer: Duration,
+    /// Write the chunks to the store.
+    pub write: Duration,
+    /// Make the entry durable.
+    pub sync: Duration,
+}
+
+/// The stage times of one request. It holds no bytes of the entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageRecord {
+    pub op: Op,
+    pub outcome: Outcome,
+    pub key: EntryKey,
+    /// The length of the entry. 0 for a miss.
+    pub bytes: u64,
+    /// The time of the [`Clock`] at the start of the request.
+    pub at: Duration,
+    pub stages: Stages,
+    /// From the start to the end of the request.
+    pub total: Duration,
+}
+
+/// Takes the stage times of each request, for measurement. A call must not wait.
+pub trait Timings: Send + Sync {
+    fn record(&self, record: StageRecord);
+}
+
 /// The name of a peer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PeerId(pub String);

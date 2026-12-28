@@ -11,10 +11,10 @@
 
 ### Measurement (MEAS)
 
-- [ ] **MEAS-01**: A timing harness reports, per build, the server's own CPU, the client CPU, the compiler CPU and the wall time, and splits a hit and a miss into stages (key, lookup, read, write, sync, peer). It runs on a quiet machine, and a row is valid only if the load rules in the docs hold
-- [ ] **MEAS-02**: The abseil cold-build gap (slicecache 1,790 s CPU against 1,492 s; 563 s against 370 s wall) is reproduced or shown to be noise, and its cause is named
-- [ ] **MEAS-03**: The clang2rust warm hit (1.23 s server time per hit, entries of about 16 MiB) is split into read, check, decode and write stages
-- [ ] **MEAS-04**: The Rust warm hit is split into dep-info runs, input hashing and store time (`SCCACHE_LOG=trace` or equal)
+- [x] **MEAS-01**: A timing harness reports, per build, the server's own CPU, the client CPU, the compiler CPU and the wall time, and splits a hit and a miss into stages (key, lookup, read, write, sync, peer). It runs on a quiet machine, and a row is valid only if the load rules in the docs hold
+- [x] **MEAS-02**: The abseil cold-build gap (slicecache 1,790 s CPU against 1,492 s; 563 s against 370 s wall) is reproduced or shown to be noise, and its cause is named
+- [x] **MEAS-03**: The clang2rust warm hit (1.23 s server time per hit, entries of about 16 MiB) is split into read, check, decode and write stages
+- [x] **MEAS-04**: The Rust warm hit is split into dep-info runs, input hashing and store time (`SCCACHE_LOG=trace` or equal)
 - [ ] **MEAS-05**: The speed matrix gets direct-mode and lazy-put rows for abseil, SQLite, clang2rust and SliceFS against stock ccache and sccache at default settings, with CPU and wall time
 
 ### Lazy durability (DUR)
@@ -75,10 +75,10 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| MEAS-01 | Phase 11 | Pending |
-| MEAS-02 | Phase 11 | Pending |
-| MEAS-03 | Phase 11 | Pending |
-| MEAS-04 | Phase 11 | Pending |
+| MEAS-01 | Phase 11 | Complete |
+| MEAS-02 | Phase 11 | Complete |
+| MEAS-03 | Phase 11 | Complete |
+| MEAS-04 | Phase 11 | Complete |
 | MEAS-05 | Phase 16 | Pending |
 | DUR-01 | Phase 12 | Pending |
 | DUR-02 | Phase 12 | Pending |
