@@ -56,10 +56,14 @@ fn a_lazy_put_is_a_hit_before_its_sync_and_survives_sigterm() {
     let sandbox = Sandbox::new();
     let store = sandbox.store("store");
     // No batch starts by itself during the test: only the stop syncs.
+    let interval = Duration::from_secs(3600);
     let lazy = store
         .clone()
         .env("SLICECACHE_DURABILITY", "lazy")
-        .env("SLICECACHE_SYNC_INTERVAL_MS", "3600000")
+        .env(
+            "SLICECACHE_SYNC_INTERVAL_MS",
+            interval.as_millis().to_string(),
+        )
         .env("SLICECACHE_SYNC_MAX_PENDING", "100000");
     let daemon = lazy.start();
     let entries = [
@@ -77,9 +81,15 @@ fn a_lazy_put_is_a_hit_before_its_sync_and_survives_sigterm() {
     assert_eq!(json(&lazy)["entries"], 0);
 
     let (stopped, stop) = mpsc::channel();
+    let start = Instant::now();
     std::thread::spawn(move || stopped.send(daemon.terminate()));
-    let status = stop.recv_timeout(Duration::from_secs(20));
+    // The stop syncs the store, and that is work on the disk: beside other processes that
+    // flush the disk, one rename of a SliceFS pack took 8 s
+    // (.planning/debug/timings-and-put-stall-under-load.md). So the limit is not a time for
+    // the stop: it only tells a stop that waits for the interval from one that does not.
+    let status = stop.recv_timeout(interval / 10);
     let status = status.expect("the stop must not wait for the sync interval");
+    eprintln!("the stop took {:?}", start.elapsed());
     assert_eq!(status.code(), Some(0));
 
     let daemon = store.start();
