@@ -183,8 +183,7 @@ fn a_get_with_no_owner_starts_the_server_and_then_round_trips() {
 #[test]
 fn stop_ends_the_helper() {
     let cache = CppSandbox::new();
-    let started = cache.sccache(&["--start-server"]);
-    assert!(started.status.success(), "{started:?}");
+    cache.start_server();
     // The server opens the store after its start, and then binds the socket for ccache.
     let socket = cache.crsh_socket();
     assert!(
@@ -464,37 +463,46 @@ impl Owner {
         }
     }
 
-    /// With no request, the server ends after its idle time, and not before it.
-    fn ends_after_its_idle_time(&mut self) {
-        let quiet = Instant::now();
+    /// With no request after the one that the test sent at `last`, the server ends after its
+    /// idle time, and not before it.
+    ///
+    /// The idle time starts again when the server gets a request, which is after `last`. It is
+    /// not counted from the end of the request: on a busy machine a `slicecache stats` took up
+    /// to 7 s, and the server ended 17.5 s after the end of the last one (idle time 30 s).
+    fn ends_after_its_idle_time(&mut self, last: Instant) {
         let limit = SERVER_IDLE + Duration::from_secs(60);
         while self.child.try_wait().unwrap().is_none() {
             assert!(
-                quiet.elapsed() < limit,
+                last.elapsed() < limit,
                 "the server runs {limit:?} after the last request: {}",
                 self.log()
             );
             std::thread::sleep(Duration::from_millis(100));
         }
-        // The last request came at most one pause before `quiet`.
-        let ended = quiet.elapsed();
+        let ended = last.elapsed();
         assert!(
-            ended + Duration::from_secs(5) >= SERVER_IDLE,
-            "the server ended {ended:?} after the last request: {}",
+            ended >= SERVER_IDLE,
+            "the server ended {ended:?} after the start of the last request: {}",
             self.log()
         );
     }
 }
 
 /// Requests for longer than the idle time: if they do not start the idle time again, the
-/// server ends within this time.
-fn requests_until_after_the_idle_time(owner: &mut Owner, mut request: impl FnMut(&Owner)) {
+/// server ends within this time. Returns when the test sent the last request.
+fn requests_until_after_the_idle_time(
+    owner: &mut Owner,
+    mut request: impl FnMut(&Owner),
+) -> Instant {
     let first = Instant::now();
+    let mut sent = first;
     while first.elapsed() < SERVER_IDLE * 3 / 2 {
+        sent = Instant::now();
         request(owner);
         owner.assert_runs(first);
         std::thread::sleep(Duration::from_millis(500));
     }
+    sent
 }
 
 /// ccache uses the server only through the helper, which sends CRSH frames. Each frame (get,
@@ -514,7 +522,7 @@ fn ccache_frames_keep_the_sccache_server_alive() {
         .unwrap_or_else(|e| panic!("{e}: {}", owner.log()));
     let (k, value) = (key("k"), Bytes::from_static(b"the value of the entry"));
     let mut n = 0u32;
-    requests_until_after_the_idle_time(&mut owner, |owner| {
+    let last = requests_until_after_the_idle_time(&mut owner, |owner| {
         fn answered<T>(owner: &Owner, n: u32, answer: Result<T, ClientError>) -> T {
             answer.unwrap_or_else(|e| panic!("request {n}: {e}: {}", owner.log()))
         }
@@ -533,7 +541,7 @@ fn ccache_frames_keep_the_sccache_server_alive() {
         }
         n += 1;
     });
-    owner.ends_after_its_idle_time();
+    owner.ends_after_its_idle_time(last);
 }
 
 /// `slicecache stats` on the socket of slicecache starts the idle time of the server again.
@@ -552,10 +560,10 @@ fn stats_calls_keep_the_sccache_server_alive() {
         assert!(start.elapsed() < Duration::from_secs(30), "{}", owner.log());
         std::thread::sleep(Duration::from_millis(50));
     }
-    requests_until_after_the_idle_time(&mut owner, |owner| {
+    let last = requests_until_after_the_idle_time(&mut owner, |owner| {
         let out = stats();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{stderr}: {}", owner.log());
     });
-    owner.ends_after_its_idle_time();
+    owner.ends_after_its_idle_time(last);
 }

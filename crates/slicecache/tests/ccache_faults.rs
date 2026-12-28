@@ -9,7 +9,7 @@ mod common;
 
 use common::cpp::{
     CppSandbox, JOBS, Paused, get_wait, held_compiler, lines, log_time, make, pid_on, poll,
-    wait_for_file, warm_up,
+    wait_for_listener, warm_up,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -49,23 +49,16 @@ fn sandbox() -> Option<CppSandbox> {
 /// Start the store owner (the sccache server of the sandbox store), wait until it serves ccache
 /// frames, and return its PID.
 fn start_owner(cache: &CppSandbox) -> u32 {
-    let started = cache.sccache(&["--start-server"]);
-    assert!(started.status.success(), "{started:?}");
-    let socket = cache.crsh_socket();
-    // The server opens the store first; a loaded machine can take seconds.
-    let bound = wait_for_file(&socket, Duration::from_secs(30));
-    assert!(bound, "the server does not serve {}", socket.display());
-    // The server binds `daemon.sock` after the CRSH socket (sccache_main.rs, `open`). Wait for
-    // the file, and then ask `lsof` one time: on a busy machine one `lsof` can take seconds.
+    cache.start_server();
+    // The server opens the store first, then binds the CRSH socket and then `daemon.sock`
+    // (sccache_main.rs, `open`); a loaded machine can take seconds. Wait for a process on the
+    // socket, not for the file: a server that ended leaves its socket files.
     let daemon = cache.store().join("daemon.sock");
-    let bound = wait_for_file(&daemon, Duration::from_secs(30));
-    assert!(bound, "the server does not serve {}", daemon.display());
-    owner_pid(cache)
-}
-
-/// The PID of the store owner: the process on `<store>/daemon.sock`.
-fn owner_pid(cache: &CppSandbox) -> u32 {
-    pid_on(&cache.store().join("daemon.sock")).expect("the owner has the store socket")
+    wait_for_listener(
+        &daemon,
+        Duration::from_secs(60),
+        "the owner has no store socket",
+    )
 }
 
 /// A counter of `ccache --print-stats`. It never asks the helper or the owner, so a test can
@@ -207,6 +200,48 @@ fn works_again(cache: &CppSandbox, root: &Path, name: &str) {
         stat(cache, "remote_storage_read_hit") > hits,
         "{}",
         logs(cache)
+    );
+}
+
+/// The sccache config of the servers that the helper starts: 1 ms of wait for the start notice,
+/// so that the client of `sccache --start-server` always stops waiting first. The helper gives
+/// the server no SCCACHE_CONF (start.rs drops each SCCACHE_ variable), so the server reads the
+/// default path in the sandbox HOME: on macOS, and on Linux below XDG_CONFIG_HOME, which the
+/// sandbox sets to `home/config`.
+fn late_start_notice(cache: &CppSandbox) {
+    for folder in [
+        "Library/Application Support/Mozilla.sccache",
+        "config/sccache",
+    ] {
+        let folder = cache.path("home").join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("config"), "server_startup_timeout_ms = 1\n").unwrap();
+    }
+}
+
+/// The helper starts the owner with `sccache --start-server`, whose client waits
+/// `server_startup_timeout_ms` (10 s) for the start notice of the server; on a busy machine the
+/// start can take longer. The owner must then go on, so that the next compiles reach the store.
+/// Before, it ended when it could not send its notice, and each start of the helper gave no
+/// owner ('the helper started no server' under load).
+#[test]
+fn an_owner_whose_start_notice_is_late_serves_the_next_compiles() {
+    let Some(cache) = sandbox() else {
+        return;
+    };
+    late_start_notice(&cache);
+    let root = project(&cache, &["a", "b"]);
+    // It starts the owner, and can be a miss with an error.
+    compile(&cache, &root, "cc", "a");
+    let daemon = cache.store().join("daemon.sock");
+    wait_for_listener(&daemon, Duration::from_secs(120), "no owner has the store");
+    settle(&cache);
+    let writes = stat(&cache, "remote_storage_write");
+    compile(&cache, &root, "cc", "b");
+    assert!(
+        stat(&cache, "remote_storage_write") > writes,
+        "{}",
+        logs(&cache)
     );
 }
 
@@ -379,7 +414,7 @@ fn an_owner_killed_during_a_parallel_build_does_not_stop_it() {
     assert_eq!(stat(&cache, "remote_storage_timeout"), 0, "{log}");
     // The helper started a new owner for the requests after the kill.
     settle(&cache);
-    let new = owner_pid(&cache);
+    let new = pid_on(&cache.store().join("daemon.sock")).expect("a new owner has the store socket");
     assert_ne!(new, pid, "{}", logs(&cache));
     works_again(&cache, &root, "late");
 }

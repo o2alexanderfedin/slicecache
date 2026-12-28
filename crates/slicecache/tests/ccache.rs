@@ -30,8 +30,7 @@ fn compile(cache: &CppSandbox, src: &Path, file: &str) {
 
 /// Start the sccache server of the sandbox store, and wait until it serves ccache frames.
 fn start_owner(cache: &CppSandbox) {
-    let started = cache.sccache(&["--start-server"]);
-    assert!(started.status.success(), "{started:?}");
+    cache.start_server();
     let socket = cache.crsh_socket();
     // The server opens the store first; a loaded machine can take seconds.
     let bound = wait_for_file(&socket, Duration::from_secs(30));
