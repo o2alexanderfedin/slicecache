@@ -270,8 +270,14 @@ profile_run() {
   [ ! -e "$T/server-time" ] || cp "$T/server-time" "$RAW/server-time"
   cp "$T"/sccache.json "$T"/slicecache.json "$T"/load-before "$T"/load "$RAW"/ 2>/dev/null || true
   [ ! -s "$RAW/server-own.txt" ] || own=$(cat "$RAW/server-own.txt")
-  set -- "$MEASURE" profile-build --log "$RAW_LOG" --build-time "$RAW/build-time" \
-    --server-time "$RAW/server-time" --client-times "$RAW/client-times"
+  # A build with no sccache server of its own (nocache, the ccache arms) has no log, no server
+  # time and, with no client-time.sh launcher, no client times: these inputs are left out, and
+  # the profile has the CPU split of the files that are there.
+  set -- "$MEASURE" profile-build
+  [ ! -e "$RAW/build-time" ] || set -- "$@" --build-time "$RAW/build-time"
+  [ -z "$RAW_LOG" ] || set -- "$@" --log "$RAW_LOG"
+  [ ! -e "$RAW/server-time" ] || set -- "$@" --server-time "$RAW/server-time"
+  [ -z "$(ls -A "$RAW/client-times" 2>/dev/null)" ] || set -- "$@" --client-times "$RAW/client-times"
   [ -z "$own" ] || set -- "$@" --server-own "$own"
   [ ! -e "$RAW/timings.jsonl" ] || set -- "$@" --timings "$RAW/timings.jsonl"
   [ "$kind" != cache ] || set -- "$@" --stats "$RAW/slicecache.json"

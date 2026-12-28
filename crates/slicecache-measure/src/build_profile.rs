@@ -50,10 +50,10 @@ const SCCACHE_NAMESPACES: [&str; 2] = ["sccache-plain", "sccache-zstd"];
 /// The stage record format version that this parser reads.
 const RECORD_VERSION: u64 = 1;
 
-/// The inputs of one profile. Only the log is required.
+/// The inputs of one profile. All are optional.
 #[derive(Debug, Default)]
 pub struct Inputs {
-    /// The sccache log of the server.
+    /// The sccache log of the server; empty for a build with no sccache server.
     pub log: String,
     /// The JSONL stage records of `SLICECACHE_TIMINGS` (format version 1).
     pub timings: Option<String>,

@@ -70,8 +70,9 @@ enum Cmd {
     /// against the slicecache stats. The profile holds no cache key, output name or path.
     ProfileBuild {
         /// The sccache server log (`SCCACHE_LOG=warn,sccache::compiler=debug,sccache::server=debug`).
+        /// A build with no sccache server has none: the profile then has no compiles.
         #[arg(long)]
-        log: PathBuf,
+        log: Option<PathBuf>,
         /// The stage records that `SLICECACHE_TIMINGS` wrote (JSONL, format version 1).
         #[arg(long)]
         timings: Option<PathBuf>,
@@ -208,7 +209,7 @@ fn main() -> Result<()> {
             out,
         } => {
             let inputs = build_profile::Inputs {
-                log: read_text(&log)?,
+                log: read_opt(log.as_ref())?.unwrap_or_default(),
                 timings: read_opt(timings.as_ref())?,
                 build_time: read_opt(build_time.as_ref())?,
                 server_time: read_opt(server_time.as_ref())?,
