@@ -108,7 +108,49 @@ One pair ran on 2026-12-27 from 21:44 to 22:10 UTC (slicecache, then stock sccac
 
 ## Results: clang2rust warm hits
 
-Not measured yet.
+One hit set ran on 2026-12-28 from 00:36 to 00:38 UTC (commit c1 of clang2rust, with the tests; 4 jobs at nice 15; rows in [profile/clang2rust.jsonl](profile/clang2rust.jsonl)).
+
+- **The set.** K = 64 outputs of the default build, taken at equal steps from the sorted list, with the owner's choice "sampled-fill". The fill built these 64 outputs into an empty store. In CMake with Ninja an object waits for the libraries that its target links, so the fill compiled 411 files (411 misses and 411 puts in 2 h, at load 148 to 262), not 64. The fill row is not a timed result.
+- **The hit set.** 64 hits and 0 misses. The row and its profile are valid. Wall 80.3 s, at load 303.6 before and 322.0 after (mean 312.8).
+- **Entry size.** The mean entry of the set is 16.6 MB, and the 90th percentile is 36.6 MB. The mean of the full build is 16.5 MB.
+- **Server time per hit.** 1.65 s (105.3 s for 64 hits): 1.45 s is in the children of the server, and 0.195 s is the CPU of the server itself. On a hit, the children are the preprocessor runs for the key. The matrix value is 1.23 s, from another run at 8 jobs.
+
+Table 1. Timed stages, mean per hit (elapsed time, from the stage records and the server log):
+
+| Stage | Source | Mean (ms) | 90th percentile (ms) |
+|---|---|---|---|
+| Key | `generate_hash_key`, with the preprocessor run | 2,715.8 | 3,928.0 |
+| Lookup | `lookup_us` | 0.02 | 0.03 |
+| Read pass 1 | `read_us`: the store reads all of the entry one time before the answer, so that a fault is a miss | 76.0 | 181.8 |
+| Read pass 2 | `body_us`: the store reads the entry again, one window at a time, while it sends the answer | 63.2 | 165.2 |
+| Unpack in sccache | `other`: the "Cache hit" time of sccache minus the get time of the daemon | 0.01 | 0.0 |
+| Output write | `extract`: sccache writes the object files of the hit | 13.5 | 32.1 |
+
+Table 2. Sampled shares of the CPU of the server (one `sample` of the server, 15 s from 2 s after the start; 2,476 busy samples). These are shares of a sampling profile, not timed stages. A share times the read time gives only an estimate.
+
+| Part | Samples | Share of the store read region | Share of all busy samples |
+|---|---|---|---|
+| Store read region (all) | 1,813 | 100% | 73.2% |
+| Decode (zstd) | 684 | 37.7% | 27.6% |
+| Check (BLAKE3) | 356 | 19.6% | 14.4% |
+| IO (`read`, `pread`) | 203 | 11.2% | 8.2% |
+| Copy (`memcpy`, `memmove`) | 86 | 4.7% | 3.5% |
+| Other code in the store read (with 31 samples of allocation) | 484 | 26.7% | 19.5% |
+
+The other regions of the sample are `other` 11.8% (code outside the named regions, of which 80 samples are copies), `key` 9.6% (the key work inside the server), `extract` 5.3% (the output write) and `sync` 0.0%. The F_FULLFSYNC waits that plan 11-06 found in the cold sample do not occur here (1 sample in `sync`).
+
+Store write of the fill (411 puts, mean entry 24.9 MB, from the stage records of the fill row). This is the store side of a write, not the output write of a hit:
+
+| Per put | Mean (ms) | Median (ms) | 90th percentile (ms) |
+|---|---|---|---|
+| Store write (`write_us`) | 128.8 | 164.3 | 210.6 |
+| Sync (`sync_us`) | 799.8 | 182.8 | 1,851.9 |
+
+- The largest part of the server time of a hit is the preprocessor run for the key: 1.45 s of the 1.65 s per hit is the CPU of its child processes.
+- The server itself uses 0.195 s of CPU per hit, and 73% of its busy samples are in the store read.
+- In the store read, decode (zstd) is the largest part (38%), then check (BLAKE3, 20%), and then IO (11%); copies are small (5%).
+- The store reads each entry two times (read pass 1 and 2), 139 ms per hit together (elapsed, at load 313), and the output write takes 14 ms.
+- So a faster read path can save at most about 0.15 s of the 1.65 s; the key is the large part.
 
 ## Results: Rust warm build of SliceFS
 
