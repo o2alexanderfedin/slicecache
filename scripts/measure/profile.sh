@@ -253,27 +253,10 @@ mode_c2r_hits() {
       call hits-warm "$EXPECT_HITS_WARM_ALL" "$W" cmake-front.sh hits-warm
   fi
   new_rows "$rows" "$n0" >"$W/private/rows.jsonl"
-  # No path, no SHA of the clone and no sampled name may reach the public rows.
-  python3 -I - "$W/private/rows.jsonl" "$W/private/shas.txt" "$W/private/hits.txt" <<'PY' || stop "the clang2rust rows hold private text; nothing copied"
-import os, sys
-text = open(sys.argv[1]).read()
-bad = []
-if "/Users/" in text or "/home/" in text:
-    bad.append("a home path")
-if os.path.exists(sys.argv[2]):
-    for s in open(sys.argv[2]).read().split():
-        if len(s) == 40 and s in text:
-            bad.append("a commit SHA")
-            break
-if os.path.exists(sys.argv[3]):
-    for line in open(sys.argv[3]).read().splitlines():
-        line = line.strip()
-        if line and (line in text or os.path.basename(line) in text):
-            bad.append("a sampled output name")
-            break
-if bad:
-    sys.exit("refusing the copy: " + ", ".join(bad))
-PY
+  # No path, no SHA of the clone (full or 7-character prefix) and no sampled name may reach the
+  # public rows (lib.sh privacy_scan).
+  privacy_scan "$W/private/rows.jsonl" "$W/private/shas.txt" "$W/private/hits.txt" ||
+    stop "the clang2rust rows hold private text, or a list for the check is missing; nothing copied"
   mkdir -p "$DOCS"
   cat "$W/private/rows.jsonl" >>"$out"
   echo "rows to $out"

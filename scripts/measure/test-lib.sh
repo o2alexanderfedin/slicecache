@@ -176,6 +176,24 @@ fi
 check "measure_gate uses the hooks with GATE_TEST=1" 1 "pid 777" \
   env GATE_TEST=1 GATE_PS_FILE="$T/ps-other" GATE_SELF_PID=300 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 
+# --- privacy_scan (WR-08) ---
+P="$T/privacy"
+mkdir "$P"
+printf 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678\na1b2c3d\n' >"$P/shas.txt"
+printf 'lib/x/part.cpp.o\n' >"$P/hits.txt"
+printf '{"n": 64, "commit": "c1"}\n' >"$P/clean.jsonl"
+printf '{"n": 64, "note": "built at a1b2c3d"}\n' >"$P/short.jsonl"
+printf '{"n": 64, "commit": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"}\n' >"$P/full.jsonl"
+printf '{"n": 64, "name": "part.cpp.o"}\n' >"$P/name.jsonl"
+printf '{"n": 64, "raw": "/Users/x/w"}\n' >"$P/home.jsonl"
+check "privacy_scan clean rows pass" 0 - privacy_scan "$P/clean.jsonl" "$P/shas.txt" "$P/hits.txt"
+check "privacy_scan a 7-character SHA prefix" 1 "a commit SHA" privacy_scan "$P/short.jsonl" "$P/shas.txt" "$P/hits.txt"
+check "privacy_scan a full SHA" 1 "a commit SHA" privacy_scan "$P/full.jsonl" "$P/shas.txt" "$P/hits.txt"
+check "privacy_scan a sampled output name" 1 "a sampled output name" privacy_scan "$P/name.jsonl" "$P/shas.txt" "$P/hits.txt"
+check "privacy_scan a home path" 1 "a home path" privacy_scan "$P/home.jsonl" "$P/shas.txt" "$P/hits.txt"
+check "privacy_scan no shas.txt refuses" 1 "missing" privacy_scan "$P/clean.jsonl" "$P/none.txt" "$P/hits.txt"
+check "privacy_scan no hits.txt refuses" 1 "missing" privacy_scan "$P/clean.jsonl" "$P/shas.txt" "$P/none.txt"
+
 # --- client-time.sh ---
 CT="$HERE/client-time.sh"
 D="$T/times"

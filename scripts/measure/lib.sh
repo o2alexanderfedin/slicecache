@@ -510,3 +510,32 @@ scale_minutes() {
     if (c < m) c = m
     print c }'
 }
+
+# privacy_scan ROWS SHAS HITS: the check before clang2rust rows go public. Prints the reason and
+# returns 1 when ROWS holds a home path, a commit SHA of SHAS (each line of 7 or more
+# characters: the full SHAs and their 7-character prefixes), or an output name of HITS (the
+# name or its file name). A missing SHAS or HITS file refuses too.
+privacy_scan() {
+  python3 -I - "$1" "$2" "$3" <<'PY'
+import os, sys
+rows, shas, hits = sys.argv[1:4]
+for f in (shas, hits):
+    if not os.path.exists(f):
+        sys.exit("refusing the copy: " + os.path.basename(f) + " is missing")
+text = open(rows).read()
+bad = []
+if "/Users/" in text or "/home/" in text:
+    bad.append("a home path")
+for s in open(shas).read().split():
+    if len(s) >= 7 and s in text:
+        bad.append("a commit SHA")
+        break
+for line in open(hits).read().splitlines():
+    line = line.strip()
+    if line and (line in text or os.path.basename(line) in text):
+        bad.append("a sampled output name")
+        break
+if bad:
+    sys.exit("refusing the copy: " + ", ".join(bad))
+PY
+}
