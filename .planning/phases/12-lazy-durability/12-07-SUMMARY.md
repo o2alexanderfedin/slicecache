@@ -12,14 +12,15 @@ provides:
   - "crates/slicecache/tests/durability.rs: a real daemon with no durability setting (pin removed) uses the default of its OS"
   - "docs/durability.md: section 'Default per OS' with the owner's reason and the measured medians"
   - "docs/setup.md: three rows in the settings table; README: link to docs/durability.md"
-  - "scripts/measure/lazy-miss.py: the miss check of roadmap success criterion 2 (written, not run)"
+  - "scripts/measure/lazy-miss.py: the miss check of roadmap success criterion 2 (run once: both parts of the rule hold)"
+  - "docs/measurements/durability.md: section 'Miss without the sync wait' with the four median lines"
 affects: [phase-12-verification]
 actuals:
   tokens: 8846
-  tasks: 2
-  commits: 5
+  tasks: 3
+  commits: 9
 plan_head_before: e9d34d7eac3eca167296cf372e4a82a319cab5e3
-plan_head_after: 273421819c7d3a48e67ea1ee781827805d87c7fe
+plan_head_after: 5692fcdd382db9de5eb4410bdaffa44954a0c279
 tech-stack:
   added: []
   patterns:
@@ -35,20 +36,22 @@ key-files:
     - docs/measurements/durability.md
     - README.md
     - .planning/phases/12-lazy-durability/12-CONTEXT.md
+  deleted:
+    - .planning/WINDOWS.md
 decisions:
   - "Owner decision 2026-12-27: the default durability is lazy on macOS and on Linux. Reason in the owner's words: 'on different hardware it can be quite beneficial, while for cache we do not care that much to store reliably.' A lost put is only a miss (counted in lost_puts); durability = \"immediate\" / SLICECACHE_DURABILITY=immediate keeps the old behavior"
   - "Other systems stay immediate, as the plan says (no sync time is measured for them)"
   - "LINUX_DEFAULT stays tied to the 'Linux default:' line of docs/measurements/durability.md by an include_str! test (T-12-17); the line already says lazy"
   - "The settings rows go into docs/setup.md, because README has no Settings table any more (it links docs/setup.md#settings)"
-  - "The miss check (Task 2) is written but not run: the launching instructions forbid timed builds"
+  - "The miss check (Task 2) ran once on 2026-12-27 at 22:54, after the owner allowed it: lazy put sync median 183.0 us vs immediate 165872.5 us; miss wall median 192.50 ms lazy vs 365.33 ms immediate; both parts of the rule hold, so roadmap success criterion 2 is met"
 metrics:
-  duration: "about 40 min (22:10 to 22:50)"
+  duration: "about 40 min (22:10 to 22:50), then the Task 2 run (22:50 to 23:05)"
   completed: 2026-12-27
 ---
 
 # Phase 12 Plan 07: Default durability per OS Summary
 
-**Roadmap success criterion 2 (no sync wait in a miss) is NOT verified yet: the Task 2 run did not happen. Lazy is now the default sync mode on macOS and Linux (immediate on other systems). A unit test ties the Linux default to the measured line, a real-daemon test with the harness pin removed checks the default, and docs/durability.md gives the owner's reason next to the measured medians. The miss-check script exists, but its gated run did not happen (no timed builds in this run).**
+**Lazy is now the default sync mode on macOS and Linux (immediate on other systems), and one gated run through the real sccache server shows that a lazy miss has no sync wait (roadmap success criterion 2 is met): the lazy put sync median is 183.0 us (immediate 165872.5 us), and the miss wall median is 192.50 ms lazy vs 365.33 ms immediate. A unit test ties the Linux default to the measured line, a real-daemon test with the harness pin removed checks the default, and docs/durability.md gives the owner's reason next to the measured medians.**
 
 ## Owner decision
 
@@ -70,7 +73,26 @@ Owner decision (2026-12-27, overrides the plan text where it differs): the defau
    - docs/setup.md: three rows in the settings table (`--durability`, `--sync-interval-ms`, `--sync-max-pending`), and the note on lazy mode now says that lazy is the default on macOS and Linux.
    - README.md: a link to docs/durability.md in "Documentation", with the variable and the default.
    - docs/measurements/durability.md: one bullet: the owner set lazy also for a reason other than the 10 ms rule, so a new Linux number below 10 ms does not change the default by itself. The four decision lines are not changed.
-4. **Miss check script** (`scripts/measure/lazy-miss.py`): written and executable, `py_compile` passes. It was not run (see Deviations).
+4. **Miss check** (`scripts/measure/lazy-miss.py`): written and executable, `py_compile` passes. It ran once (see "Task 2 run" below), and docs/measurements/durability.md has the section `## Miss without the sync wait` with the table of both modes and the four median lines.
+
+## Task 2 run
+
+The owner allowed the run later on 2026-12-27. Before the run (read only): in third_party/sccache/src/server.rs, `start_compile_task` still awaits `cache_write` before it returns `Ok(res)` (`CompileFinished`), so the put is on the wall-time path of a miss.
+
+- Build (not timed): `RUSTC_WRAPPER= CARGO_BUILD_JOBS=4 nice -n 15 cargo build -p slicecache --bins` at ff6b329, target folder of the main checkout, ended 22:52.
+- Gate at 22:54: `MEASURE_NO_LOAD_WAIT=1 bash -c 'source scripts/measure/lib.sh && measure_gate 3 --no-wait'` printed `gate: load 84.92 is above LOAD_START 24 (no wait)` and no refusal.
+- Run, one time, 22:54:52 to 22:55:21 PST: `python3 -I scripts/measure/lazy-miss.py <main checkout>/target/debug/sccache`, exit 0. Load avg at the start 83.72 88.81 108.93, at the end 80.00 87.45 107.74.
+
+| Mode | Puts | Put sync median us | p95 | max | Put total median us | Miss wall median ms | p95 |
+|---|---|---|---|---|---|---|---|
+| immediate | 40 | 165872.5 | 191254 | 200888 | 166285.5 | 365.33 | 394.59 |
+| lazy | 40 | 183.0 | 259 | 13556 | 598.0 | 192.50 | 215.49 |
+
+- Rule (a): 183.0 us < 1000 us and < 165872.5 us: holds.
+- Rule (b): 365.33 - 192.50 = 172.83 ms >= 0.5 x 165.87 ms = 82.94 ms: holds.
+- Verdict: roadmap success criterion 2 is met on this Mac.
+- The plan's Python check on docs/measurements/durability.md prints `183.0 165872.5 192.5 365.33 True` (exit 0); each of the five grep acceptance checks gives 1; `$HOME/slicecache-measure/lazy-miss/result.json` exists. `cargo test -p slicecache --lib config` after the doc change: 20 passed (the `Linux default:` and `macOS default:` lines are not changed).
+- .planning/WINDOWS.md had only the item of this unrun check, so the file is removed.
 
 ## Verification
 
@@ -85,7 +107,12 @@ All cargo runs with `RUSTC_WRAPPER=`, `CARGO_BUILD_JOBS=4`, `nice -n 15`, betwee
 
 ## Deviations from Plan
 
-**1. [Instruction] Task 2 measurement not run.** The launching instructions say "No timed builds". The gated run of `lazy-miss.py` (40 compiles through the real sccache server, timed) is a timed build, so it was not run, and the `sleep 300` and `measure_gate` steps were not done. The section `## Miss without the sync wait` and its four median lines are not in docs/measurements/durability.md, because there are no real numbers. The Task 2 Python verify and the `result.json` check are unrun. Roadmap success criterion 2 is still open. To run it later (daytime, owner approval): `bash -c 'source scripts/measure/lib.sh && measure_gate 3 --no-wait' && python3 -I scripts/measure/lazy-miss.py`. Checked (read only) in this run: in third_party/sccache/src/server.rs, `start_compile_task` awaits `cache_write` before it returns `Ok(res)` (the `CompileFinished`), so the put is on the wall-time path of a miss. The script was never run, so the owner's gated run is also its first run.
+**1. [Instruction] Task 2 run later, with changes to the plan's steps.** The first run of this plan did not do the measurement, because its launching instructions said "No timed builds". Later the owner allowed the run, and it was done one time (see "Task 2 run"). Differences from the plan text:
+- No `sleep 300` after the build: the owner's rule is that timed builds start at any load and the load is recorded.
+- The gate ran with `MEASURE_NO_LOAD_WAIT=1`, as a separate command (its output was read), and the script ran after it, not in one `&&` chain.
+- The script got the binary path as its first argument (the target folder of the main checkout), because the worktree has no `target` folder.
+- The run was at 22:54 local time, not in daytime as the plan says. The gate's quiet hours (00-06) did not refuse, and the run ended at 22:55, before 00:00, as the owner set.
+- The script had no bug: its first run completed with exit 0, so no fix was needed.
 
 **2. [Rule 3 - Blocking] Settings rows in docs/setup.md, not README.** README has no "Settings" section any more (moved to docs/setup.md#settings before this phase). The three rows went into docs/setup.md. README gets one link line that names `SLICECACHE_DURABILITY` and the default, so the README acceptance check for `SLICECACHE_DURABILITY` holds. `SLICECACHE_SYNC_MAX_PENDING` is not in README (only in docs/setup.md and docs/durability.md).
 
@@ -103,7 +130,7 @@ None.
 
 ## Unrun verify
 
-- Task 2: the gated run of `scripts/measure/lazy-miss.py`, the Python rule check on docs/measurements/durability.md, and `$HOME/slicecache-measure/lazy-miss/result.json` (see Deviation 1).
+None. The Task 2 run, its Python rule check and the `result.json` check are done (see "Task 2 run").
 
 ## Threat Flags
 
@@ -111,10 +138,9 @@ None. The script removes only `<work>/<mode>` and `<work>/src`, and refuses a wo
 
 ## To confirm
 
-1. Run the Task 2 miss check (timed; daytime; through `measure_gate`) when the owner allows it, then add the section `## Miss without the sync wait` to docs/measurements/durability.md.
-2. Other systems (not macOS or Linux) stay `immediate`, as the plan says. Change `default_durability` if the owner wants lazy there too.
-3. The plan's README acceptance check for `SLICECACHE_SYNC_MAX_PENDING` is not met: README has no settings table, so the rows are in docs/setup.md, and README only links docs/durability.md.
-4. docs/durability.md quotes the owner's sentence word for word and names "the owner of the project". Change it to plain doc text if the owner prefers.
+1. Other systems (not macOS or Linux) stay `immediate`, as the plan says. Change `default_durability` if the owner wants lazy there too.
+2. The plan's README acceptance check for `SLICECACHE_SYNC_MAX_PENDING` is not met: README has no settings table, so the rows are in docs/setup.md, and README only links docs/durability.md.
+3. docs/durability.md quotes the owner's sentence word for word and names "the owner of the project". Change it to plain doc text if the owner prefers.
 
 ## Commits
 
@@ -124,8 +150,11 @@ None. The script removes only `<work>/<mode>` and `<work>/src`, and refuses a wo
 - `94219b3` chore(12-07): the miss check script (not run yet)
 - `2734218` docs(12-07): setup notes say lazy is the default on macOS and Linux
 - `3376779` docs(12-07): summary
-- a later commit: the XDG folders of the script environment (as tests/common/cpp.rs), and this summary fix
+- `ff6b329` docs(12-07): summary states the open criterion; script env as the harness
+- `1341c00` docs(12-07): the miss check shows no sync wait in a lazy miss
+- `5692fcd` chore(12-07): remove the ledger item of the unrun miss check
+- a later commit: this summary update
 
 ## Self-Check: PASSED
 
-All five commits are ancestors of HEAD; scripts/measure/lazy-miss.py exists and is executable.
+All listed commits are ancestors of HEAD; scripts/measure/lazy-miss.py exists and is executable; `$HOME/slicecache-measure/lazy-miss/result.json` exists; docs/measurements/durability.md has the section and the four median lines one time each.
