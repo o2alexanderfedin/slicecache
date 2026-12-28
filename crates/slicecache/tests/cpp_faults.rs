@@ -5,7 +5,9 @@
 
 mod common;
 
-use common::cpp::{CppSandbox, Paused, lines, make, pid_on, poll, prefix_maps, slow_compiler};
+use common::cpp::{
+    CppSandbox, JOBS, Paused, held_compiler, lines, make, pid_on, poll, prefix_maps,
+};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -61,31 +63,52 @@ fn objects_are_right(cache: &CppSandbox, root: &Path) {
     }
 }
 
+/// Wait until each compile in `marker` (a PID per line) has ended. A compile that a killed
+/// server started goes on without it and writes its object, maybe after make ended.
+fn compiles_ended(marker: &Path) {
+    let text = std::fs::read_to_string(marker).unwrap();
+    let pids: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    let pids = pids.join(",");
+    poll(Duration::from_secs(60), "the compiles do not end", || {
+        let out = Command::new("ps")
+            .args(["-o", "pid=", "-p", &pids])
+            .output();
+        out.unwrap().stdout.iter().all(u8::is_ascii_whitespace)
+    });
+}
+
 #[test]
 fn a_server_killed_during_a_parallel_build_does_not_stop_it() {
     let cache = CppSandbox::new();
     let root = cache.path("proj");
     let marker = cache.path("compiles");
-    let slow = slow_compiler(&cache.path("slow"), &marker, 2);
-    parallel_project(&root, &slow);
+    // The compiles after the first batch wait while this file is there.
+    let hold = cache.path("hold");
+    std::fs::write(&hold, "").unwrap();
+    let held = held_compiler(&cache.path("held"), &marker, JOBS, &hold);
+    parallel_project(&root, &held);
     let socket = cache.store().join("daemon.sock");
     let stderr = make(&cache, &root, |child| {
-        // The first put shows a server that uses the store. Then wait for a compile that starts
-        // after it, and kill the server while that compile runs.
+        // The first put shows a server that uses the store. Kill it while it runs a held
+        // compile, and then let the compiles go on: the next ones start a new server.
         poll(Duration::from_secs(60), "no put", || {
             assert!(child.try_wait().unwrap().is_none(), "make ended first");
             cache.stats()["puts"].as_u64().is_some_and(|n| n >= 1)
         });
-        let before = lines(&marker);
-        poll(Duration::from_secs(30), "no new compile", || {
-            lines(&marker) > before
+        poll(Duration::from_secs(60), "no held compile", || {
+            lines(&marker) > JOBS
         });
         let pid = pid_on(&socket).expect("the server has the store socket");
         let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
         assert!(killed.unwrap().success());
+        std::fs::remove_file(&hold).unwrap();
     });
     // The client of the compile that the server ran lost its server and compiled locally.
     assert!(stderr.contains("compiling locally"), "{stderr}");
+    compiles_ended(&marker);
     objects_are_right(&cache, &root);
 
     // The next server uses the store again.
