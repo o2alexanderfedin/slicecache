@@ -389,7 +389,11 @@ measure_gate() {
   fi
   start="${LOAD_START:-24}"
   maxwait="${GATE_WAIT_MIN:-30}"
-  [ "${MEASURE_NO_LOAD_WAIT:-0}" != 1 ] || nowait=1
+  case "${MEASURE_NO_LOAD_WAIT:-0}" in
+    1 | true | yes) nowait=1 ;;
+    0 | false | no | "") ;;
+    *) echo "gate: MEASURE_NO_LOAD_WAIT='$MEASURE_NO_LOAD_WAIT' is not 1, true or yes; the gate waits for the load" ;;
+  esac
 
   # 1. Other measurements.
   _gate_check_others || return 1

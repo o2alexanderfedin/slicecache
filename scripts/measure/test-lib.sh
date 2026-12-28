@@ -152,6 +152,12 @@ check "measure_gate MEASURE_NO_LOAD_WAIT=1 does not wait" 0 "(no wait)" \
 check "measure_gate MEASURE_NO_LOAD_WAIT=1 keeps the quiet hours" 1 "quiet hours" \
   env GATE_LOAD=30 MEASURE_NO_LOAD_WAIT=1 GATE_NOW_HM=23:50 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 20"
 
+for v in true yes; do
+  check "measure_gate MEASURE_NO_LOAD_WAIT=$v does not wait" 0 "(no wait)" \
+    env GATE_LOAD=30 GATE_WAIT_MIN=30 MEASURE_NO_LOAD_WAIT=$v "$BASH" -c ". '$HERE/lib.sh'; sleep() { exit 9; }; measure_gate 10"
+done
+check "measure_gate MEASURE_NO_LOAD_WAIT=maybe is named" 0 "MEASURE_NO_LOAD_WAIT='maybe' is not 1, true or yes" \
+  env GATE_LOAD=1 MEASURE_NO_LOAD_WAIT=maybe "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 check "load_rule pair differs by exactly 8" 0 - load_rule 4 15 30.1 22.1
 check "measure_gate empty process list refuses" 1 "process list is empty" \
   env GATE_PS_FILE="$T/empty" "$BASH" -c ". '$HERE/lib.sh'; : >'$T/empty'; measure_gate 10"
