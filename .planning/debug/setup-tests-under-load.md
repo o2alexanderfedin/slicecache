@@ -12,7 +12,7 @@ bug_class: Bohrbug with a load-dependent trigger. Deterministic once the macOS f
 reasoning_checkpoint:
   hypothesis: |
     Three causes.
-    (A, product) install() in src/setup.rs computes one deadline (start + WARM_LIMIT 30 s) for all warm runs. The warm run of the new sccache waits for the macOS scan of a new program (XprotectService at background priority) and can use all 30 s; the helper check then has 0 s, gets Warm::TimedOut, and a TimedOut Required helper is only a warning. So setup --ccache passes with a helper that cannot run, and says that the helper "did not end within 30 s".
+    (A, product) install() in src/setup.rs computes one deadline (start + WARM_LIMIT 30 s) for all warm runs. The warm run of the new sccache waits for the macOS scan of a new program (XprotectService; one `ps` reading showed priority 4, so probably a low priority) and can use all 30 s; the helper check then has 0 s, gets Warm::TimedOut, and a TimedOut Required helper is only a warning. So setup --ccache passes with a helper that cannot run, and says that the helper "did not end within 30 s".
     (B, test) The tests read the counts from the live server with the newly installed `slicecache`, whose first start also waits for the scan (72 to 106 s at load 260). The test environment sets SCCACHE_IDLE_TIMEOUT=60, and only sccache requests reset that time (not CRSH or `stats` requests), so the server ends before the first `stats` call can run; each call then fails with "no slicecache daemon listens".
     (C, test) Machine::stats() turns a failed call into {"hits":0,"misses":0,"puts":0}, so the failure looks like a count of 0. The product `stats` exits 2 with the error on stderr; it never prints zeros.
   confirming_evidence:
@@ -26,7 +26,7 @@ reasoning_checkpoint:
   blind_spots: "The idle time of a real sccache server ignores ccache (CRSH) and `stats` requests; a server that a cargo build started (idle 600 s) can end during a ccache-only build, and the helper then starts a new one. Not fixed here: it needs a hook in the sccache fork (submodule). I have not measured the scan on Linux (no XProtect; the Linux path is unchanged)."
   candidate_causes:
     - "code (product): one deadline shared by the warm runs of different programs"
-    - "environment: macOS scans each new executable at its first exec at background priority; the test binary starts about 70 new debug copies at once"
+    - "environment: macOS scans each new executable at its first exec (XprotectService, probably at a low priority: one `ps` reading showed priority 4); the test binary starts about 70 new debug copies at once"
     - "config (test): SCCACHE_IDLE_TIMEOUT=60 in the test environment, shorter than the first start of a new program under load"
     - "code (test): Machine::stats() invents zeros for a failed call; waits count calls, not the state"
     - "code (product, not a cause of these failures): CRSH and stats requests do not reset the idle time of the server"
@@ -50,6 +50,22 @@ reproduction: cargo test -p slicecache --test setup on a machine with load 80 to
 started: seen in PR #140 (2026-12); also on develop before PR #140
 
 ## Eliminated
+
+- hypothesis: the store open is slow under load, so the stats socket (bound after the open) is not there in time
+  evidence: slc-TlCpPQ stored its 2 puts 2.7 s and 4.5 s after the server start; slc-IDxlgx its 4 puts within 8 s. The store was open long before the first stats call.
+  timestamp: 2026-12-28T08:31:30Z
+
+- hypothesis: the product `slicecache stats` gives zeros when it is slow or times out
+  evidence: src/client.rs has no time limit and no default value; every failed call in the logs is exit 2 with "no slicecache daemon listens" on stderr and empty stdout. The zeros came from the test helper Machine::stats().
+  timestamp: 2026-12-28T08:32:30Z
+
+- hypothesis: the first start is slow because the pages of the new file come from the disk
+  evidence: a full copy with `cat` (pages in the cache) was as slow as an APFS clone (1.08 s and 1.42 s against 1.32 s and 1.58 s); a second hard link to a checked inode was fast (0.24 s).
+  timestamp: 2026-12-28T08:11:00Z
+
+- hypothesis: the 4-byte fake helper itself is slow to start under load
+  evidence: through execvp and /bin/sh it ended with 126 in 0.02 s at load 70; in the warm log it ended in 0.01 to 0.17 s and was TimedOut only because it "had 0.00s left"; 25 of 25 runs of the new unit test (3 s limit) passed at load 337 to 399.
+  timestamp: 2026-12-28T08:12:30Z
 
 ## Evidence
 
@@ -163,16 +179,48 @@ root_cause: |
 fix: |
   Product: warm() takes a limit and starts its own clock; install_from() (the source folder and the limit are parameters, so a unit test can call it) gives each program its own WARM_LIMIT; sccache_fault() is the warning of the sccache warm run as a small function. WARM_LIMIT stays 30 s.
   Tests: SCCACHE_IDLE_TIMEOUT 1800 (only a backstop; Drop stops the server); Machine::stats() gives Err(status + stderr) for a failed call; wait_until() runs the installed slicecache once with no limit (warm_up), then waits up to 150 s for the state (the server gives up a put at the latest 120 s after its start) and shows the last error; wait_for() uses it; setup_ccache_gives_remote_hits_... waits for 2 puts; the_installed_... allows only the "did not end within" line about sccache; the out-of-date comment about plan 09-03 is replaced.
-verification: |
-  signal 1 (reproduction before the fix): baseline on 14d1035 at load 224 to 242 - the same 5 tests failed; run with logs at load 232 to 266 - the same 5 failed, with the times above.
-  signal 2 (red without the fix): unit test a_slow_first_sccache_does_not_take_the_time_of_the_helper_check failed on install_from with the shared deadline ("the helper cannot run: ()"), passed after the fix. It needs no load, and it fails again if the deadline is shared again.
-  signal 3 (regression, committed tree f0dc1d0): `cargo test -p slicecache --test setup` 3 times under load -
-    run 1: load 291.76 before, 295.72 after: 23 passed, 0 failed (267 s)
-    run 2: load 279.26 before, 417.26 after: 23 passed, 0 failed (269 s)
-    run 3: load 435.95 before, 281.61 after: 23 passed, 0 failed (260 s)
-  signal 4: `cargo test -p slicecache --lib` 122 passed; `cargo fmt --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean.
-  signal 5 (no test servers left): no process from /tmp/slc-* after the runs.
-  oracle_type: specified (setup --ccache must fail when the helper cannot run; stats must give the numbers or the error)
+verification:
+  reproduction_before_fix: "baseline on 14d1035 at load 224 to 242: the same 5 tests failed; run with logs at load 232 to 266: the same 5 failed, with the times above"
+  target_test: { result: pass, note: "unit test setup::tests::a_slow_first_sccache_does_not_take_the_time_of_the_helper_check green; 25 of 25 runs at load 337 to 399 while the setup binary ran; the 3 failing integration groups pass under load (below)" }
+  mutation_check: { result: skipped, reason_if_skipped: "no Stryker or cargo-mutants in this Rust workspace", mutant_killed: "by hand: the fix-site mutant (one deadline for all warm runs) is the code before the fix, and the driving test was red on it" }
+  no_op_deletion: { result: flagged, deletion_justified_by_rca: true, note: "the product diff adds behavior (own clock per run). The test diff narrows one assertion in the_installed_...: it allowed no line about sccache, and now allows only the 'did not end within' warning, which the product prints by design when the scan is slower than 30 s (cause A'); a new unit test a_new_sccache_that_runs_gets_no_warning keeps 'silent when it works'. The test diff also removes the zero default of Machine::stats(), which makes failures visible (stronger)." }
+  adjacent_tests: { result: pass, suites_run: ["cargo test -p slicecache --lib (122 passed)", "cargo test -p slicecache --test setup (23 passed, 4 runs under load)", "cargo fmt --check", "cargo clippy --workspace --all-targets -- -D warnings"] }
+  revert_and_reconfirm: { result: pass, bug_returned_on_revert: true, fixed_on_reapply: true, note: "the driving unit test ran first on install_from with the shared deadline (red), then with the fix (green); no git revert run, because the test came in the same commit as the fix" }
+  loaded_runs_committed_tree: |
+    run 1 (f0dc1d0): load 291.76 before, 295.72 after: 23 passed, 0 failed (267 s)
+    run 2 (f0dc1d0): load 279.26 before, 417.26 after: 23 passed, 0 failed (269 s)
+    run 3 (f0dc1d0): load 435.95 before, 281.61 after: 23 passed, 0 failed (260 s)
+    run 4 (f0dc1d0, with the 25-run unit loop at the same time): load 398.76 before: 23 passed, 0 failed (277 s)
+  leftovers: "no test server from /tmp/slc-* after the runs (the idle backstop is now 1800 s, so this was checked)"
+  oracle_type: "specified (setup --ccache must fail when the helper cannot run; stats gives the numbers or the error)"
+  guardrail_verdict: accepted
 files_changed: [crates/slicecache/src/setup.rs, crates/slicecache/tests/setup.rs]
+five_whys: |
+  (A) setup_ccache_stops_when_the_helper_cannot_start, product
+    1. Why did `setup --ccache` succeed with a helper that cannot run? check_helper() got Warm::TimedOut, and TimedOut is only a warning, also for a Required helper.
+    2. Why TimedOut, when the fake helper ends in 0.02 s? Its warm run had 0.00 s left: install() made one deadline (start + 30 s) for all warm runs.
+    3. Why was no time left? The warm run of the new sccache before it took all 30 s.
+    4. Why did that run take 30 s? macOS scans each new executable file at its first start (XprotectService: +2.6 s CPU per start of the debug sccache); on a busy machine the scan waits for CPU, and the test binary starts about 70 new copies at once.
+    5. Why could one program take the time of another? The deadline belonged to the install, not to the run. Root cause: a shared deadline; the scan is only the trigger.
+  (A') the_installed_setup_ccache_stops_when_the_installed_helper_cannot_start, test
+    1. Why did it fail? stderr of the plain setup had a line about sccache.
+    2. Why? The warm run of the new sccache did not end within 30 s, and setup printed its warning.
+    3. Why did it not end? The macOS scan of the new 96 MB debug copy took longer than 30 s at load 230+, with about 70 other new copies in the queue.
+    4. Why is that not a product fault? A real install copies release programs (26 MB sccache: 3.5 to 8.3 s at load 240 to 266), and the warning is correct when the scan is slower; the kill does not stop the scan.
+    5. Why did the test fail then? It required silence, which depends on the speed of the machine. Root cause: an assertion on wall-clock speed; silence when the warm run works is now a unit test.
+  (B) one_command_... and cmake_..., test
+    1. Why "puts is not 2: null"? Each of the 200 `stats` calls failed: "no slicecache daemon listens".
+    2. Why no daemon? The server had ended: "shutting down due to being idle", 60 s after the last compile.
+    3. Why 60 s with no request? The first `slicecache stats` call took 104 to 106 s: the first start of the newly installed `slicecache` waits for the macOS scan.
+    4. Why did the server not see the stats calls? Only sccache requests reset the idle time; requests on the slicecache socket do not, and the call was still in its first start.
+    5. Why did the test depend on that time? It set SCCACHE_IDLE_TIMEOUT=60 as a guard against leftover servers, shorter than one first start under load, and it counted calls instead of waiting for the state. Root cause: a test time limit below the time of a first start; the puts were stored 2.7 to 8 s after the server start.
+  (C) setup_ccache_gives_remote_hits_..., test
+    1. Why was puts < 2? Machine::stats() gave the default {hits, misses, puts = 0}.
+    2. Why the default? The call failed (exit 2, "no slicecache daemon listens"), and the helper turned any failure into zeros.
+    3. Why did it fail? The server, started by hand with idle 60 s, ended 60 s after its start, while the first start of the new `slicecache` (72 s) still ran.
+    4. Why did the ccache compiles not keep it? They go through the CRSH socket, which does not reset the idle time of sccache.
+    5. Why did the test read once? It took one sample with no wait, and the helper hid the error. Root cause: a test helper that turns an error into a count, plus the idle time of (B).
 open_defect: |
   The idle time of the sccache server (SCCACHE_IDLE_TIMEOUT; default 600 s when a cargo or CMake build starts the server) is reset only by sccache requests. ccache requests on the CRSH socket and requests on the slicecache socket (`stats`, `put`, `get`) do not reset it (evidence: slc-zYF0Kr, idle end 60 s after the start although ccache used the server). A user whose server a cargo build started, and who then builds only with ccache for more than 600 s, loses the server during the build; the helper then starts a new one (src/ccache_helper/owner.rs), which opens the store again, and requests in that time can miss. Not fixed here: it needs a hook in the sccache fork (third_party/sccache) so that slicecache can report activity to the server, and this task may not push the submodule. The helper starts its own server with SCCACHE_IDLE_TIMEOUT=0, so a ccache-only user is not hit.
+open_defect_2: |
+  A copy of our `sccache` with another file name (for example `sccache1`) acts as a compiler wrapper because of its name (sccache treats argv[0] that is not "sccache" as the compiler). Its `--version` call then sends a compile of itself to the running server; the server probes the "compiler" with `-vV`, which is the same program again, and so on. In the wrong first experiment, 32 probe processes (then 33 of `sccache2`) waited below the real server with no time limit, about 00:06 to 01:16 local time (08:06 to 09:16 UTC). They used no CPU, but they probably held compile slots of the real server (32 on this 32-CPU machine); a real client (`sccache .../clang++`, pid 1128) had run for 15:57 at the second kill and ended after it. Builds and timed measurements of other work on this machine in that time can be slower than normal. Not fixed here (sccache fork).

@@ -472,8 +472,8 @@ enum Warm {
 
 /// Run the new `program` one time with `args`, so that the first start of a new file is over
 /// before a build starts it. On macOS that start waits for a scan of the new file
-/// (XprotectService), which runs at a low priority: on a busy machine it can take longer than
-/// the 10 s that ccache waits for its helper. A kill does not stop the scan; its result stays.
+/// (XprotectService); on a busy machine it can take longer than the 10 s that ccache waits for
+/// its helper. A kill does not stop the scan; its result stays.
 /// The program runs with no variables, so it cannot touch the state of the user, and is killed
 /// when it runs longer than `limit`. Each call has its own time: a slow first program must not
 /// take the time of the next one.
@@ -895,7 +895,7 @@ mod tests {
     }
 
     /// The first start of a new sccache can take all of its time (on macOS, a check of the new
-    /// file that waits for the CPU on a busy machine). The check of the helper after it must
+    /// file that is slow on a busy machine). The check of the helper after it must
     /// still get time of its own.
     #[test]
     fn a_slow_first_sccache_does_not_take_the_time_of_the_helper_check() {
