@@ -100,10 +100,11 @@ One pair ran on 2026-12-27 from 21:44 to 22:10 UTC (slicecache, then stock sccac
 | stock sccache 0.21.0 | 720.9 | 1,729.0 | 151.4 | 0.00 | 53.4 | 1,524.1 | 201.1 / 168.6 | 184.8 | 23.7 (flag) | yes |
 
 - **Verdict: one pair cannot tell.** G for CPU is +0.7% (the band of "the gap was noise") and G for wall is +6.2% (between the bands); when the two G values are in different bands, this report gives "one pair cannot tell" (a reading fixed before the run), here with the load flag (mean loads 161.1 and 184.8, a difference of 23.7, more than 8).
+- The owner confirmed on 2026-12-27 that this verdict stays "one pair cannot tell" and that the load-flag rule (commit a941014) stays.
 - The CPU gap of the matrix (+20%) is not in this pair: of the +11.3 s that is left, the largest part is the compiler (+49.2 s, about 3% of the CPU of the child processes at different loads, which the profile cannot tie to slicecache code), and the server's own CPU goes the other way (−39.3 s).
 - The server's own CPU is lower with slicecache (14.2 s against 53.4 s), because 84% of the busy samples of stock sccache are in `key` (its preprocessor cache mode hashes the headers), so the release profile of stock sccache (`lto = true`, `codegen-units = 1`) does not make slicecache slower here.
 - For the wall time, the candidate is the cache write, which both servers complete before they send a result: summed over the 437 puts it takes 76.6 s with slicecache (71.8 s of it in `sync`, `File::sync_all` that waits in `fcntl`) against 0.5 s with stock sccache, and the `compile` stage sums are 2,598 s against 2,483 s (elapsed time over 4 parallel jobs, not CPU).
-- 81% of the busy samples of slicecache (in `sync` and `index`) are waits in `fcntl` (the sync of the store and the commit of the redb index), not CPU.
+- The sample split counts waits in `fcntl` as idle, not busy. In the slicecache sample, 2,245 samples wait in `fcntl` (the sync of the store and the commit of the redb index); before this rule they were 81% of the busy samples. The 514 busy samples that are left are: `other` 37.7%, `key` 27.8%, `sync` 20.0%, `store_write` 12.3% and `index` 2.1%. The shares of stock sccache do not change (2,928 busy samples, `key` 84%).
 - One pair on one Mac at loads of 157 to 201 (not a quiet machine) cannot separate these causes from the noise of the load.
 
 ## Results: clang2rust warm hits
@@ -126,18 +127,18 @@ Table 1. Timed stages, mean per hit (elapsed time, from the stage records and th
 | Unpack in sccache | `other`: the "Cache hit" time of sccache minus the get time of the daemon | 0.01 | 0.0 |
 | Output write | `extract`: sccache writes the object files of the hit | 13.5 | 32.1 |
 
-Table 2. Sampled shares of the CPU of the server (one `sample` of the server, 15 s from 2 s after the start; 2,476 busy samples). These are shares of a sampling profile, not timed stages. A share times the read time gives only an estimate.
+Table 2. Sampled shares of the CPU of the server (one `sample` of the server, 15 s from 2 s after the start; 2,372 busy samples). These are shares of a sampling profile, not timed stages. A share times the read time gives only an estimate.
 
 | Part | Samples | Share of the store read region | Share of all busy samples |
 |---|---|---|---|
-| Store read region (all) | 1,813 | 100% | 73.2% |
-| Decode (zstd) | 684 | 37.7% | 27.6% |
-| Check (BLAKE3) | 356 | 19.6% | 14.4% |
-| IO (`read`, `pread`) | 203 | 11.2% | 8.2% |
-| Copy (`memcpy`, `memmove`) | 86 | 4.7% | 3.5% |
-| Other code in the store read (with 31 samples of allocation) | 484 | 26.7% | 19.5% |
+| Store read region (all) | 1,756 | 100% | 74.0% |
+| Decode (zstd) | 684 | 39.0% | 28.8% |
+| Check (BLAKE3) | 356 | 20.3% | 15.0% |
+| IO (`read`, `pread`) | 203 | 11.6% | 8.6% |
+| Copy (`memcpy`, `memmove`) | 86 | 4.9% | 3.6% |
+| Other code in the store read (with 31 samples of allocation) | 427 | 24.3% | 18.0% |
 
-The other regions of the sample are `other` 11.8% (code outside the named regions, of which 80 samples are copies), `key` 9.6% (the key work inside the server), `extract` 5.3% (the output write) and `sync` 0.0%. The busy samples include some waits that the split does not count as idle: 56 lock waits (`__psynch_mutexwait`, in the store read) and 47 `fcntl` calls (in `other`), together 4% of the busy samples; only 1 sample is in `sync`.
+The other regions of the sample are `other` 10.4% (code outside the named regions, of which 80 samples are copies), `key` 10.0% (the key work inside the server), `extract` 5.5% (the output write) and `sync` 0.0% (1 sample). The split counts lock waits (`__psynch_mutexwait`) and waits in `fcntl` as idle: here 57 lock waits (in the store read) and 47 `fcntl` waits (in `other`, in `File::sync_all` under the shared folder of the store, not in a put). Before this rule they were 4% of the busy samples (2,476).
 
 Store write of the fill (411 puts, mean entry 24.9 MB, from the stage records of the fill row). This is the store side of a write, not the output write of a hit:
 
@@ -147,8 +148,8 @@ Store write of the fill (411 puts, mean entry 24.9 MB, from the stage records of
 | Sync (`sync_us`) | 799.8 | 182.8 | 1,851.9 |
 
 - The largest part of the server time of a hit is the preprocessor run for the key: 1.45 s of the 1.65 s per hit is the CPU of its child processes.
-- The server itself uses 0.195 s of CPU per hit, and 73% of its busy samples are in the store read.
-- In the store read, decode (zstd) is the largest part (38%), then check (BLAKE3, 20%), and then IO (11%); copies are small (5%).
+- The server itself uses 0.195 s of CPU per hit, and 74% of its busy samples are in the store read.
+- In the store read, decode (zstd) is the largest part (39%), then check (BLAKE3, 20%), and then IO (12%); copies are small (5%).
 - The store reads each entry two times (read pass 1 and 2), 139 ms per hit together (elapsed, at load 313), and the output write takes 14 ms.
 - So a faster read path can save at most about 0.15 s of the 1.65 s; the key is the large part.
 
@@ -176,10 +177,14 @@ Mean per hit (elapsed time, from the server log and the stage records):
 | Unpack in sccache | `other` | 482 | 3.2 | 4.2 |
 | Output write | `extract`: sccache writes the outputs of the hit | 493 | 8.6 | 15.7 |
 
-The sampled shares of the server itself (one `sample`, 30 s from 10 s after the start; shares of a sampling profile, not timed stages) are: `other` 45%, store read 27%, `key` 22% and `extract` 6% of 3,041 busy samples. 856 of the 1,378 samples in `other` are lock waits (`__psynch_mutexwait`), which the split counts as busy, not idle, and 281 samples in `other` and `key` start the rustc runs (`posix_spawn`).
+The sampled shares of the server itself (one `sample`, 30 s from 10 s after the start; shares of a sampling profile, not timed stages) are: store read 38.3%, `key` 31.7%, `other` 21.2%, `extract` 8.7% and `index` 0.1% of 2,101 busy samples. The split counts 863 lock waits (`__psynch_mutexwait`) and 77 `fcntl` waits as idle; before this rule they were busy samples, almost all in `other` (then 45% of 3,041 busy samples). 281 samples in `other` and `key` start the rustc runs (`posix_spawn`).
 
 - The largest part of a Rust hit is the dep-info rustc run: 268 ms of the 273 ms of the key.
 - The Rust stages of the key run at the same time (`try_join!`), so the dep-info run, the file-names run and the extern hashing (268, 92 and 34 ms) do not add up to the key time; the key waits for the longest stage.
 - The store time is small next to the key: the two read passes take 60 ms per hit, and the output write takes 9 ms.
 - The children of the server (the rustc runs that it starts) use 0.27 s of the 0.49 s of server time per hit.
 - At this load (mean 234.7) the key takes 273 ms per hit, and the research value of about 80 ms in `generate_hash_key` comes from another run at another load, so this run does not show if the time of the key changed.
+
+## Known limit (not fixed)
+
+In profile mode the `cc` crate does not send C compiles through the wrapper, because the file name of the wrapper is `client-time.sh`, not `sccache`. So the SliceFS warm build has 494 hits against 565 in the matrix, and the time per hit in this report is not the same measure as the time per hit in the matrix.
