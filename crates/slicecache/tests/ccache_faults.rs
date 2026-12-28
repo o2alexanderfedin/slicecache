@@ -42,6 +42,12 @@ fn sandbox() -> Option<CppSandbox> {
     std::fs::create_dir(&run).unwrap();
     cache.env("XDG_RUNTIME_DIR", run);
     cache.use_ccache_helper(Path::new(HELPER));
+    // The default mode, lazy: a put does not wait for the sync of the store. In immediate mode a
+    // put waits for a flush of the disk; while other processes flush the same disk, that took up
+    // to 3.4 s (two flushes) in .planning/debug/timings-and-put-stall-under-load.md, and a
+    // first write could pass the 8 s of the helper. No test here needs a put that is durable
+    // before its ack.
+    cache.env("SLICECACHE_DURABILITY", "lazy");
     // A first start of a new program file can take longer than the 10 s of ccache on macOS.
     warm_up(Path::new(HELPER));
     warm_up(&Path::new(HELPER).with_file_name("sccache"));

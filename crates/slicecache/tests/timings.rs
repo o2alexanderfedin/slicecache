@@ -196,8 +196,8 @@ impl Project {
             .env("SLICECACHE_STORE", self.sandbox.path("store"))
             .env("SCCACHE_CACHE_LINKED", "0")
             .env("SLICECACHE_TIMINGS", self.timings())
-            // The default mode of durability depends on the OS; these tests read the stages of
-            // immediate puts.
+            // The default mode of durability is lazy; these tests read the stages of immediate
+            // puts.
             .env("SLICECACHE_DURABILITY", "immediate");
         if let Some(toolchain) = std::env::var_os("RUSTUP_TOOLCHAIN") {
             c.env("RUSTUP_TOOLCHAIN", toolchain);

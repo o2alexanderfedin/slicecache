@@ -87,8 +87,9 @@ impl CppSandbox {
             .env("SCCACHE_CONF", self.path("sccache.conf"))
             // Short, because the sandbox is below /tmp.
             .env("TMPDIR", self.path("tmp"))
-            // The default mode of durability depends on the OS. A test that wants lazy puts
-            // sets lazy itself with `env`, which comes later and wins.
+            // The default mode of durability is lazy. The tests use immediate, so that a put is
+            // in the index when it is acknowledged; a test that wants lazy puts sets lazy
+            // itself with `env`, which comes later and wins.
             .env("SLICECACHE_DURABILITY", "immediate");
         c.envs(self.extra.iter().map(|(name, value)| (name, value)));
         c

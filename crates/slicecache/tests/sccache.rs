@@ -61,8 +61,8 @@ impl Project {
         // Tests change the first entry and remove the last one.
         let env = vec![
             ("SLICECACHE_STORE", text(&sandbox.path("store"))),
-            // The default mode of durability depends on the OS. A test that wants lazy puts
-            // sets lazy itself: a later entry wins.
+            // The default mode of durability is lazy. The tests use immediate; a test that
+            // wants lazy puts sets lazy itself: a later entry wins.
             ("SLICECACHE_DURABILITY", "immediate".into()),
             // Only libraries, so the counts are the same on each system.
             ("SCCACHE_CACHE_LINKED", "0".into()),
