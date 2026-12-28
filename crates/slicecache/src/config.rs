@@ -27,6 +27,24 @@ const SYNC_INTERVAL_MS: u64 = 1000;
 /// waits for its batch, so a disk that stalls cannot make the pending puts grow without end.
 const SYNC_MAX_PENDING: usize = 256;
 
+/// The default mode on Linux: the `Linux default:` line of docs/measurements/durability.md (a
+/// test checks this). The median group sync there is 11.55 ms on an OrbStack VM (btrfs), above
+/// the 10 ms rule of that page, and the owner chose lazy on 2026-12-27 also because a lost put
+/// is only a miss.
+const LINUX_DEFAULT: DurabilityMode = DurabilityMode::Lazy;
+
+/// The mode when no flag, variable or file sets it, for the OS name `os`
+/// (`std::env::consts::OS`). macOS: lazy (the median group sync is 82.47 ms with
+/// `F_FULLFSYNC`). Linux: [`LINUX_DEFAULT`]. Other systems: immediate, because no sync time is
+/// measured for them.
+fn default_durability(os: &str) -> DurabilityMode {
+    match os {
+        "macos" => DurabilityMode::Lazy,
+        "linux" => LINUX_DEFAULT,
+        _ => DurabilityMode::Immediate,
+    }
+}
+
 /// With no size limit set, the cache may use this share of the disk space that it can have
 /// (what it uses and what is free), but at least 10 GiB and at most 200 GiB. One large build
 /// makes more than 10 GiB.
@@ -451,9 +469,10 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
     if max_pending == 0 {
         bail!("the setting sync_max_pending must be at least 1");
     }
-    let durability = match args.durability.or(file.durability) {
-        None | Some(DurabilityMode::Immediate) => Durability::Immediate,
-        Some(DurabilityMode::Lazy) => Durability::Lazy {
+    let mode = args.durability.or(file.durability);
+    let durability = match mode.unwrap_or_else(|| default_durability(std::env::consts::OS)) {
+        DurabilityMode::Immediate => Durability::Immediate,
+        DurabilityMode::Lazy => Durability::Lazy {
             interval: Duration::from_millis(interval),
             max_pending,
         },
