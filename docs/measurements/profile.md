@@ -52,6 +52,7 @@ The function `measure_gate MINUTES` in [lib.sh](../../scripts/measure/lib.sh) ru
 - The gate refuses when the interval from now to now + MINUTES overlaps 00:00 to 06:00 local time (`MEASURE_QUIET_HOURS`). The clang2rust night run uses the Mac at that time.
 - When the 1-minute load is above `LOAD_START` = 24, the gate waits in steps of 60 s, at most `GATE_WAIT_MIN` = 30 minutes. Then the build starts at any load, and the row records the load. The load never makes the gate refuse.
 - `MEASURE_NO_LOAD_WAIT=1` skips this wait. The owner decided on 2026-12-27 that the Mac is almost always busy, so each build starts at once at any load; `profile.sh` sets it by default. The quiet hours and the check for other measurements stay.
+- After each gated build, the script checks the clock again (`measure_overrun`). When the build ran into the quiet hours, because its expected minutes were too few, the script writes the reason to `gate-overrun.txt` in its work folder and starts no further build, and `profile.sh` stops.
 - When the gate refuses, the driver stops. It writes the reason and the UTC time to `gate-refused.txt` in its work folder, and it tells which steps ran. It runs no further step and does not retry. The owner decides on a new run.
 - No build is repeated.
 
@@ -111,7 +112,8 @@ One pair ran on 2026-12-27 from 21:44 to 22:10 UTC (slicecache, then stock sccac
 
 One hit set ran on 2026-12-28 from 00:36 to 00:38 UTC (commit c1 of clang2rust, with the tests; 4 jobs at nice 15; rows in [profile/clang2rust.jsonl](profile/clang2rust.jsonl)).
 
-- **The set.** K = 64 outputs of the default build, taken at equal steps from the sorted list, with the owner's choice "sampled-fill". The fill built these 64 outputs into an empty store. In CMake with Ninja an object waits for the libraries that its target links, so the fill compiled 411 files (411 misses and 411 puts in 2 h, at load 148 to 262), not 64. The fill row is not a timed result.
+- **The set.** K = 64 outputs of the default build, taken at equal steps from the sorted list, with the owner's choice "sampled-fill". The fill built these 64 outputs into an empty store. In CMake with Ninja an object waits for the libraries that its target links, so the fill compiled 411 files (411 misses and 411 puts in 2 h, at load 148 to 262), not 64. The fill row is not a timed result. It keeps n = 64 and is not valid ("hits + misses != N - not_cached"), because the harness then set n to K.
+- **The gate time of the fill.** The gate got 20 minutes for the fill (the time of 64 compiles), but the fill ran 7,179 s (about 120 minutes) for 411 compiles. It ran from 14:36 to 16:36 local time, so it did not touch the quiet hours. The harness is fixed for later runs: `cmake-front.sh hits-fill` counts the cache compiles that `ninja -t commands` lists for the K outputs, uses that count as n of the row, and gives the gate the minutes scaled to that count.
 - **The hit set.** 64 hits and 0 misses. The row and its profile are valid. Wall 80.3 s, at load 303.6 before and 322.0 after (mean 312.8).
 - **Entry size.** The mean entry of the set is 16.6 MB, and the 90th percentile is 36.6 MB. The mean of the full build is 16.5 MB.
 - **Server time per hit.** 1.65 s (105.3 s for 64 hits): 1.45 s is in the children of the server, and 0.195 s is the CPU of the server itself. On a hit, the children are the preprocessor runs for the key. The matrix value is 1.23 s, from another run at 8 jobs.

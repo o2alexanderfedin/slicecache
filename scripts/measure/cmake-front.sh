@@ -38,7 +38,9 @@
 #             the arms; the objects of the two folders must be equal (WORK/ident.json)
 #   hits-fill (plan 11-05) as cold up to the configure (fresh store and build folder, c1), then
 #             K = SAMPLE_K outputs of the default build (sorted, every m-th, m = floor(N / K)) go
-#             to hits.txt (PUBLIC=0: private/hits.txt), and only they are built; row n = K
+#             to hits.txt (PUBLIC=0: private/hits.txt), and they are built with what they wait
+#             for: row n = the cache compiles that ninja lists for them (more than K). In profile
+#             mode EXPECT_MIN is the time of K compiles; the gate gets it scaled to n
 #   hits-warm needs hits.txt and the store of hits-fill (or, with HITS_FROM_COLD=1, the store and
 #             build folder of cold: the list is made then, SAMPLE_K=0 means all outputs); deletes
 #             the K objects and builds them again with a fresh server; valid needs K hits, 0 misses
@@ -231,9 +233,12 @@ raw_new() {
   RAW=$base/$name
   mkdir -p "$RAW/client-times"
 }
-# gate_now: measure_gate just before a timed build; a refusal stops the script.
+# gate_now: measure_gate just before a timed build; a refusal stops the script. After a build
+# that ran into the quiet hours (gate_after_build wrote WORK/gate-overrun.txt), it refuses too.
+GATE_OVERRUN=0
 gate_now() {
   local out rc=0
+  [ "$GATE_OVERRUN" != 1 ] || die "an earlier build ran into the quiet hours (see $WORK/gate-overrun.txt); no further build"
   out=$(measure_gate "$EXPECT_MIN" --no-wait) || rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   if [ "$rc" != 0 ]; then
@@ -627,7 +632,7 @@ print(n)
 # build BUILDDIR NAME [TARGET...]: timed build step; writes $T/time and the log. TARGETs (ninja
 # only) build just those outputs (hits-fill, hits-warm).
 build() {
-  local log=$LOGS/$2.log bdir=$1 sampler="" t0
+  local log=$LOGS/$2.log bdir=$1 sampler="" t0 hm0
   shift 2
   if [ "$PROFILE" = 1 ]; then
     [ -n "$RAW" ] || raw_new
@@ -639,6 +644,7 @@ build() {
   uptime | sed 's/.*load average[s]*: //' >"$T/load-before"
   host_load >"$T/host-load-before"
   t0=$(date +%s)
+  hm0=$(date +%H:%M)
   if [ "$PROFILE" = 1 ] && [ "$SAMPLE_SECS" -gt 0 ] && [ -n "$SERVER_REAL" ]; then
     (
       sleep "$SAMPLE_AT"
@@ -648,6 +654,9 @@ build() {
     sampler=$!
   fi
   build_timed "$@"
+  if [ "$PROFILE" = 1 ]; then
+    gate_after_build "$hm0" "$t0" "$WORK/gate-overrun.txt" "cmake-front.sh, project $PROJECT, step $CUR_STEP" || GATE_OVERRUN=1
+  fi
   if [ -n "$sampler" ]; then
     # The build ended before SAMPLE_AT: end the wait of the sampler (its sleep, a child of the
     # sampler pid); the sampler then sees build.done and exits. Else wait for the sample.
@@ -1153,9 +1162,10 @@ hits_pick() {
 }
 hits_file() { if [ "$PUBLIC" = 1 ]; then echo "$WORK/hits.txt"; else echo "$WORK/private/hits.txt"; fi; }
 
-# hits-fill: as cold up to the configure, then only the K sampled outputs are built.
+# hits-fill: as cold up to the configure, then the K sampled outputs are built (with the
+# compiles that they wait for).
 step_hits_fill() {
-  local k list
+  local k list fill_n
   list=$(hits_file)
   need_space
   src_prepare
@@ -1168,12 +1178,21 @@ step_hits_fill() {
   git -C "$SRC" checkout -qf "$(commit_of 1)"
   configure "$SRC" "$B1" "$SCCACHE"
   k=$(hits_pick "$B1" "$SAMPLE_K" "$list")
-  echo "hits-fill: $k sampled outputs"
+  # Ninja also builds what the K outputs wait for (the order-only dependencies of their
+  # targets), so the fill runs more compiles than K: count the calls of the cache client in the
+  # commands of the targets. They are n of the row, and the gate gets minutes for them.
+  # shellcheck disable=SC2046
+  fill_n=$(ninja -C "$B1" -t commands $(cat "$list") | grep -cF -- "$SCCACHE " || true)
+  [ "${fill_n:-0}" -ge "$k" ] || die "hits-fill: ninja lists $fill_n cache compiles for $k outputs"
+  if [ "$PROFILE" = 1 ]; then
+    EXPECT_MIN=$(scale_minutes "$EXPECT_MIN" "$k" "$fill_n") || die "hits-fill: cannot scale EXPECT_MIN"
+  fi
+  echo "hits-fill: $k sampled outputs, $fill_n compiles with their dependencies${EXPECT_MIN:+, expected $EXPECT_MIN min}"
   server_start
   "$SCCACHE" --zero-stats >/dev/null 2>&1
   # shellcheck disable=SC2046 # one output per line, no spaces in the outputs of CMake
   build "$B1" hits-fill $(cat "$list")
-  ROW_N=$k
+  ROW_N=$fill_n
   row hits-fill c1 "$B1" cache "sample_k=$k"
   touch "$WORK/hits-fill.done"
 }

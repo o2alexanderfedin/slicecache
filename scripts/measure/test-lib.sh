@@ -126,6 +126,17 @@ check "measure_gate quiet hours 22-02 at 23:00" 1 "quiet hours" \
 check "measure_gate quiet hours 22:30-02 at 12:00" 0 "" \
   env GATE_NOW_HM=12:00 MEASURE_QUIET_HOURS=22:30-02 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 
+# --- measure_overrun and scale_minutes (WR-03) ---
+check "measure_overrun 22:30 + 120 min ran into 00-06" 1 "ran into the quiet hours 00-06" measure_overrun 22:30 120
+check "measure_overrun 22:30 + 60 min ends before 00:00" 0 - measure_overrun 22:30 60
+check "measure_overrun 05:50 + 5 min in the quiet hours" 1 "quiet hours" measure_overrun 05:50 5
+check "measure_overrun with quiet hours none" 0 - env MEASURE_QUIET_HOURS=none "$BASH" -c ". '$HERE/lib.sh'; measure_overrun 23:00 600"
+check "measure_overrun bad start time" 1 "not HH:MM" measure_overrun 25:00 5
+check "scale_minutes 20 for 64, 411 compiles" 0 "129" scale_minutes 20 64 411
+check "scale_minutes never below the given minutes" 0 "20" scale_minutes 20 64 10
+check "scale_minutes K 0 keeps the minutes" 0 "20" scale_minutes 20 0 411
+check "scale_minutes needs whole numbers" 2 "usage" scale_minutes 20 x 411
+
 # --- measure_gate: load ---
 t0="$(date +%s)"
 check "measure_gate load 30, 0-minute wait" 0 "start at load 30 after a 0-minute wait" \

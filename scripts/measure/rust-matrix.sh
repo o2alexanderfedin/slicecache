@@ -248,7 +248,7 @@ toolchain_text() { { rustc -V; cargo -V; uname -sm; } | tr '\n' ';'; }
 # build DIR NAME: the timed build in DIR with its target folder DIR/target; then the stats of the
 # server, the server stopped (its time in $T/server-time) and the disk bytes of the cache.
 build() {
-  local dir=$1 log=$LOGS/$2.log wrapper=$PROG sampler="" t0
+  local dir=$1 log=$LOGS/$2.log wrapper=$PROG sampler="" t0 hm0
   rm -f "$T"/time "$T"/server-time "$T"/stats.json "$T"/slicecache.json "$T"/tests.json "$T"/cache-kib
   rm -f "$T"/profile.json "$T"/raw.txt
   export CARGO_TARGET_DIR=$dir/target
@@ -271,6 +271,7 @@ build() {
   uptime | sed 's/.*load average[s]*: //' >"$T/load-before"
   host_load >"$T/host-load-before"
   t0=$(date +%s)
+  hm0=$(date +%H:%M)
   if [ "$PROFILE_BUILD" = 1 ] && [ "$SAMPLE_SECS" -gt 0 ] && [ -n "$SERVER_REAL" ]; then
     (
       sleep "$SAMPLE_AT"
@@ -281,6 +282,9 @@ build() {
   fi
   (cd "$dir" && RUSTC_WRAPPER=$wrapper /usr/bin/time -p -o "$T/time" \
     cargo build --locked --workspace --all-targets -j "$JOBS" >"$log" 2>&1) || { tail -40 "$log"; die "build $2 failed"; }
+  if [ "$PROFILE_BUILD" = 1 ]; then
+    gate_after_build "$hm0" "$t0" "$WORK/gate-overrun.txt" "rust-matrix.sh, step $CUR_STEP" || GATE_OVERRUN=1
+  fi
   if [ -n "$sampler" ]; then
     # The build ended before SAMPLE_AT: end the wait of the sampler (its sleep, a child of the
     # sampler pid); the sampler then sees build.done and exits. Else wait for the sample.
@@ -306,9 +310,12 @@ build() {
   [ -z "$RAW" ] || profile_run
 }
 
-# gate_now: measure_gate just before a timed build; a refusal stops the script.
+# gate_now: measure_gate just before a timed build; a refusal stops the script. After a build
+# that ran into the quiet hours (gate_after_build wrote WORK/gate-overrun.txt), it refuses too.
+GATE_OVERRUN=0
 gate_now() {
   local out rc=0
+  [ "$GATE_OVERRUN" != 1 ] || die "an earlier build ran into the quiet hours (see $WORK/gate-overrun.txt); no further build"
   out=$(measure_gate "$EXPECT_MIN" --no-wait) || rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   if [ "$rc" != 0 ]; then

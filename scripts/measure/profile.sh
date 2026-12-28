@@ -48,6 +48,9 @@ esac
 EXPECT_SMOKE=${EXPECT_SMOKE:-5}
 EXPECT_ABSEIL_COLD=${EXPECT_ABSEIL_COLD:-25}
 EXPECT_ABSEIL_REF=${EXPECT_ABSEIL_REF:-20}
+# EXPECT_HITS_FILL is the time of K = 64 compiles. The fill also builds what the K outputs wait
+# for (411 compiles in about 120 minutes in plan 11-07), so cmake-front.sh scales it to the
+# compiles that ninja lists before its gate runs.
 EXPECT_HITS_FILL=${EXPECT_HITS_FILL:-20}
 EXPECT_C2R_COLD=${EXPECT_C2R_COLD:-180}
 EXPECT_HITS_WARM=${EXPECT_HITS_WARM:-10}
@@ -100,12 +103,18 @@ call() {
   shift 4
   gate "$min" "$step"
   echo "== profile.sh $MODE: $step ($(now_iso), expected $min min)"
+  rm -f "${wd:?}/gate-overrun.txt"
   EXPECT_MIN=$min WORK=$wd bash "$here/$script" "$@" || rc=$?
   if [ -e "$wd/gate-refused.txt" ] && [ "$wd" != "$W" ]; then
     cp "$wd/gate-refused.txt" "$W/gate-refused.txt"
   fi
   [ "$rc" = 0 ] || stop "step $step failed (exit $rc)"
   DONE="$DONE $step"
+  # The build ran into the quiet hours (its expected minutes were too few): no further step.
+  if [ -e "$wd/gate-overrun.txt" ]; then
+    [ "$wd" = "$W" ] || cp "$wd/gate-overrun.txt" "$W/gate-overrun.txt"
+    stop "step $step ran into the quiet hours (see $W/gate-overrun.txt)"
+  fi
 }
 
 # The rows that a call appended: lines after the first N of FILE.

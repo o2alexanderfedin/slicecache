@@ -364,7 +364,7 @@ _gate_minutes() {
 # 60 s steps above LOAD_START, then lets the build start at any load); 3. quiet hours, with the
 # time after any wait. The load never makes the gate refuse. The gate never retries a build.
 measure_gate() {
-  local minutes="${1:-}" nowait=0 load start waited=0 maxwait now_hm now q qs qe
+  local minutes="${1:-}" nowait=0 load start waited=0 maxwait now_hm now q qse
   case "$minutes" in
     "" | *[!0-9]*)
       echo "usage: measure_gate MINUTES [--no-wait]   (MINUTES: expected duration of the build)" >&2
@@ -415,13 +415,7 @@ measure_gate() {
   # 3. Quiet hours, with the time after any wait.
   q="${MEASURE_QUIET_HOURS:-00-06}"
   [ "$q" = "none" ] && return 0
-  # Exactly one dash, two valid times, and start != end; else refuse (never "no quiet hours").
-  case "$q" in
-    *-*-* | -* | *-) qs="" ;;
-    *-*) qs="$(_gate_minutes "${q%%-*}")" && qe="$(_gate_minutes "${q#*-}")" || qs="" ;;
-    *) qs="" ;;
-  esac
-  if [ -z "$qs" ] || [ "$qs" = "$qe" ]; then
+  if ! qse="$(_gate_quiet "$q")"; then
     echo "gate refused: MEASURE_QUIET_HOURS='$q' is not HH-HH or HH:MM-HH:MM with two different times (or none)"
     return 1
   fi
@@ -433,14 +427,82 @@ measure_gate() {
     now_hm="$(date +%H:%M)"
     now="$(_gate_minutes "$now_hm")"
   fi
-  if awk -v n="$now" -v m="$minutes" -v s="$qs" -v e="$qe" 'BEGIN {
-      if (s == e) exit 1
-      if (e < s) e += 1440
-      for (k = -1; k <= 1; k++)
-        if (n < e + 1440 * k && n + m > s + 1440 * k) exit 0
-      exit 1 }'; then
+  # shellcheck disable=SC2086 # qse is "START END"
+  if _gate_overlaps "$now" "$minutes" $qse; then
     echo "gate refused: quiet hours $q: a build of $minutes minutes from $now_hm local time overlaps them"
     return 1
   fi
   return 0
+}
+
+# _gate_quiet Q: prints "START END" (minutes of the day) of the quiet hours Q (HH-HH or
+# HH:MM-HH:MM). Exactly one dash, two valid times, and start != end; else returns 1.
+_gate_quiet() {
+  local q="$1" qs="" qe=""
+  case "$q" in
+    *-*-* | -* | *-) return 1 ;;
+    *-*) qs="$(_gate_minutes "${q%%-*}")" && qe="$(_gate_minutes "${q#*-}")" || return 1 ;;
+    *) return 1 ;;
+  esac
+  [ "$qs" != "$qe" ] || return 1
+  echo "$qs $qe"
+}
+
+# _gate_overlaps NOW MINUTES START END: true when NOW to NOW + MINUTES (minutes of the day)
+# overlaps START to END, also across 00:00.
+_gate_overlaps() {
+  awk -v n="$1" -v m="$2" -v s="$3" -v e="$4" 'BEGIN {
+    if (e < s) e += 1440
+    for (k = -1; k <= 1; k++)
+      if (n < e + 1440 * k && n + m > s + 1440 * k) exit 0
+    exit 1 }'
+}
+
+# measure_overrun START_HM MINUTES: the check after a build that started at START_HM (local
+# HH:MM) and ran MINUTES minutes. Returns 1 and prints the reason when the build ran into the
+# quiet hours (MEASURE_QUIET_HOURS): its expected minutes were too few, and the driver must stop.
+measure_overrun() {
+  local start q qse
+  q="${MEASURE_QUIET_HOURS:-00-06}"
+  [ "$q" = "none" ] && return 0
+  start="$(_gate_minutes "$1")" || { echo "gate overrun check: start time '$1' is not HH:MM"; return 1; }
+  case "${2:-}" in "" | *[!0-9]*) echo "gate overrun check: minutes '${2:-}' is not a whole number"; return 1 ;; esac
+  qse="$(_gate_quiet "$q")" || { echo "gate overrun check: MEASURE_QUIET_HOURS='$q' is not valid"; return 1; }
+  # shellcheck disable=SC2086 # qse is "START END"
+  if _gate_overlaps "$start" "$2" $qse; then
+    echo "gate overrun: the build from $1 local time ran $2 minutes and ran into the quiet hours $q"
+    return 1
+  fi
+  return 0
+}
+
+# gate_after_build START_HM T0 FILE WHAT: measure_overrun for a build that started at START_HM
+# (local HH:MM) and at epoch second T0. On an overrun it prints the reason, writes it with the
+# UTC time and WHAT (the script and step) to FILE, and returns 1: the caller then starts no
+# further build.
+gate_after_build() {
+  local min out
+  min=$((($(date +%s) - $2 + 59) / 60))
+  out="$(measure_overrun "$1" "$min")" && return 0
+  printf '%s\n' "$out"
+  {
+    printf '%s\n' "$out"
+    echo "time_utc: $(now_iso)"
+    echo "script: $4 (ran; no further build starts)"
+  } >"$3"
+  return 1
+}
+
+# scale_minutes MINUTES K N: the expected minutes of N compiles when MINUTES is the estimate for
+# K of them: ceil(MINUTES * N / K), never below MINUTES. K = 0 keeps MINUTES.
+scale_minutes() {
+  local v
+  for v in "${1:-}" "${2:-}" "${3:-}"; do
+    case "$v" in "" | *[!0-9]*) echo "usage: scale_minutes MINUTES K N (whole numbers)" >&2; return 2 ;; esac
+  done
+  awk -v m="$1" -v k="$2" -v n="$3" 'BEGIN {
+    if (k == 0) { print m; exit }
+    v = m * n / k; c = int(v); if (c < v) c++
+    if (c < m) c = m
+    print c }'
 }
