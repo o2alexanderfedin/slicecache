@@ -121,7 +121,7 @@ max_entry_bytes = 500000000
 - If the cache is already over the limit, for example after you set a lower one, it stays over it until the removal ends.
 - The cache also keeps disk space free for other programs: 10 GiB, or 10% of the disk if that is less. When less is free, the cache removes entries as it does over the limit, but a cache below 1 GiB stays as it is. This is always on, also with no limit.
 - Builds go on during a removal. An entry that a build stores at the moment when it begins can be lost, and is a miss the next time.
-- In lazy sync mode (`--durability lazy`), a get finds a new entry at once, and the entry is on the disk after the sync of its batch or after a graceful stop. A SIGKILL, a crash or a power loss can lose the last batch: those entries are misses, never wrong bytes. See [Durability](durability.md).
+- On macOS and Linux the sync mode is lazy by default (other systems: immediate; `--durability immediate` keeps each put waiting for its sync). In lazy mode a get finds a new entry at once, and the entry is on the disk after the sync of its batch or after a graceful stop. A SIGKILL, a crash or a power loss can lose the last batch: those entries are misses, never wrong bytes. See [Durability](durability.md).
 - You can delete the store folder when the daemon does not run. You lose only the cache.
 - Do not copy the store folder to another machine. It has the key that identifies this machine (`peer.key`), and two machines with the same one do not connect.
 - Use a new folder for the store; the daemon makes it. It refuses a folder that other users can open, and a folder that has other files and is not a slicecache store.
