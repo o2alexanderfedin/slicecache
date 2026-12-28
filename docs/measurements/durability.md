@@ -77,7 +77,7 @@ macOS default: lazy
 ## Caveats
 
 - The Linux number is from an OrbStack virtual disk (btrfs, with `nodatacow` and `nodatasum`) in a VM on a Mac. It is not a bare-metal NVMe disk and not a cloud disk. Those disks can give very different numbers. The mode stays configurable (`durability = "immediate" | "lazy"`).
-- The redb-like row is an estimate: two data syncs per commit (assumption A4 of the Phase 12 research). The exact number of syncs in one default redb commit was not read.
+- The redb-like row is an estimate: two data syncs per commit (assumption A4 of the Phase 12 research). The exact number of syncs in one default redb commit was not read. The Linux decision depends on this estimate: with one data sync per commit, the Linux group would be about 8.7 ms (5.94 + 5.52 / 2), which is below 10 ms and gives immediate.
 - Each OS has one run of 40 groups at a high load of the Mac. The result is not a spread over many runs.
 - The in-daemon reference on macOS is in [profile.md](profile.md): in the abseil pair, 437 puts spent 71.8 s in `sync` (about 164 ms per put, at loads of 157 to 201), and the fill of the clang2rust hit row had a median `sync_us` of 182.8 ms per put. Those puts are larger and sync more than one group of this script.
 
