@@ -831,6 +831,24 @@ mod tests {
         })
     }
 
+    /// Wait in real time until a connect to the socket `path` is refused, as for a server that
+    /// ended. The listener of this process can be closed and still accept for a short time:
+    /// a child that another test forked has a copy of each descriptor of this process until
+    /// its exec, and on a busy machine an exec can take seconds. The virtual clock passes a
+    /// second in a few real milliseconds, so without this wait the request can do its one
+    /// server check in that time and see a server.
+    async fn server_ended(path: &Path) {
+        let start = std::time::Instant::now();
+        while tokio::net::UnixStream::connect(path).await.is_ok() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "{} still accepts 60 s after its listener was closed",
+                path.display()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// Advance the clock in retry steps until the request ends, at most `limit` in all.
     async fn run_until_done<T>(
         clock: &VirtualClock,
@@ -915,6 +933,7 @@ mod tests {
         t.starter.refuse.store(false, Ordering::SeqCst);
         sccache.abort();
         settle().await;
+        server_ended(&t.server).await;
         run_until_done(&t.clock, &request, Duration::from_secs(2)).await;
         assert!(request.is_finished(), "no new start");
         assert_eq!(request.await.unwrap(), Ok(None));
