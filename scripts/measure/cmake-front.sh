@@ -264,7 +264,7 @@ profile_own() {
 # $T/profile.json; the row then says so.
 profile_run() {
   local kind=$1 own="" rc=0
-  rm -f "$T/profile.json"
+  rm -f "${T:?}/profile.json"
   [ "$PROFILE" = 1 ] && [ -n "$RAW" ] || return 0
   [ ! -e "$T/time" ] || cp "$T/time" "$RAW/build-time"
   [ ! -e "$T/server-time" ] || cp "$T/server-time" "$RAW/server-time"
@@ -785,7 +785,7 @@ row() {
   fi
   # Profile mode: profile-build on the raw inputs of this build (after the server stopped).
   local load_mean load_reasons
-  rm -f "$T/profile.json"
+  rm -f "${T:?}/profile.json"
   if [ "$PROFILE" = 1 ] && [ -n "$RAW" ]; then
     profile_run "$kind"
     set -- "$@" "profile_raw=${RAW#"$WORK"/}"
@@ -1059,7 +1059,7 @@ with open(rows, "a") as f:
 print("row", r["step"], r["label"], "rep", r["rep"], "n", r["n"], "hits", r["hits"],
       "misses", r["misses"], "wall", r["wall"], "cpu", r["cpu"], "valid", r["valid"], reasons)
 PY
-  rm -f "$T/baseline.json" "$T/smoke.json" "$T/profile.json"
+  rm -f "${T:?}/baseline.json" "${T:?}/smoke.json" "${T:?}/profile.json"
   RAW=
   RAW_LOG=
   ROW_N=
@@ -1163,7 +1163,7 @@ hits_pick() {
   if [ "$k" -eq 0 ] || [ "$k" -ge "$n" ]; then k=$n; fi
   m=$((n / k))
   awk -v m="$m" -v k="$k" '(NR - 1) % m == 0 && c < k { print; c++ }' "$all" >"$3"
-  rm -f "$all"
+  rm -f "${all:?}"
   wc -l <"$3" | tr -d ' '
 }
 hits_file() { if [ "$PUBLIC" = 1 ]; then echo "$WORK/hits.txt"; else echo "$WORK/private/hits.txt"; fi; }
@@ -1180,7 +1180,7 @@ step_hits_fill() {
   git -C "$SRC" worktree prune
   safe_rm "$WORK/store"
   safe_rm "$B1"
-  rm -f "$WORK/baseline-cache.json" "$list" "$WORK/hits-fill.done"
+  rm -f "${WORK:?}/baseline-cache.json" "${list:?}" "${WORK:?}/hits-fill.done"
   git -C "$SRC" checkout -qf "$(commit_of 1)"
   configure "$SRC" "$B1" "$SCCACHE"
   k=$(hits_pick "$B1" "$SAMPLE_K" "$list")

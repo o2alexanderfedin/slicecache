@@ -253,7 +253,7 @@ toolchain_text() { { rustc -V; cargo -V; uname -sm; } | tr '\n' ';'; }
 build() {
   local dir=$1 log=$LOGS/$2.log wrapper=$PROG sampler="" t0 hm0
   rm -f "$T"/time "$T"/server-time "$T"/stats.json "$T"/slicecache.json "$T"/tests.json "$T"/cache-kib
-  rm -f "$T"/profile.json "$T"/raw.txt
+  rm -f "${T:?}"/profile.json "${T:?}"/raw.txt
   export CARGO_TARGET_DIR=$dir/target
   safe_rm "$CARGO_TARGET_DIR"
   if [ "$ARM_LABEL" = sccache ]; then export SCCACHE_BASEDIRS=$dir; fi

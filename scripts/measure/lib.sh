@@ -319,19 +319,19 @@ _gate_check_others() {
     # A plain redirect, not a command substitution: a subshell has the same command line
     # as the script and would match. -ww: do not cut long command lines at the terminal width.
     if ! ps -axww -o pid=,ppid=,command= >"$tmp"; then
-      rm -f "$tmp"
+      rm -f "${tmp:?}"
       echo "gate refused: cannot read the process list"
       return 1
     fi
     psf="$tmp"
   fi
   if [ ! -s "$psf" ]; then
-    [ -n "$tmp" ] && rm -f "$tmp"
+    [ -n "$tmp" ] && rm -f "${tmp:?}"
     echo "gate refused: the process list is empty"
     return 1
   fi
   others="$(_gate_others "$psf" "${GATE_SELF_PID:-$$}")"
-  [ -n "$tmp" ] && rm -f "$tmp"
+  [ -n "$tmp" ] && rm -f "${tmp:?}"
   if [ -n "$others" ]; then
     echo "gate refused: another measurement runs:"
     printf '%s\n' "$others" | sed 's/^/  pid /'
