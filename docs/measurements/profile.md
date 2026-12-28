@@ -17,7 +17,7 @@ This report does not change the speed of slicecache. The `fsync` cost on Linux i
 |---|---|
 | Compiler CPU | The CPU of the server with its children (`/usr/bin/time -p` around the server, user plus sys), minus the server's own CPU. The children of the server are the preprocessor runs, the compiler runs and the probe runs. |
 | Server own CPU | `ps -o cputime= -p <server pid>` just before the server stops. This value has no children. |
-| Client CPU | The sum of the `user` and `sys` lines of all files that [client-time.sh](../../scripts/measure/client-time.sh) writes in `CLIENT_TIMES_DIR`, one file for each client call. |
+| Client CPU | The sum of the `user` and `sys` lines of all calls in the files that [client-time.sh](../../scripts/measure/client-time.sh) writes in `CLIENT_TIMES_DIR`. There is one file for each process id, and a file holds more than one call when a process id is used again (`client_files` and `client_calls` in the profile). |
 | Build other | The CPU of the build command (`/usr/bin/time -p` around `cmake --build` or `cargo build`), minus the client CPU. |
 | Wall | The `real` line of the build command. |
 
@@ -25,6 +25,8 @@ This report does not change the speed of slicecache. The `fsync` cost on Linux i
 
 - In CMake, the compiler launcher is `client-time.sh;<sccache>`.
 - In Cargo, `RUSTC_WRAPPER` is `client-time.sh`, with `CLIENT_TIME_PROG=<sccache>`.
+
+The client CPU is below the resolution of `/usr/bin/time -p`. It prints `user` and `sys` with 2 decimals (10 ms), and one call of the cache client uses a few milliseconds, so most calls show 0.00. The profile gives this step as `client_resolution_s` (0.01). The client CPU of a build can be off by up to 2 steps per call (8.8 s for 439 calls), and that CPU goes into "build other". So the client column of this report is not a measured difference between the arms.
 
 ## Stage records
 
@@ -97,8 +99,8 @@ One pair ran on 2026-12-27 from 21:44 to 22:10 UTC (slicecache, then stock sccac
 
 | Arm | Wall (s) | CPU (s) | Build other (s) | Client (s) | Server own (s) | Compiler (s) | Load before / after | Mean load | Pair load difference | Valid |
 |---|---|---|---|---|---|---|---|---|---|---|
-| slicecache | 765.4 | 1,740.2 | 152.6 | 0.18 | 14.2 | 1,573.3 | 156.8 / 165.4 | 161.1 | 23.7 (flag) | yes |
-| stock sccache 0.21.0 | 720.9 | 1,729.0 | 151.4 | 0.00 | 53.4 | 1,524.1 | 201.1 / 168.6 | 184.8 | 23.7 (flag) | yes |
+| slicecache | 765.4 | 1,740.2 | 152.6 | 0.18 (below the resolution) | 14.2 | 1,573.3 | 156.8 / 165.4 | 161.1 | 23.7 (flag) | yes |
+| stock sccache 0.21.0 | 720.9 | 1,729.0 | 151.4 | 0.00 (below the resolution) | 53.4 | 1,524.1 | 201.1 / 168.6 | 184.8 | 23.7 (flag) | yes |
 
 - **Verdict: one pair cannot tell.** G for CPU is +0.7% (the band of "the gap was noise") and G for wall is +6.2% (between the bands); when the two G values are in different bands, this report gives "one pair cannot tell" (a reading fixed before the run), here with the load flag (mean loads 161.1 and 184.8, a difference of 23.7, more than 8).
 - The owner confirmed on 2026-12-27 that this verdict stays "one pair cannot tell" and that the load-flag rule (commit a941014) stays.
@@ -126,8 +128,10 @@ Table 1. Timed stages, mean per hit (elapsed time, from the stage records and th
 | Lookup | `lookup_us` | 0.02 | 0.03 |
 | Read pass 1 | `read_us`: the store reads all of the entry one time before the answer, so that a fault is a miss | 76.0 | 181.8 |
 | Read pass 2 | `body_us`: the store reads the entry again, one window at a time, while it sends the answer | 63.2 | 165.2 |
-| Unpack in sccache | `other`: the "Cache hit" time of sccache minus the get time of the daemon | 0.01 | 0.0 |
+| Unpack in sccache | `other`: the "Cache hit" time of sccache minus the get time of the daemon | not measured | not measured |
 | Output write | `extract`: sccache writes the object files of the hit | 13.5 | 32.1 |
+
+"Unpack in sccache" is not measured. The fork writes the "Cache hit in" time in whole milliseconds (cut), and the get time of the daemon is in microseconds. Their difference was 0 for most hits, and the earlier value (0.01 ms mean, 0.0 ms at the 90th percentile) came from the cut, not from the work. `profile-build` now leaves this stage out when the hit time has whole milliseconds, and counts these hits in `other_below_resolution` (64 here).
 
 Table 2. Sampled shares of the CPU of the server (one `sample` of the server, 15 s from 2 s after the start; 2,372 busy samples). These are shares of a sampling profile, not timed stages. A share times the read time gives only an estimate.
 
@@ -176,8 +180,10 @@ Mean per hit (elapsed time, from the server log and the stage records):
 | `generate_hash_key` in total | the key | 492 | 273.1 | 464.0 |
 | Lookup | `lookup_us` | 482 | 0.03 | 0.03 |
 | Read, both passes | `read_us` + `body_us` of each record | 494 | 60.1 | 141.4 |
-| Unpack in sccache | `other` | 482 | 3.2 | 4.2 |
+| Unpack in sccache | `other` | 0 | not measured | not measured |
 | Output write | `extract`: sccache writes the outputs of the hit | 493 | 8.6 | 15.7 |
+
+"Unpack in sccache" is not measured, for the same cause as in the clang2rust table: the hit time has whole milliseconds. The earlier value (3.2 ms mean, 4.2 ms at the 90th percentile, 482 hits) had a cut of up to 1 ms in each hit.
 
 The sampled shares of the server itself (one `sample`, 30 s from 10 s after the start; shares of a sampling profile, not timed stages) are: store read 38.3%, `key` 31.7%, `other` 21.2%, `extract` 8.7% and `index` 0.1% of 2,101 busy samples. The split counts 863 lock waits (`__psynch_mutexwait`) and 77 samples in `fcntl` (76 of them in `File::sync_all`) as idle; before this rule they were busy samples, almost all in `other` (then 45% of 3,041 busy samples). 281 samples in `other` and `key` start the rustc runs (`posix_spawn`).
 
