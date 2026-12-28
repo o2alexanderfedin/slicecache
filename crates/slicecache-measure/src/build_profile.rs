@@ -309,6 +309,9 @@ struct Cpu {
     client_files: Option<usize>,
     /// The client calls in these files.
     client_calls: Option<usize>,
+    /// The step of the client times (0.01 s with `/usr/bin/time -p`). Each value of a call is
+    /// cut to this step, so `client_s` can be off by up to 2 steps per call.
+    client_resolution_s: Option<f64>,
     build_other_s: Option<f64>,
     server_total_s: Option<f64>,
     server_own_s: Option<f64>,
@@ -333,18 +336,19 @@ fn cpu_split(inputs: &Inputs) -> Result<Cpu> {
         .as_deref()
         .map(parse_cputime)
         .transpose()?;
-    let (client, client_calls) = match &inputs.client_times {
+    let (client, client_calls, client_resolution) = match &inputs.client_times {
         Some(texts) => {
-            let (mut sum, mut calls) = (0.0, 0);
+            let (mut sum, mut calls, mut step) = (0.0, 0, None::<f64>);
             for (i, text) in texts.iter().enumerate() {
                 let time =
                     TimeFile::parse(text).with_context(|| format!("client time file {}", i + 1))?;
                 sum += time.cpu();
                 calls += time.calls;
+                step = Some(step.map_or(time.resolution, |s| s.max(time.resolution)));
             }
-            (Some(sum), Some(calls))
+            (Some(sum), Some(calls), step)
         }
-        None => (None, None),
+        None => (None, None, None),
     };
     let build_s = build.as_ref().map(TimeFile::cpu);
     let server_s = server.as_ref().map(TimeFile::cpu);
@@ -355,6 +359,7 @@ fn cpu_split(inputs: &Inputs) -> Result<Cpu> {
         client_s: client.map(round),
         client_files: inputs.client_times.as_ref().map(Vec::len),
         client_calls,
+        client_resolution_s: client_resolution,
         build_other_s: both(build_s, client, |a, b| a - b).map(round),
         server_total_s: server_s.map(round),
         server_own_s: own.map(round),
@@ -371,21 +376,34 @@ struct TimeFile {
     sys: f64,
     /// The number of calls: the `user` lines, which must be as many as the `sys` lines.
     calls: usize,
+    /// The step of the coarsest `user` or `sys` value, in seconds: 0.01 for the two
+    /// decimals of `/usr/bin/time -p`.
+    resolution: f64,
+}
+
+/// The step of a decimal number as written: 0.01 for `0.00`, 1 for `3`.
+fn step_of(text: &str) -> f64 {
+    let decimals = text.split_once('.').map_or(0, |(_, frac)| frac.len());
+    10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX))
 }
 
 impl TimeFile {
     fn parse(text: &str) -> Result<TimeFile> {
         let (mut real, mut user, mut sys) = (Vec::new(), Vec::new(), Vec::new());
+        let mut resolution: f64 = 0.0;
         for line in text.lines() {
             let mut words = line.split_whitespace();
-            if let (Some(name @ ("real" | "user" | "sys")), Some(v), None) =
+            if let (Some(name @ ("real" | "user" | "sys")), Some(text), None) =
                 (words.next(), words.next(), words.next())
-                && let Ok(v) = v.parse::<f64>()
+                && let Ok(v) = text.parse::<f64>()
             {
                 match name {
                     "real" => real.push(v),
                     "user" => user.push(v),
                     _ => sys.push(v),
+                }
+                if name != "real" {
+                    resolution = resolution.max(step_of(text));
                 }
             }
         }
@@ -401,6 +419,7 @@ impl TimeFile {
             user: user.iter().sum(),
             sys: sys.iter().sum(),
             calls: user.len(),
+            resolution,
         })
     }
 
@@ -1220,6 +1239,25 @@ mod tests {
         assert!((cpu["build_other_s"].as_f64().unwrap() - 6.25).abs() < 1e-6);
         assert_eq!(cpu["client_files"], 2);
         assert_eq!(cpu["client_calls"], 3);
+    }
+
+    #[test]
+    fn build_profile_reports_the_resolution_of_the_client_times() {
+        let coarse = run(&Inputs {
+            client_times: Some(vec!["real 0.01\nuser 0.00\nsys 0.01\n".into()]),
+            ..with_log()
+        });
+        assert!((coarse["cpu"]["client_resolution_s"].as_f64().unwrap() - 0.01).abs() < 1e-12);
+        // The coarsest value of all files counts.
+        let mixed = run(&Inputs {
+            client_times: Some(vec![
+                "real 0.001\nuser 0.000120\nsys 0.000031\n".into(),
+                "real 0.1\nuser 0.1\nsys 0.0\n".into(),
+            ]),
+            ..with_log()
+        });
+        assert!((mixed["cpu"]["client_resolution_s"].as_f64().unwrap() - 0.1).abs() < 1e-12);
+        assert!(run(&with_log())["cpu"]["client_resolution_s"].is_null());
     }
 
     #[test]
