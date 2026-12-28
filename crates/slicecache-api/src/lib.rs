@@ -468,8 +468,9 @@ pub struct Stats {
     pub entry_bytes: u64,
     /// Now: the disk space of the chunks and the index.
     pub disk_bytes: u64,
-    /// Since the start: acknowledged puts that were lost: found in the pending log at the
-    /// start, or dropped by a store reopen.
+    /// Since the start: keys whose newest acknowledged lazy put was lost: found in the pending
+    /// log at the start, or dropped by a store reopen or a failed last sync. Two lost puts of
+    /// one key in the same batch, or in the log of one run, count one time.
     #[serde(default)]
     pub lost_puts: u64,
     /// Now: acknowledged puts that wait for their sync.

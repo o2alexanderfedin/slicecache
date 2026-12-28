@@ -462,8 +462,10 @@ impl GroupCommit {
         self.lazy.as_ref().map_or(0, |lazy| lazy.slots().map.len())
     }
 
-    /// The acknowledged client puts that were lost: the ones that the start found in the
-    /// pending log, and the ones that a sync showed to be lost.
+    /// The lost acknowledged client puts, one per key: the keys that the start found in the
+    /// pending log with no index entry of their last root, and the slots that a sync showed to
+    /// be lost or that the stop gave up. A pending put that a newer put of its key replaced is
+    /// not counted on its own.
     pub fn lost_puts(&self) -> u64 {
         self.lost.load(SeqCst)
     }

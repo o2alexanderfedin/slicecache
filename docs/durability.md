@@ -96,7 +96,7 @@ So the promise is: a get of a key gives the bytes of an acknowledged put of that
 
 `slicecache stats` shows these two numbers. `slicecache stats --json` has them as `lost_puts` and `pending_puts`.
 
-- `lost_puts` ("lost puts"): the acknowledged lazy puts that were lost since the daemon started. It adds two counts: the puts that the daemon found in the pending log at its start (lost when the last process ended without a graceful stop), and the puts lost while the daemon runs (a reopen of the store, or a failed last sync).
+- `lost_puts` ("lost puts"): the keys whose newest acknowledged lazy put was lost since the daemon started. It adds two counts: the keys that the daemon found in the pending log at its start (lost when the last process ended without a graceful stop), and the keys lost while the daemon runs (a reopen of the store, or a failed last sync). It counts keys, not puts: when a newer lazy put of a key replaces an older one before its sync, and both are lost, the loss counts one time. A key that is put and lost again later counts again.
 - `pending_puts` ("pending puts"): the number of puts that wait for their sync now.
 
 The pending log is the file `<store>/pending.log`. The cache writes one line for each lazy put before its answer, and writes the file again after each batch with only the puts that still wait. At its start, the daemon reads the file, counts each put whose key has no index entry with the same root, and then clears the file. The daemon logs the warning "acknowledged puts were lost when the daemon ended without a stop" with the number.
