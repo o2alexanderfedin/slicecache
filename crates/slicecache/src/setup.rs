@@ -36,7 +36,7 @@ const PROGRAMS: [&str; 3] = ["sccache", "slicecache", ccache::HELPER];
 /// The time that a call of ccache may take.
 const CCACHE_LIMIT: Duration = Duration::from_secs(5);
 
-/// The time that the first run of a new helper may take (see [`warm`]).
+/// The time that the first run of each new program may take (see [`warm`]).
 const WARM_LIMIT: Duration = Duration::from_secs(30);
 
 const INSTALL: &str = "curl -fsSL https://github.com/o2alexanderfedin/slicecache/releases/latest/download/install.sh | sh";
@@ -374,13 +374,16 @@ enum HelperUse {
 /// A missing helper is skipped unless ccache uses it. Each new `sccache` and helper runs one
 /// time (see [`warm`]).
 fn install(folder: &Path, helper_use: HelperUse) -> Result<()> {
-    let from = own_folder()?;
+    install_from(&own_folder()?, folder, helper_use, WARM_LIMIT)
+}
+
+/// [`install`] from the folder `from`. Each warm run may take `limit`.
+fn install_from(from: &Path, folder: &Path, helper_use: HelperUse, limit: Duration) -> Result<()> {
     std::fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
-    let end = Instant::now() + WARM_LIMIT;
     if from == folder.canonicalize()? {
         // Nothing to copy, but ccache must be able to start the helper that is there.
         if helper_use != HelperUse::Unused {
-            check_helper(&folder.join(ccache::HELPER), helper_use, end)?;
+            check_helper(&folder.join(ccache::HELPER), helper_use, limit)?;
         }
         return Ok(());
     }
@@ -406,38 +409,45 @@ fn install(folder: &Path, helper_use: HelperUse) -> Result<()> {
         let path = folder.join(name);
         if name == "sccache" {
             // It ends at once, and starts no server.
-            let shown = path.display();
-            let fault = match warm(&path, &["--version"], end) {
-                Warm::Ended(status) if status.success() => continue,
-                Warm::Ended(status) => format!("{shown} --version ended with {status}"),
-                Warm::TimedOut => format!(
-                    "a first run of {shown} did not end within {} s; the first compile can \
-                     miss the cache",
-                    WARM_LIMIT.as_secs()
-                ),
-                Warm::CannotStart(e) => format!("{shown} cannot start: {e}"),
-            };
-            eprintln!("warning: {fault}");
+            let warmed = warm(&path, &["--version"], limit);
+            if let Some(fault) = sccache_fault(&path, warmed, limit) {
+                eprintln!("warning: {fault}");
+            }
         } else if name == ccache::HELPER {
-            check_helper(&path, helper_use, end)?;
+            check_helper(&path, helper_use, limit)?;
         }
     }
     Ok(())
 }
 
+/// What is wrong with the warm run of a new `sccache` at `path`, or `None` when it ran.
+fn sccache_fault(path: &Path, warmed: Warm, limit: Duration) -> Option<String> {
+    let shown = path.display();
+    Some(match warmed {
+        Warm::Ended(status) if status.success() => return None,
+        Warm::Ended(status) => format!("{shown} --version ended with {status}"),
+        Warm::TimedOut => format!(
+            "a first run of {shown} did not end within {} s; the first compile can miss the \
+             cache",
+            limit.as_secs()
+        ),
+        Warm::CannotStart(e) => format!("{shown} cannot start: {e}"),
+    })
+}
+
 /// Run the helper one time (see [`warm`]). A helper that does not run fails `--ccache`, and is
 /// a warning when the env file keeps a ccache group. With no group, nothing is said.
-fn check_helper(path: &Path, helper_use: HelperUse, end: Instant) -> Result<()> {
+fn check_helper(path: &Path, helper_use: HelperUse, limit: Duration) -> Result<()> {
     let shown = path.display();
     // With no `CRSH_IPC_ENDPOINT`, the helper ends at once with the status 2.
-    let fault = match warm(path, &[], end) {
+    let fault = match warm(path, &[], limit) {
         Warm::Ended(status) if status.code() == Some(2) => return Ok(()),
         _ if helper_use == HelperUse::Unused => return Ok(()),
         Warm::TimedOut => {
             eprintln!(
                 "warning: a first run of {shown} did not end within {} s; the first ccache \
                  compile can miss the cache",
-                WARM_LIMIT.as_secs()
+                limit.as_secs()
             );
             return Ok(());
         }
@@ -460,11 +470,15 @@ enum Warm {
     CannotStart(std::io::Error),
 }
 
-/// Run the new `program` one time with `args`, so that the first start of a new file (on
-/// macOS, a check of the file that can take longer than the 10 s that ccache waits for its
-/// helper) is over before a build starts it. It runs with no variables, so it cannot touch the
-/// state of the user, and is killed at `end`.
-fn warm(program: &Path, args: &[&str], end: Instant) -> Warm {
+/// Run the new `program` one time with `args`, so that the first start of a new file is over
+/// before a build starts it. On macOS that start waits for a scan of the new file
+/// (XprotectService), which runs at a low priority: on a busy machine it can take longer than
+/// the 10 s that ccache waits for its helper. A kill does not stop the scan; its result stays.
+/// The program runs with no variables, so it cannot touch the state of the user, and is killed
+/// when it runs longer than `limit`. Each call has its own time: a slow first program must not
+/// take the time of the next one.
+fn warm(program: &Path, args: &[&str], limit: Duration) -> Warm {
+    let end = Instant::now() + limit;
     let mut child = loop {
         let started = Command::new(program)
             .args(args)
@@ -830,10 +844,6 @@ mod tests {
         path
     }
 
-    fn after(limit: Duration) -> Instant {
-        Instant::now() + limit
-    }
-
     #[test]
     fn warm_runs_the_helper_one_time_with_no_variables() {
         let folder = tempfile::tempdir().unwrap();
@@ -844,7 +854,7 @@ mod tests {
             "helper",
             &format!("echo \"[$HOME][$CARGO][$CRSH_IPC_ENDPOINT][$*]\" >> '{m}'; exit 2"),
         );
-        let warmed = warm(&helper, &["--version"], after(Duration::from_secs(30)));
+        let warmed = warm(&helper, &["--version"], Duration::from_secs(30));
         assert!(
             matches!(warmed, Warm::Ended(s) if s.code() == Some(2)),
             "{warmed:?}"
@@ -860,7 +870,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let helper = script(folder.path(), "helper", "exec /bin/sleep 30");
         let start = std::time::Instant::now();
-        let warmed = warm(&helper, &[], after(Duration::from_millis(300)));
+        let warmed = warm(&helper, &[], Duration::from_millis(300));
         assert!(matches!(warmed, Warm::TimedOut), "{warmed:?}");
         assert!(
             start.elapsed() < Duration::from_secs(5),
@@ -872,20 +882,46 @@ mod tests {
     #[test]
     fn warm_tells_a_helper_that_does_not_start_from_a_slow_one() {
         let folder = tempfile::tempdir().unwrap();
-        let warmed = warm(
-            &folder.path().join("none"),
-            &[],
-            after(Duration::from_secs(1)),
-        );
+        let warmed = warm(&folder.path().join("none"), &[], Duration::from_secs(1));
         assert!(matches!(warmed, Warm::CannotStart(_)), "{warmed:?}");
         let not_a_program = folder.path().join("data");
         std::fs::write(&not_a_program, [0u8, 1, 2, 3]).unwrap();
         std::fs::set_permissions(&not_a_program, Permissions::from_mode(0o755)).unwrap();
         // Linux refuses it; macOS gives it to `sh`, which ends with 126.
-        let warmed = warm(&not_a_program, &[], after(Duration::from_secs(5)));
+        let warmed = warm(&not_a_program, &[], Duration::from_secs(5));
         let refused = matches!(warmed, Warm::CannotStart(_))
             || matches!(warmed, Warm::Ended(s) if s.code() == Some(126));
         assert!(refused, "{warmed:?}");
+    }
+
+    /// The first start of a new sccache can take all of its time (on macOS, a check of the new
+    /// file that waits for the CPU on a busy machine). The check of the helper after it must
+    /// still get time of its own.
+    #[test]
+    fn a_slow_first_sccache_does_not_take_the_time_of_the_helper_check() {
+        let from = tempfile::tempdir().unwrap();
+        script(from.path(), "sccache", "exec /bin/sleep 30");
+        script(from.path(), "slicecache", "exit 0");
+        let helper = from.path().join(ccache::HELPER);
+        std::fs::write(&helper, [0u8, 1, 2, 3]).unwrap();
+        std::fs::set_permissions(&helper, Permissions::from_mode(0o755)).unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let limit = Duration::from_secs(3);
+        let installed = install_from(from.path(), to.path(), HelperUse::Required, limit);
+        let fault = format!("{:#}", installed.expect_err("the helper cannot run"));
+        assert!(fault.contains("ccache cannot use the cache"), "{fault}");
+    }
+
+    #[test]
+    fn a_new_sccache_that_runs_gets_no_warning() {
+        use std::os::unix::process::ExitStatusExt;
+        let (path, limit) = (Path::new("/p/sccache"), Duration::from_secs(30));
+        let fault = |warmed| sccache_fault(path, warmed, limit);
+        assert_eq!(fault(Warm::Ended(ExitStatus::from_raw(0))), None);
+        let failed = fault(Warm::Ended(ExitStatus::from_raw(1 << 8))).unwrap();
+        assert!(failed.contains("--version ended with"), "{failed}");
+        let slow = fault(Warm::TimedOut).unwrap();
+        assert!(slow.contains("did not end within 30 s"), "{slow}");
     }
 
     #[test]
