@@ -28,7 +28,8 @@ key-files:
 decisions:
   - "Owner (2026-12-27, about 14:20 local): fill choice sampled-fill (written to fill-choice.txt of both modes)"
   - "Executor: the sampled fill took 411 compiles and 2 h, not 64 compiles and 5 to 10 min; I let it run (killing it would burn the run-once marker and leave MEAS-03 open). Needs the owner's confirmation"
-  - "No change to profile-build for __fcntl: the two warm samples hold almost no fsync waits (clang2rust: 1 sample in sync; SliceFS: 0)"
+  - "No change to profile-build for __fcntl or __psynch_mutexwait: the report names these waits next to the shares (clang2rust: 56 lock waits and 47 fcntl, 4% of busy; SliceFS: 856 lock waits in other, 76 fcntl)"
+  - "The 71 fewer Rust calls than the matrix are most likely the C compiles of the cc crate, which uses RUSTC_WRAPPER as a C wrapper only when its file stem is sccache; in profile mode the wrapper is client-time.sh"
 metrics:
   duration: "about 2 h 45 min (14:23 to 17:08 local); clang2rust fill 2 h, hit set 1.7 min; SliceFS cold 20.5 min, warm 2 min"
   completed: 2026-12-27
@@ -36,12 +37,12 @@ estimate:
   tokens: 80000
   tasks: 3
 actuals:
-  tokens: 7800    # git diff 60025a7..a77d6f7 | wc -c = 31,103, / 4 (before this summary)
+  tokens: 8200    # git diff 60025a7..9a85914 -- docs | wc -c = 32,779, / 4
   tasks: 3
-  commits: 3
-commits: 3   # git rev-list --count 60025a7..a77d6f7 (the summary commit is not counted)
+  commits: 5
+commits: 5   # git rev-list --count 60025a7..9a85914 (includes the first summary commit e8e9917; this update is not counted)
 plan_head_before: 60025a79a3f667515a186e64438daf3fdb9c96b5
-plan_head_after: a77d6f7883c377361923a7ec791422791b9827ef
+plan_head_after: 9a85914e07b8a5d169e5668ec3e0fe6985358b91
 ---
 
 # Phase 11 Plan 07: clang2rust and SliceFS warm hits Summary
@@ -89,8 +90,9 @@ Split findings: the key (preprocessor) is the large part; the store reads each e
 
 ## Result: SliceFS warm Rust build (MEAS-04)
 
-- 494 hits, 0 misses (25 not cacheable). The matrix row has 565 hits from 597 calls of an older commit; here 526 calls, with almost the same entry bytes (3,842 MB against 3,845 MB). Not examined.
-- Server time per hit 0.49 s = 0.27 s children (dep-info and file-names rustc runs) + 0.22 s own CPU. Matrix: 0.33 s at load about 30. Compiler CPU of the warm build: 132.1 s. Dep-info reused: 0.
+- 494 hits, 0 misses (25 not cacheable). The profile log also has 2 failed build-script probes (proc-macro2, thiserror); sccache counts them as `compile_fails`.
+- The matrix row has 565 hits from 597 calls; here 526 calls, with almost the same entry bytes (3,842 MB against 3,845 MB). The 71 missing calls are most likely the C compiles of the `cc` crate: `cc` 1.2.58 uses `RUSTC_WRAPPER` as a C wrapper only when its file stem is `sccache` (`VALID_WRAPPERS`), and profile mode sets `RUSTC_WRAPPER=client-time.sh`. So profile mode changes what is cached in a Rust build with C parts.
+- Server time per hit 0.49 s = 0.27 s children + 0.22 s own CPU. The children are the dep-info and file-names runs, and also the rustc runs of the 25 not-cacheable calls (13 proc-macro compiles) and the 2 probes; not split by kind. Matrix: 0.33 s at load about 30, with 71 C hits, so not the same measure. Compiler CPU of the warm build: 132.1 s. Dep-info reused: 0.
 
 | Mean per hit | ms |
 |---|---|
@@ -100,11 +102,11 @@ Split findings: the key (preprocessor) is the large part; the store reads each e
 | Source hashing | 0.7 |
 | `generate_hash_key` total | 273.1 |
 | Lookup | 0.03 |
-| Read, both passes | 59.8 |
+| Read, both passes (per record, n 494) | 60.1 |
 | Unpack (`other`) | 3.2 |
 | Output write (`extract`) | 8.6 |
 
-Sampled shares (not timed): `other` 45%, store read 27%, `key` 22%, `extract` 6%.
+Sampled shares (not timed): `other` 45%, store read 27%, `key` 22%, `extract` 6%. 856 of the 1,378 `other` samples are lock waits (`__psynch_mutexwait`) that the split counts as busy.
 
 Split findings: the dep-info run is the key time (the Rust stages run at the same time, so they do not add up); store time is small (60 ms read, 9 ms write).
 
@@ -115,14 +117,14 @@ Split findings: the dep-info run is the key time (the Rust stages run at the sam
 3. **The sampled fill was much larger than the estimate.** In CMake with Ninja, an object order-depends on the libraries that its target links. So the 64 sampled outputs needed 672 Ninja edges: 411 compiles through the cache (plus links and the Corrosion part), 2 h of wall time at load 148 to 262, 14,221 s of CPU. The plan's option said "about 5 to 10 minutes". I did not stop it: a stop would burn the run-once marker and need a repeat. It ended at 16:36 local, far from the quiet hours. **The owner should confirm this.** A future sampled fill could set `CMAKE_OPTIMIZE_DEPENDENCIES=ON`.
 4. **Pre-fetch of SliceFS.** Before the driver, I cloned SliceFS `v2.8.2` from GitHub into the work folder and ran the script's own `cargo fetch --locked` with the sandbox CARGO_HOME (483 MB of crates), so that a network fault could not burn the marker. `~/projects/slicefs` was not used.
 5. **SHA stamps.** The clang2rust rows say `slicecache_sha` 60025a7, the SliceFS rows 6c202eb (my first commit, made before that driver started). The binaries are from c710465; `git diff c710465..HEAD -- crates/ scripts/ Cargo.toml Cargo.lock third_party/sccache` is empty.
-6. **`__fcntl` fix not made.** Not needed by this plan: the clang2rust warm sample has 1 sample in `sync`, and the SliceFS warm sample has 0 in `sync` and 2 in `index`.
+6. **No change to the sample split.** The plan does not need it. The report names the waits that the split counts as busy: clang2rust 56 lock waits (store read) and 47 `fcntl` (other), 4% of busy, 1 sample in `sync`; SliceFS 856 lock waits and 76 `fcntl` in `other`. A later fix should count `__psynch_mutexwait` and `__fcntl` as waits (both 11-06 and this plan found them).
 7. **Not done, as the owner asked:** STATE.md, ROADMAP.md and REQUIREMENTS.md are not updated. Nothing was pushed.
 
 ## For the owner to confirm
 
 1. The sampled fill ran 411 compiles in 2 h, not 64 in 5 to 10 min (deviation 3).
 2. The two-G reading of 11-06 and the flagged-pair rule of 11-05 are still open from those plans.
-3. The lower Rust hit count (494 against 565 in the matrix) was not examined.
+3. Harness finding: profile mode (`RUSTC_WRAPPER=client-time.sh`) stops the `cc` crate from using the cache for C files, so a profiled Rust build caches fewer entries than an unprofiled one (494 against 565 for SliceFS). A fix (for example a wrapper file named `sccache`, or `CC` wrappers set by the harness) is not part of this plan.
 
 ## Known Stubs
 
@@ -140,10 +142,12 @@ None.
 - 6c202eb docs(11-07): add the rows of the clang2rust hit set (sampled fill, then 64 hits)
 - 9e04e17 docs(11-07): clang2rust warm hits: split of a 16.6 MB hit
 - a77d6f7 docs(11-07): SliceFS warm Rust build: split of a hit
-- (this summary)
+- e8e9917 docs(11-07): add the plan summary (fill choice, both splits, deviations)
+- 9a85914 docs(11-07): profile results: the 2 failed probes, the cc wrapper effect, waits in the samples
+- (this summary update)
 
 ## Self-Check: PASSED
 
 - FOUND: docs/measurements/profile/clang2rust.jsonl (2 rows), docs/measurements/profile/slicefs.jsonl (2 rows), docs/measurements/profile.md, docs/measurements/matrix/rust.md.
-- FOUND: 6c202eb, 9e04e17 and a77d6f7, all ancestors of HEAD.
+- FOUND: 6c202eb, 9e04e17, a77d6f7, e8e9917 and 9a85914, all ancestors of HEAD.
 - Plan verify (Task 2): True. Plan verify (Task 3): True. `grep -c "Not measured yet" docs/measurements/profile.md` = 0; `grep -c profile.md docs/measurements/matrix/rust.md` = 1; `grep -cE '/Users/|/home/|\.(cpp|cc|hpp|h|o)"' docs/measurements/profile/clang2rust.jsonl` = 0.
