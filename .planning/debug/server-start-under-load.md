@@ -1,16 +1,16 @@
 ---
-status: investigating
+status: awaiting_human_verify
 trigger: "Root-cause and fix the remaining failures under load: (1) the sccache server exits when its start notice fails (client stopped waiting), leaving stale sockets; (2) the kill line of tests/sccache.rs a_killed_server... (`kill -9 $(lsof -t ...)`) fails sometimes, lsof sometimes gives no PID; (3) builds whose compiles do not reach the server ('Compile requests 0', 'puts is not N'); (4) one put error in tests/cpp.rs (the server failed one put at once)."
 created: 2026-12-28T10:20:00Z
-updated: 2026-12-28T15:35:00Z
+updated: 2026-12-28T16:05:00Z
 ---
 
 ## Current Focus
 
-hypothesis: "items 1 to 4 have one root: the fork ended a server whose start notice failed (the client stopped waiting after 10 s on a busy machine), and the tests took a socket file or a fast probe for granted"
-test: "three acceptance runs of the five targets through cargo with 32 `yes` beside them (scripts/accept.sh)"
-expecting: "all pass; a failure gets its own root cause"
-next_action: "read runs/accept1..3/summary.txt; on a failure, read its diagnostics (put time, helper log, server timings)"
+hypothesis: "items 1 to 4: one root (the fork ended a server whose start notice failed); cause B fixed in owner.rs; cause A (durable commit over 8 s) is the open owner decision of phase 12"
+test: "done: three cargo runs on 15c366b under load, 91/91 each"
+expecting: "the owner confirms, or names a failure that is still seen"
+next_action: "owner: decide cause A (merge phase 12 lazy durability, or another plan); then resolve and archive this record"
 
 reasoning_checkpoint:
   hypothesis: "a server start that takes more than server_startup_timeout_ms (10 s) on a busy machine makes the client stop waiting and remove its notice socket; start_server then ends on `notify_server_startup(...)?` with NotFound, its socket file stays, the compile runs locally, and the next compile starts a server that ends the same way. The ended server keeps the store lock until its store open ends, so the next server fails its puts at once"
@@ -239,20 +239,31 @@ started: "seen in the full runs of sccache-idle-and-self-wrap.md and timings-and
     killed1: 16/16 pass; no run had the late-owner memory, so these runs show no regression only.
   implication: "the fix of (B) is the cause of the GREEN in a real helper, owner and ccache"
 
+- timestamp: 2026-12-28T16:05:00Z
+  checked: "final acceptance on 15c366b: `cargo test -p slicecache --no-fail-fast --test sccache --test cpp --test cpp_faults --test ccache_faults --test ccache_helper` three times (scripts/accept.sh, runs accept4 to accept6), 32 `yes` beside it; then the processes of the private targets"
+  found: "accept4 (load 69 to 160): 91/91, 290 s. accept5 (load 98 to 201): 91/91, 281 s. accept6 (load 111 to 163): 91/91, 280 s (ccache_faults 9, ccache_helper 13, cpp 26, cpp_faults 9, sccache 34). No sccache, slicecache or helper process of ssul/target-* is left; no `yes` is left"
+  implication: "the five targets pass three times in a row under load on the final commit"
+
 ## Resolution
 
 root_cause: |
   Item 1 (five whys): builds had no server -> each server ended just after 'server started' -> start_server returned the error of `notify_server_startup(...)?` -> the client had stopped waiting at 10 s and removed the folder of its notice socket (NotFound) -> on a busy machine each stage of the start stalls (traced: 14.9 s at load 529, no one slow stage) -> the fork took a failed notice for a failed start, and the client took its timeout for the end, although the server was bound and served a moment later.
-  Item 2: the kill line used `lsof -t` -> lsof reads the state of each process on the machine -> at nice 15 and load 660+ it failed (exit 1, garbled name) or took 80 to 112 s -> the test had no other source of the PID.
-  Item 3: 'Compile requests 0' -> each compile ran locally with 'Timed out waiting for server startup' -> item 1 in a cascade (each compile started a server that ended). After the fix, the first compile of a cold build can still run locally by design when its start takes more than the wait plus the retries; the tests that count stores now start the server first.
-  Item 4: 'Cache write errors 1' with the text 'another slicecache daemon uses the store folder' -> the server that ended on the failed notice (item 1) kept the store lock while its runtime drop waited for the store open -> the store open of the next server failed, its LateCache went to Failed, and a put failed at once.
-  Found in the runs: (a) objects that differ: the compiler probe took 10 to 26 s, which by design gives no prefix map and keeps no answer; (b) ccache_frames: Owner::start took the CRSH socket file for a listener, but the file comes at bind, before listen; (c) the keep-alive test counted the idle time from the end of the last request, and a stats call took up to 7 s; (d) with three cpp_faults copies at once, machines of two copies shared a group key and could dial the other copy's peer port.
+  Item 2: the kill line used `lsof -t` -> lsof reads the state of each process of the machine -> at nice 15 and load 660+ it failed (exit 1, a garbled name) or took 80 to 112 s -> the test had no other source of the PID.
+  Item 3: 'Compile requests 0' -> each compile ran locally with 'Timed out waiting for server startup' -> item 1 in a cascade (each compile started a server that ended). After the fix the first compile of a cold build can still run locally by design when its start takes more than the wait plus the retries; the tests that count stores now start the server first.
+  Item 4: 'Cache write errors 1' with the text 'another slicecache daemon uses the store folder' -> a server that ended on the failed notice (item 1) kept the store lock while the drop of its runtime waited for the store open -> the open of the next server failed, its LateCache went to Failed, and a put failed at once.
+  Found in the runs: (a) objects that differ: the compiler probe took 10 to 26 s, which by design gives no prefix map and keeps no answer; (b) Owner::start in ccache_helper.rs took the CRSH socket file for a listener, but the file comes at bind, before listen; (c) the keep-alive test counted the idle time from the end of the last request; (d) with three cpp_faults copies at once, machines of two copies had one group key and could dial the peer port of the other copy; (e) cause B, product: the helper did not use an owner that came during its 30 s late-owner memory (misses for up to 30 s after a slow store open); (f) cause A, open: a put can wait more than the 8 s of the helper for the durable store commit: under load store.sync() (SliceFS flush, F_FULLFSYNC) took up to 6.7 s per commit and puts wait for the commit before theirs.
 fix: |
-  Fork 864067b9 (slicecache-linked): start_server tells the client with tell_client, which logs a warning when the notice fails and goes on; connect_after_start and start_text connect with retry to a server whose notice was late. Tests: commands::test a_late_start_notice_* and tests/server.rs test_server_serves_after_its_client_stopped_waiting, test_a_stale_socket_does_not_stop_a_start.
-  slicecache: the submodule at 864067b9; tests a_server_whose_start_notice_is_late_serves_the_next_compiles (cpp.rs) and an_owner_whose_start_notice_is_late_serves_the_next_compiles (ccache_faults.rs); pid_on from the peer credentials; CppSandbox::serve / start_server / ready (server first, probe answer kept first); the cold-start count of compiles that reached the server; Owner::start waits for a connect; the idle time counted from the start of the last request; a group key per paused-peer test and spread free ports; diagnostics on the put of a_get_with_no_owner.
-verification: "pending: accept1..3"
+  Fork 864067b9 (slicecache-linked, pushed): start_server tells the client with tell_client, which logs a warning when the notice fails and goes on; connect_after_start and start_text connect with retry to a server whose notice was late. Tests: commands::test a_late_start_notice_*, tests/server.rs test_server_serves_after_its_client_stopped_waiting and test_a_stale_socket_does_not_stop_a_start.
+  slicecache: submodule at 864067b9 (adaafb1). Product: owner.rs ends the late-owner memory when the owner socket accepts (2dca685; unit test an_owner_that_comes_during_the_long_memory_is_used_at_once, process test an_owner_that_opens_the_store_late_serves_the_next_compile). Tests: a_server_whose_start_notice_is_late_serves_the_next_compiles (cpp.rs) and an_owner_whose_start_notice_is_late_serves_the_next_compiles (ccache_faults.rs); pid_on from the peer credentials; CppSandbox::serve / start_server / ready (server first, probe answer kept first, also for the held compiler); the cold-start count of compiles that reached the server; Owner::start waits for a connect; the idle time from the start of the last request; a group key per paused-peer test and spread free ports; owner stage times in the dumps of a failed put.
+  Not fixed here (cause A, owner decision): the durable commit on the put path. Phase 12 (origin/feature/phase-12-lazy-durability, not in develop) takes the sync off the put; whether the SliceFS flush itself can be faster is upstream work.
+verification: |
+  RED/GREEN: fork tests fail at e75a8449 and pass at 864067b9 (also 4/4 once more at 864067b9); both late-notice tests of slicecache fail with fork e75a8449 and pass with 864067b9; owner.rs unit test RED then GREEN (19/19 helper tests, 126/126 lib tests); the process test of the late owner fails with owner.rs before 2dca685 and passes 3/3 with it.
+  Under load (32 `yes` plus the work of other sessions on the machine): final commit 15c366b, three cargo runs of the five targets, 91/91 each (load 69 to 201). Earlier runs on older commits: accept1 and accept2 90/90; accept3 88/90 (causes A and B); loop1 (8 rounds), loop2 (4 rounds), killed1 (16 runs), put1 (32 runs).
+  Cause A has no regression test: it needs phase 12. With the present code a ccache first-write check can still fail when one store commit passes 8 s (seen at 13:42 and 13:43; max seen in loop2: 7.4 s).
+  Gates: cargo fmt --check clean; cargo clippy --workspace --all-targets -- -D warnings exit 0 (warnings only from the sccache fork, a dependency); fork clippy with its CI flags clean.
 files_changed:
   - third_party/sccache (src/server.rs, src/commands.rs, tests/server.rs) at 864067b9
+  - crates/slicecache/src/ccache_helper/owner.rs
   - crates/slicecache/tests/common/cpp.rs
   - crates/slicecache/tests/common/mod.rs
   - crates/slicecache/tests/cpp.rs
@@ -261,4 +272,3 @@ files_changed:
   - crates/slicecache/tests/ccache_helper.rs
   - crates/slicecache/tests/ccache.rs
   - crates/slicecache/tests/sccache.rs
-
