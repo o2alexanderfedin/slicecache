@@ -9,7 +9,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The file for `sh` that setup writes for CMake, in the home folder.
 const ENV: &str = ".local/share/slicecache/env.sh";
@@ -92,7 +92,10 @@ impl Machine {
         c.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", self.home())
-            .env("SCCACHE_IDLE_TIMEOUT", "60") // a failed test leaves no server
+            // Drop stops the server. The idle end is only for a test that a signal stops; it
+            // is far longer than a test, so the server does not end while a test needs its
+            // numbers. Only sccache requests reset this time, not ccache or `stats` requests.
+            .env("SCCACHE_IDLE_TIMEOUT", "1800")
             .env(
                 "RUSTUP_HOME",
                 std::env::var_os("RUSTUP_HOME").map_or_else(rustup, PathBuf::from),
@@ -146,42 +149,45 @@ impl Machine {
 
     /// Wait for the number, because puts go on after a build.
     fn wait_for(&self, name: &str, wanted: u64) {
-        let mut stats = serde_json::Value::Null;
-        for _ in 0..200 {
-            let mut c = self.command(&self.program("slicecache"));
-            let out = c.args(["stats", "--json"]).output().unwrap();
-            stats = serde_json::from_slice(&out.stdout).unwrap_or_default();
-            if stats[name] == wanted {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        panic!("{name} is not {wanted}: {stats}");
+        self.wait_until(&format!("{name} = {wanted}"), |s| s[name] == wanted);
     }
 
-    /// One call of `stats --json`. With no server, all numbers are 0.
-    fn stats(&self) -> serde_json::Value {
+    /// One call of `stats --json`: the numbers, or why the call failed (for example, no
+    /// server runs).
+    fn stats(&self) -> Result<serde_json::Value, String> {
         let mut c = self.command(&self.program("slicecache"));
         let out = c.args(["stats", "--json"]).output().unwrap();
-        serde_json::from_slice(&out.stdout)
-            .unwrap_or_else(|_| serde_json::json!({"hits": 0, "misses": 0, "puts": 0}))
+        match serde_json::from_slice(&out.stdout) {
+            Ok(stats) if out.status.success() => Ok(stats),
+            _ => Err(format!(
+                "{}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            )),
+        }
     }
 
-    /// Wait for the numbers, because puts go on after a build.
+    /// Wait for the numbers, because puts go on after a build. The server gives up a put at
+    /// the latest 120 s after its start (it waits 60 s for the open of the store, then 60 s
+    /// for the put), so a longer wait cannot change the answer.
     fn wait_until(
         &self,
         what: &str,
         test: impl Fn(&serde_json::Value) -> bool,
     ) -> serde_json::Value {
-        let mut stats = serde_json::Value::Null;
-        for _ in 0..200 {
-            stats = self.stats();
-            if test(&stats) {
-                return stats;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+        // The first start of the new program must not count: on macOS it waits for a scan of
+        // the new file, which took up to 106 s on a busy machine.
+        warm_up(&self.program("slicecache"));
+        let end = Instant::now() + Duration::from_secs(150);
+        loop {
+            let last = match self.stats() {
+                Ok(stats) if test(&stats) => return stats,
+                Ok(stats) => stats.to_string(),
+                Err(e) => e,
+            };
+            assert!(Instant::now() < end, "not {what}: {last}");
+            std::thread::sleep(Duration::from_millis(50));
         }
-        panic!("not {what}: {stats}");
     }
 
     /// The default store of the sandbox.
@@ -895,7 +901,8 @@ fn setup_ccache_gives_remote_hits_and_off_removes_the_lines() {
     for name in ["sccache", HELPER] {
         warm_up(&machine.program(name));
     }
-    // The owner by hand (the helper starts it only from plan 09-03 on).
+    // The owner by hand, and its ccache socket before the first compile: the socket comes
+    // after the open of the store, so the store is open when ccache asks.
     let started = machine
         .command(&machine.program("sccache"))
         .arg("--start-server")
@@ -937,7 +944,7 @@ fn setup_ccache_gives_remote_hits_and_off_removes_the_lines() {
     ] {
         assert!(settings.contains(line), "{line}: {settings}");
     }
-    assert!(machine.stats()["puts"].as_u64().unwrap_or(0) >= 2);
+    machine.wait_until("2 puts", |s| s["puts"].as_u64().unwrap_or(0) >= 2);
 
     let off = machine.good_setup(&["--off"], "");
     assert!(!env_file.exists());
@@ -1235,9 +1242,13 @@ fn the_installed_setup_ccache_stops_when_the_installed_helper_cannot_start() {
     let path = fake_ccache(&machine);
     let plain = machine.setup_with(&[], "", &[("PATH", &path)]);
     assert!(plain.status.success(), "{plain:?}");
-    // A new install warms sccache, and says nothing about it when that works.
+    // A new install warms sccache, and says nothing about it when that works (a unit test
+    // shows that). On a busy machine the first start of the new file can take longer than its
+    // time (macOS scans a new program), and that warning is the only allowed line about it.
     let stderr = String::from_utf8_lossy(&plain.stderr);
-    assert!(!stderr.contains("sccache"), "{stderr}");
+    for line in stderr.lines().filter(|line| line.contains("sccache")) {
+        assert!(line.contains("did not end within"), "{stderr}");
+    }
     let helper = machine.program(HELPER);
     std::fs::write(&helper, [0u8, 1, 2, 3]).unwrap();
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
