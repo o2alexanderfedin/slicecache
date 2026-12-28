@@ -415,6 +415,11 @@ impl GroupCommit {
             if let Some(older) = older.as_mut() {
                 // They wait for the newest put of their key.
                 slot.waiters.append(&mut older.waiters);
+                // A copy that replaces an acknowledged client put keeps the count of its loss:
+                // the log keeps the key, and a loss of the slot is a lost put.
+                if older.origin == Origin::Put {
+                    slot.origin = Origin::Put;
+                }
             }
             if waits {
                 slot.waiters.push(answer);
@@ -1437,5 +1442,26 @@ mod tests {
             "{answer:?}"
         );
         assert_eq!(s.commit.pending_len(), 5);
+    }
+
+    /// A copy from a peer replaces the pending client put of its key. The loss of that key must
+    /// still count: the log keeps the key, and a reopen counts it as a lost put.
+    #[tokio::test]
+    async fn a_copy_that_replaces_a_pending_client_put_keeps_its_count() {
+        let s = lazy_setup(SECOND, 256);
+        let put = s.ack("key");
+        // The engine appends the record of the client put before its ack.
+        s.log.append(&key("key"), &put.root).unwrap();
+        let copy = s.blob(b"copy");
+        let copied = s.commit.submit_lazy(key("key"), copy, None, Origin::Copy);
+        assert_eq!(copied.now_or_never(), Some(Ok(())));
+        s.store.fail_next_sync();
+        s.end_interval().await;
+        s.commit.batches_ended(1).await;
+        assert_eq!(s.log.read().unwrap(), [(key("key"), copy.root)]);
+        s.store.reopen();
+        s.end_interval().await;
+        s.commit.batches_ended(2).await;
+        assert_eq!((s.commit.pending_len(), s.commit.lost_puts()), (0, 1));
     }
 }
