@@ -303,24 +303,37 @@ pub fn pid_on(socket: &Path) -> Option<u32> {
     Some(pid)
 }
 
-/// Write a slow compiler, the sh script `cc`, into `dir` and return its path. For a compile
-/// (`-c`), it adds a line to `marker`, sleeps `seconds` and then runs the `cc` of `PATH`. Else it
-/// runs that `cc` at once. Its name is `cc`, because slicecache adds its path maps only for a
-/// compiler with the name of GCC or Clang. `dir` must not be on `PATH`.
-pub fn slow_compiler(dir: &Path, marker: &Path, seconds: u32) -> PathBuf {
+/// Write a held compiler, the sh script `cc`, into `dir` and return its path. For a compile of a
+/// C file (`-c` and an argument that ends in `.c`), it adds its PID as a line to `marker`. When
+/// that line comes after the first `free` lines, it then waits while the file `hold` is there.
+/// Then it runs the `cc` of `PATH`. Other runs, for example the `-c -` of sccache that asks for
+/// the version of the assembler, run that `cc` at once and add no line. So a test holds a compile
+/// in a known state, adds a fault, and then removes `hold`: no time window has to fit. Its name
+/// is `cc`, because slicecache adds its path maps only for a compiler with the name of GCC or
+/// Clang. `dir` must not be on `PATH`.
+///
+/// It returns after a first run of the new file (see [`warm_up`]), with no `-c`, so with no
+/// marker line: on a busy Mac the first exec of a new file took more than 60 s, longer than
+/// the time limits of the tests that use the compiler.
+pub fn held_compiler(dir: &Path, marker: &Path, free: usize, hold: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let path = dir.join("cc");
+    let (marker, hold) = (marker.display(), hold.display());
     let script = format!(
-        "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = -c ]; then\n    \
-         echo \"$$\" >> '{}'\n    sleep {seconds}\n    break\n  fi\ndone\nexec cc \"$@\"\n",
-        marker.display()
+        "#!/bin/sh\nc=\nsource=\nfor a in \"$@\"; do\n  case \"$a\" in\n    \
+         -c) c=1 ;;\n    *.c) source=1 ;;\n  esac\ndone\n\
+         if [ -n \"$c\" ] && [ -n \"$source\" ]; then\n  \
+         echo \"$$\" >> '{marker}'\n  \
+         if [ \"$(grep -c '' '{marker}')\" -gt {free} ]; then\n    \
+         while [ -e '{hold}' ]; do sleep 0.05; done\n  fi\nfi\nexec cc \"$@\"\n"
     );
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    warm_up(&path);
     path
 }
 
-/// The lines of the marker file of the slow compiler.
+/// The lines of the marker file of the held compiler.
 pub fn lines(marker: &Path) -> usize {
     std::fs::read_to_string(marker).map_or(0, |t| t.lines().count())
 }
@@ -334,12 +347,15 @@ pub fn poll(limit: Duration, what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Run `make -j4` in `root` and return its stderr. `during` runs while make runs. The build must
+/// The jobs of [`make`]: a parallel build runs in batches of this many compiles.
+pub const JOBS: usize = 4;
+
+/// Run `make -j4` ([`JOBS`]) in `root` and return its stderr. `during` runs while make runs. The build must
 /// exit with 0 in at most 120 s.
 pub fn make(cache: &CppSandbox, root: &Path, during: impl FnOnce(&mut Child)) -> String {
     let mut c = cache.command("make", root);
     let mut child = c
-        .arg("-j4")
+        .arg(format!("-j{JOBS}"))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
