@@ -1,8 +1,8 @@
 ---
-status: verifying
+status: investigating
 trigger: "Root-cause and fix the remaining failures under load: (1) the sccache server exits when its start notice fails (client stopped waiting), leaving stale sockets; (2) the kill line of tests/sccache.rs a_killed_server... (`kill -9 $(lsof -t ...)`) fails sometimes, lsof sometimes gives no PID; (3) builds whose compiles do not reach the server ('Compile requests 0', 'puts is not N'); (4) one put error in tests/cpp.rs (the server failed one put at once)."
 created: 2026-12-28T10:20:00Z
-updated: 2026-12-28T14:05:00Z
+updated: 2026-12-28T14:55:00Z
 ---
 
 ## Current Focus
@@ -189,6 +189,34 @@ started: "seen in the full runs of sccache-idle-and-self-wrap.md and timings-and
     accept3 (load 116 to 188): 88/90. ccache_faults a_paused_owner_ends_a_get_before_the_data_timeout and an_owner_killed_during_a_parallel_build_does_not_stop_it: in both, a put through the helper failed with 'the store owner did not answer in 8 s' (ccache log 13:42:50.96 to 13:42:59.21; helper log 1798494190), within the same 20 s, in two sandboxes with two owners. In the first, the owner answered the gets of the same compile just before in 0.72 ms.
   implication: |
     The same signature as stress1 (two ccache_helper tests at one moment) and as the open item (1) of ccache-owner-under-load.md (02:45: puts over 8 s in three sandboxes at one moment while gets took 1 ms). A CPU stall would also slow the gets. A put waits for the store sync and the index commit (commit.rs: store.sync(), then redb put_many with sync_data), which on macOS are F_FULLFSYNC: one flush of the disk for all processes. Candidate root cause (not yet captured): a disk flush of more than 8 s on the shared machine (6.6 of 8 GB swap in use) under each put that runs at that moment. The owner decision 'speed over durability, lazy on every OS' is phase 12 (origin/feature/phase-12-lazy-durability, 85 commits, not in develop), which takes the sync off the put.
+
+- timestamp: 2026-12-28T14:25:00Z
+  checked: "the full ccache log of an_owner_killed_during_a_parallel_build_does_not_stop_it (accept3), from the first gets to the compile of works_again; and the place of the check that failed in a_paused_owner_ends_a_get_before_the_data_timeout"
+  found: |
+    Correction of 14:05: the two failures do not have one signature.
+    a_paused_owner (line 256) is the first-write check, before the pause: the owner answered the two gets of the compile in 0.72 ms and then did not answer its put in 8 s (13:42:50.96 to 13:42:59.21).
+    an_owner_killed: before the kill, three puts on a live owner failed with 'did not answer in 8 s' (sent near 13:43:02.8, failed at 13:43:10.85). The kill came near 13:43:11 ('no store owner runs' from 13:43:13). The get at 13:43:12.8 started a new owner and failed at 5 s (the new owner was not up: the 5 s line of the helper log). From 13:43:18.66 to 13:43:23.24 requests found the sccache server of the new owner but no CRSH socket in 5 s: the helper remembered 'a sccache server runs but has not opened the store owner socket' for LATE_OWNER_MEMORY (30 s, so to 13:43:53). settle() saw the new owner answer `slicecache stats` and waited 3 s more. The compile of works_again at 13:43:45.75 still got the remembered fault: no put, and the check at line 192 failed.
+  implication: |
+    Two causes. (A) Puts of more than 8 s on a live owner, in two sandboxes within 20 s, while gets were fast: not captured yet (the owner stage times and an F_FULLFSYNC probe now run in loop1). (B) A product fault: the helper does not use an owner that comes during its 30 s late-owner memory, so a working cache gives misses for up to 30 s after a slow store open. The memory must end when the owner socket accepts a connection.
+
+- timestamp: 2026-12-28T14:45:00Z
+  checked: "the new fork tests once at 864067b9 (fork-target): tests/server.rs test_server_serves_after_its_client_stopped_waiting, test_a_stale_socket_does_not_stop_a_start; lib commands::test::a_late_start_notice_*"
+  found: "4/4 pass (the stale-socket test in its final stop_when_up form ran for the first time here: ok)"
+  implication: "the pushed fork commit passes its own tests"
+
+- timestamp: 2026-12-28T14:50:00Z
+  checked: "cause (B), test first: owner.rs an_owner_that_comes_during_the_long_memory_is_used_at_once (virtual clock: a server with no owner socket for the get deadline, then the owner socket comes 1 s into the 30 s memory)"
+  found: "RED: the next get answered the remembered text 'a sccache server runs but has not opened the store owner socket in 5 s'. Fix: the memory keeps a flag for the late-owner kind; while it is on, a request first tries a plain connect to the owner socket (it does not wait); when that works, the memory ends and the request goes the normal way, with its deadline. GREEN: 19/19 ccache_helper unit tests, 126/126 lib tests"
+  implication: "a slow store open now costs the requests of its deadline, not 30 s of misses after the owner is up"
+
+- timestamp: 2026-12-28T14:55:00Z
+  checked: "loop1: ccache_faults and ccache_helper at once, 32 `yes`, owner stage times on (SLICECACHE_TIMINGS), an F_FULLFSYNC probe (4 KiB file in /tmp, every 0.2 s, nice 15) beside; binaries from before the owner.rs fix"
+  found: |
+    Round 4: an_owner_killed_during_a_parallel_build_does_not_stop_it failed again at works_again, with the helper log 'a sccache server runs but has not opened the store owner socket in 8 s' (cause B, old helper).
+    Its owner stage times: each get 0.2 to 0.5 ms; each put 'write' 0.2 to 1.9 ms and 'sync' 2.05, 2.10, 3.20, 3.71, 4.25 and 5.54 s. Three puts ended at the same moment (one group commit of 3.2 s that started when the commit before it ended). The first put of the owner, with no commit before it, took 2.1 s in 'sync'.
+    The probe at the same time: 1736 flushes, p50 0.045 s, p99 0.12 s, max 0.17 s.
+  implication: |
+    Cause (A) captured: the time of a put is the store commit (commit.rs: store.sync(), then the index commit, each with F_FULLFSYNC on macOS), not the write, the link or the CPU. One commit took 2 to 3.2 s while one flush of a small file took at most 0.17 s, so a commit does many flushes; puts wait for the commit before theirs (group commit). With more load or more puts in the queue this passes the 8 s of the helper, which then answers an error by design (below the 10 s of ccache): a lost entry, a miss later. The disk was not stalled (probe max 0.17 s), so 'a machine-wide flush stall' is wrong; the cost is per commit. The owner decision 'speed over durability, lazy on every OS' (phase 12, origin/feature/phase-12-lazy-durability, not in develop) takes the sync off the put.
 
 ## Resolution
 
