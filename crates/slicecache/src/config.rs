@@ -126,7 +126,7 @@ pub struct ConfigArgs {
     #[arg(long, global = true, value_name = "FILE", env = "SLICECACHE_TIMINGS")]
     timings: Option<PathBuf>,
     /// When a put is acknowledged: after its sync (immediate), or before it (lazy)
-    /// [default: immediate]
+    /// [default: lazy on macOS and Linux, immediate on other systems]
     #[arg(
         long,
         global = true,
@@ -585,8 +585,46 @@ mod tests {
     }
 
     #[test]
-    fn config_with_no_setting_a_put_is_acknowledged_after_its_sync() {
-        assert_eq!(durability("", |_| ()), Durability::Immediate);
+    fn config_with_no_setting_the_mode_is_lazy_on_macos_and_linux() {
+        let want = if cfg!(any(target_os = "macos", target_os = "linux")) {
+            Durability::Lazy {
+                interval: Duration::from_millis(1000),
+                max_pending: 256,
+            }
+        } else {
+            Durability::Immediate
+        };
+        assert_eq!(durability("", |_| ()), want);
+    }
+
+    #[test]
+    fn config_the_default_mode_per_os() {
+        assert_eq!(default_durability("macos"), DurabilityMode::Lazy);
+        assert_eq!(default_durability("linux"), DurabilityMode::Lazy);
+        assert_eq!(default_durability("linux"), LINUX_DEFAULT);
+        assert_eq!(default_durability("freebsd"), DurabilityMode::Immediate);
+        assert_eq!(default_durability("windows"), DurabilityMode::Immediate);
+    }
+
+    /// The Linux default in the code is the `Linux default:` line of the measurement, and the
+    /// measurement says lazy for macOS. A change of one without the other fails here.
+    #[test]
+    fn the_linux_default_follows_the_measurement() {
+        let doc = include_str!("../../../docs/measurements/durability.md");
+        let value = |prefix: &str| {
+            let mut lines = doc.lines().filter_map(|line| line.strip_prefix(prefix));
+            let value = lines.next().unwrap_or_else(|| panic!("no line {prefix}"));
+            assert!(lines.next().is_none(), "two lines {prefix}");
+            value.trim()
+        };
+        let linux = match value("Linux default: ") {
+            "lazy" => DurabilityMode::Lazy,
+            "immediate" => DurabilityMode::Immediate,
+            other => panic!("the Linux default {other} is not a mode"),
+        };
+        assert_eq!(LINUX_DEFAULT, linux);
+        assert_eq!(value("macOS default: "), "lazy");
+        assert_eq!(default_durability("macos"), DurabilityMode::Lazy);
     }
 
     #[test]
