@@ -1,12 +1,48 @@
 {
   "contract": "1.0.0",
   "flavor": "core",
-  "milestone": "v1.2",
-  "phases": [],
+  "milestone": "v1.2 — Speed",
+  "phases": [
+    {
+      "number": "11",
+      "name": "Measurement and Profile",
+      "status": "complete"
+    },
+    {
+      "number": "12",
+      "name": "Lazy Durability",
+      "status": "pending"
+    },
+    {
+      "number": "13",
+      "name": "Local Direct Mode",
+      "status": "pending"
+    },
+    {
+      "number": "14",
+      "name": "Peer Fetch Path",
+      "status": "pending"
+    },
+    {
+      "number": "15",
+      "name": "Rust and Cold Build",
+      "status": "pending"
+    },
+    {
+      "number": "16",
+      "name": "Direct Mode by Default and Speed Matrix",
+      "status": "pending"
+    },
+    {
+      "number": "17",
+      "name": "Peer-Shared Manifests",
+      "status": "pending"
+    }
+  ],
   "next": {
-    "command": "/gsd-discuss-phase",
-    "label": "Discuss the first phase",
-    "reason": "Project initialized — plan your first phase"
+    "command": "/gsd-progress --next",
+    "label": "Advance to the next step (plan phase 12)",
+    "reason": "Phase 2 of 7 — needs a plan"
   },
-  "updated_at": "2026-12-25T20:54:22.300Z"
+  "updated_at": "2026-12-28T05:40:43.883Z"
 }
