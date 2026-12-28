@@ -100,6 +100,13 @@ pub fn parse_duration_us(text: &str) -> Option<u64> {
     Some(secs.parse::<u64>().ok()? * 1_000_000 + micros.parse::<u64>().ok()?)
 }
 
+/// True when a log duration `<secs>.<frac> s` has at least 6 fraction digits.
+fn in_micros(text: &str) -> bool {
+    text.strip_suffix(" s")
+        .and_then(|n| n.split_once('.'))
+        .is_some_and(|(_, frac)| frac.len() >= 6)
+}
+
 /// Parse a `ps -o cputime=` text `[[dd-]hh:]mm:ss.ss` to seconds.
 pub fn parse_cputime(text: &str) -> Result<f64> {
     let text = text.trim();
@@ -202,6 +209,7 @@ pub fn profile(inputs: &Inputs) -> Result<Value> {
         }
     }
     let mut joined_compiles = 0usize;
+    let mut other_below_resolution = 0usize;
     for (compile, recs) in parsed.compiles.iter().zip(&joined) {
         if recs.is_empty() {
             continue;
@@ -221,13 +229,19 @@ pub fn profile(inputs: &Inputs) -> Result<Value> {
             .filter(|r| r.op == Op::Get)
             .map(|r| r.total_us)
             .sum();
+        // A hit time in whole milliseconds (`fmt_duration_as_secs` of the fork) minus a get
+        // time in microseconds is mostly the cut of the hit time: left out and counted.
         let hit_us = compile.stage(Stage::Hit);
         if let (Outcome::Hit, Some(hit_us), true) =
             (outcome, hit_us, recs.iter().any(|r| r.op == Op::Get))
         {
-            let other = hit_us.saturating_sub(get_total);
-            groups.add("hit", Stage::Other, other);
-            groups.add("all", Stage::Other, other);
+            if compile.hit_in_ms {
+                other_below_resolution += 1;
+            } else {
+                let other = hit_us.saturating_sub(get_total);
+                groups.add("hit", Stage::Other, other);
+                groups.add("all", Stage::Other, other);
+            }
         }
     }
 
@@ -248,6 +262,7 @@ pub fn profile(inputs: &Inputs) -> Result<Value> {
             "joined": joined_compiles,
             "ambiguous": parsed.compiles.iter().filter(|c| c.ambiguous).count(),
             "unjoined_records": unjoined,
+            "other_below_resolution": other_below_resolution,
         },
         "stages": groups.finish(),
         "rust": { "dep_info_reused": parsed.dep_info_reused },
@@ -598,6 +613,8 @@ struct Compile {
     outcome: Option<Outcome>,
     stages: Vec<(Stage, u64)>,
     ambiguous: bool,
+    /// Its "Cache hit in" time has fewer than 6 decimals (whole milliseconds).
+    hit_in_ms: bool,
 }
 
 impl Compile {
@@ -642,7 +659,13 @@ impl Parser {
             if let Some((out, message)) = split_line(line)
                 && let Some(event) = parse_event(message)
             {
+                let hit_in_ms = matches!(event, Event::Stage(Stage::Hit, _))
+                    && match_template(HIT, message).is_some_and(|h| !in_micros(h[0]));
                 parser.event(out, event);
+                // A hit line always leaves its compile open (see `event`).
+                if hit_in_ms && let Some(&i) = parser.open.get(out) {
+                    parser.compiles[i].hit_in_ms = true;
+                }
             }
         }
         parser
@@ -953,9 +976,9 @@ mod tests {
             format!("{T} [obj/a.o]: Hash key: abc123"),
             format!("{T} [obj/b.o]: generate_hash_key took 0.020 s"),
             format!("{T} [obj/b.o]: Hash key: def456"),
-            format!("{T} [obj/a.o]: Cache hit in 0.050 s"),
+            format!("{T} [obj/a.o]: Cache hit in 0.050000 s"),
             format!("{T} [obj/a.o]: Extracted outputs in 0.004000 s"),
-            format!("{T} [obj/b.o]: Cache hit in 0.030 s"),
+            format!("{T} [obj/b.o]: Cache hit in 0.030000 s"),
             format!("{T} [obj/b.o]: Extracted outputs in 0.002000 s"),
             "[2026-12-26T01:00:00Z WARN sccache::server] something else".to_string(),
             format!("{T} [obj/c.o]: generate_hash_key took 0.030 s"),
@@ -1098,6 +1121,32 @@ mod tests {
         // a.o: 50 ms - 30 ms = 20 ms; b.o: 30 ms - 40 ms is below zero, so 0.
         assert!((other["sum_s"].as_f64().unwrap() - 0.020).abs() < 1e-9);
         assert!((other["max_ms"].as_f64().unwrap() - 20.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn build_profile_other_is_left_out_when_the_hit_time_has_whole_milliseconds() {
+        // The fork prints "Cache hit in" with 3 decimals: a hit time cut to whole ms minus a
+        // get time in us is not a real stage.
+        let coarse = log()
+            .replace("Cache hit in 0.050000 s", "Cache hit in 0.050 s")
+            .replace("Cache hit in 0.030000 s", "Cache hit in 0.030 s");
+        let p = run(&Inputs {
+            log: coarse,
+            ..with_records()
+        });
+        assert!(
+            p["stages"]["hit"]["other"].is_null(),
+            "{}",
+            p["stages"]["hit"]
+        );
+        assert!(p["stages"]["all"]["other"].is_null());
+        assert_eq!(p["compiles"]["other_below_resolution"], 2);
+        // The hit stage itself stays.
+        assert_eq!(p["stages"]["hit"]["hit"]["n"], 2);
+        assert_eq!(
+            run(&with_records())["compiles"]["other_below_resolution"],
+            0
+        );
     }
 
     #[test]
