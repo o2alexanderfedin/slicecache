@@ -8,7 +8,7 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, Paused, lines, make, pid_on, poll, slow_compiler, wait_for_file, warm_up,
+    CppSandbox, JOBS, Paused, held_compiler, lines, make, pid_on, poll, wait_for_file, warm_up,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -24,9 +24,6 @@ const DATA_TIMEOUT: Duration = Duration::from_secs(10);
 /// about 30, and a compile with a 5 s wait for the owner took up to 12.4 s. The 10 s of ccache
 /// itself is checked exactly by its counter `remote_storage_timeout`, which must stay 0.
 const LOADED: Duration = Duration::from_secs(5);
-
-/// The sleep of the slow compiler, in seconds.
-const SLOW: u32 = 2;
 
 /// A sandbox for ccache through the helper of this build, with a ccache log. `None` when the
 /// test skips (no ccache 4.13 or later). The setup of `tests/ccache.rs`, which keeps its own
@@ -60,14 +57,12 @@ fn start_owner(cache: &CppSandbox) -> u32 {
     // The server opens the store first; a loaded machine can take seconds.
     let bound = wait_for_file(&socket, Duration::from_secs(30));
     assert!(bound, "the server does not serve {}", socket.display());
-    // The server binds `daemon.sock` after the CRSH socket (sccache_main.rs, `open`).
+    // The server binds `daemon.sock` after the CRSH socket (sccache_main.rs, `open`). Wait for
+    // the file, and then ask `lsof` one time: on a busy machine one `lsof` can take seconds.
     let daemon = cache.store().join("daemon.sock");
-    let mut pid = None;
-    poll(Duration::from_secs(30), "no owner on daemon.sock", || {
-        pid = pid_on(&daemon);
-        pid.is_some()
-    });
-    pid.unwrap()
+    let bound = wait_for_file(&daemon, Duration::from_secs(30));
+    assert!(bound, "the server does not serve {}", daemon.display());
+    owner_pid(cache)
 }
 
 /// The PID of the store owner: the process on `<store>/daemon.sock`.
@@ -111,7 +106,7 @@ fn reference(cache: &CppSandbox, root: &Path, compiler: &str, name: &str) -> Com
 }
 
 /// Each object `<name>.o` of `names` in `root` is byte-equal to its compile with no cache. The
-/// reference compiles run in parallel, because a slow compiler sleeps in each of them.
+/// reference compiles run in parallel.
 fn objects_are_right(cache: &CppSandbox, root: &Path, compiler: &str, names: &[String]) {
     let children: Vec<_> = names
         .iter()
@@ -274,7 +269,9 @@ fn a_paused_owner_ends_a_put_before_the_data_timeout() {
     };
     let root = project(&cache, &["a", "c", "d"]);
     let marker = cache.path("compiles");
-    let slow = slow_compiler(&cache.path("slow"), &marker, SLOW);
+    let hold = cache.path("hold");
+    std::fs::write(&hold, "").unwrap();
+    let held = held_compiler(&cache.path("held"), &marker, 0, &hold);
     let pid = start_owner(&cache);
     compile(&cache, &root, "cc", "a");
     assert!(
@@ -290,15 +287,16 @@ fn a_paused_owner_ends_a_put_before_the_data_timeout() {
 
     let _ = std::fs::remove_file(root.join("c.o"));
     let mut c = cache.command("ccache", &root);
-    c.arg(&slow).args(["-g", "-c", "src/c.c", "-o", "c.o"]);
+    c.arg(&held).args(["-g", "-c", "src/c.c", "-o", "c.o"]);
     let child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut child = child.unwrap();
-    // The slow compiler writes the marker after the gets of ccache, and sleeps before it
-    // compiles. A pause now falls on the put that comes after the compile.
+    // The held compiler writes the marker after the gets of ccache, and waits for the hold
+    // before it compiles. A pause now falls on the put that comes after the compile.
     poll(Duration::from_secs(30), "no compile", || {
         lines(&marker) >= 1
     });
     let paused = Paused::new(pid);
+    std::fs::remove_file(&hold).unwrap();
     let start = Instant::now();
     while child.try_wait().unwrap().is_none() {
         assert!(start.elapsed() < Duration::from_secs(60), "ccache hangs");
@@ -306,7 +304,7 @@ fn a_paused_owner_ends_a_put_before_the_data_timeout() {
     }
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
-    object_is_right(&cache, &root, slow.to_str().unwrap(), "c");
+    object_is_right(&cache, &root, held.to_str().unwrap(), "c");
     let log = logs(&cache);
     // The wait by the clock of ccache, not of this test: on a busy machine this test can see
     // the end of ccache a second or more late. ccache itself counts a timeout after 10 s.
@@ -348,16 +346,22 @@ fn parallel_project(cache: &CppSandbox, compiler: &Path) -> PathBuf {
     root
 }
 
-/// Wait in `make` until ccache has written to the remote storage and a new compile has
-/// started after that: then a fault falls inside the build.
-fn wait_for_a_compile(cache: &CppSandbox, child: &mut std::process::Child, marker: &Path) {
-    poll(Duration::from_secs(60), "no remote write", || {
+/// A held compiler (see [`held_compiler`]) whose compiles after the first batch of `make` wait
+/// while the file `<dir>/hold` is there. It returns the compiler, its marker and the hold.
+fn held_build(cache: &CppSandbox) -> (PathBuf, PathBuf, PathBuf) {
+    let (marker, hold) = (cache.path("compiles"), cache.path("hold"));
+    std::fs::write(&hold, "").unwrap();
+    let held = held_compiler(&cache.path("held"), &marker, JOBS, &hold);
+    (held, marker, hold)
+}
+
+/// Wait in `make` until a compile after the first batch waits for the hold. The compiles of the
+/// first batch have ended then, and each of them used the helper and the owner. A fault now
+/// falls inside the build, and compiles come after it.
+fn wait_for_a_held_compile(child: &mut std::process::Child, marker: &Path) {
+    poll(Duration::from_secs(60), "no held compile", || {
         assert!(child.try_wait().unwrap().is_none(), "make ended first");
-        stat(cache, "remote_storage_write") >= 1
-    });
-    let before = lines(marker);
-    poll(Duration::from_secs(30), "no new compile", || {
-        lines(marker) > before
+        lines(marker) > JOBS
     });
 }
 
@@ -371,16 +375,16 @@ fn an_owner_killed_during_a_parallel_build_does_not_stop_it() {
     let Some(cache) = sandbox() else {
         return;
     };
-    let marker = cache.path("compiles");
-    let slow = slow_compiler(&cache.path("slow"), &marker, SLOW);
-    let root = parallel_project(&cache, &slow);
+    let (held, marker, hold) = held_build(&cache);
+    let root = parallel_project(&cache, &held);
     std::fs::write(root.join("src/late.c"), "int late(void) { return 7; }\n").unwrap();
     let pid = start_owner(&cache);
     make(&cache, &root, |child| {
-        wait_for_a_compile(&cache, child, &marker);
+        wait_for_a_held_compile(child, &marker);
         kill(pid);
+        std::fs::remove_file(&hold).unwrap();
     });
-    objects_are_right(&cache, &root, slow.to_str().unwrap(), &names());
+    objects_are_right(&cache, &root, held.to_str().unwrap(), &names());
     let log = logs(&cache);
     eprintln!(
         "an owner killed: {} errors, {} timeouts",
@@ -414,13 +418,12 @@ fn a_helper_killed_during_a_parallel_build_does_not_stop_it() {
     let Some(cache) = sandbox() else {
         return;
     };
-    let marker = cache.path("compiles");
-    let slow = slow_compiler(&cache.path("slow"), &marker, SLOW);
-    let root = parallel_project(&cache, &slow);
+    let (held, marker, hold) = held_build(&cache);
+    let root = parallel_project(&cache, &held);
     std::fs::write(root.join("src/late.c"), "int late(void) { return 7; }\n").unwrap();
     let owner = start_owner(&cache);
     make(&cache, &root, |child| {
-        wait_for_a_compile(&cache, child, &marker);
+        wait_for_a_held_compile(child, &marker);
         // Only the helper of this test: its endpoint is in the sandbox, and the process on it
         // is the one that wrote the start line. Never a search by the program name.
         let (endpoint, logged) = helper(&cache);
@@ -429,8 +432,9 @@ fn a_helper_killed_during_a_parallel_build_does_not_stop_it() {
         assert_eq!(pid, logged, "{endpoint:?}");
         assert_ne!(pid, owner);
         kill(pid);
+        std::fs::remove_file(&hold).unwrap();
     });
-    objects_are_right(&cache, &root, slow.to_str().unwrap(), &names());
+    objects_are_right(&cache, &root, held.to_str().unwrap(), &names());
     // Shown, not checked: a new helper that starts slowly on a loaded machine can cost a
     // timeout, and that is no fault of the build.
     eprintln!(
