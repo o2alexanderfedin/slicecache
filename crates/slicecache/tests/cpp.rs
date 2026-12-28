@@ -335,6 +335,25 @@ fn a_tree_without_git_uses_the_override() {
     names_none_of(&object, &one);
 }
 
+/// `project_root` of the config file, with `~/`, is the root of a tree with no `.git`, and the
+/// variable wins over it: the second clone hits only when both are used.
+#[test]
+fn the_project_root_of_the_config_file_is_read_and_the_variable_wins() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("home/one"), cache.path("home/two"));
+    out_of_tree_clone(&one, false);
+    out_of_tree_clone(&two, false);
+    let config = "project_root = \"~/one/proj\"\n";
+    std::fs::write(cache.path("config.toml"), config).unwrap();
+    build_out_of_tree(&cache, &one, &[]);
+    cache.wait_for("puts", 1);
+    let root = text(&two.join("proj"));
+    let object = build_out_of_tree(&cache, &two, &[("SLICECACHE_PROJECT_ROOT", &root)]);
+    cache.wait_for("hits", 1);
+    assert!(holds(&object, "./src/w.c"));
+    names_none_of(&object, &one);
+}
+
 /// A clone `<clone>/proj` (with `.git`) whose `src/u.c` includes a header of a dependency
 /// outside the project, `<clone>/dep/include/dep.h`. The header names its own path.
 fn clone_with_outside_dep(clone: &Path) {
@@ -382,6 +401,31 @@ fn an_extra_root_shares_a_dependency_at_another_path() {
     let object = build(&two, true);
     assert_eq!(cache.wait_for("hits", 1)["puts"], 3);
     // The header path is relative to the extra root (clang writes `include/dep.h`).
+    assert!(holds(&object, "include/dep.h"));
+    names_none_of(&object, &one);
+    names_none_of(&object, &two.join("dep"));
+}
+
+/// `extra_roots` of the config file, with `~/`, works as the variable: each machine (here each
+/// clone) lists its own path of the dependency, and the second clone hits.
+#[test]
+fn the_extra_roots_of_the_config_file_share_a_dependency_at_another_path() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("home/one"), cache.path("home/other/two"));
+    clone_with_outside_dep(&one);
+    clone_with_outside_dep(&two);
+    let build = |clone: &Path, dep: &str| {
+        let config = format!("extra_roots = [\"~/{dep}\"]\n");
+        std::fs::write(cache.path("config.toml"), config).unwrap();
+        let include = format!("-I{}/include", text(&clone.join("dep")));
+        let args = ["-g", &include, "-c", "src/u.c", "-o", "u.o"];
+        compile_with(&cache, &clone.join("proj"), &args, &[]);
+        std::fs::read(clone.join("proj/u.o")).unwrap()
+    };
+    build(&one, "one/dep");
+    cache.wait_for("puts", 1);
+    let object = build(&two, "other/two/dep");
+    cache.wait_for("hits", 1);
     assert!(holds(&object, "include/dep.h"));
     names_none_of(&object, &one);
     names_none_of(&object, &two.join("dep"));

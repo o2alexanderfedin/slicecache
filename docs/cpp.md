@@ -113,7 +113,7 @@ slicecache adds `-ffile-prefix-map=<root>=.` to each compile of a compiler that 
 
 slicecache finds the project root of a compile in this order:
 
-1. `SLICECACHE_PROJECT_ROOT`, an absolute folder, when the source is in it.
+1. `SLICECACHE_PROJECT_ROOT`, an absolute folder, when the source is in it. When the variable is not set, the key `project_root` of the config file. The key applies to every project of the user: see [Settings](setup.md#settings).
 2. The nearest folder above the source with a `.git` folder or file. Thus worktrees work, and a submodule is its own root.
 3. The folder of the compile, when the source is in it.
 
@@ -121,7 +121,7 @@ With no root, the compile stays in its own folder, and other folders do not shar
 
 ### A dependency outside the project
 
-A header or source outside the project root (for example googletest in its own folder, given with `GTEST_DIR` or `-I`) is part of the key with its full path. When it is at another path on another machine or in another clone, those compiles miss. Set `SLICECACHE_EXTRA_ROOTS` to such folders, with `:` between them. Each one then gets the same treatment as the project root: a map to `.` for both spellings, and a basedir.
+A header or source outside the project root (for example googletest in its own folder, given with `GTEST_DIR` or `-I`) is part of the key with its full path. When it is at another path on another machine or in another clone, those compiles miss. Set `SLICECACHE_EXTRA_ROOTS` to such folders, with `:` between them, or put them in the key `extra_roots` of the config file. Each one then gets the same treatment as the project root: a map to `.` for both spellings, and a basedir.
 
 ```sh
 export SLICECACHE_EXTRA_ROOTS="$HOME/src/googletest"
@@ -129,9 +129,15 @@ cmake -S . -B build -DGTEST_DIR="$HOME/src/googletest"
 cmake --build build
 ```
 
-- Set it before the build, in the shell (or CI job) that runs the build; it is read for each compile.
+The same in the config file, for all builds of the user:
+
+```toml
+extra_roots = ["~/src/googletest"]
+```
+
+- The variable wins over the key, also when its value is empty. Set the variable before the build, in the shell (or CI job) that runs the build. `sccache` reads the variable and the key at each compile, so a change applies at the next compile.
 - Paths in the objects are relative to the folder: a header `<folder>/include/x.h` is written as `include/x.h`, as a file of the project root is.
-- The maps are part of the key: all machines and clones that share must set the same number of extra folders.
+- The maps are part of the key: all machines and clones that share must set the same number of extra folders, and these folders must exist on each machine (a folder that does not exist is skipped, and then the number differs). The key in the config file makes this easy to deploy: give each machine the same file, with a `~/` path when the folder is at the same place in each home folder.
 - A source in such a folder with no `.git` above it (googletest's own sources) has that folder as its root, unless the working folder of the compile holds the source: then the working folder is the root.
 - A folder in the project root adds nothing. An entry that is not absolute, is `/`, does not exist, or holds `:` or `=` is skipped.
 - This is for the launcher (the sccache path). The ccache path does not use it, because ccache has only one `base_dir`. With ccache, put the dependency at the same path on all machines.

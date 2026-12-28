@@ -99,10 +99,12 @@ A flag wins over a variable, a variable wins over the config file, and the confi
 | Sync mode: `lazy` answers a put before its disk sync, `immediate` after it ([durability](durability.md)) | `--durability MODE` | `SLICECACHE_DURABILITY` | `durability` | `lazy` |
 | Lazy mode: the longest time in milliseconds from the first put of a batch to its sync | `--sync-interval-ms MS` | `SLICECACHE_SYNC_INTERVAL_MS` | `sync_interval_ms` | 1000 |
 | Lazy mode: a batch syncs at once when this many puts wait for it | `--sync-max-pending N` | `SLICECACHE_SYNC_MAX_PENDING` | `sync_max_pending` | 256 |
-| C/C++: the project root of a compile, when it holds the source (for a tree with no `.git`, see [C and C++ builds](cpp.md#paths-in-objects-and-debug-info)) | none, because sccache reads it from the environment of the build at each compile | `SLICECACHE_PROJECT_ROOT` | none, because it is a value of one project, and one config file serves all projects | the nearest folder with `.git` above the source, else the folder of the compile |
-| C/C++: more folders, with `:` between them, that each compile treats as the project root ([a dependency outside the project](cpp.md#a-dependency-outside-the-project)) | none, because sccache reads it from the environment of the build at each compile | `SLICECACHE_EXTRA_ROOTS` | none, because it is a value of one project, and its maps change the key of each compile | none |
+| C/C++: the project root of a compile, when it holds the source (for a tree with no `.git`, see [C and C++ builds](cpp.md#paths-in-objects-and-debug-info)). The key in the file applies to every project of the user | none, because sccache reads it at each compile, from the environment of the build or the config file | `SLICECACHE_PROJECT_ROOT` | `project_root` | the nearest folder with `.git` above the source, else the folder of the compile |
+| C/C++: more folders that each compile treats as the project root ([a dependency outside the project](cpp.md#a-dependency-outside-the-project)). The variable has `:` between them; the key in the file is a list | none, because sccache reads it at each compile, from the environment of the build or the config file | `SLICECACHE_EXTRA_ROOTS` | `extra_roots` | none |
 
-`slicecache --help` and the help of each subcommand show the same settings. The `slicecache` program and the `sccache` server read the same config file. The settings of the sccache server come from its environment and the config file when it starts; to use new values, stop it with `~/.local/share/slicecache/bin/sccache --stop-server`, and the next build starts it again.
+`slicecache --help` and the help of each subcommand show the same settings. The `slicecache` program and the `sccache` server read the same config file. The settings of the sccache server come from its environment and the config file when it starts; to use new values, stop it with `~/.local/share/slicecache/bin/sccache --stop-server`, and the next build starts it again. The two C/C++ roots are different: `sccache` reads them at each compile, so a new value applies at the next compile.
+
+A variable for a C/C++ root wins also when its value is empty. Thus `SLICECACHE_EXTRA_ROOTS=` switches off the `extra_roots` of the file for one build.
 
 The `sccache` of slicecache sets some settings of sccache. A value that you set wins:
 
@@ -124,7 +126,10 @@ The config file is TOML. A path in it must be absolute, or start with `~/` for t
 ```toml
 store = "~/slicecache-store"
 max_entry_bytes = 500000000
+extra_roots = ["~/src/googletest"]
 ```
+
+A `project_root` in the file applies to every project of the user: each compile with its source in that folder gets it as the root, also when a `.git` is below it. Thus a `project_root` of `~/work` makes two clones in `~/work` different projects, and they do not share. Set it only for a folder that holds one project with no `.git`.
 
 `put`, `get` and `stats` need the same store or socket setting as the daemon, or they do not find it.
 

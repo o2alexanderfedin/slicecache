@@ -7,7 +7,7 @@
 
 use crate::compiler_version::ProbedCompilers;
 use crate::config;
-use crate::cpp_paths::{CppPaths, RealFs};
+use crate::cpp_paths::{CppPaths, FileRoots, RealFs};
 use crate::daemon;
 use crate::http::{HttpFrontend, PrivateSocket};
 use crate::late_cache::{Counted, EarlyMisses, LateCache};
@@ -39,13 +39,20 @@ pub fn sccache_main() {
     // The answers of the compiler probes, one file per compiler.
     let answers = config::state_folder().ok().map(|f| f.join("compilers"));
     let compilers = Box::new(ProbedCompilers::new(answers));
-    let hook = CppPaths::new(RealFs, compilers, user_basedirs, std::env::var_os("PWD"));
+    // A config file that cannot be read gives no roots and no sharing: the build goes on.
+    let config = config::from_environment().ok();
+    let roots = config.as_ref().map(|config| FileRoots {
+        project_root: config.project_root.clone(),
+        extra_roots: config.extra_roots.clone(),
+    });
+    let hook = CppPaths::new(RealFs, compilers, user_basedirs, std::env::var_os("PWD"))
+        .with_file_roots(roots.unwrap_or_default());
     let old_server = std::env::var_os(OLD_SERVER).map(PathBuf::from);
     if old_server.is_none() && std::env::args_os().skip(1).eq(["--stop-server"]) {
         stop_old_server();
     }
     let socket = usable(old_server.unwrap_or_else(server_socket));
-    let shares = config::from_environment().is_ok_and(|config| config.network.is_some());
+    let shares = config.is_some_and(|config| config.network.is_some());
     // SAFETY: the program has only this thread yet.
     unsafe {
         // Always, because an address that the user set belongs to another sccache. So does the

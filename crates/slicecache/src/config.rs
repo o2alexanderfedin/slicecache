@@ -58,6 +58,12 @@ pub struct Config {
     pub timings: Option<PathBuf>,
     /// When a put is acknowledged: after its sync, or before it.
     pub durability: Durability,
+    /// C/C++: the project root of the config file. `SLICECACHE_PROJECT_ROOT` in the environment
+    /// of a compile wins over it.
+    pub project_root: Option<PathBuf>,
+    /// C/C++: the extra roots of the config file. `SLICECACHE_EXTRA_ROOTS` in the environment
+    /// of a compile wins over them.
+    pub extra_roots: Vec<PathBuf>,
 }
 
 /// The value of the setting `durability`.
@@ -212,9 +218,10 @@ struct NoFlag {
     default: &'static str,
 }
 
-/// sccache reads the two roots in its client, from the environment of each compile.
-const READ_AT_EACH_COMPILE: &str = "sccache reads it from the environment of the build at each \
-                                    compile";
+/// sccache reads the two roots in its client at each compile, from the environment of the
+/// build or the config file, and a compile has no flags of slicecache.
+const READ_AT_EACH_COMPILE: &str = "sccache reads it at each compile, from the environment of \
+                                    the build or the config file";
 
 const NO_FLAG: [NoFlag; 3] = [
     NoFlag {
@@ -228,34 +235,27 @@ const NO_FLAG: [NoFlag; 3] = [
     NoFlag {
         name: "SLICECACHE_PROJECT_ROOT",
         about: "The project root of a C/C++ compile, when it holds the source: for a tree with \
-                no .git.",
+                no .git. It wins over a .git below it. The key in the file applies to every \
+                project of the user: each compile with its source in that folder gets it as \
+                the root.",
         no_flag: READ_AT_EACH_COMPILE,
-        key: None,
+        key: Some("project_root"),
         default: "the nearest folder with .git above the source, else the folder of the compile",
     },
     NoFlag {
         name: "SLICECACHE_EXTRA_ROOTS",
         about: "More folders, with : between them, that each C/C++ compile treats as the \
-                project root: dependencies outside the project.",
+                project root: dependencies outside the project. The key in the file is a list. \
+                All machines that share must give the same number of folders that exist.",
         no_flag: READ_AT_EACH_COMPILE,
-        key: None,
+        key: Some("extra_roots"),
         default: "none",
     },
 ];
 
 /// The settings that have no key in the config file, with the reason. `--help` shows the
 /// reason.
-const NO_FILE_KEY: [(&str, &str); 3] = [
-    ("SLICECACHE_CONFIG", "it names the file"),
-    (
-        "SLICECACHE_PROJECT_ROOT",
-        "it is a value of one project, and one config file serves all projects",
-    ),
-    (
-        "SLICECACHE_EXTRA_ROOTS",
-        "it is a value of one project, and its maps change the key of each compile",
-    ),
-];
+const NO_FILE_KEY: [(&str, &str); 1] = [("SLICECACHE_CONFIG", "it names the file")];
 
 /// The names that are not settings of the user, so `--help` and the docs do not show them.
 /// `sccache --stop-server` gives the socket of an old server to a second run of itself.
@@ -333,6 +333,8 @@ struct FileConfig {
     sync_interval_ms: Option<u64>,
     sync_max_pending: Option<usize>,
     timings: Option<PathBuf>,
+    project_root: Option<PathBuf>,
+    extra_roots: Option<Vec<PathBuf>>,
 }
 
 /// The settings of a program that has no flags of slicecache.
@@ -601,6 +603,8 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         network,
         timings,
         durability,
+        project_root: file.project_root,
+        extra_roots: file.extra_roots.unwrap_or_default(),
     })
 }
 
@@ -632,13 +636,7 @@ fn read_file(path: &Path) -> Result<Option<FileConfig>> {
     // `~/` is the home folder of the user, so one file can serve all users. Other relative
     // paths are refused: the daemon and a client can run in different folders, so they would
     // get different stores.
-    let paths = [
-        ("store", &mut file.store),
-        ("socket", &mut file.socket),
-        ("timings", &mut file.timings),
-    ];
-    for (key, value) in paths {
-        let Some(path) = value.take() else { continue };
+    let path_of = |key: &str, path: PathBuf| -> Result<PathBuf> {
         let path = match path.strip_prefix("~") {
             Ok(rest) => home()
                 .with_context(|| format!("{}: `{key}` starts with `~`", name()))?
@@ -651,7 +649,22 @@ fn read_file(path: &Path) -> Result<Option<FileConfig>> {
                 name()
             );
         }
-        *value = Some(path);
+        Ok(path)
+    };
+    let paths = [
+        ("store", &mut file.store),
+        ("socket", &mut file.socket),
+        ("timings", &mut file.timings),
+        ("project_root", &mut file.project_root),
+    ];
+    for (key, value) in paths {
+        if let Some(path) = value.take() {
+            *value = Some(path_of(key, path)?);
+        }
+    }
+    if let Some(list) = file.extra_roots.take() {
+        let list = list.into_iter().map(|path| path_of("extra_roots", path));
+        file.extra_roots = Some(list.collect::<Result<_>>()?);
     }
     Ok(Some(file))
 }
@@ -804,6 +817,24 @@ mod tests {
         assert_eq!(timings(file, flag), Some(PathBuf::from("/tmp/flag.jsonl")));
         let text = refusal("timings = \"t.jsonl\"\n", |_| ());
         assert!(text.contains("`timings` must be absolute"), "{text}");
+    }
+
+    /// The two C/C++ roots of the file are read. A relative path is refused, as for each path
+    /// of the file. A folder that does not exist is kept: the compile hook skips it.
+    #[test]
+    fn config_the_cpp_roots_of_the_file_are_read() {
+        let empty = config("", |_| ()).unwrap();
+        assert_eq!(empty.project_root, None);
+        assert!(empty.extra_roots.is_empty());
+        let file = "project_root = \"/w/proj\"\nextra_roots = [\"/deps/gt\", \"/missing\"]\n";
+        let read = config(file, |_| ()).unwrap();
+        assert_eq!(read.project_root, Some(PathBuf::from("/w/proj")));
+        let extra = [PathBuf::from("/deps/gt"), PathBuf::from("/missing")];
+        assert_eq!(read.extra_roots, extra);
+        let text = refusal("project_root = \"proj\"\n", |_| ());
+        assert!(text.contains("`project_root` must be absolute"), "{text}");
+        let text = refusal("extra_roots = [\"/a\", \"deps\"]\n", |_| ());
+        assert!(text.contains("`extra_roots` must be absolute"), "{text}");
     }
 
     #[test]
