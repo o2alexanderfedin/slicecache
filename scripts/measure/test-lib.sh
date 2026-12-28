@@ -116,6 +116,16 @@ check "measure_gate 06:00 + 30" 0 "" env GATE_NOW_HM=06:00 "$BASH" -c ". '$HERE/
 check "measure_gate quiet hours none at 03:00" 0 "" \
   env GATE_NOW_HM=03:00 MEASURE_QUIET_HOURS=none "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 
+# A bad MEASURE_QUIET_HOURS value is refused, never read as "no quiet hours" (WR-02).
+for q in 06 25-30 06-06 00:60-06 06-07-08 -06 06- 6h-7h; do
+  check "measure_gate refuses MEASURE_QUIET_HOURS=$q" 1 "MEASURE_QUIET_HOURS='$q'" \
+    env GATE_NOW_HM=03:00 MEASURE_QUIET_HOURS="$q" "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
+done
+check "measure_gate quiet hours 22-02 at 23:00" 1 "quiet hours" \
+  env GATE_NOW_HM=23:00 MEASURE_QUIET_HOURS=22-02 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
+check "measure_gate quiet hours 22:30-02 at 12:00" 0 "" \
+  env GATE_NOW_HM=12:00 MEASURE_QUIET_HOURS=22:30-02 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
+
 # --- measure_gate: load ---
 t0="$(date +%s)"
 check "measure_gate load 30, 0-minute wait" 0 "start at load 30 after a 0-minute wait" \

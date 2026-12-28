@@ -349,11 +349,13 @@ _gate_above() {
   awk -v l="$1" -v s="$2" 'BEGIN { exit !(l == "" || l + 0 > s + 0) }'
 }
 
-# Minutes of the day of "HH" or "HH:MM".
+# Minutes of the day of "HH" or "HH:MM" (hours 0-23, minutes 0-59).
 _gate_minutes() {
   awk -v t="$1" 'BEGIN {
     if (t !~ /^[0-9][0-9]?(:[0-9][0-9])?$/) exit 1
-    split(t, a, ":"); print (a[1] + 0) * 60 + (a[2] + 0) }'
+    split(t, a, ":")
+    if (a[1] + 0 > 23 || a[2] + 0 > 59) exit 1
+    print (a[1] + 0) * 60 + (a[2] + 0) }'
 }
 
 # measure_gate MINUTES [--no-wait]
@@ -413,10 +415,16 @@ measure_gate() {
   # 3. Quiet hours, with the time after any wait.
   q="${MEASURE_QUIET_HOURS:-00-06}"
   [ "$q" = "none" ] && return 0
-  qs="$(_gate_minutes "${q%%-*}")" && qe="$(_gate_minutes "${q#*-}")" || {
-    echo "gate refused: MEASURE_QUIET_HOURS='$q' is not HH-HH or HH:MM-HH:MM"
+  # Exactly one dash, two valid times, and start != end; else refuse (never "no quiet hours").
+  case "$q" in
+    *-*-* | -* | *-) qs="" ;;
+    *-*) qs="$(_gate_minutes "${q%%-*}")" && qe="$(_gate_minutes "${q#*-}")" || qs="" ;;
+    *) qs="" ;;
+  esac
+  if [ -z "$qs" ] || [ "$qs" = "$qe" ]; then
+    echo "gate refused: MEASURE_QUIET_HOURS='$q' is not HH-HH or HH:MM-HH:MM with two different times (or none)"
     return 1
-  }
+  fi
   if [ -n "${GATE_NOW_HM:-}" ]; then
     now_hm="$GATE_NOW_HM"
     now="$(_gate_minutes "$now_hm")" || { echo "gate refused: GATE_NOW_HM='$now_hm' is not HH:MM"; return 1; }
