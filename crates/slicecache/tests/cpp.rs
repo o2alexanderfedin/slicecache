@@ -387,6 +387,46 @@ fn an_extra_root_shares_a_dependency_at_another_path() {
     names_none_of(&object, &two.join("dep"));
 }
 
+/// Rule K treats an extra root as the project root: a quoted `-D` path in the extra root that
+/// reaches the object (`-g3` records the macro) stays per folder, and the same define unused is
+/// shared. The second clone's objects name no path of the first clone.
+#[test]
+fn a_path_define_in_an_extra_root_that_reaches_the_object_stays_per_folder() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("one"), cache.path("other/two"));
+    for clone in [&one, &two] {
+        clone_with_outside_dep(clone);
+        std::fs::write(clone.join("proj/src/g3.c"), UNUSED_ROOT).unwrap();
+        std::fs::write(clone.join("proj/src/control.c"), UNUSED_ROOT).unwrap();
+    }
+    let build = |clone: &Path| {
+        let dep = text(&clone.join("dep"));
+        let define = format!("-DDEP=\"{dep}/data\"");
+        let env = [("SLICECACHE_EXTRA_ROOTS", dep.as_str())];
+        let proj = clone.join("proj");
+        let g3 = ["-g3", define.as_str(), "-c", "src/g3.c", "-o", "g3.o"];
+        compile_with(&cache, &proj, &g3, &env);
+        let control = [
+            "-g",
+            define.as_str(),
+            "-c",
+            "src/control.c",
+            "-o",
+            "control.o",
+        ];
+        compile_with(&cache, &proj, &control, &env);
+    };
+    build(&one);
+    cache.wait_for("puts", 2);
+    build(&two);
+    // Only the control is a hit.
+    assert_eq!(cache.wait_for("puts", 3)["hits"], 1);
+    for name in ["g3.o", "control.o"] {
+        let object = std::fs::read(two.join("proj").join(name)).unwrap();
+        names_none_of(&object, &one);
+    }
+}
+
 #[test]
 fn a_tree_without_git_or_override_is_kept_per_folder() {
     let cache = CppSandbox::new();

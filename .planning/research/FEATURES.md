@@ -1,218 +1,313 @@
 # Feature Research
 
-**Domain:** C/C++/CUDA compile caching through the linked sccache (CMake, Make, Ninja launcher) and a ccache storage helper, on top of the v1.0 Rust path
-**Researched:** 2026-12-21
-**Confidence:** MEDIUM (the sccache side is HIGH: source read and own runs; the ccache side is LOW to MEDIUM: docs only, no run)
+**Domain:** speed of a build cache (hit path, miss path, peer path) for C/C++ and Rust, compared with stock ccache and stock sccache
+**Milestone:** v1.2 Speed
+**Researched:** 2026-12-25
+**Confidence:** MEDIUM overall. The local numbers and the fork code are HIGH. Most outside gain figures are MEDIUM or LOW. The miss path and the peer path have no per-stage data, so those items are hypotheses.
 
-Evidence tags: **SRC** source or doc file in this repo or upstream, read today. **EXP** own run today (below). **DOC** official docs page fetched or `cmake --help` on this machine. **SEARCH** web search only. **MEM** from memory, not checked.
+## How to read this file
 
-## What I ran (EXP), and its limits
+Evidence tags (the project scheme):
 
-- Binary: `target/debug/sccache` of this repo (the fork, built 2026-12-21). Compiler: Apple clang 21 on macOS x86_64. Build type Debug (`-g`). New store for each case.
-- Case 1, plain C file, two folders, `SCCACHE_BASEDIRS` set to each folder: folder B got a hit, and its object had the `DW_AT_comp_dir` of folder A.
-- Case 2, same with `-ffile-prefix-map=<folder>=.`: a hit, and `comp_dir` is `.` in both objects. The map is only right when the basedir is the exact folder of the map. With the parent folder as basedir I got 2 misses.
-- Case 3, `-MD -MF` with absolute `-I`: the hit in B wrote a depfile with B's paths. (sccache runs the preprocessor again on each compile, so the depfile is not taken from the cache.)
-- Case 4, a small CMake project (C and C++, a sub-folder, an `include/` folder, `__FILE__` in one file, `target_precompile_headers`), two clones, Ninja and Unix Makefiles, launcher set only by the environment variables `CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER`. The launcher worked (`sccache /usr/bin/cc ...` in the command lines). 7 compile requests in each clone, 0 non-cacheable, 0 unsupported.
+| Tag | Meaning | Max confidence |
+|-----|---------|----------------|
+| MEAS | Our own matrix rows in `docs/measurements/matrix/` and issue #92 | HIGH for what the row says. One run each, load 17 to 65, so noise is large (see "Noise") |
+| SRC | Code read in this repository, in `third_party/sccache`, or in a clone (`buildcache`) | HIGH for what the code does today |
+| DOC | Official page fetched (ccache manual and performance page, distcc man page, zstd README, Mozilla bug) | MEDIUM |
+| SEARCH | Web search summary only | LOW |
+| MEM | Training knowledge, or my own arithmetic, not checked | LOW |
 
-| Basedirs | Generator | Hits in clone B (of 7) | `__FILE__` file | `comp_dir` of B's hit objects |
-|----------|-----------|------------------------|-----------------|-------------------------------|
-| Not set: our default, the folder of the compile = the **build** folder | Ninja | 5 | miss (compiled in B) | `A/build` (wrong, from A) |
-| Not set | Makefiles | 5 | miss | `A/build` |
-| Set by hand to the clone root | Ninja | 6 | hit, object holds `A/src/a.cpp` | `A/build` |
-| Set by hand to the clone root | Makefiles | 6 | hit, same | `A/build` |
+The `classify-confidence` seam returns LOW for the `websearch` and `webfetch` providers, also with `--verified` (I ran both). The seam tier depends on the provider only. I override it to MEDIUM only when the number comes from an official page that I fetched and quoted. Each row says which tag it has. The `research-plan` and `research-store` seam was not used in this run.
 
-Limits. One tiny project, one compiler. GCC on Linux is not tested. The 7 requests are not split into compile, PCH and other calls, so I cannot say that the PCH compile was a hit. The test project fails to link (my error: a missing `extern "C"`); it does not change the compile counts. The machine was busy with other jobs, so I took no times. The first plain `-g` run (2 hits, 0 misses) reused entries of an earlier run, so it shows a hit, not "A misses, B hits".
+Categories (the task definition):
+
+- **Table stakes:** stock ccache and stock sccache do it at default settings. Users expect it.
+- **Differentiator:** would make slicecache faster than both.
+- **Anti-feature:** fast, but unsafe, or against project rules (share across folders and machines with relative paths, no patched binaries, a fault is a miss, every chunk is checked by hash).
+
+## Baseline caps (read this first)
+
+Every gain below is capped by what the matrix shows. Do not plan work on a stage that the data does not show.
+
+| Path | What the data shows | Source |
+|------|--------------------|--------|
+| C/C++ hit, abseil warm | slicecache 273.3 s CPU = 144.0 s server + 129.3 s other. Stock sccache 134.5 s = 8.0 s server + 126.5 s other. Stock ccache 133.1 s. The gap is 138.8 s. The server part of the gap is 136.0 s (98%). | MEAS, HIGH |
+| C/C++ hit, SQLite warm | slicecache 23.1 s = 9.8 + 13.3. Stock sccache 12.8 s = 1.2 + 11.6. The server part of the gap is 8.6 s of 10.3 s (83%). The non-server part is 1.7 s more (about 17 ms per compile; could be noise). | MEAS, HIGH |
+| C/C++ hit, after direct mode | Stock sccache uses about 18 ms of server time per hit (8.0 s for 439 hits), and 12 ms on SQLite. All other hit techniques together compete for about 8 s of 134 s. | MEAS, HIGH |
+| C/C++ floor | After direct mode, a build with all hits still costs about 127 s of "other" CPU on abseil. This is the build tool and the 359 test links (hypothesis, not split yet). This is the part that decides whether slicecache can be much faster than stock tools. | MEAS for the number; the split is a hypothesis |
+| clang2rust warm (8 jobs, with tests) | slicecache 4,886 s CPU = 1,405 s server + 3,481 s outside the server (mostly the links of several hundred test programs). Stock ccache 3,886 s. The gap is 1,000 s. ccache got only 306 of 1,141 hits as direct hits. The other 835 ran its preprocessor, so ccache runs the preprocessor too. If the links cost the same in both arms, ccache spent about 405 s on its 1,141 compile steps, and slicecache's server spent 1,405 s (1.23 s per hit, with plain entries of about 16 MiB each). **So the preprocessor alone cannot explain the 1,000 s.** Direct mode skips the preprocessor for only a part of the compiles here. The rest of the gap is probably the read path for large entries (read, check, decode, build the zip bytes, write). This is an inference (MEDIUM), and it is the first thing to profile. | MEAS (`cmake-front.md` "With the tests", `clang2rust-macos.jsonl` run `night-mac`), HIGH for the numbers |
+| Rust hit parity | Stock sccache with `SCCACHE_BASEDIRS`: 88 s of server time for 320 hits (275 ms per hit). slicecache: 188 s for 565 hits (333 ms per hit). Both arms had a fresh server for each build. So most of the Rust hit cost is in upstream's own flow (the dep-info run), not in the slicecache store. This supports HIT-D2 and HIT-D5 and not a store-side fix. | MEAS (`rust.md`), HIGH |
+| Rust hit, SliceFS warm | 233 s = 45 s build + 188 s server for 565 hits (about 330 ms per hit). No stage split. See the parity row below. | MEAS, HIGH for the number; the cause is a hypothesis |
+| Miss path | slicecache cold CPU is +13% (abseil), +8.6% (SQLite), +8% (Rust) over no cache. Stock tools: sccache +1% (SQLite), ccache +19% (SQLite), and both are below no cache on abseil (1,492 s and 1,419 s against 1,584 s). | MEAS |
+| Peer path | Abseil on machine B: slicecache 158.7 s CPU, server 81.4 s. ccache + slicecache: 104.3 s CPU, server 17.0 s. 162.8 MiB received for 1,006.8 MiB of entries. No data shows that fetch speed is the bottleneck. | MEAS, HIGH |
+
+**Noise.** Stock ccache and stock sccache cold builds are 6% to 10% cheaper than no cache on abseil. That cannot be true. So the noise is at least plus or minus 10% of CPU on a full build. The cold overhead of slicecache (8% to 13%) cannot be told from noise with this method. A per-stage profile and a one-file micro-benchmark are the first requirement for the miss path, the Rust hit path and the peer path.
 
 ## Feature Landscape
 
-### How the tools look to a user (what "normal" is)
+Rating columns: **Saves** (what is saved), **Gain** (typical gain and its source), **Cx/Risk** (complexity and risk for slicecache), **Depends on** (existing slicecache parts).
 
-| Tool | Setup the user does | What they see | Paths and debug info | Remote or shared |
-|------|---------------------|---------------|----------------------|------------------|
-| sccache (upstream 0.21) | `-DCMAKE_C_COMPILER_LAUNCHER=sccache` (and CXX, CUDA), or `sccache cc` prefix (SRC README) | `sccache --show-stats`: hits, misses, per-language lines, non-cacheable and unsupported counts (EXP) | Key is the preprocessed text. `SCCACHE_BASEDIRS` strips folders from text and flags. cwd is **not** in the key outside direct mode (EXP). A hit gives the first builder's `comp_dir` (EXP) | OpenDAL backends; direct mode only with local disk (SRC Local.md) |
-| ccache 4.14 | Launcher, prefix, or masquerade symlinks; `ccache.conf` | `ccache -s`, `-v` (reasons), `-x` (compression) (DOC) | `hash_dir` is **on**: the cwd is in the key for `-g` builds, so no cross-folder hit unless `-fdebug-prefix-map` or `-fdebug-compilation-dir` is used. `base_dir` rewrites absolute paths to relative (DOC) | Local first, then remote; `reshare`, `remote_only`, `read-only` (DOC). Built-in HTTP and Redis are deprecated; helpers are the way (DOC news 4.14) |
-| buildcache | Wrapper or launcher (MEM) | Not checked | Not checked | Local plus one remote server; direct-style lookup; Lua wrappers; LZ4 or zstd; version 0.x, formats may change (DOC, GitLab README) |
+### Table Stakes (stock ccache and sccache do it; users expect it)
 
-Difference that matters for us: ccache takes the safe road (no cross-folder hit for `-g` unless the user maps the paths). sccache takes the shared road (hit, wrong paths inside). v1.0 Rust took the shared road (Rust.md in the fork says the same).
+#### HIT path
 
-### Table Stakes (users expect these)
+| ID | Technique | Saves | Gain and source | Cx/Risk | Depends on |
+|----|-----------|-------|-----------------|---------|------------|
+| HIT-T1 | **Direct mode** (preprocessor cache): hash the source and the include files, look up a manifest, skip the preprocessor. ccache: on by default. sccache 0.21: on by default for a local disk cache. | Preprocessor run | ccache 4.14.4 hit time: 84.96 ms to 2.97 ms (`depfile.cpp`), 38.70 ms to 2.22 ms (`includes.cpp`) [DOC, MEDIUM]. buildcache, LLVM build, 2021, against ccache 3.7.7: warm 1 m 38.7 s with preprocessor mode, 32.0 s with direct mode, ccache 36.0 s [SRC of `doc/benchmarks.md`, MEDIUM, old]. Mozilla bug 1863497: wall 69.4 s to 30.5 s with `SCCACHE_DIRECT=true`, but user CPU stayed 276 s against 272 s, so quote it as wall time only [DOC, MEDIUM]. Ours: abseil server 144.0 s to 8.0 s in stock sccache, folder step 181.3 s to 7.5 s, 439 of 439 hits [MEAS, HIGH]. Cap: about 136 s of 273 s on abseil. | **MEDIUM.** The fork already has the engine (`preprocessor_cache.rs`: tree-root re-rooting of includes, `ValidFor`, digest memo, time-macro rule, rule K guard `fcdfbf70`). What is missing is wiring: `impl PreprocessorCacheStorage for SccacheStorage {}` is empty, and its default config has the mode off (`use_preprocessor_cache_mode: false`). Risks are in "Direct mode risks for slicecache" below. | `crates/slicecache-sccache/src/lib.rs`, `Cache` trait and a new `Namespace`, `Engine::put` and `commit.rs`, fork `preprocessor_cache.rs` and `compiler/c.rs`, issue #92 (CPP-06) |
+| HIT-T2 | **Stat-keyed file digest memo** (ccache `inode_cache`; fork `FILE_DIGESTS`): hash a header once, and trust the stat of an old, settled file after that. | Hashing, IO | ccache 4.10 notes: "speeds up ccache a lot when many headers are included, both for cache hits and cache misses". No number given [DOC, MEDIUM]. The ccache performance page has no number for it. Gain is part of HIT-T1. | **Exists in the fork** (in memory, server life; racy-time rule `is_settled`). Keep it. Extend it to Rust (HIT-D2). | fork `preprocessor_cache.rs` `digest_cache` |
+| HIT-T3 | **Racy-timestamp rule**: do not trust a stat when mtime or ctime is as new as the lookup. ccache, git index, fork. | Wrong hits (safety, not speed) | ccache manual "Handling of newly created source files" [DOC]. Same rule as the git index stat cache and Turborepo (`gix-index`, racy entries re-hashed) [SEARCH, LOW]. | Exists. A header that CMake generates during the build is "too new" for ccache direct mode. This may be one reason for 306 of 1,141 direct hits on clang2rust (hypothesis, find out). | fork `is_settled` |
+| HIT-T4 | **Fast decode of stored entries**: ccache zstd level 1 by default. SliceFS: zstd per chunk. | Decompression | zstd 1.5.7 level 1: 510 MB/s compress, 1,550 MB/s decompress [DOC, MEDIUM]. Abseil entries: 1,006.8 MiB. At that rate decode is about 0.7 s of 273 s (my estimate, MEM). Not a bottleneck. | Exists. Do not tune it. | `slicecache-store-slicefs` |
+| HIT-T5 | **Plain entries, no recompression** (SCC-02). | Decompression, chunk dedup | Done in v1.0. | Exists | `SccacheStorage::plain_entries` |
+| HIT-T6 | **Cheap process start per compile**: `posix_spawn`, fewer IPC syscalls (ccache 4.10, 4.11, 4.14). | Process spawn, IPC | ccache release notes, no number [DOC, MEDIUM]. Ours: non-server CPU on abseil 129.3 s against 126.5 s for stock sccache (6 ms per compile); on SQLite 13.3 s against 11.6 s (17 ms per compile) [MEAS]. | Parity on abseil, maybe not on SQLite. After direct mode, 6 to 17 ms per compile is of the same size as the 12 to 18 ms server time of a stock hit. Profile the client path (`cpp_paths.rs` root search by walking up to `.git`, `compiler_version.rs` state file read). | `crates/slicecache/src/cpp_paths.rs`, `compiler_version.rs`, `sccache_main.rs` |
 
-| Feature | Why Expected | Complexity | Notes |
-|---------|--------------|------------|-------|
-| One-command setup of the C/C++ launcher, and `--off` | v1.0 has it for cargo; `setup` is the promise of the project | MEDIUM | CMake reads `CMAKE_<LANG>_COMPILER_LAUNCHER` from the environment when the variable is not set (DOC, `cmake --help-variable`). Only the Makefile and Ninja generators run a launcher; Xcode and Visual Studio do not (DOC). Cargo has a user-wide file; I know of no equal file for CMake (MEM, LOW), so the switch is an environment file sourced from the shell rc, with a marker line that `--off` removes (as `MARK` in `setup.rs`). A GUI IDE on macOS does not read the shell rc: say it, offer `launchctl setenv`. Plain Make and autotools: `CC="sccache cc"` style, per project, not user-wide. Also set `CMAKE_CUDA_COMPILER_LAUNCHER`. Needs the `sccache` we install; no new binary |
-| Find the **project root** for the basedir of a C/C++ compile | Without it, "cross-folder hits" in the milestone goal is only half true. EXP: default basedir = build folder gave 5 of 7, and the `__FILE__` file missed | MEDIUM | `share_between_folders()` sets `SCCACHE_BASEDIRS` to the cwd of the client (SRC `sccache_main.rs`). For cargo the cwd is the workspace. For CMake it is the build folder, often inside or beside the source. Take the root from the input file (git top level, or the nearest `CMakeLists.txt`/`.git` above it), keep the user's own `SCCACHE_BASEDIRS` first, and do not change the Rust behaviour. A TU uses at most one basedir: the one that holds the input file, or the cwd (SRC Local.md), so an out-of-tree build folder needs a test |
-| A decision on **debug-info and `__FILE__` paths** on a cross-folder hit | EXP: B gets `comp_dir` of A (debuggers then look in the wrong folder), and `__FILE__`/asserts name A's sources | MEDIUM | Choices: (a) like Rust v1.0: accept, document, give a prefix-map hint; (b) like ccache: put the cwd in the key when the compile has `-g` and no prefix-map, so debug builds do not cross folders, release builds do; (c) inject `-ffile-prefix-map`: shares, but changes what the user's debugger sees. I recommend (b) as the default and (c) as opt-in. This is a product decision, so ask the owner; do not hide it |
-| Hit rate and reasons, per language | Users judge a cache by this number; the milestone asks for it | LOW | Already printed by `sccache --show-stats`, with "Cache hits (C/C++)", "Non-cacheable compilations", "Unsupported compiler calls" (EXP). Add the C/C++ lines to the `slicecache` stats text or point to the command. Peer bytes and disk use come from the existing `slicecache stats` |
-| Non-cacheable flags are a plain compile, never an error | sccache refuses `-fplugin`, `-fprofile-use`, `-fmodules`, `-fmodules-ts`, `-fcallgraph-info`, `-index-store-path`, multiple inputs (SRC `gcc.rs` tests) | LOW | Comes with sccache. Needs a test that the build still passes and the count shows. Fault or timeout in slicecache = miss: exists from v1.0 (SCC-03); EXP also showed that a store folder that is not mode 700, or a missing config file, gives all misses with the reason only in the log (not on screen). Show that reason in `--show-stats` or `slicecache doctor` later |
-| Correct depfiles with Ninja and Make | A wrong `.d` makes Ninja rebuild always, or never | LOW | EXP: correct on a hit, because the preprocessor runs on each compile. This holds only while direct mode is off. Add a regression check: a second `ninja` in the same tree must say "no work to do" |
-| Precompiled headers (CMake `target_precompile_headers`) do not break the build | Common in C++ projects | MEDIUM | EXP: the PCH compile was accepted (0 non-cacheable) and the build of B compiled. Not proven: that a cached `.pch` from A is valid in B (clang checks the input files). sccache knows `-emit-pch`, `-include-pch`, `-fno-pch-timestamp` for clang and handles `#pragma GCC pch_preprocess` for gcc (SRC). ccache needs `sloppiness = pch_defines,time_macros` for PCH (DOC). Test on clang and on GCC; if it fails, leave PCH uncached |
-| `ccache-storage-slicecache` helper that speaks protocol version 1 | The milestone asks for it; it covers the ccache installed base | MEDIUM | Spec (DOC): ccache starts `ccache-storage-<scheme>`, which listens on the Unix socket in `CRSH_IPC_ENDPOINT`; the greeting has version 1 and capabilities; `get` 0x00, `put` 0x01, `remove` 0x02, `stop` 0x03, `info` 0x04, `exists` 0x05; keys at most 255 bytes; a miss is `noop`, a fault is `err` with a short text; socket umask 077; exit after `CRSH_IDLE_TIMEOUT`. Map to a namespace `ccache` and `EntryKey` (up to 1024 bytes in `slicecache-api`, SRC). Thin client of the daemon socket (`client.rs` has `get` and `put`, SRC). Needs a daemon that runs: if no sccache server is up, the helper must start the daemon or answer `noop` (decision) |
-| ccache config that keeps one copy and plain bytes | Chunk dedup needs plain entries; a second local copy doubles disk | LOW | Document and print in setup: `remote_only = true` (no local copy), `compression = false` (default is zstd level 1; DOC). `file_clone` and `hard_link` are off when `remote_storage` is set (DOC), so no clash. Put the helper where ccache looks first: libexec before `PATH` since 4.13.1 (DOC) |
-| Helper answers inside the ccache timeouts | A slow helper holds the build | LOW | ccache defaults: data timeout 10 s, request timeout 1 min, backend marked failed on a fault (DOC). Our `COPY_WAIT` is 30 s for the whole get (PROJECT.md): shorter than the request timeout but longer than the data timeout. The helper needs its own deadline of a few seconds. What ccache does after an `err` answer: **not verified** (gap). 4.13.3 counts an empty reply as a storage error (DOC) |
-| Measurement on a real CMake project | Milestone goal; the only proof of the claim | MEDIUM | See "Definition of done" |
+#### MISS path
 
-### Differentiators (competitive advantage)
+| ID | Technique | Saves | Gain and source | Cx/Risk | Depends on |
+|----|-----------|-------|-----------------|---------|------------|
+| MISS-T1 | **One preprocessor run on a miss**: sccache compiles the preprocessed text (`-fdirectives-only` or `-frewrite-includes` when safe). | Second preprocessor run | ccache: with direct mode off, a miss already costs +6.4% (`depfile.cpp`) and +18.7% (`includes.cpp`) over no cache. Direct mode on makes it +7.2% and +21.8%. So direct mode adds only 0.8 and 3.1 points; most of the miss cost is the preprocessor run and the store of the result [DOC, MEDIUM]. | Exists in the fork [SRC `gcc.rs`]. Direct mode adds to it: hash all includes and write a manifest. Keep that cost small (MISS-D3). | fork `compiler/gcc.rs` |
+| MISS-T2 | **Group commit of puts**: puts share one sync. | fsync | `commit.rs`: "A sync takes about 100 ms", so puts that arrive together share one. | Exists. Does not remove the wait (MISS-D1). | `slicecache-core/src/commit.rs` |
 
-| Feature | Value Proposition | Complexity | Notes |
-|---------|-------------------|------------|-------|
-| Peer sharing of C/C++ objects, no service | The core value; sccache needs S3 or Redis, ccache needs a remote server | LOW | The `Storage` impl is the same as for Rust; EXP shows hits and 0 write errors through it. Peer path is v1.0 code. Needs a measured proof on C/C++ (not shown yet) |
-| Chunk dedup across versions of C/C++ objects | Debug-info-heavy objects of a project that changes every day may share many chunks | MEDIUM (a measurement, not code) | **Hypothesis.** v1.0 numbers are for Rust entries (0.30 of the size). Nobody has shown it for `.o` files. Measure on 3 or more versions of one project. If it is weak, say so |
-| One store and one size limit for Rust, C/C++ and ccache | One disk budget and one peer exchange for all tools | LOW | Free from the design. The same object bytes inside an sccache entry and a ccache entry should dedup by chunks (hypothesis, measure) |
-| Direct mode on slicecache storage | Warm builds skip the preprocessor. EXP: "Direct cache hits" is 0, because `impl PreprocessorCacheStorage for SccacheStorage {}` is empty (SRC), so each hit runs the preprocessor | MEDIUM to HIGH | Needs `get/put_preprocessor_cache_entry` in `slicecache-sccache`. Entries are changed in place (mutable keys), list include files with digests, and with basedirs they can miss a new header that appears earlier in the search path (SRC Local.md). ccache has direct mode on by default, so users compare warm times. Not needed for the milestone goal; do after the measurement shows the preprocessor cost |
-| Root detection plus opt-in prefix-map injection | Cross-folder hits that are also right for debuggers | MEDIUM | Builds on the two table-stake rows. Opt-in flag, not default |
-| Helper brings ccache projects in with no project change | Projects such as llama.cpp turn ccache on by themselves (`GGML_CCACHE` is `ON`, SRC grep) | LOW once the helper exists | Only `ccache.conf` changes |
-| CUDA through nvcc | The milestone names it; sccache has `nvcc.rs`, `cudafe.rs`, `cicc.rs`, `ptxas.rs` (SRC) and README support | MEDIUM | Needs a Linux x86_64 host with the CUDA toolkit (no GPU needed to compile; no toolkit on macOS, MEM). The two OrbStack Linux machines of phase 5 can be used. Large fat-binary objects: check `SLICECACHE_MAX_ENTRY_BYTES` (1 GiB default, fine) and the 10 GiB store limit, and the known debt "near the size limit new entries are not stored" |
+#### PEER path
 
-### Anti-Features (commonly requested, often problematic)
+| ID | Technique | Saves | Gain and source | Cx/Risk | Depends on |
+|----|-----------|-------|-----------------|---------|------------|
+| PEER-T1 | **Send only the chunks the machine lacks**, each checked by BLAKE3. | Network | 162.8 MiB received for 1,006.8 MiB of entries (0.16) on abseil, 227 MB for 1,474 MB on Rust, 0 bad chunks [MEAS, HIGH]. No stock ccache or sccache does this. | Exists (v1.0). | `slicecache-net-libp2p`, `fetch.rs` |
+| PEER-T2 | **Ask all peers at once, first answer wins, a failed peer rests 30 s.** | Waiting on a slow peer | `FIND_WAIT` 1 s, `REST` 30 s [SRC `fetch.rs`]. | Exists. `COPY_WAIT` (30 s) is one deadline for the whole get (known gap NET-06). | `fetch.rs` |
 
-| Feature | Why Requested | Why Problematic | Alternative |
-|---------|---------------|-----------------|-------------|
-| Masquerade symlinks (`cc`, `gcc`, `clang` on `PATH`) for all projects | "Works for every build tool" | Hijacks the compiler for the whole user; ccache's own manual warns of conflicts with other tools that do the same (DOC); CMake would record the symlink as the compiler | Launcher variables; `CC="sccache cc"` per project |
-| Silently force `-ffile-prefix-map` or `-fdebug-prefix-map` on every compile | Makes cross-folder hits right | Changes debug paths the user did not choose; breakpoints and source view break | Opt-in; the safe default of the table-stake row |
-| `ccache` and `sccache` stacked on the same build | A project's CMake turns ccache on, we add sccache | Two launchers, double work, two stores | Detect and warn in setup/doctor; `-DGGML_CCACHE=OFF` for llama.cpp (MEM for the mechanism; the option is in SRC) |
-| Cache the link step of C/C++ | Rust links are cached (SCC-06) | Big, often not reproducible, `CMAKE_<LANG>_LINKER_LAUNCHER` is a separate hook; the gain is small next to compiles | Compiles only in v1.1 |
-| Loose direct-mode settings by default (`time_macros`, `include_file_mtime`, `skip_system_headers`) | Faster, more hits | Stale objects with no warning (SRC Local.md lists the cases) | Leave sccache defaults |
-| ccache built-in `http://` or `redis://` storage | Works today with a server | Deprecated in 4.14, removal announced (DOC); Redis is out of scope in PROJECT.md | The helper |
-| Own preprocessor, include scanner or compiler-flag parser | "More control" | A second copy of what sccache does and tests | Use the fork; send fixes upstream as for PR #3208 |
-| Distributed compilation (sccache dist, distcc, REAPI execution) | "Faster cold builds" | A different product; REAPI is later in PROJECT.md | Out of scope |
-| Windows, MSVC `/Zi` PDB, Xcode and Visual Studio generators | Large user base | Windows is OPS-04 (later); `/Zi` needs `/Z7` (SRC README); the two generators ignore a launcher (DOC) | Say "not supported" in setup output |
-| Integrate buildcache | Third tool with a remote layer | Version 0.x, formats may change (DOC); no helper protocol; small base | Skip; revisit only if asked |
-| A hit-rate target as a gate before `__FILE__`/PCH cases are known | A clean number | A number from a project with no `__FILE__` and no PCH hides the two main correctness cases | Choose a project and a flag set that has both |
+### Differentiators (would make slicecache faster than both)
+
+#### HIT path
+
+| ID | Technique | Saves | Gain and source | Cx/Risk | Depends on |
+|----|-----------|-------|-----------------|---------|------------|
+| HIT-D1 | **Cache C/C++ link steps** (static libraries and test programs) through a linker launcher, as the fork already does for Rust links. | Linker run | Unknown until the "other" 127 s of abseil is split (hypothesis: most of it is the 359 test links and archive steps). Ours for Rust: warm 233 s against 1,214 s for plain sccache, because 245 links come from the cache [MEAS, HIGH]. Neither stock ccache nor stock sccache caches C/C++ links. | **HIGH.** Needs the full list of files the linker read (`linked.rs` does this for Rust, macOS only today, SCC-06 gap on Linux). CMake has linker launcher variables (`CMAKE_<LANG>_LINKER_LAUNCHER`, CMake 3.21 or later, MEM, LOW; check). Risk: a missed input file gives a wrong program. Entries are large (linked programs), so peer cost grows. **Decide only after the `.ninja_log` split.** | fork `compiler/linked.rs`, `SccacheStorage`, `setup` (launcher variable) |
+| HIT-D2 | **Persistent dep-info memo for Rust**: keep what `rustc --emit=dep-info` and `--print file-names` found, in the store, so a new server does not run rustc again for a crate whose files did not change. | rustc run (parse and expand the whole crate) | sccache commit `c72ff6c8` (in the fork): the run "was most of the work of a Rust cache hit". Its numbers: all-hits debug build of sccache, 332 crates, server CPU 26.3 s to 4.1 s, wall 5.7 s to 3.9 s [SRC commit message, author's own, MEDIUM]. That memo lives in server memory only ("Entries live for the life of the server; nothing is written to the cache") and is `REMEMBERED_DEP_INFO` (a process-wide map). Ours: Rust warm server 188 s for 565 hits (330 ms per hit) with a fresh server for each build [MEAS]. Stock sccache with a fresh server shows 275 ms per hit, so the dep-info run (not the store) is the likely main cost; hypothesis, no stage split yet. | **MEDIUM to HIGH.** Its key holds the working folder and the whole environment (except jobserver variables), so a second folder or a new shell can miss. A cross-folder version needs re-rooting like the C manifest. It must stay a miss if a proc macro reads a file that dep-info does not list (the memo only checks listed files and env-deps). **Cheapest first step: keep the server alive** (`SCCACHE_IDLE_TIMEOUT`) and measure with a warm server; stock sccache gets the same benefit, so compare equal. | fork `compiler/rust.rs` (`remember_dep_info`), `SccacheStorage`, `Cache` namespace, `Engine` |
+| HIT-D3 | **Stat-keyed digest memo for Rust inputs** (source files, extern rlibs) that survives a server restart. | Hashing, IO | No number found. Extern rlibs are large, and sccache hashes them for each compile [MEM, LOW]. Check in the profile. | MEDIUM. A persistent memo needs a file or redb table; an `ino`-keyed memo is wrong on copied trees (key by path + size + mtime + ctime + ino as git does). | fork `rust.rs` `hash_all`, redb index |
+| HIT-D4 | **Write-out of hit objects by clone** (reflink or `clonefile`). | Copy of the object bytes | ccache: "file_clone is completely safe to use", but "Files stored by cloning cannot be compressed", it is off by default, and "disabled when remote_storage is set" [DOC, MEDIUM]. Evidence of gain is thin: one 2014 Btrfs patch was slower (SEARCH, LOW); FAST '20 paper measured a 3x to 4x read slowdown on XFS and ZFS after many reflink copies (SEARCH, LOW). My estimate: abseil writes about 1 GB in a build of 273 s, so under 1 s (MEM). Rust writes about 3.8 GB. | **HIGH for a small gain.** The store has chunks with zstd, so there is no plain file to clone. A new part is needed: a "materialized copy" folder that holds plain objects, with its own eviction. It costs extra disk (the entry twice) and defeats store-once for those entries. Only APFS, XFS reflink, Btrfs. **Defer.** Revisit for very large linked programs (clang2rust) if the profile shows write-out time. | `EvictionPolicy`, `ChunkStore`, a new materialize trait |
+| HIT-D5 | **Keep the server alive and keep memos hot** (idle timeout longer than 10 min; save memos on stop). | Cold start of a server, memos | Not measured. The matrix starts a fresh server for each build, so it measures the memos cold for both slicecache and stock sccache. | LOW. Only the way of measuring changes. | `daemon.rs`, sccache idle timeout |
+
+| HIT-D6 | **Fast read path for large entries**: read the chunks of an entry in batches (not one blocking call for each chunk), check each chunk once, build the bytes for sccache without an extra copy. | Store read, decode, copy | clang2rust warm: server 1,405 s for 1,141 hits (1.23 s per hit) with plain entries of about 16 MiB (17,974 MiB for 1,141 entries). ccache did the same job in about 405 s if the links cost the same in both arms (inference). Abseil entries are about 2.3 MB and cost about 0.33 s per hit including the preprocessor. At zstd speed (1,550 MB/s) a 16 MiB decode is about 10 ms, so the rest must be IO, checks and copies, or per-chunk overhead (16 MiB is about 2,000 chunks of 8 KiB) [MEAS + MEM arithmetic, MEDIUM to LOW]. `load` in `SccacheStorage` reads all pieces into one `BytesMut` and then the zip is parsed, so each entry is copied more than once [SRC, HIGH]. | **MEDIUM.** Profile first. Likely fixes are inside `Engine::find`, `open_checked` and the reader (batching, one `spawn_blocking` for the whole entry, keep the verified bytes). Risk: low if the chunk hash check stays (ANTI-9). | `engine.rs` `find`, `slicecache-store-slicefs`, `SccacheStorage::load` |
+
+#### MISS path
+
+| ID | Technique | Saves | Gain and source | Cx/Risk | Depends on |
+|----|-----------|-------|-----------------|---------|------------|
+| MISS-D1 | **Write-behind put**: answer the compiler as soon as the compile is done, and finish the put after that. | Wall time per miss (the wait for the sync) | The server waits: `cache_write.await` at `server.rs:1824` comes before `Ok(res)`, and the put waits for the group sync of about 100 ms plus `COMMIT_WAIT` 10 ms [SRC, HIGH]. So each miss holds its job slot about 110 ms, shared between puts that arrive together. No CPU is saved, only wall. Consistent with SQLite cold wall 31.8 s against 27.1 s for stock sccache (+46 ms per miss), but that row is noisy [MEAS, LOW as proof]. Small crates and small C files gain most (compile time near 0.1 to 1 s). | **LOW to MEDIUM.** Safe: the index entry is written only after the sync, so a lost put is a later miss (the project rule). Needs: read-your-writes for puts in flight (else two jobs compile the same key twice), a flush when the server stops, and a count of lost puts in stats. May belong in `SccacheStorage::put` (spawn) or in the fork. The sync cost on Linux is lower than on macOS (MEM, check). | fork `server.rs`, `SccacheStorage::save`, `commit.rs`, `engine.rs` |
+| MISS-D2 | **Per-stage profile of a miss** (not a feature; it is the first task). Stages: client start, root search, compiler check, key (preprocess), include hashing, compile, zip build, chunk, zstd, BLAKE3, sync, index write, manifest write. | Finds the real cost | The matrix cannot find it (see "Noise"). | LOW. | `tracing` spans, `slicecache-measure` |
+| MISS-D3 | **Cheap manifest write after a miss**: hash includes with the digest memo, and write one manifest entry through the group commit. | Include hashing, extra sync | In ccache, direct mode adds 0.8 to 3.1 points to the miss cost (6.4% to 7.2%, 18.7% to 21.8%) [DOC]. sccache direct mode must hash every include after a miss. | LOW if the digest memo is warm (the preprocessor just read those files). Write-behind (MISS-D1) hides the sync. | HIT-T1, MISS-D1 |
+| MISS-D4 | **Guard the peer lookups of direct mode on a miss.** Today a local miss calls `get_from_peers`. Direct mode adds a manifest lookup before the object lookup, so a true miss can pay two peer lookups, and a silent peer costs up to `FIND_WAIT` (1 s) for each. | Waiting on peers | `fetch.rs` [SRC, HIGH]. In ccache direct mode adds a small amount to a miss (0.8 to 3.1 points) [DOC]; the second peer lookup is our own added cost. | LOW. First release: manifests are local only (no peer lookup). Then add manifest lookup to peers with one combined request. | `fetch.rs`, `PeerLookup` |
+| MISS-D5 | **Lazy network start**: do not start libp2p listen and mDNS before the first lookup that needs it. | Server start (first compile) | Not measured. Startup time of the server (store open, peers) is inside every "cold" row, because the server starts again for each build. Hypothesis. | LOW to MEDIUM. Read the daemon start first. | `daemon.rs`, `slicecache-net-libp2p` |
+
+#### PEER path
+
+| ID | Technique | Saves | Gain and source | Cx/Risk | Depends on |
+|----|-----------|-------|-----------------|---------|------------|
+| PEER-D1 | **Share direct-mode manifests with peers**, so a machine with an empty store skips the preprocessor on its first build. | Preprocessor run on machine B | Abseil on B: server 81.4 s with slicecache against 17.0 s for ccache + slicecache (ccache sends its manifests through the remote store); CPU 158.7 s against 104.3 s; wall 45.3 s against 40.8 s [MEAS, HIGH for the numbers; the cause is an inference]. | **MEDIUM to HIGH.** A manifest is a mutable list of results (sccache keeps at most 100 per manifest), so two machines that write the same manifest lose one update (a miss, safe, but it hurts hits). Choose a merge on write (union) or one immutable entry for each result. Include entries hold `mtime` and `ctime` that mean nothing on a peer, so B must compare content digests (safe, slower for the first hit; the memo helps after that). `ValidFor::Tree` pins a result with includes under another basedir (`SLICECACHE_EXTRA_ROOTS`) to one tree, so it never shares. Trust: any holder of the group key can write a manifest (TRUST-01 is still open). A wrong manifest cannot give a wrong object, because B checks the include digests and each chunk by hash. | HIT-T1, PEER-T1, `PeerLookup`, `Transport`, v2 trust work |
+| PEER-D2 | **Serve the hit before the local commit finishes** (write-behind for a copy from a peer). | Wall per peer hit | `copy_from_any` calls `commit_blob` (waits for the group sync, about 100 ms) and then `find` reads the entry again from the store [SRC `fetch.rs`, `engine.rs`, HIGH]. So each peer hit pays at least one sync and one re-read. Gain about 100 ms of wall per peer hit, shared between hits that arrive together (estimate from the sync time). | LOW to MEDIUM. Hand the received bytes to the caller, commit in the background. A hit that is not yet committed may be fetched twice by a parallel job (acceptable). | `fetch.rs`, `commit.rs` |
+| PEER-D3 | **Find and first chunks in one answer** for small entries (inline small data). | One round trip per entry | The wire has `Find` then `Fetch` (answers up to 1 MiB) [SRC `wire.rs`]. REAPI and BuildBuddy return small blobs in one response [SEARCH, LOW]. On a LAN one round trip is under 1 ms, so the gain is small. On a WAN with 50 ms it is about 50 ms per entry. | LOW to MEDIUM. Wire version change (`/slicecache/peer/1`). | `wire.rs`, `node.rs` |
+| PEER-D4 | **Prefetch for a project**: machine B asks A for the entries that A's last build of the same commit used, and fetches them in the background while the build runs. | Round trips and sync wait, hidden behind the build | Tuist says detached key queries finish sooner for a distant cache [DOC-like, SEARCH, LOW]. No number. The abseil peer row shows no transfer bottleneck (the two machines and loads differ from the Mac rows, so the rows cannot be compared). The gain is for slow or distant links. | MEDIUM to HIGH. Needs a "build set" idea (a list of keys per project root and commit), and a privacy decision (what a peer learns). | `PeerLookup`, `Engine`, `EvictionPolicy` |
+| PEER-D5 | **Send stored chunks as they are** (no decode on the sender and no second zstd pass). | CPU on both machines | The answer is zstd level 1 over the whole answer [SRC `wire.rs`]. It is not verified whether the sender decodes each chunk first. Check before you plan. | MEDIUM. Couples the wire to the store's compression. | `wire.rs`, `slicecache-store-slicefs` |
+| PEER-D6 | **Fetch chunks of a large entry from several peers at once.** | Network time for large linked programs | No data. Rust peer: 227 MB moved in a 169 s build. | HIGH. Only after PEER-D2 and a profile show that transfer time matters. | `fetch.rs` |
+
+### Anti-Features (fast, but unsafe or against project rules)
+
+| ID | Technique | Who does it | Why requested | Why not for slicecache | What to do instead |
+|----|-----------|-------------|---------------|------------------------|--------------------|
+| ANTI-1 | **Trust stat only** (`file_stat_matches`, sloppiness `include_file_mtime`/`include_file_ctime`) | ccache, sccache option | Skips hashing | A header that changes with the same size and mtime gives a wrong hit. mtime and ctime are not the same on two machines, so a manifest from a peer cannot use them. The owner's own ccache config sets `include_file_ctime, include_file_mtime` (matrix), but that is a user choice, not our default. | Content digest with the memo (HIT-T2). Use stat only to skip a re-hash of a settled file. |
+| ANTI-2 | **Do not hash system headers** (`system_headers` sloppiness, `skip_system_headers`, zccache `--fast`) | ccache, sccache, zccache | Fewer files to hash | After an SDK or compiler header update on one machine, the other machine gets a wrong hit. This breaks the rule "same bytes, checked by hash". `docs/cpp.md` says machines that share need the same toolchain, and the key must hold it. | Hash them (cheap with the memo). |
+| ANTI-3 | **Ignore `__DATE__`, `__TIME__`** (`time_macros`, `ignore_time_macros`) | Chromium docs, ccache | More direct hits | A wrong object (an old date inside). The fork already turns direct mode off for a file with time macros. | Keep the fork rule. |
+| ANTI-4 | **Ignore paths and line numbers in debug info** (buildcache `DEFAULT` and `SLOPPY` accuracy), **`hash_dir` off without a prefix map** | buildcache, ccache | More hits across folders | The object can hold the path of another folder. `docs/cpp.md` already warns. Project rule: identical builds come from relative paths, not from patched output. | `-ffile-prefix-map` and basedirs (done in v1.1). |
+| ANTI-5 | **Hard links to the cache** | ccache, buildcache (off by default) | No copy | "Do not enable this option unless you are aware of these caveats": shared inode and mtime, objects become read-only, and a tool that writes in place (strip, a linker) can damage the cache copy [DOC, MEDIUM]. Also no compression. It cannot work with chunks. | Clone only (HIT-D4), and only after a profile. |
+| ANTI-6 | **Compiler CAS and include-tree caching** (Apple clang `-fdepscan`, `-fcas-*`, Xcode 26 compilation caching) | Apple's LLVM fork, Xcode | Skip the preprocessor, key on a CAS tree | Needs one compiler family and flags that stock GCC and stock Clang do not take (whether upstream Clang has them was not verified, LOW). It is a compiler change, and the project wants the hooks that tools already have. The RFC reports `-fdepscan` costs 1% to 2% on a clean build with an empty CAS [SEARCH, LOW]. Vendor reports for Xcode 26 say 19% to 55% shorter clean builds, and one independent test found a slowdown [SEARCH, LOW]. Swift sharing across machines broke on absolute paths (bridging header) [SEARCH, LOW]. | Direct mode gives the same skip with stock compilers. Learn from the idea: key on resolved inputs, and use a prefix map for paths. |
+| ANTI-7 | **Include server with static macro analysis** (distcc pump mode) | distcc | Fewer preprocessor runs | Its man page: it can "break builds ... or worse, get wrong results without warning", "reverts to plain distcc mode" for absolute includes, and fails on complex computed includes [DOC, MEDIUM]. Speed claims are 1.5x to 3.2x for distributed builds (distcc.org table) [SEARCH, LOW], which is not our problem. | Record the files that the real preprocessor read (direct mode manifest). It is exact for that run. |
+| ANTI-8 | **File-system watcher to skip stat and hash** (watchman, git fsmonitor, zccache `notify`) | git, zccache, Nx daemon | No stat at all | A stat of a few hundred headers costs milliseconds. A missed event gives a wrong hit (FSEvents and inotify drop events and have limits). GitHub's numbers (status under 1 s on 400K files) are for a different problem [SEARCH, LOW]. zccache says about 170 ms for sccache against about 1 ms for itself per hit, but that is the project's own claim and our stock sccache hit costs about 18 ms of server time [SEARCH + MEAS]. | Stat plus content digest (HIT-T2). Revisit only if the profile shows stat time. |
+| ANTI-9 | **Skip the chunk hash check on a peer copy, or answer before the check** | any speed hack | Less CPU | Breaks NET-07 (every chunk checked by hash). | Keep the check. |
+
+### Rejected, low gain or no fit (not unsafe, not against a rule)
+
+| ID | Technique | Who does it | Why requested | Why not for slicecache | What to do instead |
+|----|-----------|-------------|---------------|------------------------|--------------------|
+| REJ-1 | **Multithreaded or memory-mapped BLAKE3** | `b3sum`, BLAKE3 crate | Faster hashing | Our hashed items are small: chunks of 4/8/32 KiB, entries of about 0.4 MB to 7 MB, source files of a few KiB. The `blake3` crate itself skips mmap for files under 16 KiB (SEARCH, LOW). `rayon` threads compete with `-j N` compiles. A file that shrinks during a map can raise SIGBUS (MEM). Hashing is not a measured cost. | Plain single-thread `blake3` (already used). |
+| REJ-2 | **Depend mode** (`depend_mode`; off by default in ccache) | ccache, buildcache | No preprocessor on a miss | ccache miss cost +1.0% and +4.0%, against +7.2% and +21.8% for direct mode on, and +6.4% and +18.7% for direct mode off; hits equal to direct mode (2.2 to 3.0 ms) [DOC, MEDIUM]. But "the cache hit rate will likely be lower", because there is no preprocessor fallback. Our miss already preprocesses once (MISS-T1). A machine with an empty store could not hit by the preprocessor key. | Keep the preprocessor fallback. |
+| REJ-3 | **Switch to `SCCACHE_CLIENT_SIDE` mode** | sccache 0.21 ("expected to become the only supported configuration") | Compile logic runs in each client process | The file digest memo and the Rust dep-info memo are process-wide in the server. In client mode each short process starts with a cold memo (my reading of the code and of `docs/Architecture.md`, SRC, MEDIUM). `StorageGetPath` (read straight from disk) does not fit a chunk store. | Stay server-side for now. **Risk:** upstream says server mode may be removed later (`docs/Configuration.md`: client-side mode is "expected to become the only supported configuration"). Then the in-memory memos must move into the store or a file. Re-check at each sccache bump. |
+| REJ-4 | **`clang-scan-deps`** (stock LLVM) as a faster scan for the include list | Apple, Clang modules | Scan only, no preprocess | The 2018 RFC claims up to 10x faster scanning than a full preprocessor for non-module builds; the 2019 LLVM talk reports 5% to 15% better build time on an 18-core iMac Pro [SEARCH, LOW]. It lists the files, but our key needs the preprocessed text (or, in direct mode, the list from the real run). Run on a hit, it adds a second scan; run on a miss, it adds a step. The output is not the key. | Direct mode gives the skip with no new tool. Keep as an idea only if the preprocessor fallback is proven to dominate after direct mode. |
+
+### Not slicecache's job (project settings that help every cache)
+
+Unity or jumbo builds, precompiled headers with `-fno-pch-timestamp` and ccache `pch_defines`/`time_macros` (Chromium and ccache docs [DOC]), and relative paths in CMake (`docs/cpp-relocatable-paths.md`). Put them in documentation. One open question: do compiles that use a precompiled header get cached at all in the fork? Check on clang2rust, because it may explain the 306 of 1,141 direct hits that ccache got.
+
+## Direct mode risks for slicecache
+
+These risks belong to HIT-T1 and decide its complexity. All are from code that I read, except where marked.
+
+1. **Wiring.** The IPC messages `StorageGetPreprocessorEntry` and `StoragePutPreprocessorEntry` exist in the fork. `SccacheStorage` must map them to a new `Namespace` of the `Cache` trait. The handshake config must turn the mode on. Both are in `crates/slicecache-sccache/src/lib.rs`.
+2. **The manifest is a mutable entry.** sccache reads the entry, adds a result, and writes it again. In a store whose put waits for a sync of about 100 ms and that has peers, two writers lose one update. Safe (a miss), but it can hurt hit rate. The entry is small, so rewrite cost is small.
+3. **Peer lookups on a true miss** (MISS-D4).
+4. **`ValidFor::Tree`.** A result whose includes lie under another basedir is pinned to one tree root. With `SLICECACHE_EXTRA_ROOTS` this can stop sharing across folders for those compiles. Measure the share rate on abseil (googletest is outside the root).
+5. **mtime and ctime in include entries** are local facts. On a peer they do not match, so the check falls back to content digests.
+6. **The key.** `preprocessor_cache_entry_hash_key` strips basedirs from the input path and the arguments, and the config has `hash_working_directory: true` by default. Check how the working folder enters the key in the fork, or a second folder will miss (stock sccache got 439 of 439 in the folder step with `SCCACHE_BASEDIRS`, so it can work).
+7. **Rule K.** A compile whose defines go into the object key as written must skip direct mode (`fcdfbf70`). Count how many compiles of clang2rust skip it.
+8. **Eviction.** Manifests are tiny and are used often. Make sure the `EvictionPolicy` does not remove them first or last for the wrong reason.
+9. **Direct hit rate may be low, and ccache's reason is a correctness rule.** ccache got 306 of 1,141 direct hits on clang2rust (32 of 377 in the earlier run without tests). `cmake-front.md` (line 407) gives the cause from a ccache log of 10 compiles: ccache logs `Found #embed in` a clang header of LLVM 22, and then turns direct mode off for that compile. So the cap on clang2rust is low and the preprocessor fallback must stay as cheap as it is.
+10. **`#embed` is a possible wrong hit in the fork.** A grep of `third_party/sccache/src/compiler/` finds no rule for `#embed` or `__has_embed` (only the `--embed-dir` flag, which is `TooHard`) [SRC, negative search, MEDIUM]. sccache learns the include files from the preprocessor output. A file that `#embed` reads may not be in that list, so a change in it could give a wrong direct hit. Add a rule like the ccache one (no direct mode when the source or a header uses `#embed`) and a test. This may also be an upstream bug to report.
+
+## Map to the v1.2 target features
+
+| Target feature (PROJECT.md) | Items | Verdict |
+|-----------------------------|-------|---------|
+| C/C++ hit without the preprocessor, keeps sharing across folders and peers (CPP-06, #92) | HIT-T1, MISS-D4, PEER-D1, risks 1 to 10 | **Conflict.** #92 says "a manifest entry from a peer must work in another folder". The plan above puts PEER-D1 after local direct mode, to prove the hit rate first. Decide: either ship local manifests first (and accept that #92's peer line is a second step), or build PEER-D1 in the same phase. My advice: same milestone, second phase. Manifests keyed with basedirs already work across folders on one machine (stock sccache: 439 of 439). |
+| Lower cost on each hit and miss: fewer round trips, less hashing, compression and chunking | HIT-T2, HIT-T4, HIT-T6, HIT-D6, MISS-D1, MISS-D2, ANTI-9, REJ-1 | Round trips to the daemon: the sccache client makes one request for each compile already, parity with stock (MEAS). Hashing, zstd and chunking are not measured costs (arithmetic only); do not tune them before the profile. The real candidates are the sync wait (MISS-D1) and the large-entry read path (HIT-D6). |
+| Faster ways to write output files (clone or hard link instead of copy) | HIT-D4, ANTI-5 | **Conflict.** The target says "clone or hard link". Research rejects hard links (ANTI-5) and defers clone (HIT-D4: no plain file to clone, extra disk, gain under about 1 s on abseil by estimate). Ask the owner to confirm the change of scope. Revisit clone for very large linked programs if the profile shows write time. |
+| Less cost on a cold build | MISS-D1, MISS-D3, MISS-D4, MISS-D5, MISS-T1, MISS-D2 | The overhead is not resolved by the matrix (noise of 10% or more). First a micro-benchmark and a profile. Write-behind is the one measured wait (about 110 ms per miss, shared). |
+| Faster fetches from peers | PEER-D2, PEER-D3, PEER-D1, PEER-D4 to D6 | No data shows a transfer bottleneck. The measured costs are the preprocessor on machine B (PEER-D1) and the commit sync before a peer hit (PEER-D2). |
+| Repeatable speed matrix against stock ccache and sccache at default settings | "What a good speed measurement must report" | Use the micro-benchmark method and the `.ninja_log` split. Report fresh and warm server state. |
+
+## Coverage of the research list
+
+Researched with sources: ccache, sccache (fork code), buildcache (clone), zccache (self-reported), clang CAS and `-fdepscan`, Xcode 26 compilation caching, `clang-scan-deps`, distcc pump mode, Go build cache, Turborepo, git index and fsmonitor, Bazel digest xattr and zstd and `FindMissingBlobs`, BLAKE3 mmap, Chromium ccache page. **Little or no result:** Nx hashing (no source found), NativeLink and bazel-remote internals (not read), icecream (not researched; it preprocesses locally like our path, so it adds nothing for a cache), BuildBuddy beyond one vendor page, Firefox build tips beyond the Mozilla bug. The buildcache Lua wrappers (`get_input_files`, `get_relevant_direct_mode_arguments`) are an extension point for other tools, not a speed item.
 
 ## Feature Dependencies
 
 ```
-Launcher setup (env file, --off)
-    └──requires──> sccache fork binary installed (exists in v1.0 `setup`)
-    └──enhances──> stats lines for C/C++ (LOW, mostly text)
+Per-stage profile + micro-benchmark (MISS-D2, measurement)
+    └──guides──> every item below
 
-Cross-folder hits for C/C++
-    └──requires──> project root detection (new, MEDIUM)
-    └──requires──> debug-path decision (product decision)
-                       └──enhances──> opt-in prefix-map injection
+HIT-T1 direct mode, local manifests
+    ├──requires──> SccacheStorage preprocessor methods + new Namespace
+    ├──enhances──> HIT-T2 digest memo (already in the fork)
+    ├──requires──> MISS-D4 (no peer lookup for manifests in the first release)
+    └──enables──> PEER-D1 manifests over peers
+                      └──requires──> manifest merge rule + include check by content digest
 
-Measurement (cold, warm, second folder, peer, versions)
-    └──requires──> launcher setup
-    └──requires──> project root detection  (else the "second folder" number is wrong)
-    └──requires──> peer path of v1.0 (exists)
+MISS-D1 write-behind put ──enhances──> MISS-D3 manifest write
+MISS-D1 write-behind put ──same idea as──> PEER-D2 serve before commit
+         (both need read-your-writes for puts in flight and a flush on stop)
 
-ccache helper
-    └──requires──> a running daemon with the store (client.rs socket; auto-start decision)
-    └──requires──> ccache config guidance (remote_only, compression=false)
-    └──enhances──> same store and limit as sccache
+HIT-D2 Rust dep-info memo, persistent
+    ├──requires──> a server that lives longer (HIT-D5), or a store namespace
+    └──conflicts──> SCCACHE_CLIENT_SIDE mode (REJ-3)
 
-Direct mode (differentiator)
-    └──requires──> get/put_preprocessor_cache_entry in slicecache-sccache
-    └──conflicts──> the depfile check passing "by accident" (re-test depfiles)
+HIT-D1 C/C++ link cache
+    └──requires──> linked.rs on Linux (SCC-06 gap) + the "other 127 s" split
 
-CUDA check ──requires──> Linux x86_64 with toolkit; ──requires──> launcher setup for CUDA
+HIT-D4 clone ──requires──> materialized copy part ──conflicts──> store-once, ANTI-5 hard link
 ```
 
 ### Dependency Notes
 
-- **Root detection is the main new work on the sccache path.** `share_between_folders()` is shared with Rust; do not change what cargo sees.
-- **Helper depends on the daemon, not on sccache.** sccache hosts the store and the HTTP-on-socket front end inside its server (SRC `open()` in `sccache_main.rs`). With only ccache in use, nothing hosts the store. This is the one open design point of the helper.
-- **Direct mode conflicts with the cheap depfile result.** Today the preprocessor always runs, so the depfile is right. Direct mode changes that.
-- **ccache manifests (direct mode of ccache) are changed in place** (MEM, LOW). Peers may hold different values for one key. ccache checks the include hashes itself, so a stale manifest should be a miss, not a wrong object, but I did not verify it.
+- **PEER-D1 requires HIT-T1:** a peer manifest is useless until the local path reads manifests.
+- **MISS-D1 and PEER-D2 share one change:** the engine must accept "answered, not yet durable" for a put and for a copy. Design them together.
+- **HIT-D2 conflicts with REJ-3:** the memo is process-wide in the server.
+- **HIT-D4 conflicts with store-once:** a plain copy of a hot entry is a second copy of its data.
 
 ## MVP Definition
 
-### Launch With (v1.1)
+### Launch With (v1.2 core)
 
-- [ ] Launcher setup and `--off` for CMake (C, C++, CUDA variables), with the shell and IDE limits written down
-- [ ] Project root as basedir for C/C++ compiles; a test with an out-of-tree build folder
-- [ ] The debug-path decision, with `comp_dir` and `__FILE__` checks in the test
-- [ ] C/C++ lines in the stats the user reads; reason text when slicecache did not start
-- [ ] Measurement on abseil-cpp (macOS and Linux GCC), see below
-- [ ] `ccache-storage-slicecache`: protocol v1, miss as `noop`, own deadline, `remote_only`, `compression = false`
+- [ ] **Measurement protocol and per-stage profile** (see below). It comes first because the matrix cannot resolve the miss path, the Rust hit path or the peer path. Include "explain the clang2rust gap" (1.23 s of server time per hit; plain entries of about 16 MiB) as a named profile item.
+- [ ] **HIT-T1 direct mode with local manifests** (CPP-06, #92). Caps at about 136 s of 273 s on abseil. On clang2rust the cap is much lower and unknown: ccache's direct mode skipped the preprocessor for only 306 of 1,141 hits there.
+- [ ] **MISS-D1 write-behind put**, with MISS-D4 (no peer lookup for manifests yet). Small, safe, and it removes a measured wait.
+- [ ] **HIT-D5 measurement with a warm server**, and the Rust profile that shows whether the dep-info run dominates the 188 s.
 
-### Add After Validation (v1.x)
+### Add After Validation (v1.2 or v1.3)
 
-- [ ] CUDA on Linux with llama.cpp (`-DGGML_CUDA=ON -DGGML_CCACHE=OFF`) - needs a toolkit host
-- [ ] PCH proof for GCC and clang across two folders (if the first test is unclear)
-- [ ] Direct mode in `slicecache-sccache` - when the measurement shows the preprocessor as the main warm cost
-- [ ] Opt-in prefix-map injection
-- [ ] ccache `info`/`exists` used for stats and `slicecache doctor` hints
+- [ ] **PEER-D2 serve before commit** — after MISS-D1 proves the pattern.
+- [ ] **PEER-D1 peer manifests** — after local direct mode shows its real hit rate.
+- [ ] **HIT-D2 persistent Rust dep-info memo** — if the profile shows that the dep-info run dominates.
+- [ ] **HIT-D1 C/C++ link cache** — only if the `.ninja_log` split shows that links are most of the 127 s.
+- [ ] **MISS-D5 lazy network start** — if the server start shows in the profile.
 
-### Future Consideration (v2+)
+### Future Consideration
 
-- [ ] Linked C/C++ outputs (linker launcher)
-- [ ] Windows and MSVC; REAPI-based rules for Bazel C++
-- [ ] Signed entries (TRUST-01) before groups of strangers share objects
-
-## Definition of done: a measurement on a real CMake project
-
-**Candidates** (project facts from SRC grep and DOC; sizes are not checked, count them first):
-
-1. **abseil-cpp** (latest LTS tag `20260817.0`, 2026-08-18, SEARCH via GitHub API). Pure C++, CMake, no third-party code for a library-only build, no ccache hook in the top `CMakeLists.txt` (SRC grep). Use `-DBUILD_TESTING=OFF`, or tests with a local googletest (`-DABSL_LOCAL_GOOGLETEST_DIR`, DOC) so that the "run the tests on the cached build" gate works. Older LTS tags give the version series.
-2. **llama.cpp** (C and C++, CMake, optional CUDA with `-DGGML_CUDA=ON`, DOC `docs/build.md`). Changes every day, so a series of commits is easy; the CUDA case is the only one that needs a toolkit host. It has `GGML_CCACHE` default `ON` (SRC grep): set it to `OFF`.
-
-Why not a tiny project (fmt) or a huge one (LLVM, OpenCV): too small to show dedup, or too slow to run six times.
-
-**Runs** (same machine for 1 to 4; a second machine for 5):
-
-| # | Run | Reading |
-|---|-----|---------|
-| 0 | Count: `CMAKE_EXPORT_COMPILE_COMMANDS=ON`, take the number of C and C++ entries from `compile_commands.json`. All rates use this number | The number N |
-| 1 | Cold: empty store, build | Wall and CPU time; misses = N; store bytes |
-| 2 | Warm: same folder, `clean`, build | Hits of N; time |
-| 3 | Second folder: a new clone of the same commit, new build folder | Hits of N; `dwarfdump` `comp_dir` and `__FILE__` as in the decision; a second `ninja` says "no work to do" |
-| 4 | Versions: build 3 or more tags or commits in order (PROJECT.md: one new build gives no gain) | Store bytes against the sum of entry bytes (raw, from `show-stats` and `slicecache stats`) |
-| 5 | Peer: second machine, empty local store, group key set, build | Peer bytes received against entry bytes; wrong chunks = 0; time |
-| 6 | Fault: stop the daemon in the middle of a build | The build ends with no error; the rest are misses |
-| 7 | Same on the ccache path (helper, `remote_only`, `compression = false`) for runs 1 to 3 | Hits from `ccache -s` |
-| 8 | Reference: stock ccache and stock sccache with disk cache, runs 1 to 3 | Warm time and hit rate to compare. We should not be slower in warm time by more than noise; if we are, direct mode moves up |
-
-**Gates (a build fails the check if one is false):**
-- Tests (or a smoke program) pass on the build made from the cache in runs 2, 3 and 5.
-- 0 non-cacheable compiles on the stock flags of the project; every non-cacheable one has a reason in the output.
-- Run 3: `comp_dir` and embedded source paths match the decision (b or c above), and `ninja` has no work after the build.
-- Run 5: 0 wrong chunks (the v1.0 check).
-
-**Numbers to report, with bars proposed from v1.0 (these are my proposal, not a requirement; v1.0 had no fixed bar):** warm hits near all of N (v1.0 SliceFS: 334 of 334); second folder at least 90% (v1.0: 529 of 564 = 94%); disk use as a share of raw entries (v1.0 aged cache: 0.30; for C/C++ say what you get, it may be higher); peer bytes as a share of entry bytes (v1.0: 17%, with dedup and zstd not separated; separate them this time by running once with the decode step off if cheap).
-
-**Host limits:** the Mac is also a work machine with other jobs (I saw 400% CPU of others while running the CMake tests), so repeat each timing and keep CPU time too. All my EXP runs are Apple clang; the first real GCC result must come from the Linux machines. CUDA needs the toolkit on Linux x86_64.
+- [ ] PEER-D3, PEER-D4, PEER-D5, PEER-D6: no data shows that transfer is the bottleneck.
+- [ ] HIT-D4 clone write-out: small gain, a new part, extra disk.
 
 ## Feature Prioritization Matrix
 
 | Feature | User Value | Implementation Cost | Priority |
 |---------|------------|---------------------|----------|
-| Launcher setup and `--off` | HIGH | MEDIUM | P1 |
-| Project root as basedir | HIGH | MEDIUM | P1 |
-| Debug-path decision and test | HIGH | MEDIUM | P1 |
-| C/C++ stats lines and "did not start" reason | MEDIUM | LOW | P1 |
-| Measurement on abseil-cpp | HIGH | MEDIUM | P1 |
-| ccache helper (protocol v1) | HIGH | MEDIUM | P1 (milestone names it) |
-| ccache config guidance in setup | MEDIUM | LOW | P1 |
-| PCH proof | MEDIUM | MEDIUM | P2 |
-| CUDA on Linux (llama.cpp) | MEDIUM | MEDIUM | P2 |
-| Opt-in prefix-map injection | MEDIUM | MEDIUM | P2 |
-| Direct mode on slicecache storage | MEDIUM | HIGH | P2 |
-| Version dedup report for C/C++ | HIGH (it is the core value) | LOW (measure) | P1 inside the measurement |
-| Linked C/C++ outputs | LOW | HIGH | P3 |
+| Measurement protocol + per-stage profile | HIGH | LOW | P1 |
+| HIT-T1 direct mode, local | HIGH | MEDIUM | P1 |
+| MISS-D1 write-behind put | MEDIUM | LOW to MEDIUM | P1 |
+| MISS-D4 guard peer lookups for manifests | MEDIUM | LOW | P1 (with HIT-T1) |
+| HIT-T6 client path trim | MEDIUM | LOW | P2 (after direct mode, it is as big as the server part) |
+| PEER-D2 serve before commit | MEDIUM | LOW to MEDIUM | P2 |
+| PEER-D1 peer manifests | HIGH for a new machine | MEDIUM to HIGH | P2 |
+| HIT-D2 Rust dep-info persistence | HIGH if the hypothesis holds | MEDIUM to HIGH | P2 (profile first) |
+| HIT-D1 C/C++ link cache | HIGH if the hypothesis holds | HIGH | P2 (split first) |
+| HIT-D3 Rust digest memo | LOW to MEDIUM | MEDIUM | P3 |
+| MISS-D5 lazy network start | LOW | LOW to MEDIUM | P3 |
+| PEER-D3, D4, D5, D6 | LOW to MEDIUM | MEDIUM to HIGH | P3 |
+| HIT-D4 clone | LOW | HIGH | P3 |
+
+**Priority key:** P1 = must have in v1.2. P2 = should have, depends on a profile result. P3 = later.
 
 ## Competitor Feature Analysis
 
-| Feature | sccache (upstream) | ccache 4.14 | Our approach |
-|---------|--------------------|-------------|--------------|
-| Launcher for CMake | Yes (README) | Yes (launcher, prefix, masquerade) | Env file by `setup`, off by `--off` |
-| Cross-folder hits | `SCCACHE_BASEDIRS`; first builder's `comp_dir` on a hit (EXP) | `base_dir`; `hash_dir` default keeps debug builds apart (DOC) | Root detection plus a clear debug-path rule |
-| Direct mode | Local disk only (SRC) | Default; depend mode too | Off at first; P2 |
-| Remote | OpenDAL (S3, Redis, ...) | Helpers (HTTP, Redis, file, ours) | Peers, no service |
-| Dedup of stored bytes | None; zstd per entry | None; zstd per entry (level 1) | Chunk store, plain entries: to be measured |
-| PCH | clang flags known; GCC pch_preprocess (SRC) | "Limited", needs sloppiness (DOC) | Test, else uncached |
-| CUDA | nvcc, clang CUDA, HIP (SRC) | `compiler_type` nvcc; auto depend mode on Windows (DOC) | Through sccache; Linux check |
-| Stats | `--show-stats` per language | `-s`, `-v`, `-x` | Reuse both |
-| C++20 modules | Partial with clang; GCC and MSVC bypass (SRC README) | Not supported in general; clang module files hashed since 4.14 (DOC) | Whatever sccache does; list in docs |
+| Feature | ccache | sccache (stock) | buildcache | Others | Our approach |
+|---------|--------|-----------------|------------|--------|--------------|
+| Skip the preprocessor on a hit | Direct mode, default on | Preprocessor cache mode, default on for a local disk cache | Direct mode, default `true` [SRC `doc/configuration.md`] | zccache: depgraph manifest from `-MMD`/`-H` [SEARCH, LOW]. Clang CAS: include tree [SEARCH, LOW] | HIT-T1 on the store, with relative paths |
+| Digest memo | On-disk inode cache (4.10 notes) | In memory in the fork | Not read | zccache: in-memory map with a watcher (ANTI-8) | Keep the stat-keyed memo |
+| Miss overhead control | `depend_mode` (+1.0% to +4.0%); direct mode on +7.2% to +21.8%; direct mode off +6.4% to +18.7% [DOC] | One preprocessor run | Cold 0.95x for all modes (LLVM, 2021) [SRC] | Clang CAS: 1% to 2% [SEARCH] | MISS-T1, MISS-D1, MISS-D3 |
+| Write-out | Copy, `file_clone`, `hard_link` (off) | Copy | `hard_links` (off) | zccache: hardlink, reflink, copy | Copy now; clone later (HIT-D4) |
+| Compression | zstd level 1 (default) | zstd | LZ4 default, zstd option: cache 326.7 MiB, LZ4 134.6, zstd 86.9; speed equal [SRC `doc/benchmarks.md`] | Bazel: zstd, 60% to 70% fewer bytes (BuildBuddy test) [SEARCH, LOW] | Chunk + zstd (done) |
+| Link caching | No | No (C/C++); fork: Rust links | No | Bazel caches every action | HIT-D1, research first |
+| Rust key cost | n/a | Dep-info memo in server memory (`c72ff6c8`) | n/a | Cargo fingerprints | HIT-D2 |
+| Custom tools | n/a | n/a | Lua wrappers (`get_input_files`, `get_relevant_direct_mode_arguments`) | | Not needed: compilers only in v1.2 |
+| Peer or remote | Remote storage helpers: "reshare", "keep connections up" [DOC] | S3, Redis, and others | HTTP, S3, Redis | Bazel: batch `FindMissingBlobs`, small blobs inline, zstd [SEARCH, LOW] | Chunk-level peers (PEER-T1), then PEER-D1 to D3 |
+| File hash from a build tool | n/a | n/a | n/a | Go: content hash, tool identity from the build ID, mtime only for trimming [SEARCH, LOW]. Bazel: hash in an xattr, no re-read (`--unix_digest_hash_attribute_name`, exact behavior not verified) [SEARCH, LOW]. Turborepo: git index, racy entries re-hashed [SEARCH, LOW] | Same safe pattern (HIT-T2, HIT-T3). Idea to test later: a persisted digest memo (HIT-D3) |
+
+## What a good speed measurement must report
+
+The current matrix has one run for each cell, a load of 17 to 65, a helper CPU that is not counted (the ccache helper), and a server that starts again for each build. It cannot show a gain of under 10%. The owner does not want extra full repeat passes (memory note "Measurement time budget"). So use cheap, repeated micro-tests and one full pass.
+
+**1. Micro-benchmark of one compile (the ccache method).** The ccache performance page uses the median of 30 and 100 trials of one file, with a baseline (no cache), for hit and for miss [DOC]. Do the same for one small C file, one large C++ file (many headers), and one Rust crate. Report: baseline median, miss median and its overhead in %, hit median and its saving in %, and p50 and p95 of 30 or more trials. Run slicecache, stock sccache and stock ccache at default settings, and also at their best setup for a second folder (as the matrix does). Run it on a quiet machine, at the same nice level.
+
+**2. Hit time in stages.** Client start and connect, root search, compiler check, key (direct lookup, or preprocess), include hashing, store get, decode, write of the output, answer. Use `tracing` spans in the server and a timed launcher script for the client.
+
+**3. Full build, one pass.** Report CPU split into build tool, client processes, server (user and system), and helper processes (count the ccache helper). Report wall time, the load before and after, direct hits against preprocessor hits (`direct_cache_hits` counters), misses, and not-cacheable calls.
+
+**4. Per-compile spread from one build.** `.ninja_log` gives the time of each edge (compile and link) without an extra run. Use it for p50 and p95 per compile, and for the split of compile edges against link edges (this tests the "other 127 s" hypothesis).
+
+**5. Server state.** Report both a fresh server and a warm server (memos hot). Stock sccache gets the same benefit, so compare equal states.
+
+**6. Peer path.** Bytes received for entry bytes, round trips for each get (Find, Fetch rounds), latency of a get at p50 and p95, time spent in the commit sync, number of peer lookups on a true miss, and the time a silent peer costs. Test at 0 ms, 5 ms and 50 ms of added delay (the spike used 100 Mbit/s only).
+
+**7. Noise control.** Record the load, the CPU count, and thermal state. Show the no-cache build in each table. Flag any cell where a cached build is cheaper than no cache in a way that cannot be true.
+
+**8. What to publish.** Few small tables, default settings compared, details in `docs/measurements` (memory note "README perf minimal").
+
+## Research flags for phases
+
+- **Direct mode (HIT-T1):** standard pattern, the engine exists. Needs a short read of the key (risk 6) and of the manifest merge rule. No new research needed beyond that.
+- **Write-behind (MISS-D1, PEER-D2):** read the commit and flush code first. Check the macOS sync cost against Linux.
+- **Rust dep-info memo (HIT-D2):** needs a profile first. Needs deeper research if the memo must cross folders.
+- **C/C++ link cache (HIT-D1):** needs deeper research: linker launcher support, the set of inputs, and Linux support for `linked.rs`.
+- **Peer manifests (PEER-D1):** needs a design note on merge and trust.
+- **Not verified:** whether the sender decodes chunks before it sends (PEER-D5); whether precompiled-header compiles are cached; whether upstream Clang has the CAS flags; the `CMAKE_<LANG>_LINKER_LAUNCHER` details; the Linux sync cost.
 
 ## Sources
 
-- SRC, this repo: `.planning/PROJECT.md`; `crates/slicecache/src/{setup.rs,sccache_main.rs,client.rs,config.rs}`; `crates/slicecache-sccache/src/lib.rs`; fork `third_party/sccache`: `README.md`, `docs/{Local,Caching,Configuration}.md`, `src/compiler/{gcc,clang,c}.rs`, `src/cache/storage.rs`.
-- EXP: the four runs above, with `target/debug/sccache`, CMake 4.4.4, Ninja, Apple clang 21. Scripts and folders were in `/tmp` and are removed.
-- DOC: ccache `doc/remote_storage_helper_spec.md`, `doc/news.adoc` (4.13 to 4.14.4) and the manual (ccache.dev/manual/latest.html; raw `manual.adoc`), read 2026-12-21; `cmake --help-variable CMAKE_<LANG>_COMPILER_LAUNCHER` and `--help-property <LANG>_COMPILER_LAUNCHER` on CMake 4.4.4; llama.cpp `docs/build.md`; abseil `CMake/README.md`; buildcache README (gitlab.com/bits-n-bites/buildcache). The seam tier for web fetches is LOW (not cross-checked); the ccache points are listed as MEDIUM only where the local ccache 4.14.3 and the news file agree, and I did not run the helper protocol.
-- SEARCH: sccache issue 35 and Mozilla bug 1524662 (prefix maps and `-EP` with sccache); GitHub API for the abseil release tag. LOW.
-- MEM, marked in the text: no user-wide CMake config file; ccache manifest behaviour; the exact way `GGML_CCACHE` wraps the compiler.
+- Local data: `/Users/alexanderfedin/projects/slicecache/docs/measurements/matrix/c-cpp.md`, `.../matrix/rust.md`, issue #92 and its comment (clang2rust, 306 of 1,141 direct hits) [MEAS, HIGH].
+- Local code: `third_party/sccache/src/compiler/preprocessor_cache.rs`, `compiler/rust.rs` (commit `c72ff6c8`), `server.rs` (line 1824), `cache/ipc_storage.rs`, `cache/storage.rs`, `config.rs`, `docs/Architecture.md`; `crates/slicecache-sccache/src/lib.rs`, `crates/slicecache-core/src/{engine,commit,fetch}.rs`, `crates/slicecache-net-libp2p/src/wire.rs`, `docs/cpp.md` [SRC, HIGH].
+- ccache manual: https://ccache.dev/manual/latest.html [DOC, MEDIUM]
+- ccache performance page (4.14.4, GCC 13.3.0, i5-13600K): https://ccache.dev/performance.html [DOC, MEDIUM]
+- ccache release notes (4.7 to 4.14.3): https://ccache.dev/releasenotes.html [DOC, MEDIUM; the first half of the page was not read]
+- buildcache (clone at `/Users/alexanderfedin/.claude/jobs/107ba55a/tmp/research-features/buildcache`, files `doc/benchmarks.md`, `doc/configuration.md`, `doc/lua.md`): https://gitlab.com/bits-n-bites/buildcache [SRC, MEDIUM; LLVM benchmark of 2021, ccache 3.7.7]
+- Mozilla bug 1863497 (sccache direct mode, hyperfine, 10 runs): https://bugzilla.mozilla.org/show_bug.cgi?id=1863497 [DOC, MEDIUM]
+- zstd README (lzbench, i7-9700K): https://github.com/facebook/zstd [DOC, MEDIUM]
+- distcc man page (pump mode): https://manpages.ubuntu.com/manpages/jammy/man1/distcc.1.html [DOC, MEDIUM]; benchmark table https://distcc.org/benchmark.html [SEARCH, LOW]
+- LLVM CAS RFC: https://discourse.llvm.org/t/rfc-add-an-llvm-cas-library-and-experiment-with-fine-grained-caching-for-builds/59864 [DOC-like, LOW to MEDIUM; author's own numbers on an 18-core iMac Pro]
+- Swift cache across machines: https://forums.swift.org/t/about-swift-shared-cache-across-machines/81850 [SEARCH, LOW]; Tuist Xcode cache: https://tuist.dev/en/docs/guides/features/cache/xcode-cache [SEARCH, LOW]; Xcode 26 results from Tuist, Bitrise and forum posts [SEARCH, LOW]
+- zccache: https://github.com/zackees/zccache (self-reported numbers) [SEARCH, LOW]
+- Chromium ccache page: https://chromium.googlesource.com/chromium/src/+/main/docs/ccache_mac.md [DOC, MEDIUM]
+- Go build cache source: https://go.dev/src/cmd/go/internal/cache [SEARCH, LOW]
+- Turborepo commits on the git index, racy entries and streaming hashes: https://github.com/vercel/turborepo [SEARCH, LOW]
+- git fsmonitor and untracked cache: https://github.blog/engineering/infrastructure/improve-git-monorepo-performance-with-a-file-system-monitor [SEARCH, LOW]
+- Bazel digest xattr test: https://bazel.googlesource.com/bazel/+/master/src/test/shell/bazel/unix_digest_hash_attribute_name_test.sh [SEARCH, LOW]
+- BuildBuddy and Bazel remote cache notes (zstd, `FindMissingBlobs`): https://www.buildbuddy.io/blog/how-bazel-5-0-makes-your-builds-faster/ [SEARCH, LOW]
+- BLAKE3 crate `io.rs` (mmap skipped under 16 KiB): https://docs.rs/crate/blake3/1.8.5/source/src/io.rs [SEARCH, LOW]
 
 ---
-*Feature research for: C/C++/CUDA caching in slicecache v1.1*
-*Researched: 2026-12-21*
+*Feature research for: slicecache v1.2 Speed*
+*Researched: 2026-12-25*

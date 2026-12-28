@@ -1,5 +1,22 @@
 # Milestones
 
+## v1.1 C/C++ Support (Shipped: 2026-12-25)
+
+**Phases completed:** 6 phases (6, 7, 8, 8.1 inserted, 9, 10), 20 plans. Released as slicecache 0.5.0.
+
+**Key accomplishments:**
+- C and C++ compiles go through the linked sccache fork: paths relative to the project root (`-ffile-prefix-map`, basedirs), correct dependency files, and hits from a second folder with no settings. abseil in a second worktree: 439 of 439 hits (stock sccache 6, stock ccache 2); SQLite 102 of 102.
+- `slicecache setup` sets the CMake compiler launcher, `--off` removes it, and setup warns about `CC`, `CXX`, `CCACHE_*` and other launchers.
+- Rule K (phase 8.1): a `-D` path value that the compiler output does not use no longer splits the key per folder; `SLICECACHE_EXTRA_ROOTS` gives other folders the same treatment. The opt-in path swap (P) was built and then removed by owner decision.
+- ccache storage helper `ccache-storage-slicecache` (ccache 4.13+ helper protocol), reached through the process that owns the store; `slicecache setup --ccache` and `install.sh --ccache` configure it.
+- Measured on real CMake projects (abseil on macOS and Linux, a private C++ project, two machines): an empty machine built abseil in 45 s from a peer against 349 s with no cache, with 16% of the entries received. A stopped, slow or full slicecache is a miss, never a build error, on both paths.
+
+**Closeout:** verified_closeout — all 6 phases verified; audit status passed (24 of 24 counted requirements; CPATH-03 dropped by owner decision, CPATH-06 moved to v1.2 as #67). See `milestones/v1.1-MILESTONE-AUDIT.md`.
+
+**Kept on purpose (reasons in the audit):** the `/tmp` socket (103-byte path limit), the macOS first start, no clang2rust row on Linux, ccache#1896 (fix submitted upstream as ccache#1897), the launcher-plus-ccache note, and the raw clang2rust tests-on rows (valid rows from a new run follow).
+
+---
+
 ## v1.0 Measurement Spike (Shipped: 2026-12-21)
 
 **Phases completed:** 11 phases, 17 plans, 13 tasks
