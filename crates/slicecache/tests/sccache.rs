@@ -7,7 +7,10 @@ use serde_json::Value;
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// A cargo project with two libraries and a program, and the cache that builds it.
 struct Project {
@@ -61,8 +64,8 @@ impl Project {
         // Tests change the first entry and remove the last one.
         let env = vec![
             ("SLICECACHE_STORE", text(&sandbox.path("store"))),
-            // The default mode of durability depends on the OS. A test that wants lazy puts
-            // sets lazy itself: a later entry wins.
+            // The default mode of durability is lazy. The tests use immediate; a test that
+            // wants lazy puts sets lazy itself: a later entry wins.
             ("SLICECACHE_DURABILITY", "immediate".into()),
             // Only libraries, so the counts are the same on each system.
             ("SCCACHE_CACHE_LINKED", "0".into()),
@@ -140,6 +143,31 @@ impl Project {
         out.unwrap()
     }
 
+    /// A request to the sccache server each second, until the drop. See [`Awake`].
+    fn keep_awake(&self) -> Awake {
+        let mut ping = self.command(env!("CARGO_BIN_EXE_sccache"));
+        ping.arg("--show-stats")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let mut pings = Vec::new();
+            while !stopped.load(Ordering::SeqCst) {
+                pings.retain_mut(|p: &mut std::process::Child| matches!(p.try_wait(), Ok(None)));
+                pings.push(ping.spawn().unwrap());
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            for mut p in pings {
+                let _ = p.wait();
+            }
+        });
+        Awake {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
     /// Build all from nothing and run the program. The build must pass and give the right
     /// program in each test, also with a broken cache. Returns what cargo wrote.
     fn clean_build(&self) -> String {
@@ -162,6 +190,8 @@ impl Project {
     }
 
     fn stats_of(&self, store: &str, name: &str, wanted: u64) -> Value {
+        let start = std::time::Instant::now();
+        let mut last = Value::Null;
         for _ in 0..200 {
             let mut c = self.sandbox.store(store).command(&["stats", "--json"]);
             // There is no answer while the server starts.
@@ -170,9 +200,24 @@ impl Project {
             if stats[name] == wanted {
                 return stats;
             }
+            if !stats.is_null() {
+                last = stats;
+            }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        panic!("{name} is not {wanted}: {}", self.show_stats());
+        // Before `--show-stats`, which starts a new server when none runs.
+        let lock = File::open(self.sandbox.path(&format!("{store}/daemon.lock")));
+        let held = lock.and_then(|file| match file.try_lock() {
+            Ok(()) => common::give_back(file).map(|()| false),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        });
+        panic!(
+            "{name} is not {wanted} after {:?}; the last stats that the store gave: {last}; \
+             a server holds the store: {held:?}\n{}",
+            start.elapsed(),
+            self.show_stats()
+        );
     }
 
     /// Start a server, after the end of the one before it, and wait until its store is open:
@@ -199,6 +244,26 @@ impl Project {
 
     fn show_stats(&self) -> String {
         String::from_utf8(self.sccache("--show-stats").stdout).unwrap()
+    }
+}
+
+/// Requests to the sccache server while this lives. The server ends when no request came for
+/// its idle time, and a request that runs does not count (`ShutdownOrInactive` in the server of
+/// the fork): at load 260, with the other tests of this file beside it, the server of a test with
+/// 30 s ended before the build was over, and the poll of the puts found no server. A ping starts
+/// each second without a wait for the one before it, so one slow start leaves no gap.
+struct Awake {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Awake {
+    /// Stop, and wait until each ping has ended, so that no request comes after the drop.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -536,11 +601,14 @@ fn lazy_puts_survive_the_end_of_the_server() {
 #[test]
 fn lazy_puts_survive_the_idle_end_of_the_server() {
     let mut project = lazy_project();
-    // Long enough for a build and the poll of its puts on a busy machine: an end in the
-    // build would split its puts between two servers.
-    project.env.push(("SCCACHE_IDLE_TIMEOUT", "30".into()));
+    project.env.push(("SCCACHE_IDLE_TIMEOUT", "10".into()));
+    // The server must not end before the build and the poll of its puts are over: an end in
+    // the build would split its puts between two servers, and an end before the poll leaves
+    // no server to ask.
+    let awake = project.keep_awake();
     lazy_build(&project);
     // No request to the server from here: each one starts its idle time again.
+    drop(awake);
     common::wait_for_unlock(&project.sandbox.path("store/daemon.lock")).unwrap();
     // The next server must not end by itself before its stats are read.
     project.env.pop();

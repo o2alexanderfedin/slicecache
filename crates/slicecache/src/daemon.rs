@@ -86,11 +86,13 @@ pub fn raise_open_files() {
     }
 }
 
-/// Make the engine on an open store folder. Call it inside a tokio runtime.
+/// Make the engine on an open store folder. Call it inside a tokio runtime. `timings` takes
+/// the stage record of each request (see [`timings`]).
 pub fn engine(
     folder: &StoreFolder,
     config: &Config,
     clock: Arc<SystemClock>,
+    timings: Option<Arc<dyn Timings>>,
 ) -> Result<Arc<Engine>> {
     let store = SliceStore::open(folder, clock.clone())
         .with_context(|| format!("open the store {}", folder.chunks_dir().display()))?;
@@ -132,7 +134,7 @@ pub fn engine(
             free_bytes: FREE_BYTES,
             floor_bytes: FLOOR_BYTES,
         })),
-        timings: config.timings.as_deref().and_then(timings),
+        timings,
         pending_log: Arc::new(pending_log),
     };
     let limits = Limits {
@@ -149,8 +151,9 @@ pub fn engine(
     Ok(engine)
 }
 
-/// The writer of the stage times to `path`. A fault here never stops the cache.
-fn timings(path: &std::path::Path) -> Option<Arc<dyn Timings>> {
+/// The writer of the stage times to `path`. A fault here never stops the cache. Make one per
+/// process and file, and give it to each part that writes records.
+pub fn timings(path: &std::path::Path) -> Option<Arc<dyn Timings>> {
     match JsonlTimings::open(path) {
         Ok(timings) => Some(timings),
         Err(e) => {
@@ -184,7 +187,8 @@ fn discoveries(node: &Node, network: &Network) -> Vec<Arc<dyn Discovery>> {
 
 async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
     let clock = Arc::new(SystemClock::default());
-    let engine = engine(folder, config, clock.clone())?;
+    let timings = config.timings.as_deref().and_then(timings);
+    let engine = engine(folder, config, clock.clone(), timings)?;
 
     let frontend = HttpFrontend::bind(&config.socket)?;
     let crsh_path = config::crsh_socket(&config.store);

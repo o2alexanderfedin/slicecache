@@ -11,12 +11,12 @@ use crate::cpp_paths::{CppPaths, FileRoots, RealFs};
 use crate::daemon;
 use crate::http::{HttpFrontend, PrivateSocket};
 use crate::keep_alive::{KeepAlive, Pulse};
-use crate::late_cache::{Counted, EarlyMisses, LateCache};
+use crate::late_cache::{Counted, EarlyMisses, LateCache, Records};
 use anyhow::Result;
 use sccache::cache::Storage;
 use sccache::config::Config as Settings;
 use sccache::server::Activity;
-use slicecache_api::{Cache, Frontend};
+use slicecache_api::{Cache, Frontend, Timings};
 use slicecache_core::SystemClock;
 use slicecache_crsh::CacheBackend;
 use slicecache_sccache::SccacheStorage;
@@ -183,12 +183,23 @@ fn stop_old_server() {
 fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn Storage> {
     let _inside = runtime.enter();
     daemon::raise_open_files();
+    let config = config::from_environment().ok(); // it opens only with right settings
+    // One writer and one clock for the records of the late cache and of the engine: a get
+    // before the open has a record too, and all records have the same zero.
+    let clock = Arc::new(SystemClock::default());
+    let timings = config.as_ref().and_then(|config| config.timings.as_deref());
+    let timings = timings.and_then(daemon::timings);
+    let records = timings.clone().map(|timings| Records {
+        timings,
+        clock: clock.clone(),
+    });
     // The requests of ccache and of `slicecache` keep the server alive, as compiles do.
     let pulse: Pulse = Arc::new(move || activity.report());
-    let cache = Arc::new(LateCache::start(move |early| open(early, &pulse)));
+    let opens = move |early: &EarlyMisses| open(early, &pulse, clock.clone(), timings.clone());
+    let cache = Arc::new(LateCache::start(opens, records));
     let state = cache.clone();
-    let store = config::from_environment().map(|config| config.store.display().to_string());
-    let store = store.unwrap_or_default(); // it opens only with right settings
+    let store = config.map(|config| config.store.display().to_string());
+    let store = store.unwrap_or_default();
     let location = move || match state.fault() {
         None => format!("slicecache: {store}"),
         Some(why) => format!("slicecache: none, because {why}"),
@@ -201,10 +212,15 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
     ))
 }
 
-fn open(early_misses: &EarlyMisses, pulse: &Pulse) -> Result<Counted> {
+fn open(
+    early_misses: &EarlyMisses,
+    pulse: &Pulse,
+    clock: Arc<SystemClock>,
+    timings: Option<Arc<dyn Timings>>,
+) -> Result<Counted> {
     let config = config::from_environment()?;
     let folder = StoreFolder::open(&config.store)?;
-    let engine = daemon::engine(&folder, &config, Arc::new(SystemClock::default()))?;
+    let engine = daemon::engine(&folder, &config, clock, timings)?;
     let counted = early_misses.add_to(engine);
     let engine = counted.cache();
     // Storage calls can run until the process ends, so only its end may give the lock back.

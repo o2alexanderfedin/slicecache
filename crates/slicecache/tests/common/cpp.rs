@@ -87,8 +87,9 @@ impl CppSandbox {
             .env("SCCACHE_CONF", self.path("sccache.conf"))
             // Short, because the sandbox is below /tmp.
             .env("TMPDIR", self.path("tmp"))
-            // The default mode of durability depends on the OS. A test that wants lazy puts
-            // sets lazy itself with `env`, which comes later and wins.
+            // The default mode of durability is lazy. The tests use immediate, so that a put is
+            // in the index when it is acknowledged; a test that wants lazy puts sets lazy
+            // itself with `env`, which comes later and wins.
             .env("SLICECACHE_DURABILITY", "immediate");
         c.envs(self.extra.iter().map(|(name, value)| (name, value)));
         c
@@ -516,6 +517,10 @@ pub fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+/// GET_DEADLINE in ccache_helper/owner.rs: the helper answers a get with an error when the
+/// owner does not answer in this time.
+pub const GET_DEADLINE: Duration = Duration::from_secs(5);
+
 /// The time of a ccache log line `[<date>T<hh:mm:ss.micros> <pid>] <text>`, in seconds of the
 /// day, and its pid.
 pub fn log_time(line: &str) -> Option<(f64, &str)> {
@@ -531,26 +536,34 @@ pub fn log_time(line: &str) -> Option<(f64, &str)> {
     }
 }
 
-/// How long the last failed remote get in a ccache `log` waited, by the clock of ccache: from
-/// the line of its manifest key, just before the get, to the line of the failed get, in the same
-/// ccache process. Not the time of the whole compile: on a loaded machine that took 13.6 to
-/// 18.7 s, and the start of ccache, the compilers and the stats files are in it too. The texts
-/// are the same in ccache 4.13 and 4.14.4: `Manifest key: {}` in `ccache.cpp` and `Remote
-/// storage get failed: {}` in `storage/remote/helper.cpp`.
+/// How long ccache waited for its last failed get, by the clock of ccache: from the line before
+/// it in the same ccache process to the line of the failed get. ccache sends the get after that
+/// line (after the start of the helper, when this compile starts it) and logs nothing while it
+/// waits, so the wait is not shorter than this. The text is the same in ccache 4.13 and 4.14.4:
+/// `Remote storage get failed: {}` in `storage/remote/helper.cpp`. A busy machine makes the
+/// whole compile slow (at load 230 ccache took 20 s to find the type of the compiler), but not
+/// this wait.
 pub fn get_wait(log: &str) -> Duration {
+    let end = "] Remote storage get failed";
+    let last = log.lines().rev().find(|l| l.contains(end));
+    let pid = last.and_then(log_time).map(|(_, pid)| pid.to_owned());
+    let pid = pid.unwrap_or_else(|| panic!("no '{end}' in the log:\n{log}"));
+    let before = |l: &str| !l.contains(end) && log_time(l).is_some_and(|(_, p)| p == pid);
+    log_wait(log, before, end)
+}
+
+/// The time by the clock of ccache from the last line before the last `end` line that `begins`
+/// matches, to that `end` line. Both lines must come from the same ccache process.
+pub fn log_wait(log: &str, begins: impl Fn(&str) -> bool, end: &str) -> Duration {
     let lines: Vec<&str> = log.lines().collect();
-    let failed = lines
-        .iter()
-        .rposition(|l| l.contains("] Remote storage get failed"));
-    let failed = failed.unwrap_or_else(|| panic!("no failed get in the log:\n{log}"));
-    let (end, pid) = log_time(lines[failed]).expect(lines[failed]);
-    let key = lines[..failed]
-        .iter()
-        .rev()
-        .find(|l| l.contains("] Manifest key: "));
-    let key = key.unwrap_or_else(|| panic!("no manifest key before the get:\n{log}"));
-    let (begin, same) = log_time(key).expect(key);
-    assert_eq!(pid, same, "{key}\n{}", lines[failed]);
+    let last = lines.iter().rposition(|l| l.contains(end));
+    let last = last.unwrap_or_else(|| panic!("no '{end}' in the log:\n{log}"));
+    let (until, pid) = log_time(lines[last]).expect(lines[last]);
+    let first = lines[..last].iter().rev().find(|l| begins(l));
+    let first = first.unwrap_or_else(|| panic!("no start before '{}':\n{log}", lines[last]));
+    let (since, same) = log_time(first).expect(first);
+    assert_eq!(pid, same, "{first}\n{}", lines[last]);
     // Over midnight, the second time is the smaller one.
-    Duration::from_secs_f64((end - begin).rem_euclid(86_400.0))
+    let seconds = (until - since).rem_euclid(86_400.0);
+    Duration::from_secs_f64(seconds)
 }
