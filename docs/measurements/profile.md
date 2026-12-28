@@ -193,6 +193,8 @@ The sampled shares of the server itself (one `sample`, 30 s from 10 s after the 
 - The children of the server (the rustc runs that it starts) use 0.27 s of the 0.49 s of server time per hit.
 - At this load (mean 234.7) the key takes 273 ms per hit, and the research value of about 80 ms in `generate_hash_key` comes from another run at another load, so this run does not show if the time of the key changed.
 
-## Known limit (not fixed)
+## Known limit of these runs
 
 In profile mode the `cc` crate does not send C compiles through the wrapper, because the file name of the wrapper is `client-time.sh`, not `sccache`. This is the most likely cause of 494 hits in the SliceFS warm build against 565 in the matrix, and the time per hit in this report is not the same measure as the time per hit in the matrix.
+
+The harness is fixed for later runs: `rust-matrix.sh` now uses a link named `sccache` to `client-time.sh` (`RAW/bin/sccache`) as `RUSTC_WRAPPER`. The SliceFS build was not run again, so the numbers above keep this limit.

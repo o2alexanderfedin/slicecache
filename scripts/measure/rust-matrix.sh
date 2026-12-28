@@ -27,8 +27,8 @@
 # Profile mode (plan 11-05), PROFILE=1 with EXPECT_MIN, the same names and files as in
 # cmake-front.sh: each build keeps its raw inputs in WORK/raw/<step>-<UTC time> (never cleared):
 # the server log (SCCACHE_LOG=PROFILE_LOG), the stage records (SLICECACHE_TIMINGS, slicecache
-# arm), the client times (RUSTC_WRAPPER=client-time.sh with CLIENT_TIME_PROG = the sccache of the
-# arm), the time, stats and load files, the own CPU of the server (ps cputime just before it
+# arm), the client times (RUSTC_WRAPPER=RAW/bin/sccache, a link to client-time.sh, with
+# CLIENT_TIME_PROG = the sccache of the arm), the time, stats and load files, the own CPU of the server (ps cputime just before it
 # stops), the sample (SAMPLE_SECS > 0, SAMPLE_AT s after the start) and profile-cmd.txt. The
 # profile-build JSON goes into the row as "profile" (null with "profile: tool failed" when the
 # tool fails).
@@ -264,8 +264,12 @@ build() {
     [ ! -e "$RAW" ] || RAW=$RAW-$$-$RANDOM
     mkdir -p "$RAW/client-times"
     PROFILE_BUILD=1
-    # Both arms: client-time.sh records the CPU of each client call.
-    wrapper=$here/client-time.sh
+    # Both arms: client-time.sh records the CPU of each client call. The wrapper is a link
+    # named sccache: the cc crate sends C compiles through RUSTC_WRAPPER only when the file
+    # stem of the wrapper is sccache, so the profiled build is the same build as the matrix.
+    mkdir -p "$RAW/bin"
+    ln -s "$here/client-time.sh" "$RAW/bin/sccache"
+    wrapper=$RAW/bin/sccache
     export CLIENT_TIME_PROG=$PROG CLIENT_TIMES_DIR=$RAW/client-times
   fi
   [ -z "$PROG" ] || server_start "$T/server-time"

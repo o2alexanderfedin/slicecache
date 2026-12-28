@@ -209,6 +209,10 @@ else
 fi
 check "client-time.sh CLIENT_TIME_PROG goes first" 0 "a b" \
   env CLIENT_TIMES_DIR="$D" CLIENT_TIME_PROG=/bin/echo "$CT" a b
+mkdir "$T/bin"
+ln -s "$CT" "$T/bin/sccache"
+check "client-time.sh through a link named sccache (rust-matrix.sh)" 0 "a b" \
+  env CLIENT_TIMES_DIR="$D" CLIENT_TIME_PROG=/bin/echo "$T/bin/sccache" a b
 check "client-time.sh without CLIENT_TIMES_DIR" 2 "CLIENT_TIMES_DIR" \
   env -u CLIENT_TIMES_DIR "$CT" /bin/sh -c "touch '$T/ran'"
 N=$((N + 1))
