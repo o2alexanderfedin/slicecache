@@ -9,11 +9,11 @@ use anyhow::{Context, Result};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use rustix::process::{Resource, getrlimit, setrlimit};
-use slicecache_api::{Cache, Clock, Discovery, Frontend, PeerService, Timings, Transport};
+use slicecache_api::{Clock, Discovery, Frontend, PeerService, Timings, Transport};
 use slicecache_core::{
     AskAllPeers, Chunkers, Engine, Limits, LruLimit, MemTransport, Parts, SystemClock,
 };
-use slicecache_crsh::{CacheBackend, Server, StopMode};
+use slicecache_crsh::{Backend, CacheBackend, Server, StopMode};
 use slicecache_index_redb::RedbIndex;
 use slicecache_net_libp2p::{FixedList, Mdns, Node, identity};
 use slicecache_store_slicefs::{FastCdcChunker, SliceStore, StoreFolder};
@@ -211,7 +211,7 @@ async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
     stdout.flush()?;
     let ccache = serve_crsh(
         crsh,
-        engine.clone(),
+        Arc::new(CacheBackend::new(engine.clone())),
         config.max_entry_bytes,
         shutdown.clone().boxed(),
     );
@@ -234,16 +234,15 @@ async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
     Ok(served?)
 }
 
-/// Serve the frames of ccache storage helpers on `socket` until `shutdown` ends. A `stop` of a
-/// client closes only its connection: this process serves other tools too. Drop of `socket`
-/// at the end removes the socket file.
+/// Serve the frames of ccache storage helpers on `socket` with `backend` until `shutdown`
+/// ends. A `stop` of a client closes only its connection: this process serves other tools too.
+/// Drop of `socket` at the end removes the socket file.
 pub async fn serve_crsh(
     socket: PrivateSocket,
-    cache: Arc<dyn Cache>,
+    backend: Arc<dyn Backend>,
     max_entry_bytes: u64,
     shutdown: BoxFuture<'static, ()>,
 ) -> std::io::Result<()> {
-    let backend = Arc::new(CacheBackend::new(cache));
     let server = Server::new(backend, max_entry_bytes, StopMode::CloseConnection);
     server.serve(socket.tokio_listener()?, shutdown).await?;
     Ok(())

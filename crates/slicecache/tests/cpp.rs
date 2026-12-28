@@ -739,6 +739,46 @@ fn a_parallel_build_from_a_cold_start_stores_each_entry() {
     assert!(errors.unwrap().ends_with(" 0"), "{shown}");
 }
 
+/// Our `sccache` under another name wraps the program of that name that comes next on PATH.
+/// With no such program, it is sccache: else it would send a compile of itself to the server,
+/// and each probe of the server would run it again, with no end.
+#[test]
+fn sccache_under_another_name_with_no_such_program_is_sccache() {
+    let mut cache = CppSandbox::new();
+    // If it takes itself for a compiler, it must fail and not compile locally, which would
+    // start it again.
+    cache.env("SCCACHE_IGNORE_SERVER_IO_ERROR", "0");
+    let link = cache.path("bin/sccache1");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_sccache"), &link).unwrap();
+    warm_up(Path::new(env!("CARGO_BIN_EXE_sccache")));
+    let mut child = cache
+        .command(&link, &cache.path(""))
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(120) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("sccache1 --version runs after 120 s");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{stderr}");
+    assert!(stdout.starts_with("sccache "), "{stdout}");
+    assert!(!cache.server_socket().exists(), "a server started");
+}
+
 /// A server that cannot have the socket, because another server has it, must not open the
 /// store. If it does, it keeps the store lock until its open ends, and the server that won gets
 /// no cache meanwhile.

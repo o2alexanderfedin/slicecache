@@ -515,3 +515,42 @@ pub fn copy_tree(from: &Path, to: &Path) {
         }
     }
 }
+
+/// The time of a ccache log line `[<date>T<hh:mm:ss.micros> <pid>] <text>`, in seconds of the
+/// day, and its pid.
+pub fn log_time(line: &str) -> Option<(f64, &str)> {
+    let (time, rest) = line.strip_prefix('[')?.split_once('T')?.1.split_once(' ')?;
+    let pid = rest.split_once(']')?.0;
+    let parts: Vec<f64> = time
+        .split(':')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    match parts[..] {
+        [h, m, s] => Some((h * 3600.0 + m * 60.0 + s, pid)),
+        _ => None,
+    }
+}
+
+/// How long the last failed remote get in a ccache `log` waited, by the clock of ccache: from
+/// the line of its manifest key, just before the get, to the line of the failed get, in the same
+/// ccache process. Not the time of the whole compile: on a loaded machine that took 13.6 to
+/// 18.7 s, and the start of ccache, the compilers and the stats files are in it too. The texts
+/// are the same in ccache 4.13 and 4.14.4: `Manifest key: {}` in `ccache.cpp` and `Remote
+/// storage get failed: {}` in `storage/remote/helper.cpp`.
+pub fn get_wait(log: &str) -> Duration {
+    let lines: Vec<&str> = log.lines().collect();
+    let failed = lines
+        .iter()
+        .rposition(|l| l.contains("] Remote storage get failed"));
+    let failed = failed.unwrap_or_else(|| panic!("no failed get in the log:\n{log}"));
+    let (end, pid) = log_time(lines[failed]).expect(lines[failed]);
+    let key = lines[..failed]
+        .iter()
+        .rev()
+        .find(|l| l.contains("] Manifest key: "));
+    let key = key.unwrap_or_else(|| panic!("no manifest key before the get:\n{log}"));
+    let (begin, same) = log_time(key).expect(key);
+    assert_eq!(pid, same, "{key}\n{}", lines[failed]);
+    // Over midnight, the second time is the smaller one.
+    Duration::from_secs_f64((end - begin).rem_euclid(86_400.0))
+}
