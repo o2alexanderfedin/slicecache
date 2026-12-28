@@ -196,7 +196,8 @@ impl CppSandbox {
         if rule_off || probed.contains(compiler) {
             return;
         }
-        let dir = self.path(&format!("probe-{compiler}"));
+        // A compiler can be a path: the folder gets a number.
+        let dir = self.path(&format!("probe-{}", probed.len()));
         let sockets = dir.join("sockets");
         std::fs::create_dir_all(dir.join(".git")).unwrap();
         std::fs::create_dir_all(&sockets).unwrap();
@@ -445,10 +446,11 @@ pub fn wait_for_listener(socket: &Path, limit: Duration, what: &str) -> u32 {
 }
 
 /// Write a held compiler, the sh script `cc`, into `dir` and return its path. For a compile of a
-/// C file (`-c` and an argument that ends in `.c`), it adds its PID as a line to `marker`. When
+/// C file in `src` (`-c` and an argument `src/*.c`), it adds its PID as a line to `marker`. When
 /// that line comes after the first `free` lines, it then waits while the file `hold` is there.
 /// Then it runs the `cc` of `PATH`. Other runs, for example the `-c -` of sccache that asks for
-/// the version of the assembler, run that `cc` at once and add no line. So a test holds a compile
+/// the version of the assembler, or a compile of [`CppSandbox::keep_probe_answer`], run that
+/// `cc` at once and add no line. So a test holds a compile
 /// in a known state, adds a fault, and then removes `hold`: no time window has to fit. Its name
 /// is `cc`, because slicecache adds its path maps only for a compiler with the name of GCC or
 /// Clang. `dir` must not be on `PATH`.
@@ -462,7 +464,7 @@ pub fn held_compiler(dir: &Path, marker: &Path, free: usize, hold: &Path) -> Pat
     let (marker, hold) = (marker.display(), hold.display());
     let script = format!(
         "#!/bin/sh\nc=\nsource=\nfor a in \"$@\"; do\n  case \"$a\" in\n    \
-         -c) c=1 ;;\n    *.c) source=1 ;;\n  esac\ndone\n\
+         -c) c=1 ;;\n    src/*.c) source=1 ;;\n  esac\ndone\n\
          if [ -n \"$c\" ] && [ -n \"$source\" ]; then\n  \
          echo \"$$\" >> '{marker}'\n  \
          if [ \"$(grep -c '' '{marker}')\" -gt {free} ]; then\n    \

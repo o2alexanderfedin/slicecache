@@ -90,6 +90,8 @@ fn a_server_killed_during_a_parallel_build_does_not_stop_it() {
     std::fs::write(&hold, "").unwrap();
     let held = held_compiler(&cache.path("held"), &marker, JOBS, &hold);
     parallel_project(&root, &held);
+    // The build compiles with the held script: its probe answer is a file of its own.
+    cache.keep_probe_answer(&held.to_string_lossy());
     let socket = cache.store().join("daemon.sock");
     let stderr = make(&cache, &root, |child| {
         // The first put shows a server that uses the store. Kill it while it runs a held
