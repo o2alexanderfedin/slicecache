@@ -74,6 +74,34 @@ The main problems:
 3. The clang2rust privacy scan does not check the short SHAs that the harness writes for it (WR-08).
 4. In PROFILE=1 mode, every build that has no sccache server (nocache and the ccache arms) gets "profile: tool failed" (WR-09).
 
+## Fix status (2026-12-27, gsd-code-fixer)
+
+No build and no measurement driver ran for these fixes. "bash -n only" means that no fixture reaches that script path; the change was checked for syntax only.
+
+| Finding | Status | Commit | Check |
+|---|---|---|---|
+| WR-01 | fixed: the gate uses its test hooks only with `GATE_TEST=1`; the entry scripts clear `GATE_TEST` | 3195a36 | test-lib.sh (2 new cases) |
+| WR-02 | fixed: a quiet-hours value needs one dash, hours 0-23, minutes 0-59 and two different times | 8beb4c5 | test-lib.sh (10 new cases) |
+| WR-03 | fixed, not run again: hits-fill counts the cache compiles that `ninja -t commands` lists for the K outputs, uses them as n, and scales EXPECT_MIN to them; `measure_overrun` checks the clock after each gated build and stops the driver (`gate-overrun.txt`). profile.md says that the 11-07 fill got 20 minutes and ran 411 compiles in about 120 minutes. The committed fill row is not changed | f145ea0 | test-lib.sh for `measure_overrun` and `scale_minutes`; the cmake-front.sh and profile.sh wiring: bash -n only |
+| WR-04 | fixed: `cmake-front.sh` and `rust-matrix.sh` gate every timed build in all modes and arms (EXPECT_MIN default 60); the gate works on Linux (mktemp template, `/proc/loadavg`); profile.md names only the gated builds | 26668e0 | gate run once on the Mac and in an OrbStack Linux machine; the script wiring: bash -n only |
+| WR-05 | fixed: a time file sums all its calls; `client_calls` is new | f784de7, 9b6952d | unit tests; profile-build run again on the 6 kept raw folders |
+| WR-06 | fixed in part: the profile gives `client_resolution_s` (0.01), and profile.md says that the client column is below the 10 ms resolution of `/usr/bin/time -p`. Open: a client timer with microseconds | 54b32aa, 9b6952d | unit test |
+| WR-07 | fixed in the tool: `other` is left out for a hit time in whole ms and counted in `other_below_resolution`; profile.md shows "not measured" for Unpack in sccache. Open: the fork could print "Cache hit in" in microseconds (the submodule is not changed here) | 352beda, 9b6952d | unit test; run again on the kept raw folders |
+| WR-08 | fixed: `privacy_scan` in lib.sh checks every SHA line of 7 or more characters and refuses when shas.txt or hits.txt is missing; the committed clang2rust.jsonl and profile.md pass it | e59d4b1 | test-lib.sh (7 new cases); scan of the committed files |
+| WR-09 | fixed: `--log` of profile-build is optional; `profile_run` passes each input only when it is there | 82469db | CLI test; the cmake-front.sh wiring: bash -n only |
+| WR-10 | fixed, not run again: `RUSTC_WRAPPER` is `RAW/bin/sccache`, a link to client-time.sh; profile.md keeps the known limit for these numbers and says the harness is fixed | c954296 | test-lib.sh (link case); the rust-matrix.sh wiring: bash -n only |
+| WR-11 | fixed: `JsonlTimings` joins its writer on drop; `Records::parse` counts a cut last line as dropped. A probe showed that the drop runs in the daemon and in the sccache server at `--stop-server` | 9213881 | unit tests; `tests/timings.rs` stops the server, then reads the file once |
+| IN-01 | fixed: `hits_check` refuses an absolute entry, `..`, a glob character or a space | cee02e5 | the function alone with fixtures; bash -n |
+| IN-02 | fixed: the new `rm` lines use `"${VAR:?}"` | d163ee7 | bash -n, test-lib.sh |
+| IN-03 | not fixed: a random arm order changes the method of the pair | - | - |
+| IN-04 | not fixed: a tighter matcher needs care and its own tests | - | - |
+| IN-05 | fixed: 1, true and yes skip the wait; another value is named | 5c55684 | test-lib.sh (3 new cases) |
+| IN-06 | fixed: the SUMMARY files use `~/` | c5547be | grep |
+| IN-07 | fixed by WR-11: the integration tests read after the stop, with no poll | 9213881 | `tests/timings.rs` |
+| IN-08 | not fixed: a new region rule would change the committed sample splits | - | - |
+| IN-09 | fixed: `call()` removes `gate-refused.txt` before a step and copies it only when the step failed | 3f4cbe4 | bash -n only |
+| IN-10 | not fixed: it needs a new field in the record format | - | - |
+
 ## Narrative Findings (AI reviewer)
 
 ## Warnings
