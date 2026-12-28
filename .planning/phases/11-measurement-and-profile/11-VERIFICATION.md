@@ -1,8 +1,8 @@
 ---
 phase: 11-measurement-and-profile
-verified: 2026-12-28T02:45:00Z
+verified: 2026-12-28T02:19:35Z
 status: passed
-score: 5/5 must-haves verified (2 through owner overrides)
+score: 5/5 must-haves verified
 covered_files: [".planning/phases/11-measurement-and-profile/11-01-PLAN.md", ".planning/phases/11-measurement-and-profile/11-01-SUMMARY.md", ".planning/phases/11-measurement-and-profile/11-02-PLAN.md", ".planning/phases/11-measurement-and-profile/11-02-SUMMARY.md", ".planning/phases/11-measurement-and-profile/11-03-PLAN.md", ".planning/phases/11-measurement-and-profile/11-03-SUMMARY.md", ".planning/phases/11-measurement-and-profile/11-04-PLAN.md", ".planning/phases/11-measurement-and-profile/11-04-SUMMARY.md", ".planning/phases/11-measurement-and-profile/11-05-PLAN.md", ".planning/phases/11-measurement-and-profile/11-05-SUMMARY.md", ".planning/phases/11-measurement-and-profile/11-06-PLAN.md", ".planning/phases/11-measurement-and-profile/11-06-SUMMARY.md", ".planning/phases/11-measurement-and-profile/11-07-PLAN.md", ".planning/phases/11-measurement-and-profile/11-07-SUMMARY.md", "crates/slicecache-api/src/lib.rs", "crates/slicecache-core/src/engine.rs", "crates/slicecache-core/src/fetch.rs", "crates/slicecache-core/src/lib.rs", "crates/slicecache-core/src/mem.rs", "crates/slicecache-core/tests/timings.rs", "crates/slicecache-measure/src/build_profile.rs", "crates/slicecache-measure/src/lib.rs", "crates/slicecache-measure/src/main.rs", "crates/slicecache-measure/src/sample.rs", "crates/slicecache-measure/tests/build_profile_cli.rs", "crates/slicecache/src/config.rs", "crates/slicecache/src/daemon.rs", "crates/slicecache/src/lib.rs", "crates/slicecache/src/timings.rs", "crates/slicecache/tests/timings.rs", "docs/measurements/profile.md", "docs/measurements/profile/abseil.jsonl", "docs/measurements/profile/clang2rust.jsonl", "docs/measurements/profile/slicefs.jsonl", "scripts/measure/client-time.sh", "scripts/measure/cmake-front.sh", "scripts/measure/lib.sh", "scripts/measure/profile.sh", "scripts/measure/rust-matrix.sh", "scripts/measure/test-lib.sh"]
 covered_digest: "v4:sha256:739f36bf3f232f9d78f7a31061810206ab9f01216267473c4a02429a1e2b4349"
 behavior_unverified: 0
@@ -21,7 +21,7 @@ overrides:
 # Phase 11: Measurement and Profile Verification Report
 
 **Phase Goal:** The owner can see where slicecache spends its time on a hit, a miss and a cold build, with numbers that can be trusted, before any speed work starts.
-**Verified:** 2026-12-28T02:45:00Z
+**Verified:** 2026-12-28T02:19:35Z
 **Status:** passed (2 truths through the owner's accepted decisions; 4 non-blocking warnings below)
 **Re-verification:** No (initial verification)
 
@@ -43,6 +43,8 @@ Branch verified: `origin/feature/phase-11-measurement` at `40517d8`, fork submod
 
 ### Plan-level truths (behavior-dependent, checked by named tests)
 
+This table lists the plan truths that need a behavioral test, and the pair rule. The other plan truths (about 33 in all) restate parts of the five roadmap truths above and are checked there.
+
 | Plan | Truth | Status | Evidence |
 |------|-------|--------|----------|
 | 11-01 | A full queue drops and counts the record and never waits | VERIFIED | `timings::tests::timings_a_full_queue_drops_and_counts_and_never_waits` |
@@ -53,11 +55,14 @@ Branch verified: `origin/feature/phase-11-measurement` at `40517d8`, fork submod
 | 11-03 | The profile holds no key, output name or path | VERIFIED | `build_profile_cli` tests pass; the committed rows have no paths. The one 40-hex string is the slicecache commit stamp. |
 | 11-04 | The gate refuses at quiet hours and when another measurement runs, and never matches its own run | VERIFIED | `test-lib.sh` fixture cases (37 ok) |
 | 11-05 | A mode runs only once; a gate refusal or a failed build stops the driver with no retry | VERIFIED (code) | `once()`, `call()` -> `gate()` -> `stop()` in `profile.sh`; each docs file has exactly the planned rows (2 + 2 + 2) |
+| 11-04, 11-05 | For a row of a pair, the mean loads of the two arms differ by at most 8, or the pair is not valid | PASSED (override) | Covered by the SC2 override: `load_rule` still gives the reason, and `pair_copy` puts it into `pair_flags` and does not change `valid` |
+| 11-06 | The release build, the stock build and both arms each passed `measure_gate`, and no build ran twice | VERIFIED (code and rows only) | The code enforces this (`call` -> `gate`, `once`), and the rows show one pair. The repo cannot show the gate runs of the release build and the stock build; only the 11-06 SUMMARY says they ran |
 
 ### Required Artifacts
 
 | Artifact | Status | Details |
 |----------|--------|---------|
+| `gsd-tools verify.artifacts` / `verify.key-links` | 20/21 artifacts, 16/16 links | Plans 11-02 to 11-07: all artifacts and links pass. Plan 11-01: `README.md` fails "Missing pattern: SLICECACHE_TIMINGS". The develop merge 4a9d0de moved the settings table from README.md to `docs/setup.md`, and the row is there (`docs/setup.md:98`). `docs/cpp.md:78` also names the variable. The intent is met; only the file changed |
 | `crates/slicecache/src/timings.rs` | VERIFIED | 304 lines: bounded `sync_channel`, `try_send`, writer thread, dropped line, O_NOFOLLOW, 0600 |
 | `crates/slicecache-core/src/engine.rs` (`Tally`, `Parts.timings`) | VERIFIED | One record from `Drop`; clock read inside the blocking closure; no static |
 | `crates/slicecache-measure/src/build_profile.rs`, `sample.rs` | VERIFIED | CPU split, stage distributions, join, record check, sample regions; fcntl, mutex and semaphore waits count as idle (773db8f, with a test) |
@@ -90,7 +95,7 @@ Branch verified: `origin/feature/phase-11-measurement` at `40517d8`, fork submod
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| Profile builder, sample split, fork templates | `cargo test -p slicecache-measure` | 72 + 7 + 2 + 1 + 12 + 11 passed, 0 failed | PASS |
+| Profile builder, sample split, fork templates | `cargo test -p slicecache-measure` | 72 + 7 + 2 + 1 + 12 passed (5 test binaries with tests), 0 failed | PASS |
 | Stage records of the engine (virtual clock) | `cargo test -p slicecache-core --test timings` | 11 passed | PASS |
 | JSONL writer and daemon/sccache lines | `cargo test -p slicecache --lib timings`; `cargo test -p slicecache --test timings` | lib: 7 passed (incl. `timings_a_new_file_has_mode_0600`); integration: 3 passed (daemon line, sccache server line, no variable no file) | PASS |
 | Load rule and gate | `/bin/bash scripts/measure/test-lib.sh` | 37 ok, 0 not ok, exit 0 | PASS |
@@ -141,5 +146,5 @@ No blocking gaps. The harness, the stage records, the profile builder and the th
 
 ---
 
-_Verified: 2026-12-28T02:45:00Z_
+_Verified: 2026-12-28T02:19:35Z_
 _Verifier: Claude (gsd-verifier)_
