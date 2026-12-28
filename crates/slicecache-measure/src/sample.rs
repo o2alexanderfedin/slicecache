@@ -33,8 +33,12 @@ const REGIONS: [&str; 8] = [
 const KINDS: [&str; 7] = ["decode", "check", "copy", "io", "crc", "alloc", "other"];
 
 /// Leaves where a thread waits; their samples are idle and not in the region shares.
-const IDLE: [&str; 9] = [
+/// `__fcntl` is the kernel wait of `File::sync_all` (F_FULLFSYNC), and `__psynch_mutexwait` is a
+/// lock wait.
+const IDLE: [&str; 11] = [
     "__psynch_cvwait",
+    "__psynch_mutexwait",
+    "__fcntl",
     "semaphore_wait_trap",
     "kevent",
     "__semwait",
@@ -329,6 +333,19 @@ Sort by top of stack, same collapsed (when >= 5):
         assert_eq!(s["busy"], 6);
         assert_eq!(s["regions"]["key"]["samples"], 6);
         assert_eq!(s["regions"]["key"]["kinds"]["io"], 5);
+    }
+
+    #[test]
+    fn sample_fcntl_and_mutex_waits_are_idle_in_every_region() {
+        // `File::sync_all` waits in `__fcntl` (F_FULLFSYNC) under the store sync and under the
+        // index commit; a thread that waits for a lock sits in `__psynch_mutexwait`.
+        let text = "Call graph:\n    20 Thread_1\n    + 20 a  (in x)\n    +   8 _$LT$s..Store$u20$as$u20$api..ChunkStore$GT$::sync::h1  (in x)\n    +   ! 6 __fcntl  (in libsystem_kernel.dylib) + 10  [0x1]\n    +   ! 2 blake3_x  (in x)\n    +   5 _$LT$s..Index$u20$as$u20$api..ActionCache$GT$::put::h2  (in x)\n    +   ! 4 __fcntl  (in libsystem_kernel.dylib) + 10  [0x2]\n    +   ! 1 write  (in libsystem_kernel.dylib) + 10  [0x3]\n    +   7 _pthread_mutex_firstfit_lock_wait  (in libsystem_pthread.dylib) + 1  [0x4]\n    +     7 __psynch_mutexwait  (in libsystem_kernel.dylib) + 10  [0x5]\n";
+        let s = split(text).unwrap();
+        assert_eq!(s["idle"], 17);
+        assert_eq!(s["busy"], 3);
+        assert_eq!(s["regions"]["sync"]["samples"], 2);
+        assert_eq!(s["regions"]["index"]["samples"], 1);
+        assert_eq!(s["regions"]["other"]["samples"], 0);
     }
 
     #[test]
