@@ -7,14 +7,14 @@ publish = false            # a git dependency cannot be published
 
 [dependencies]
 bytes          = "1"
-# SliceFS v2.8.0 (several mounts per store).
-chunk-store    = { git = "https://github.com/o2alexanderfedin/slicefs", tag = "v2.8.0" }
+# SliceFS v2.9.2 (several mounts per store).
+chunk-store    = { git = "https://github.com/o2alexanderfedin/slicefs", tag = "v2.9.2" }
 rustix         = { version = "1", features = ["fs"] }
 serde          = { version = "1", features = ["derive"] }
 serde_json     = "1"
 slicecache-api = { path = "../slicecache-api" }
-storage        = { git = "https://github.com/o2alexanderfedin/slicefs", tag = "v2.8.0" }
-storage-engine = { git = "https://github.com/o2alexanderfedin/slicefs", tag = "v2.8.0" }
+storage        = { git = "https://github.com/o2alexanderfedin/slicefs", tag = "v2.9.2" }
+storage-engine = { git = "https://github.com/o2alexanderfedin/slicefs", tag = "v2.9.2" }
 tracing        = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
