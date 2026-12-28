@@ -189,18 +189,20 @@ fn put_wait(log: &str, object: &str) -> Duration {
     log_wait(log, stores, "] Remote storage put failed")
 }
 
-/// How long ccache waited for its last failed get, by the clock of ccache: from its log line
-/// with the manifest key, just before the get of the manifest, to the line of the failed get,
-/// in the same ccache process. The texts are the same in ccache 4.13 and 4.14.4:
-/// `Manifest key: {}` in `ccache.cpp` and `Remote storage get failed: {}` in
-/// `storage/remote/helper.cpp`. A busy machine makes the whole compile slow (at load 230 ccache
-/// took 20 s to find the type of the compiler), but not this wait.
+/// How long ccache waited for its last failed get, by the clock of ccache: from the line before
+/// it in the same ccache process to the line of the failed get. ccache sends the get after that
+/// line (after the start of the helper, when this compile starts it) and logs nothing while it
+/// waits, so the wait is not shorter than this. The text is the same in ccache 4.13 and 4.14.4:
+/// `Remote storage get failed: {}` in `storage/remote/helper.cpp`. A busy machine makes the
+/// whole compile slow (at load 230 ccache took 20 s to find the type of the compiler), but not
+/// this wait.
 fn get_wait(log: &str) -> Duration {
-    log_wait(
-        log,
-        |l| l.contains("] Manifest key: "),
-        "] Remote storage get failed",
-    )
+    let end = "] Remote storage get failed";
+    let last = log.lines().rev().find(|l| l.contains(end));
+    let pid = last.and_then(log_time).map(|(_, pid)| pid.to_owned());
+    let pid = pid.unwrap_or_else(|| panic!("no '{end}' in the log:\n{log}"));
+    let before = |l: &str| !l.contains(end) && log_time(l).is_some_and(|(_, p)| p == pid);
+    log_wait(log, before, end)
 }
 
 /// The time by the clock of ccache from the last line before the last `end` line that `begins`

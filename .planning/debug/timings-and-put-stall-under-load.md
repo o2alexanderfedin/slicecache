@@ -131,6 +131,26 @@ started: "seen in the loaded runs of 2026-12-28 (record ccache-owner-under-load.
   found: "after: 63.5 / 230 / 479 ms; before: 63.2 / 272 / 558 ms; 0 failed puts in both. The slowest F_FULLFSYNC of the storm was 0.5 to 0.7 s in both runs"
   implication: "with a moderate disk stall (slowest flush below 1 s) both versions have the same median and a similar tail: the time of the write() calls. The lock wait of the old code adds seconds only when the disk stalls longer (first pair before: slowest flush 1.5 to 2.2 s, put max 1.4 s; timed run: rename 5 s, append wait 1.4 s). The unit test shows the wait without a busy disk"
 
+- timestamp: 2026-12-28T05:42:00Z
+  checked: "mutants, one at a time, each with the targeted unit tests (late_cache or pending_log), then `git checkout` of the file"
+  found: "4 of 4 killed. P1: the guard records outcome error for a miss (killed by a_get_before_a_slow_open_ends_has_a_miss_record); no hand_over when the cache is open (killed by a_request_to_the_open_cache_has_no_record_of_the_late_cache). P2: no copy of the append to the new file (killed by pending_log_an_append_does_not_wait_for_the_rename_of_a_rewrite: the new file lacks the line); the new file replaces the old one also after a failed rename (killed by pending_log_a_failed_rename_keeps_the_old_file)"
+  implication: "the tests check the cause, not only the symptom"
+
+- timestamp: 2026-12-28T05:52:00Z
+  checked: "first loaded run of --lib, timings, ccache_faults, durability (load 229 at the start: 500 `nice -n 19 yes` plus the machine, and 24 F_FULLFSYNC loops beside)"
+  found: "lib 150/150, durability 5/5, timings 4/4. ccache_faults 5/7: a_paused_owner_ends_a_get_before_the_data_timeout ('the compile took 15.7 s') and an_owner_that_cannot_open_the_store_costs_a_compile_one_wait ('the compile took 17.6 s'), both by the limit of the test on the whole compile (DATA_TIMEOUT + LOADED = 15 s, the clock of the test). The ccache log of the j8 runs at load 229 shows why: ccache took 20 s from its start to 'Compiler type'. The put test already takes its wait from the ccache log (fix of ccache-owner-under-load.md)"
+  implication: "a test bug of the same class: the limit is on work that the product does not do (the start of ccache, the compiler), on the clock of the test. The get tests now take the get wait from the ccache log ('Manifest key' to 'Remote storage get failed', same pid): at least GET_DEADLINE for a paused owner, below the 10 s of ccache, and one failed request for the no-store test. Check run: the no-store test passed with 'ccache waited 5.03 s; the compile took 23.0 s'"
+
+- timestamp: 2026-12-28T06:06:00Z
+  checked: "the same check run, the paused-get test, at load 430 to 510 (other projects on the machine plus my 500 yes)"
+  found: "it failed in start_owner at `sccache --start-server` (line 60, the client of sccache did not get the start of the server). The panic text was cut by my filter, so the cause is not captured; the fork waits SERVER_STARTUP_TIMEOUT (10 s, commands.rs:55) for the server"
+  implication: "a load far above the 250 of the report (the outside load alone was 400 to 500 for some minutes). I removed my extra yes processes and run the final runs at about load 250 to 300"
+
+- timestamp: 2026-12-28T06:30:00Z
+  checked: "two more runs of --lib, timings, ccache_faults, durability with 24 F_FULLFSYNC loops beside (load 315 to 155 in run 1, 155 to 130 in run 2; slowest flush of the loops 2.0 s and 2.5 s). Logs kept in /tmp/agent-abc-work/storm-logs"
+  found: "lib 150/150 and timings 4/4 in both. Run 1: ccache_faults 5/7 (start_owner 'the server does not serve <crsh>' after 30 s; 'no held compile after 60s'), durability 4/5 ('the stop must not wait for the sync interval: Timeout', 20 s). Run 2: ccache_faults 4/7 (start_owner 30 s twice; the no-store test: my first get_wait started at 'Manifest key', which also counts the start of the helper in that compile: 10.7 s, of which the get was 5.7 s), durability 5/5. In none of these runs did a ccache put fail"
+  implication: "open findings under this synthetic disk stress, not under the load of the report: the 30 s wait for the CRSH socket (the server opens the store first; the open does several full syncs), the 60 s wait for a held compile, and the 20 s stop of a lazy daemon (its last batch syncs). The durability stop is not attributed: the same HEAD passed it once and failed it once beside the loops, and the old pending log never ran there. No guard was made longer. get_wait now starts at the line before the failed get in the same process"
+
 ## Resolution
 
 root_cause:
