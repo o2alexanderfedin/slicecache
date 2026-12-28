@@ -19,7 +19,7 @@ A lazy batch starts at the first of these events:
 - The number of puts that wait for their sync reaches the limit (`sync_max_pending`).
 - The daemon stops.
 
-When the number of waiting puts reaches 4 times the limit, a put waits for the sync, as in immediate mode. So a disk that stalls cannot make the waiting puts grow without end.
+When the number of waiting puts reaches 4 times the limit, a put waits for the sync, as in immediate mode. So a disk that stalls cannot make the waiting puts grow without end. When the batch of such a put fails (the sync or the index write), the put gets the error at once, as in immediate mode. Its data stays in the waiting list, and a later batch can still write its index entry.
 
 | Setting | Flag | Variable | Key in the file | Default |
 |---|---|---|---|---|
@@ -107,7 +107,7 @@ The pending log is the file `<store>/pending.log`. The cache writes one line for
 - After a failed write of a line of the pending log. `errors` counts the failed write.
 - After an index error during the check at the start.
 
-In rare cases `lost_puts` can be too high, for example: a put that was in the log but whose answer never came, a put that was refused at a stop, a crash during the check at the start, or a put that was synced but whose entry was removed (collection) before the log was written again. No acknowledged put is lost without a count, except in the lower-bound cases above.
+In rare cases `lost_puts` can be too high, for example: a put that was in the log but whose answer never came, a put that was refused at a stop, a put that waited at the limit and got the error of a failed batch, a crash during the check at the start, or a put that was synced but whose entry was removed (collection) before the log was written again. No acknowledged put is lost without a count, except in the lower-bound cases above.
 
 You can delete `pending.log` when no daemon and no sccache server uses the store. You then lose only the count of the lost puts.
 

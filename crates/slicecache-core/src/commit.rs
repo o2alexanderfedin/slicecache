@@ -15,7 +15,9 @@
 //!   index write, or when its sync shows that the blob is lost.
 //!
 //! Faults of a lazy batch: a failed sync or a failed index write removes no slot, and the next
-//! batch tries again. The blobs of the current epoch are still in the open pack of the store,
+//! batch tries again. A put that waits for that batch (at the back-pressure limit) gets its
+//! error at once, as in immediate mode; its slot stays, so a later batch can still commit it.
+//! The blobs of the current epoch are still in the open pack of the store,
 //! so a later sync can make them durable. Only a sync that returns another epoch shows that a
 //! blob is lost (the store was opened again). Such a slot leaves the map, and when it is of a
 //! client put, it is counted in [`GroupCommit::lost_puts`].
@@ -55,6 +57,8 @@
 //!   stay in the log, so the next start counts them again.
 //! - A put that is refused at the stop can be counted: its slot can be in the map when the last
 //!   batch fails, or it can replace a slot that the last batch commits.
+//! - A put that waited at the back-pressure limit and got the error of a failed batch keeps its
+//!   slot, so the log has it, and a later loss of that slot counts it.
 //! - A crash between the read of the log at the start and its clear counts the same puts again
 //!   at the next start.
 
@@ -235,6 +239,21 @@ impl Lazy {
         }
     }
 
+    /// Answer the puts that wait for the slots of a failed batch with its error. A slot that a
+    /// newer put replaced is not in the batch; its waiters wait for the next one. The slots stay,
+    /// so the next batch still commits them.
+    fn fail_waiters<'a>(&self, batch: impl IntoIterator<Item = (&'a EntryKey, u64)>, e: &Error) {
+        let mut slots = self.slots();
+        for (key, seq) in batch {
+            let Some(slot) = slots.map.get_mut(key).filter(|slot| slot.seq == seq) else {
+                continue;
+            };
+            for waiter in slot.waiters.drain(..) {
+                let _ = waiter.send(Err(e.clone()));
+            }
+        }
+    }
+
     /// Key, sequence number and blob of each slot.
     fn snapshot(&self) -> Vec<(EntryKey, u64, Blob)> {
         let slots = self.slots();
@@ -366,7 +385,8 @@ impl GroupCommit {
 
     /// Put a finished blob in the pending map (lazy mode). It returns before the sync, except
     /// when at least 4 times the count limit of puts are pending: then it waits for the batch
-    /// of its blob, as in immediate mode.
+    /// of its blob, as in immediate mode. When that batch fails, it returns the error of the
+    /// batch.
     pub(crate) async fn submit_lazy(
         &self,
         key: EntryKey,
@@ -588,7 +608,12 @@ async fn run_lazy(mut parts: LazyLoop) {
         let committed = blocking(move || Ok(commit_lazy(&*store, &*index, &writes, &batch)));
         let (done, result) = match committed.await {
             Ok(committed) => committed,
-            Err(e) => (Done::default(), Err(e)),
+            Err(e) => {
+                // The batch did not end, so no put may wait for it.
+                let all = lazy.snapshot();
+                lazy.fail_waiters(all.iter().map(|(key, seq, _)| (key, *seq)), &e);
+                (Done::default(), Err(e))
+            }
         };
         if let Err(e) = &result {
             tracing::warn!("a batch of puts was not committed; the next batch tries again: {e}");
@@ -662,7 +687,10 @@ fn commit_batch(
     }
     let epoch = match store.sync() {
         Ok(epoch) => epoch,
-        Err(e) => return (done, Err(e)),
+        Err(e) => {
+            lazy.fail_waiters(batch.iter().map(|(key, seq, _)| (key, *seq)), &e);
+            return (done, Err(e));
+        }
     };
     let (durable, lost): (Vec<_>, Vec<_>) = batch
         .into_iter()
@@ -689,6 +717,7 @@ fn commit_batch(
     // After the write: a get that sees the new number also sees the new entries.
     writes.ended.fetch_add(1, SeqCst);
     if let Err(e) = written {
+        lazy.fail_waiters(durable.iter().map(|(key, seq, _)| (key, *seq)), &e);
         return (done, Err(e));
     }
     // After the index write: a get that does not find the slot finds the index entry.
@@ -1349,5 +1378,64 @@ mod tests {
         assert_eq!((early, during), (None, None));
         assert_eq!(ninth.await, Ok(()));
         assert_eq!((s.index.len(), s.commit.pending_len()), (9, 0));
+    }
+
+    #[tokio::test]
+    async fn a_put_that_waits_gets_the_error_of_a_failed_sync() {
+        let s = lazy_setup(HOUR, 2);
+        s.store.fail_next_sync();
+        check_waiter_gets_the_fault(&s).await;
+    }
+
+    #[tokio::test]
+    async fn a_put_that_waits_gets_the_error_of_a_failed_index_write() {
+        let s = lazy_setup(HOUR, 2);
+        s.index.fail_next_commit();
+        check_waiter_gets_the_fault(&s).await;
+    }
+
+    /// A put at the back-pressure limit waits for its batch. When that batch fails, the put gets
+    /// the error, as in immediate mode, and does not wait for a later batch. Its slot stays, so
+    /// the next batch commits it.
+    async fn check_waiter_gets_the_fault(s: &Setup) {
+        for i in 0..8 {
+            s.ack(&format!("key {i}"));
+        }
+        let blob = s.blob(b"ninth");
+        let mut ninth = pin!(s.commit.submit_lazy(key("ninth"), blob, None, Origin::Put));
+        assert_eq!((&mut ninth).now_or_never(), None);
+        s.commit.batches_ended(1).await;
+        let answer = (&mut ninth).now_or_never();
+        assert!(
+            matches!(answer, Some(Err(Error::Unavailable(_)))),
+            "the waiting put after a failed batch gave {answer:?}"
+        );
+        assert_eq!((s.index.len(), s.commit.pending_len()), (0, 9));
+        s.clock.pending(1).await;
+        s.clock.advance(HOUR);
+        s.commit.batches_ended(2).await;
+        let counts = (s.index.len(), s.commit.pending_len(), s.commit.lost_puts());
+        assert_eq!(counts, (9, 0, 0));
+    }
+
+    /// The commit without the loop also answers the waiters of a batch that fails.
+    #[tokio::test]
+    async fn a_failed_commit_now_answers_the_puts_that_wait() {
+        let s = lazy_setup(HOUR, 1);
+        for i in 0..4 {
+            s.ack(&format!("key {i}"));
+        }
+        let blob = s.blob(b"fifth");
+        let mut fifth = pin!(s.commit.submit_lazy(key("fifth"), blob, None, Origin::Put));
+        assert_eq!((&mut fifth).now_or_never(), None);
+        s.store.fail_next_sync();
+        let committed = std::thread::scope(|scope| scope.spawn(|| s.commit.commit_now()).join());
+        assert!(matches!(committed.unwrap(), Err(Error::Unavailable(_))));
+        let answer = (&mut fifth).now_or_never();
+        assert!(
+            matches!(answer, Some(Err(Error::Unavailable(_)))),
+            "{answer:?}"
+        );
+        assert_eq!(s.commit.pending_len(), 5);
     }
 }
