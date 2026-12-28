@@ -17,28 +17,53 @@ const MAX_LINE: usize = 4096;
 /// The reader stops after this many bytes. A longer file is not one that the daemon wrote.
 const MAX_FILE: u64 = 16 << 20;
 
-/// The pending log as a file. One lock guards the open file, so a line is never written to a
-/// file that a rewrite has replaced.
+/// The pending log as a file. A rewrite writes its snapshot to a new file and renames that
+/// file over the log. A put waits for its append, and on a busy disk a create, a rename or a
+/// close can take seconds, so the lock of the appends guards only writes: a rewrite makes, renames
+/// and closes its files outside it. While a rewrite runs, each append writes its line to the old
+/// and to the new file, so at each moment the file at the path has each line.
 pub struct FilePendingLog {
     path: PathBuf,
-    /// `None` after a rewrite that could not open the new file. Then each append fails until a
-    /// later rewrite opens it.
-    file: Mutex<Option<File>>,
+    files: Mutex<Files>,
+    /// One rewrite at a time: they use the same temporary file.
+    rewrites: Mutex<()>,
+    /// `std::fs::rename`. A test gives one that waits or fails.
+    rename: Rename,
 }
+
+/// The open files of the log.
+struct Files {
+    /// The file at the path.
+    current: File,
+    /// The new file of a rewrite, from its snapshot to the end of its rename.
+    next: Option<File>,
+}
+
+/// Renames a file over another.
+type Rename = Box<dyn Fn(&Path, &Path) -> std::io::Result<()> + Send + Sync>;
 
 impl FilePendingLog {
     /// Open `path` to append to it. A new file gets mode 0600. A symbolic link at `path` is
     /// refused, and no folder is made.
     pub fn open(path: &Path) -> std::io::Result<FilePendingLog> {
-        let file = open_append(path)?;
+        Self::open_with_rename(path, Box::new(|from, to| std::fs::rename(from, to)))
+    }
+
+    fn open_with_rename(path: &Path, rename: Rename) -> std::io::Result<FilePendingLog> {
+        let current = open_append(path)?;
         Ok(FilePendingLog {
             path: path.to_path_buf(),
-            file: Mutex::new(Some(file)),
+            files: Mutex::new(Files {
+                current,
+                next: None,
+            }),
+            rewrites: Mutex::new(()),
+            rename,
         })
     }
 
-    fn file(&self) -> MutexGuard<'_, Option<File>> {
-        self.file.lock().unwrap_or_else(PoisonError::into_inner)
+    fn files(&self) -> MutexGuard<'_, Files> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn fault(&self, what: &str, e: std::io::Error) -> Error {
@@ -69,44 +94,58 @@ fn line(key: &EntryKey, root: &Root) -> String {
 }
 
 impl PendingLog for FilePendingLog {
-    /// One `write` of the whole line, with no buffer: a SIGKILL right after the call keeps it.
+    /// One `write` of the whole line to each open file, with no buffer: a SIGKILL right after
+    /// the call keeps it.
     fn append(&self, key: &EntryKey, root: &Root) -> Result<()> {
         let line = line(key, root);
-        let mut file = self.file();
-        let Some(file) = file.as_mut() else {
-            let e = std::io::Error::other("the last rewrite could not open it again");
-            return Err(self.fault("append to", e));
-        };
-        let written = file.write_all(line.as_bytes());
-        written.map_err(|e| self.fault("append to", e))
+        let mut files = self.files();
+        let Files { current, next } = &mut *files;
+        for file in std::iter::once(current).chain(next.as_mut()) {
+            let written = file.write_all(line.as_bytes());
+            written.map_err(|e| self.fault("append to", e))?;
+        }
+        Ok(())
     }
 
     fn rewrite(&self, pending: &dyn Fn() -> Vec<(EntryKey, Root)>) -> Result<()> {
-        let mut file = self.file();
-        let text: String = pending()
-            .iter()
-            .map(|(key, root)| line(key, root))
-            .collect();
+        let _one = self.rewrites.lock().unwrap_or_else(PoisonError::into_inner);
         let new_path = self.new_path();
-        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC;
+        let flags = OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE | OFlags::TRUNC;
         let made = open_with(&new_path, flags).and_then(|fd| {
             // An old file of this name may have another mode.
             rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o600))?;
-            File::from(fd).write_all(text.as_bytes())
+            Ok(File::from(fd))
         });
-        made.map_err(|e| self.fault("write", e))?;
-        let renamed = std::fs::rename(&new_path, &self.path);
-        renamed.map_err(|e| self.fault("rename over", e))?;
-        // The old handle names the replaced file, so it must not be used any more.
-        *file = None;
-        *file = Some(open_append(&self.path).map_err(|e| self.fault("open", e))?);
-        Ok(())
+        let mut new = made.map_err(|e| self.fault("write", e))?;
+        {
+            // The snapshot and the start of the copies are one step for the appends: a line
+            // that is not in the snapshot comes after it in the new file.
+            let mut files = self.files();
+            let text: String = pending()
+                .iter()
+                .map(|(key, root)| line(key, root))
+                .collect();
+            let written = new.write_all(text.as_bytes());
+            written.map_err(|e| self.fault("write", e))?;
+            files.next = Some(new);
+        }
+        let renamed = (self.rename)(&new_path, &self.path);
+        let mut files = self.files();
+        let new = files.next.take();
+        // After a failed rename the old file is still at the path, and it has each line.
+        let closed = match (&renamed, new) {
+            (Ok(()), Some(new)) => Some(std::mem::replace(&mut files.current, new)),
+            (_, new) => new,
+        };
+        drop(files);
+        drop(closed); // a close outside the lock
+        renamed.map_err(|e| self.fault("rename over", e))
     }
 
     /// A last line with no newline is a torn tail and is ignored. A line that does not parse
     /// is skipped.
     fn read(&self) -> Result<Vec<(EntryKey, Root)>> {
-        let _file = self.file();
+        let _files = self.files();
         let opened = open_with(&self.path, OFlags::RDONLY);
         let fd = opened.map_err(|e| self.fault("open", e))?;
         let mut bytes = Vec::new();
@@ -172,6 +211,12 @@ fn lower_hex(text: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    /// Only a guard against a hang. A test that waits this long has failed.
+    const GUARD: Duration = Duration::from_secs(30);
 
     fn key(ns: &str, bytes: &[u8]) -> EntryKey {
         EntryKey::new(Namespace::parse(ns).unwrap(), bytes.to_vec()).unwrap()
@@ -298,6 +343,101 @@ mod tests {
         log.rewrite(&|| records()).unwrap();
         assert_eq!(mode(), 0o600);
         assert_eq!(log.read().unwrap(), records());
+    }
+
+    /// A rename that says when it starts, and then waits until the test lets it go on.
+    fn held_rename() -> (Rename, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (started, starts) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let rename: Rename = Box::new(move |from, to| {
+            let _ = started.send(());
+            let _ = released.lock().unwrap().recv();
+            std::fs::rename(from, to)
+        });
+        (rename, starts, release)
+    }
+
+    /// The records of a file, read without the log and its lock.
+    fn records_in(path: &Path) -> Vec<(EntryKey, Root)> {
+        parse(&std::fs::read(path).unwrap()).0
+    }
+
+    /// The create, the rename and the close of a rewrite can take seconds while other processes
+    /// flush the disk (one rename took 5 s beside 24 F_FULLFSYNC loops), and a put waits for its
+    /// append. So an append must not wait for them. At each moment the file at the path has
+    /// each line that an append wrote, so a kill during a rewrite loses no record.
+    #[test]
+    fn pending_log_an_append_does_not_wait_for_the_rename_of_a_rewrite() {
+        let folder = tempfile::tempdir().unwrap();
+        let (path, new_path) = (
+            folder.path().join("pending.log"),
+            folder.path().join("pending.log.new"),
+        );
+        let (rename, starts, release) = held_rename();
+        let log = Arc::new(FilePendingLog::open_with_rename(&path, rename).unwrap());
+        let [a, b, c]: [(EntryKey, Root); 3] = records().try_into().unwrap();
+        log.append(&a.0, &a.1).unwrap();
+        let rewrite = {
+            let (log, a) = (log.clone(), a.clone());
+            std::thread::spawn(move || log.rewrite(&|| vec![a.clone()]))
+        };
+        starts.recv_timeout(GUARD).unwrap();
+
+        // The rename of the rewrite waits now.
+        let (done, ends) = mpsc::channel();
+        let append = {
+            let (log, b) = (log.clone(), b.clone());
+            std::thread::spawn(move || {
+                let appended = log.append(&b.0, &b.1);
+                let _ = done.send(());
+                appended
+            })
+        };
+        let ended = ends.recv_timeout(GUARD).is_ok();
+        // Before the rename: the old file at the path, and the new file with the snapshot first.
+        let files = ended.then(|| (records_in(&path), records_in(&new_path)));
+        release.send(()).unwrap();
+        rewrite.join().unwrap().unwrap();
+        append.join().unwrap().unwrap();
+        assert!(ended, "the append waited for the rename of the rewrite");
+        let (at_path, new) = files.unwrap();
+        assert_eq!(at_path, vec![a.clone(), b.clone()]);
+        assert_eq!(new, vec![a.clone(), b.clone()]);
+
+        // After the rename: the new file has the line of that append, and gets the next one.
+        assert_eq!(log.read().unwrap(), vec![a.clone(), b.clone()]);
+        log.append(&c.0, &c.1).unwrap();
+        assert_eq!(log.read().unwrap(), vec![a, b, c]);
+        assert!(!new_path.exists());
+    }
+
+    /// A rewrite whose rename fails keeps the old file: it has each line, and the next appends
+    /// go to it. A later rewrite works.
+    #[test]
+    fn pending_log_a_failed_rename_keeps_the_old_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("pending.log");
+        let fails = Arc::new(AtomicBool::new(true));
+        let rename: Rename = {
+            let fails = fails.clone();
+            Box::new(move |from, to| {
+                if fails.load(SeqCst) {
+                    return Err(std::io::Error::other("no rename"));
+                }
+                std::fs::rename(from, to)
+            })
+        };
+        let log = FilePendingLog::open_with_rename(&path, rename).unwrap();
+        let [a, b, c]: [(EntryKey, Root); 3] = records().try_into().unwrap();
+        log.append(&a.0, &a.1).unwrap();
+        log.append(&b.0, &b.1).unwrap();
+        assert!(log.rewrite(&|| vec![b.clone()]).is_err());
+        log.append(&c.0, &c.1).unwrap();
+        assert_eq!(log.read().unwrap(), vec![a, b, c.clone()]);
+        fails.store(false, SeqCst);
+        log.rewrite(&|| vec![c.clone()]).unwrap();
+        assert_eq!(log.read().unwrap(), vec![c]);
     }
 
     #[test]
