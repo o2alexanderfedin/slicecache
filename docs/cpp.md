@@ -139,7 +139,7 @@ extra_roots = ["~/src/googletest"]
 - Paths in the objects are relative to the folder: a header `<folder>/include/x.h` is written as `include/x.h`, as a file of the project root is.
 - The maps are part of the key: all machines and clones that share must set the same number of extra folders, and these folders must exist on each machine (a folder that does not exist is skipped, and then the number differs). The key in the config file makes this easy to deploy: give each machine the same file, with a `~/` path when the folder is at the same place in each home folder.
 - A source in such a folder with no `.git` above it (googletest's own sources) has that folder as its root, unless the working folder of the compile holds the source: then the working folder is the root.
-- A folder in the project root adds nothing. An entry that is not absolute, is `/`, does not exist, or holds `:` or `=` is skipped.
+- A folder in the project root adds nothing. An entry that is `/`, does not exist, or holds `:` or `=` is skipped. An entry of the variable that is not absolute is skipped too. An entry of the key that is not absolute (or does not start with `~/`) is an error of the config file, as for each path in the file: then each build runs without the cache, and `sccache --show-stats` names the error.
 - This is for the launcher (the sccache path). The ccache path does not use it, because ccache has only one `base_dir`. With ccache, put the dependency at the same path on all machines.
 
 A debugger finds the source files when it runs in the project root. Else, give it the project root as its source folder.

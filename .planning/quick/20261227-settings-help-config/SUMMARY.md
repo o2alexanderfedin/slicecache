@@ -6,7 +6,10 @@ base: 15832f5
 commits:
   - 089f08e feat(settings): --help and the config file have each setting; lazy on each OS
   - 347e272 docs(quick-20261227): plan and summary of the settings help task
-  - (this commit) fix(settings): the sccache list of the help is complete
+  - 97f1b08 fix(settings): the sccache list of the help is complete
+  - 9ff2730 feat(settings): config keys project_root and extra_roots for C/C++
+  - 5c59966 docs(quick-20261227): summary of the config keys for the C/C++ roots
+  - (this commit) docs(cpp): a relative extra_roots entry is an error of the file
 ---
 
 # Quick task: each setting in `--help`, the env and the config file
@@ -76,10 +79,13 @@ The two roots have no file key, and this is an owner decision to confirm. A key 
 
 ## Follow-up (2026-12-27): config keys for the two C/C++ roots
 
+This follow-up replaces the statements above (under "Inventory" and "Checks") that the two roots have no file key.
+
 Owner decision: both roots get a key in the config file. `extra_roots` (a TOML list of paths, as `peers` is a list in the file and a `,` list in the variable) and `project_root` (a path). Precedence: variable > file > default. A variable that is set wins also when it is empty, so `SLICECACHE_EXTRA_ROOTS=` switches the list of the file off for one build.
 
 - The read is in this repo, not in the sccache fork. The compile hook (`cpp_paths.rs`) runs in the sccache client. `sccache_main.rs` now calls `config::from_environment()` one time, before it makes the hook, and gives the two file values to the hook (`CppPaths::with_file_roots`). The hook uses a value of the file only when the variable is not in the environment of the compile. A config file that cannot be read gives no file roots, and the build goes on. The fork and the submodule pointer did not change.
 - `config.rs`: `FileConfig` has the two keys. Each path (also each entry of `extra_roots`) expands `~/` and must be absolute, as each path key of the file. A folder that does not exist is kept: the hook skips it at the compile, as it skips such an entry of the variable. `NO_FILE_KEY` now has only `SLICECACHE_CONFIG`. The help of the two settings gives their keys, says that `project_root` applies to every project of the user, and says that all machines must give the same number of extra folders that exist.
+- One difference from the variable, for the owner to confirm: an entry of the variable that is not absolute is skipped, but an entry of the key that is not absolute (and does not start with `~/`) is an error of the config file, as for each path key. Then each build runs without the cache, and the stats of sccache name the error. `docs/cpp.md` says this.
 - Docs: `docs/setup.md` (table rows, the two roots apply at the next compile with no server stop, the empty variable, an `extra_roots` example, and the risk of a `project_root` such as `~/work`); `docs/cpp.md` (the key in the root order, a TOML example, and machines in a group must set the same extra folders; one deployed file makes this easy).
 
 Tests (red before the change, green after):
@@ -88,3 +94,9 @@ Tests (red before the change, green after):
 - `config::tests::config_the_cpp_roots_of_the_file_are_read`: the keys are read; a relative path is refused.
 - `tests/cpp.rs` `the_project_root_of_the_config_file_is_read_and_the_variable_wins` (real `sccache`, `project_root = "~/one/proj"` in the sandbox HOME; the second clone gives the variable and hits) and `the_extra_roots_of_the_config_file_share_a_dependency_at_another_path` (`extra_roots = ["~/<dep>"]`, each clone with its own path; the second clone hits). Before the change both failed: the server refused the unknown key.
 - `config::tests::each_setting_has_a_key_in_the_file_or_a_reason` and `tests/help.rs` stay green with the new keys.
+
+Checks of the follow-up:
+
+- `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+- `cargo test --workspace --no-fail-fast`: 50 test binaries pass, and 1 fails (`tests/setup.rs`, 5 of 23 tests). These are the five known load flakes; each panic follows the warning "a first run of .../sccache did not end within 30 s" (the warm-up of a new binary). The binary alone failed again on the same five. Run one at a time (`--test-threads=1`), all five pass. The load average of the machine was about 300 (another project was building).
+- The fork under `third_party/sccache` did not change; the submodule pointer stays at 8e29192.
