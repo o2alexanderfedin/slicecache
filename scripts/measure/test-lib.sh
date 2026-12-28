@@ -43,7 +43,7 @@ check() {
 }
 
 # Fixed inputs for all gate cases unless a case changes them.
-export GATE_NOW_HM=12:00 GATE_LOAD=1 GATE_WAIT_MIN=0 LOAD_START=24 MEASURE_QUIET_HOURS=00-06
+export GATE_TEST=1 GATE_NOW_HM=12:00 GATE_LOAD=1 GATE_WAIT_MIN=0 LOAD_START=24 MEASURE_QUIET_HOURS=00-06
 unset LOAD_PAIR_MAX
 
 # --- load_rule ---
@@ -138,6 +138,22 @@ check "measure_gate quiet hours use the time after the wait" 1 "quiet hours" \
   env GATE_LOAD=30 GATE_WAIT_MIN=3 GATE_NOW_HM=23:50 "$BASH" -c ". '$HERE/lib.sh'; sleep() { :; }; measure_gate 8"
 check "measure_gate prints the load after the wait" 0 "start at load 30 after a 3-minute wait" \
   env GATE_LOAD=30 GATE_WAIT_MIN=3 GATE_NOW_HM=12:00 "$BASH" -c ". '$HERE/lib.sh'; sleep() { :; }; measure_gate 8"
+
+# --- measure_gate: the test hooks work only with GATE_TEST=1 (WR-01) ---
+# Without GATE_TEST the gate reads the real process list, load and time; the fixture values
+# must not appear in its output. Its status depends on this machine, so only the text is checked.
+N=$((N + 1))
+env -u GATE_TEST GATE_PS_FILE="$T/ps-other" GATE_LOAD=999 GATE_NOW_HM=12:00 MEASURE_QUIET_HOURS=none \
+  "$BASH" -c ". '$HERE/lib.sh'; measure_gate 1 --no-wait" >"$OUT" 2>&1
+if grep -q 'pid 777' "$OUT" || grep -q 'load 999' "$OUT"; then
+  echo "not ok $N - measure_gate ignores GATE_PS_FILE and GATE_LOAD without GATE_TEST=1"
+  sed 's/^/#   /' "$OUT"
+  FAILED=1
+else
+  echo "ok $N - measure_gate ignores GATE_PS_FILE and GATE_LOAD without GATE_TEST=1"
+fi
+check "measure_gate uses the hooks with GATE_TEST=1" 1 "pid 777" \
+  env GATE_TEST=1 GATE_PS_FILE="$T/ps-other" GATE_SELF_PID=300 "$BASH" -c ". '$HERE/lib.sh'; measure_gate 10"
 
 # --- client-time.sh ---
 CT="$HERE/client-time.sh"

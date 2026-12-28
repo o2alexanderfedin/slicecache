@@ -376,6 +376,11 @@ measure_gate() {
       return 2
     fi
   fi
+  # The test hooks GATE_PS_FILE, GATE_SELF_PID, GATE_LOAD and GATE_NOW_HM work only under
+  # test-lib.sh (GATE_TEST=1). A value that is left in the environment must not turn a check off.
+  if [ "${GATE_TEST:-0}" != 1 ]; then
+    unset GATE_PS_FILE GATE_SELF_PID GATE_LOAD GATE_NOW_HM
+  fi
   start="${LOAD_START:-24}"
   maxwait="${GATE_WAIT_MIN:-30}"
   [ "${MEASURE_NO_LOAD_WAIT:-0}" != 1 ] || nowait=1

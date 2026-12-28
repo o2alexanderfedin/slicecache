@@ -165,6 +165,7 @@ EXTRA_ROOTS=${EXTRA_ROOTS:-} # given here, not as SLICECACHE_EXTRA_ROOTS of the 
 for v in $(env | sed -n 's/^\(SCCACHE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CCACHE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(SLICECACHE_[A-Za-z0-9_]*\)=.*/\1/p'); do
   unset "$v"
 done
+unset GATE_TEST # the test hooks of measure_gate (lib.sh) are for test-lib.sh only
 unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER CARGO_TARGET_DIR CC CXX
 unset CMAKE_BUILD_PARALLEL_LEVEL CTEST_PARALLEL_LEVEL
 export CARGO_BUILD_JOBS=$JOBS # Corrosion's cargo does not follow the -j of ninja

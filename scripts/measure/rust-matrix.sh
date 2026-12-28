@@ -79,6 +79,7 @@ export RUSTUP_TOOLCHAIN=${RUST_TOOLCHAIN:-1.100.1} # SliceFS has no rust-toolcha
 for v in $(env | sed -n 's/^\(SCCACHE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CCACHE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(SLICECACHE_[A-Za-z0-9_]*\)=.*/\1/p'); do
   unset "$v"
 done
+unset GATE_TEST # the test hooks of measure_gate (lib.sh) are for test-lib.sh only
 unset CARGO_TARGET_DIR CARGO_BUILD_JOBS RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 export RUSTC_WRAPPER= CARGO_INCREMENTAL=0 TMPDIR=$WORK/tmp
 # Profile mode (plan 11-05); read after the scrub: SCCACHE_LOG and SLICECACHE_TIMINGS are set per
