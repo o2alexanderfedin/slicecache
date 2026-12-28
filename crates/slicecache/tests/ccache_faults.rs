@@ -8,7 +8,8 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, JOBS, Paused, held_compiler, lines, make, pid_on, poll, wait_for_file, warm_up,
+    CppSandbox, GET_DEADLINE, JOBS, Paused, get_wait, held_compiler, lines, log_wait, make, pid_on,
+    poll, wait_for_file, warm_up,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -19,10 +20,6 @@ const HELPER: &str = env!("CARGO_BIN_EXE_ccache-storage-slicecache");
 /// ccache waits this long for each answer of a helper (its default `data-timeout`), and then
 /// counts `remote_storage_timeout`.
 const DATA_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// GET_DEADLINE in ccache_helper/owner.rs: the helper answers a get with an error when the
-/// owner does not answer in this time.
-const GET_DEADLINE: Duration = Duration::from_secs(5);
 
 /// A sandbox for ccache through the helper of this build, with a ccache log. `None` when the
 /// test skips (no ccache 4.13 or later). The setup of `tests/ccache.rs`, which keeps its own
@@ -163,21 +160,6 @@ fn logs(cache: &CppSandbox) -> String {
     format!("{ccache}\n--- helper log ---\n{}", helper_log(cache))
 }
 
-/// The time of a ccache log line `[<date>T<hh:mm:ss.micros> <pid>] <text>`, in seconds of the
-/// day, and its pid.
-fn log_time(line: &str) -> Option<(f64, &str)> {
-    let (time, rest) = line.strip_prefix('[')?.split_once('T')?.1.split_once(' ')?;
-    let pid = rest.split_once(']')?.0;
-    let parts: Vec<f64> = time
-        .split(':')
-        .map(|p| p.parse().ok())
-        .collect::<Option<_>>()?;
-    match parts[..] {
-        [h, m, s] => Some((h * 3600.0 + m * 60.0 + s, pid)),
-        _ => None,
-    }
-}
-
 /// How long ccache waited for the put of the entry of `object`, by the clock of ccache: from
 /// its log line that stores `object` in the entry to the line of the failed put, in the same
 /// ccache process. The first line is just before the put, so the wait is not shorter than this.
@@ -187,38 +169,6 @@ fn put_wait(log: &str, object: &str) -> Duration {
     let from = format!(" from {object}");
     let stores = |l: &str| l.contains("] Storing ") && l.contains(" entry #") && l.ends_with(&from);
     log_wait(log, stores, "] Remote storage put failed")
-}
-
-/// How long ccache waited for its last failed get, by the clock of ccache: from the line before
-/// it in the same ccache process to the line of the failed get. ccache sends the get after that
-/// line (after the start of the helper, when this compile starts it) and logs nothing while it
-/// waits, so the wait is not shorter than this. The text is the same in ccache 4.13 and 4.14.4:
-/// `Remote storage get failed: {}` in `storage/remote/helper.cpp`. A busy machine makes the
-/// whole compile slow (at load 230 ccache took 20 s to find the type of the compiler), but not
-/// this wait.
-fn get_wait(log: &str) -> Duration {
-    let end = "] Remote storage get failed";
-    let last = log.lines().rev().find(|l| l.contains(end));
-    let pid = last.and_then(log_time).map(|(_, pid)| pid.to_owned());
-    let pid = pid.unwrap_or_else(|| panic!("no '{end}' in the log:\n{log}"));
-    let before = |l: &str| !l.contains(end) && log_time(l).is_some_and(|(_, p)| p == pid);
-    log_wait(log, before, end)
-}
-
-/// The time by the clock of ccache from the last line before the last `end` line that `begins`
-/// matches, to that `end` line. Both lines must come from the same ccache process.
-fn log_wait(log: &str, begins: impl Fn(&str) -> bool, end: &str) -> Duration {
-    let lines: Vec<&str> = log.lines().collect();
-    let last = lines.iter().rposition(|l| l.contains(end));
-    let last = last.unwrap_or_else(|| panic!("no '{end}' in the log:\n{log}"));
-    let (until, pid) = log_time(lines[last]).expect(lines[last]);
-    let first = lines[..last].iter().rev().find(|l| begins(l));
-    let first = first.unwrap_or_else(|| panic!("no start before '{}':\n{log}", lines[last]));
-    let (since, same) = log_time(first).expect(first);
-    assert_eq!(pid, same, "{first}\n{}", lines[last]);
-    // Over midnight, the second time is the smaller one.
-    let seconds = (until - since).rem_euclid(86_400.0);
-    Duration::from_secs_f64(seconds)
 }
 
 /// Wait until the owner answers again, and then until the fault memory of the helper (2 s,

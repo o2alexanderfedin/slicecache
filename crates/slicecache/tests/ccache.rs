@@ -6,7 +6,7 @@ mod common;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use common::cpp::{CppSandbox, wait_for_file, warm_up};
+use common::cpp::{CppSandbox, GET_DEADLINE, get_wait, wait_for_file, warm_up};
 use slicecache_crsh::{Backend, Fault, Server, StopMode};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -158,19 +158,19 @@ fn an_owner_that_cannot_start_is_a_fast_error() {
         return;
     };
     let src = source(&cache, "a.c", "int a(void) { return 1; }\n");
-    let start = Instant::now();
     let out = try_compile(&cache, &src, "a.c");
-    let took = start.elapsed();
     assert!(out.status.success(), "{out:?}");
     assert!(src.join("a.o").exists());
-    assert!(
-        counter(&cache, "remote_storage_error") >= 1,
-        "{}",
-        ccache_log(&cache)
-    );
-    assert_eq!(counter(&cache, "remote_storage_timeout"), 0);
-    // A hang would cost the 10 s of ccache; the margin is for a loaded machine.
-    assert!(took < Duration::from_secs(8), "{took:?}");
+    let log = ccache_log(&cache);
+    assert!(counter(&cache, "remote_storage_error") >= 1, "{log}");
+    assert_eq!(counter(&cache, "remote_storage_timeout"), 0, "{log}");
+    // The error comes from the start, not from a deadline of the helper.
+    let failed = "] Remote storage get failed: cannot start the store owner";
+    assert!(log.contains(failed), "{log}");
+    // By the clock of ccache, and only the get: a busy machine makes the whole compile slow (at
+    // load 100 it took 13 s, of which ccache needed 2.5 s to find the type of the compiler).
+    let get = get_wait(&log);
+    assert!(get < GET_DEADLINE, "{get:?}\n{log}");
 }
 
 /// A store owner that never answers a get.
