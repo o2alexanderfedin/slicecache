@@ -53,8 +53,10 @@
 # own CPU of the server (ps cputime), the sample (SAMPLE_SECS > 0: `sample` of the server,
 # SAMPLE_AT seconds after the build starts) and profile-cmd.txt, the exact profile-build command.
 # Its JSON goes into the row as "profile" (null with "profile: tool failed" when the tool fails;
-# "raw" names RAW so it can run again). measure_gate EXPECT_MIN --no-wait runs just before each
-# timed build; a refusal writes WORK/gate-refused.txt and stops the script. MEASURE (or
+# "raw" names RAW so it can run again).
+# The gate (all modes): measure_gate EXPECT_MIN --no-wait (EXPECT_MIN default 60) runs just
+# before each timed build; a refusal writes WORK/gate-refused.txt and stops the script. After
+# the build, measure_overrun checks the clock again (WORK/gate-overrun.txt, no further build). MEASURE (or
 # MEASURE_BIN) names slicecache-measure.
 # Load rule (lib.sh load_rule): each row has load_before, load (after) and load_mean (their mean);
 # the reasons of `load_rule JOBS NICE load_mean` make it not valid. The pair check of two arms is
@@ -239,7 +241,7 @@ GATE_OVERRUN=0
 gate_now() {
   local out rc=0
   [ "$GATE_OVERRUN" != 1 ] || die "an earlier build ran into the quiet hours (see $WORK/gate-overrun.txt); no further build"
-  out=$(measure_gate "$EXPECT_MIN" --no-wait) || rc=$?
+  out=$(measure_gate "${EXPECT_MIN:-60}" --no-wait) || rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   if [ "$rc" != 0 ]; then
     {
@@ -638,8 +640,8 @@ build() {
     [ -n "$RAW" ] || raw_new
     export CLIENT_TIMES_DIR=$RAW/client-times
     mkdir -p "$CLIENT_TIMES_DIR"
-    gate_now
   fi
+  gate_now # every timed build, in all modes
   set -- "$bdir" "$log" "$@"
   uptime | sed 's/.*load average[s]*: //' >"$T/load-before"
   host_load >"$T/host-load-before"
@@ -654,9 +656,7 @@ build() {
     sampler=$!
   fi
   build_timed "$@"
-  if [ "$PROFILE" = 1 ]; then
-    gate_after_build "$hm0" "$t0" "$WORK/gate-overrun.txt" "cmake-front.sh, project $PROJECT, step $CUR_STEP" || GATE_OVERRUN=1
-  fi
+  gate_after_build "$hm0" "$t0" "$WORK/gate-overrun.txt" "cmake-front.sh, project $PROJECT, step $CUR_STEP" || GATE_OVERRUN=1
   if [ -n "$sampler" ]; then
     # The build ended before SAMPLE_AT: end the wait of the sampler (its sleep, a child of the
     # sampler pid); the sampler then sees build.done and exits. Else wait for the sample.

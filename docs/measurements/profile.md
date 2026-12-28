@@ -46,7 +46,7 @@ The function `load_rule` in [lib.sh](../../scripts/measure/lib.sh) is the one ru
 
 ## The gate
 
-The function `measure_gate MINUTES` in [lib.sh](../../scripts/measure/lib.sh) runs before each timed or heavy build. MINUTES is the expected duration of the build. The timed builds, the fill builds, the release builds and the build of stock sccache all call it.
+The function `measure_gate MINUTES` in [lib.sh](../../scripts/measure/lib.sh) runs just before each timed build of `cmake-front.sh` and `rust-matrix.sh`, in all modes and arms, and `profile.sh` runs it before each of its steps. MINUTES is the expected duration of the build (`EXPECT_MIN`, default 60). The fill builds are timed builds of these scripts, so they call it too. No script builds the release binaries or stock sccache, so these builds do not call it.
 
 - The gate refuses when another measurement runs. It does not count its own run: the top-most measurement script of its own process chain and all children of that script.
 - The gate refuses when the interval from now to now + MINUTES overlaps 00:00 to 06:00 local time (`MEASURE_QUIET_HOURS`). The clang2rust night run uses the Mac at that time.

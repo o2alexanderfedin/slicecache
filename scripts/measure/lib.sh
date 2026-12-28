@@ -223,7 +223,11 @@ now_iso() {
 }
 
 load_avg() {
-  sysctl -n vm.loadavg | tr -d '{}' | awk '{$1=$1; print}'
+  if [ -r /proc/loadavg ]; then # Linux
+    awk '{print $1, $2, $3}' /proc/loadavg
+  else
+    sysctl -n vm.loadavg | tr -d '{}' | awk '{$1=$1; print}'
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -311,7 +315,7 @@ _gate_others() {
 _gate_check_others() {
   local psf="${GATE_PS_FILE:-}" tmp="" others
   if [ -z "$psf" ]; then
-    tmp="$(mktemp -t gate-ps)" || { echo "gate: cannot create a temp file"; return 1; }
+    tmp="$(mktemp "${TMPDIR:-/tmp}/gate-ps.XXXXXX")" || { echo "gate: cannot create a temp file"; return 1; }
     # A plain redirect, not a command substitution: a subshell has the same command line
     # as the script and would match. -ww: do not cut long command lines at the terminal width.
     if ! ps -axww -o pid=,ppid=,command= >"$tmp"; then

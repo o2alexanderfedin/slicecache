@@ -31,8 +31,11 @@
 # arm), the time, stats and load files, the own CPU of the server (ps cputime just before it
 # stops), the sample (SAMPLE_SECS > 0, SAMPLE_AT s after the start) and profile-cmd.txt. The
 # profile-build JSON goes into the row as "profile" (null with "profile: tool failed" when the
-# tool fails). measure_gate EXPECT_MIN --no-wait runs just before each timed build; a refusal
-# writes WORK/gate-refused.txt and stops the script.
+# tool fails).
+# The gate (all modes and arms): measure_gate EXPECT_MIN --no-wait (EXPECT_MIN default 60) runs
+# just before each timed build; a refusal writes WORK/gate-refused.txt and stops the script.
+# After the build, measure_overrun checks the clock again (WORK/gate-overrun.txt, no further
+# build).
 set -euo pipefail
 JOBS=${JOBS:-4}
 NICE=${NICE:-15}
@@ -267,7 +270,7 @@ build() {
   fi
   [ -z "$PROG" ] || server_start "$T/server-time"
   [ "${PEER_WAIT:-0}" != 1 ] || wait_peer # before the timed build: each entry from the peer
-  [ "$PROFILE_BUILD" != 1 ] || gate_now
+  gate_now # every timed build, in all modes and arms
   uptime | sed 's/.*load average[s]*: //' >"$T/load-before"
   host_load >"$T/host-load-before"
   t0=$(date +%s)
@@ -282,9 +285,7 @@ build() {
   fi
   (cd "$dir" && RUSTC_WRAPPER=$wrapper /usr/bin/time -p -o "$T/time" \
     cargo build --locked --workspace --all-targets -j "$JOBS" >"$log" 2>&1) || { tail -40 "$log"; die "build $2 failed"; }
-  if [ "$PROFILE_BUILD" = 1 ]; then
-    gate_after_build "$hm0" "$t0" "$WORK/gate-overrun.txt" "rust-matrix.sh, step $CUR_STEP" || GATE_OVERRUN=1
-  fi
+  gate_after_build "$hm0" "$t0" "$WORK/gate-overrun.txt" "rust-matrix.sh, step $CUR_STEP" || GATE_OVERRUN=1
   if [ -n "$sampler" ]; then
     # The build ended before SAMPLE_AT: end the wait of the sampler (its sleep, a child of the
     # sampler pid); the sampler then sees build.done and exits. Else wait for the sample.
@@ -316,7 +317,7 @@ GATE_OVERRUN=0
 gate_now() {
   local out rc=0
   [ "$GATE_OVERRUN" != 1 ] || die "an earlier build ran into the quiet hours (see $WORK/gate-overrun.txt); no further build"
-  out=$(measure_gate "$EXPECT_MIN" --no-wait) || rc=$?
+  out=$(measure_gate "${EXPECT_MIN:-60}" --no-wait) || rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   if [ "$rc" != 0 ]; then
     {
