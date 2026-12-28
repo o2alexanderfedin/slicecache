@@ -355,9 +355,9 @@ fn held_build(cache: &CppSandbox) -> (PathBuf, PathBuf, PathBuf) {
     (held, marker, hold)
 }
 
-/// Wait in `make` until a compile after the first batch waits for the hold. The compiles of the
-/// first batch have ended then, and each of them used the helper and the owner. A fault now
-/// falls inside the build, and compiles come after it.
+/// Wait in `make` until a compile after the first batch waits for the hold. At least one compile
+/// of the first batch has ended then, after it used the helper and the owner. A fault now falls
+/// inside the build, and compiles come after it.
 fn wait_for_a_held_compile(child: &mut std::process::Child, marker: &Path) {
     poll(Duration::from_secs(60), "no held compile", || {
         assert!(child.try_wait().unwrap().is_none(), "make ended first");
