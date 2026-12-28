@@ -8,8 +8,8 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, GET_DEADLINE, JOBS, Paused, get_wait, held_compiler, lines, log_wait, make, pid_on,
-    poll, wait_for_file, warm_up,
+    CppSandbox, GET_DEADLINE, JOBS, Paused, connects, get_wait, held_compiler, lines, log_wait,
+    make, pid_on, poll, wait_for_listener, warm_up,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -33,6 +33,8 @@ fn sandbox() -> Option<CppSandbox> {
     }
     let log = cache.path("ccache.log");
     cache.env("CCACHE_LOGFILE", log);
+    // The owner writes the stage times of each request (the helper passes it on), for a fault.
+    cache.env("SLICECACHE_TIMINGS", cache.path("timings.jsonl"));
     // ccache makes the endpoint of the helper in `$XDG_RUNTIME_DIR/ccache-tmp`, else in
     // /tmp/ccache-tmp-<uid>, which all ccache runs of the user share. In the sandbox, the test
     // knows that the process on it is the helper of this test.
@@ -55,23 +57,16 @@ fn sandbox() -> Option<CppSandbox> {
 /// Start the store owner (the sccache server of the sandbox store), wait until it serves ccache
 /// frames, and return its PID.
 fn start_owner(cache: &CppSandbox) -> u32 {
-    let started = cache.sccache(&["--start-server"]);
-    assert!(started.status.success(), "{started:?}");
-    let socket = cache.crsh_socket();
-    // The server opens the store first; a loaded machine can take seconds.
-    let bound = wait_for_file(&socket, Duration::from_secs(30));
-    assert!(bound, "the server does not serve {}", socket.display());
-    // The server binds `daemon.sock` after the CRSH socket (sccache_main.rs, `open`). Wait for
-    // the file, and then ask `lsof` one time: on a busy machine one `lsof` can take seconds.
+    cache.start_server();
+    // The server opens the store first, then binds the CRSH socket and then `daemon.sock`
+    // (sccache_main.rs, `open`); a loaded machine can take seconds. Wait for a process on the
+    // socket, not for the file: a server that ended leaves its socket files.
     let daemon = cache.store().join("daemon.sock");
-    let bound = wait_for_file(&daemon, Duration::from_secs(30));
-    assert!(bound, "the server does not serve {}", daemon.display());
-    owner_pid(cache)
-}
-
-/// The PID of the store owner: the process on `<store>/daemon.sock`.
-fn owner_pid(cache: &CppSandbox) -> u32 {
-    pid_on(&cache.store().join("daemon.sock")).expect("the owner has the store socket")
+    wait_for_listener(
+        &daemon,
+        Duration::from_secs(60),
+        "the owner has no store socket",
+    )
 }
 
 /// A counter of `ccache --print-stats`. It never asks the helper or the owner, so a test can
@@ -159,7 +154,28 @@ fn helper_log(cache: &CppSandbox) -> String {
 /// The text of the ccache log and of the helper log, for a failed assertion.
 fn logs(cache: &CppSandbox) -> String {
     let ccache = std::fs::read_to_string(cache.path("ccache.log")).unwrap_or_default();
-    format!("{ccache}\n--- helper log ---\n{}", helper_log(cache))
+    let timings = std::fs::read_to_string(cache.path("timings.jsonl")).unwrap_or_default();
+    format!(
+        "{ccache}\n--- helper log ---\n{}\n--- owner stage times ---\n{timings}",
+        helper_log(cache)
+    )
+}
+
+/// The number of put records in the stage times of the owner.
+fn put_records(cache: &CppSandbox) -> usize {
+    let timings = std::fs::read_to_string(cache.path("timings.jsonl")).unwrap_or_default();
+    timings.matches(r#""op":"put""#).count()
+}
+
+/// [`logs`] for a put that should have worked: first a wait of at most 30 s for a put record
+/// after the `before` ones. A put that the helper stopped waiting for still ends in the owner,
+/// and its record says which stage took the time.
+fn put_logs(cache: &CppSandbox, before: usize) -> String {
+    let start = Instant::now();
+    while put_records(cache) <= before && start.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    logs(cache)
 }
 
 /// How long ccache waited for the put of the entry of `object`, by the clock of ccache: from
@@ -187,11 +203,12 @@ fn settle(cache: &CppSandbox) {
 fn works_again(cache: &CppSandbox, root: &Path, name: &str) {
     settle(cache);
     let writes = stat(cache, "remote_storage_write");
+    let puts = put_records(cache);
     compile(cache, root, "cc", name);
     assert!(
         stat(cache, "remote_storage_write") > writes,
         "{}",
-        logs(cache)
+        put_logs(cache, puts)
     );
     let hits = stat(cache, "remote_storage_read_hit");
     compile(cache, root, "cc", name);
@@ -199,6 +216,48 @@ fn works_again(cache: &CppSandbox, root: &Path, name: &str) {
         stat(cache, "remote_storage_read_hit") > hits,
         "{}",
         logs(cache)
+    );
+}
+
+/// The sccache config of the servers that the helper starts: 1 ms of wait for the start notice,
+/// so that the client of `sccache --start-server` always stops waiting first. The helper gives
+/// the server no SCCACHE_CONF (start.rs drops each SCCACHE_ variable), so the server reads the
+/// default path in the sandbox HOME: on macOS, and on Linux below XDG_CONFIG_HOME, which the
+/// sandbox sets to `home/config`.
+fn late_start_notice(cache: &CppSandbox) {
+    for folder in [
+        "Library/Application Support/Mozilla.sccache",
+        "config/sccache",
+    ] {
+        let folder = cache.path("home").join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("config"), "server_startup_timeout_ms = 1\n").unwrap();
+    }
+}
+
+/// The helper starts the owner with `sccache --start-server`, whose client waits
+/// `server_startup_timeout_ms` (10 s) for the start notice of the server; on a busy machine the
+/// start can take longer. The owner must then go on, so that the next compiles reach the store.
+/// Before, it ended when it could not send its notice, and each start of the helper gave no
+/// owner ('the helper started no server' under load).
+#[test]
+fn an_owner_whose_start_notice_is_late_serves_the_next_compiles() {
+    let Some(cache) = sandbox() else {
+        return;
+    };
+    late_start_notice(&cache);
+    let root = project(&cache, &["a", "b"]);
+    // It starts the owner, and can be a miss with an error.
+    compile(&cache, &root, "cc", "a");
+    let daemon = cache.store().join("daemon.sock");
+    wait_for_listener(&daemon, Duration::from_secs(120), "no owner has the store");
+    settle(&cache);
+    let writes = stat(&cache, "remote_storage_write");
+    compile(&cache, &root, "cc", "b");
+    assert!(
+        stat(&cache, "remote_storage_write") > writes,
+        "{}",
+        logs(&cache)
     );
 }
 
@@ -213,7 +272,7 @@ fn a_paused_owner_ends_a_get_before_the_data_timeout() {
     assert!(
         stat(&cache, "remote_storage_write") >= 1,
         "{}",
-        logs(&cache)
+        put_logs(&cache, 0)
     );
     settle(&cache);
     let (errors, timeouts) = (
@@ -254,7 +313,7 @@ fn a_paused_owner_ends_a_put_before_the_data_timeout() {
     assert!(
         stat(&cache, "remote_storage_write") >= 1,
         "{}",
-        logs(&cache)
+        put_logs(&cache, 0)
     );
     settle(&cache);
     let (errors, timeouts) = (
@@ -347,6 +406,42 @@ fn kill(pid: u32) {
     assert!(killed.unwrap().success(), "kill -9 {pid}");
 }
 
+/// An owner that opens the store late (another process has the store lock at its start): the
+/// helper waits one deadline for its CRSH socket and then remembers the late owner for 30 s
+/// (LATE_OWNER_MEMORY in ccache_helper/owner.rs). When the socket comes, the next compile uses
+/// it at once. Before, it got the remembered error until the end of the 30 s.
+#[test]
+fn an_owner_that_opens_the_store_late_serves_the_next_compile() {
+    let Some(cache) = sandbox() else {
+        return;
+    };
+    let root = project(&cache, &["a", "b", "c"]);
+    start_owner(&cache);
+    compile(&cache, &root, "cc", "a");
+    assert!(cache.sccache(&["--stop-server"]).status.success());
+    // The test takes the lock when the owner gives it back. Declared after the sandbox, so
+    // that it ends first and teardown gets the lock.
+    let held = std::fs::File::open(cache.store().join("daemon.lock")).unwrap();
+    held.lock().unwrap();
+    cache.start_server();
+    compile(&cache, &root, "cc", "b");
+    let late = "has not opened the store owner socket";
+    assert!(helper_log(&cache).contains(late), "{}", logs(&cache));
+    drop(held);
+    // LATER_RETRIES (10 s) in late_cache.rs, then the open of the store.
+    let socket = cache.crsh_socket();
+    poll(Duration::from_secs(120), "no owner socket", || {
+        connects(&socket)
+    });
+    let (writes, puts) = (stat(&cache, "remote_storage_write"), put_records(&cache));
+    compile(&cache, &root, "cc", "c");
+    assert!(
+        stat(&cache, "remote_storage_write") > writes,
+        "{}",
+        put_logs(&cache, puts)
+    );
+}
+
 #[test]
 fn an_owner_killed_during_a_parallel_build_does_not_stop_it() {
     let Some(cache) = sandbox() else {
@@ -372,7 +467,7 @@ fn an_owner_killed_during_a_parallel_build_does_not_stop_it() {
     assert_eq!(stat(&cache, "remote_storage_timeout"), 0, "{log}");
     // The helper started a new owner for the requests after the kill.
     settle(&cache);
-    let new = owner_pid(&cache);
+    let new = pid_on(&cache.store().join("daemon.sock")).expect("a new owner has the store socket");
     assert_ne!(new, pid, "{}", logs(&cache));
     works_again(&cache, &root, "late");
 }

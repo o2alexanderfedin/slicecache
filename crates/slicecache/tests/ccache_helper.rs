@@ -5,7 +5,7 @@
 mod common;
 
 use bytes::Bytes;
-use common::cpp::{CppSandbox, wait_for_file, warm_up};
+use common::cpp::{CppSandbox, connects, wait_for_file, warm_up};
 use futures_util::FutureExt;
 use slicecache_crsh::{Backend, Client, ClientError, Fault, Key, Server, StopMode};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -152,7 +152,9 @@ fn the_helper_binds_first_and_greets() {
 
 #[test]
 fn a_get_with_no_owner_starts_the_server_and_then_round_trips() {
-    let cache = CppSandbox::new();
+    let mut cache = CppSandbox::new();
+    // The helper gives it to the server: the stage times of each request, for a fault.
+    cache.env("SLICECACHE_TIMINGS", cache.path("timings.jsonl"));
     warm_up(&Path::new(HELPER).with_file_name("sccache"));
     let helper = Helper::start(&cache, "0");
     let mut client = helper.client();
@@ -175,16 +177,33 @@ fn a_get_with_no_owner_starts_the_server_and_then_round_trips() {
     std::thread::sleep(Duration::from_secs(3));
     let mut client = helper.client();
     let value = Bytes::from_static(b"the value of the entry");
+    let start = Instant::now();
     let stored = helper.block(client.put(&key("k"), value.clone(), true));
-    assert!(stored.unwrap());
+    let read = |name: &str| std::fs::read_to_string(cache.path(name)).unwrap_or_default();
+    let stored = stored.unwrap_or_else(|e| {
+        let took = start.elapsed();
+        // A put that the helper stopped waiting for still ends in the owner, with its record.
+        let wait = Instant::now();
+        while !read("timings.jsonl").contains(r#""op":"put""#)
+            && wait.elapsed() < Duration::from_secs(30)
+        {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        panic!(
+            "{e:?} after {took:?}; owner listens: {}\nhelper log:\n{}\nserver timings:\n{}",
+            connects(&cache.crsh_socket()),
+            read("home/.local/state/slicecache/ccache-storage-slicecache.log"),
+            read("timings.jsonl")
+        )
+    });
+    assert!(stored);
     assert_eq!(helper.block(client.get(&key("k"))).unwrap(), Some(value));
 }
 
 #[test]
 fn stop_ends_the_helper() {
     let cache = CppSandbox::new();
-    let started = cache.sccache(&["--start-server"]);
-    assert!(started.status.success(), "{started:?}");
+    cache.start_server();
     // The server opens the store after its start, and then binds the socket for ccache.
     let socket = cache.crsh_socket();
     assert!(
@@ -442,9 +461,21 @@ impl Owner {
             child: c.spawn().unwrap(),
             log,
         };
+        // Not the socket file: it comes at the bind, a moment before the listen, and a connect
+        // between the two is refused.
         let socket = cache.crsh_socket();
-        let bound = wait_for_file(&socket, Duration::from_secs(30));
-        assert!(bound, "no socket {}: {}", socket.display(), owner.log());
+        let start = Instant::now();
+        while !connects(&socket) {
+            let waited = start.elapsed();
+            let limit = Duration::from_secs(30);
+            assert!(
+                waited < limit,
+                "nobody listens on {}: {}",
+                socket.display(),
+                owner.log()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
         owner
     }
 
@@ -464,37 +495,46 @@ impl Owner {
         }
     }
 
-    /// With no request, the server ends after its idle time, and not before it.
-    fn ends_after_its_idle_time(&mut self) {
-        let quiet = Instant::now();
+    /// With no request after the one that the test sent at `last`, the server ends after its
+    /// idle time, and not before it.
+    ///
+    /// The idle time starts again when the server gets a request, which is after `last`. It is
+    /// not counted from the end of the request: on a busy machine a `slicecache stats` took up
+    /// to 7 s, and the server ended 17.5 s after the end of the last one (idle time 30 s).
+    fn ends_after_its_idle_time(&mut self, last: Instant) {
         let limit = SERVER_IDLE + Duration::from_secs(60);
         while self.child.try_wait().unwrap().is_none() {
             assert!(
-                quiet.elapsed() < limit,
+                last.elapsed() < limit,
                 "the server runs {limit:?} after the last request: {}",
                 self.log()
             );
             std::thread::sleep(Duration::from_millis(100));
         }
-        // The last request came at most one pause before `quiet`.
-        let ended = quiet.elapsed();
+        let ended = last.elapsed();
         assert!(
-            ended + Duration::from_secs(5) >= SERVER_IDLE,
-            "the server ended {ended:?} after the last request: {}",
+            ended >= SERVER_IDLE,
+            "the server ended {ended:?} after the start of the last request: {}",
             self.log()
         );
     }
 }
 
 /// Requests for longer than the idle time: if they do not start the idle time again, the
-/// server ends within this time.
-fn requests_until_after_the_idle_time(owner: &mut Owner, mut request: impl FnMut(&Owner)) {
+/// server ends within this time. Returns when the test sent the last request.
+fn requests_until_after_the_idle_time(
+    owner: &mut Owner,
+    mut request: impl FnMut(&Owner),
+) -> Instant {
     let first = Instant::now();
+    let mut sent = first;
     while first.elapsed() < SERVER_IDLE * 3 / 2 {
+        sent = Instant::now();
         request(owner);
         owner.assert_runs(first);
         std::thread::sleep(Duration::from_millis(500));
     }
+    sent
 }
 
 /// ccache uses the server only through the helper, which sends CRSH frames. Each frame (get,
@@ -514,7 +554,7 @@ fn ccache_frames_keep_the_sccache_server_alive() {
         .unwrap_or_else(|e| panic!("{e}: {}", owner.log()));
     let (k, value) = (key("k"), Bytes::from_static(b"the value of the entry"));
     let mut n = 0u32;
-    requests_until_after_the_idle_time(&mut owner, |owner| {
+    let last = requests_until_after_the_idle_time(&mut owner, |owner| {
         fn answered<T>(owner: &Owner, n: u32, answer: Result<T, ClientError>) -> T {
             answer.unwrap_or_else(|e| panic!("request {n}: {e}: {}", owner.log()))
         }
@@ -533,7 +573,7 @@ fn ccache_frames_keep_the_sccache_server_alive() {
         }
         n += 1;
     });
-    owner.ends_after_its_idle_time();
+    owner.ends_after_its_idle_time(last);
 }
 
 /// `slicecache stats` on the socket of slicecache starts the idle time of the server again.
@@ -552,10 +592,10 @@ fn stats_calls_keep_the_sccache_server_alive() {
         assert!(start.elapsed() < Duration::from_secs(30), "{}", owner.log());
         std::thread::sleep(Duration::from_millis(50));
     }
-    requests_until_after_the_idle_time(&mut owner, |owner| {
+    let last = requests_until_after_the_idle_time(&mut owner, |owner| {
         let out = stats();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{stderr}: {}", owner.log());
     });
-    owner.ends_after_its_idle_time();
+    owner.ends_after_its_idle_time(last);
 }

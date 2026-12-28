@@ -2,12 +2,14 @@
 
 use super::Sandbox;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// The CI variable: a comma list of tools that must be on `PATH`. A test that needs one of them
@@ -25,6 +27,10 @@ pub struct CppSandbox {
     ccache: bool,
     /// Teardown ran.
     stopped: bool,
+    /// The first compile found its server, or the test lets it start one (see [`Self::serve`]).
+    served: AtomicBool,
+    /// The compilers that have a kept probe answer (see [`Self::keep_probe_answer`]).
+    probed: Mutex<BTreeSet<String>>,
 }
 
 impl CppSandbox {
@@ -40,6 +46,8 @@ impl CppSandbox {
             extra: Vec::new(),
             ccache: false,
             stopped: false,
+            served: AtomicBool::new(false),
+            probed: Mutex::default(),
         }
     }
 
@@ -101,9 +109,131 @@ impl CppSandbox {
         c.args(args).output().unwrap()
     }
 
+    /// Before the first compile of the test: start the server in `cwd` with the variables `env`
+    /// of that compile, and wait until it listens (see [`Self::start_server_in`]). A server that
+    /// does not start is left to the compile, which shows why. A test in which no server can
+    /// listen on [`Self::server_socket`] calls [`Self::first_compile_starts_the_server`]:
+    /// "Timed out" can also come from a start that fails after the client stopped waiting.
+    pub fn serve(&self, cwd: &Path, env: &[(&str, &str)]) {
+        if self.served.swap(true, Ordering::Relaxed) || connects(&self.server_socket()) {
+            return;
+        }
+        if let Err(text) = self.start(cwd, env, Duration::from_secs(120)) {
+            eprintln!("no server before the first compile: {text}");
+        }
+    }
+
+    /// Start the server of the sandbox and wait until it listens. See [`Self::start_server_in`].
+    pub fn start_server(&self) {
+        self.start_server_in(&self.path(""), &[]);
+    }
+
+    /// Start the server in `cwd` with the variables `env` added, and wait until it listens. A
+    /// test that counts what its first compiles store starts the server first.
+    ///
+    /// The client of a compile waits `server_startup_timeout_ms` (10 s) for the server that it
+    /// starts. Then it compiles without the cache, by design, and that compile stores nothing.
+    /// On a busy machine a start took longer: 12 to 19 s at load 550. The server goes on after
+    /// its client stopped waiting, so `--start-server` can say "Timed out" for a server that
+    /// listens a little later.
+    pub fn start_server_in(&self, cwd: &Path, env: &[(&str, &str)]) {
+        self.served.store(true, Ordering::Relaxed);
+        // Only against a test that never ends.
+        if let Err(text) = self.start(cwd, env, Duration::from_secs(600)) {
+            panic!("the server did not start: {text}");
+        }
+    }
+
+    /// `--start-server`, then a wait of at most `wait` until the server listens.
+    fn start(&self, cwd: &Path, env: &[(&str, &str)], wait: Duration) -> Result<(), String> {
+        let mut c = self.command(env!("CARGO_BIN_EXE_sccache"), cwd);
+        let started = c.arg("--start-server").envs(env.iter().copied()).output();
+        let started = started.unwrap();
+        let text = String::from_utf8_lossy(&started.stderr);
+        let late = text.contains("Timed out waiting for server startup");
+        if !started.status.success() && !late {
+            return Err(text.into_owned());
+        }
+        let (socket, start) = (self.server_socket(), Instant::now());
+        while !connects(&socket) {
+            if start.elapsed() > wait {
+                let socket = socket.display();
+                return Err(format!(
+                    "{text}no server listens on {socket} after {wait:?}"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    /// The first compile starts the server, as in a build with no server: [`Self::serve`] does
+    /// nothing.
+    pub fn first_compile_starts_the_server(&self) {
+        self.served.store(true, Ordering::Relaxed);
+    }
+
+    /// Before a compile with `compiler` in `cwd` with the variables `env`: the probe of the
+    /// compiler has a kept answer, and the first compile finds the server. See
+    /// [`Self::keep_probe_answer`] and [`Self::serve`].
+    pub fn ready(&self, compiler: &str, cwd: &Path, env: &[(&str, &str)]) {
+        self.keep_probe_answer(compiler);
+        self.serve(cwd, env);
+    }
+
+    /// Compile until the probe of `compiler` has a kept answer, once per compiler and sandbox.
+    ///
+    /// The client of a compile asks the compiler (`--version`) if it takes `-ffile-prefix-map`,
+    /// and keeps the answer under the HOME of the sandbox (compiler_version.rs). A probe that
+    /// takes more than 10 s gives no map, by design, and is not kept: on a busy machine (load
+    /// 500 to 800) `cc --version` took 10 to 26 s. The object then holds the folder of the
+    /// compile and differs from a compile with the map. A user machine keeps the first answer
+    /// that comes; the test does so before it compiles what it checks. These compiles run
+    /// without a server (a socket folder that others can open), so they store nothing. With a
+    /// basedir of the user, the rule is off and there is no probe.
+    pub fn keep_probe_answer(&self, compiler: &str) {
+        let mut probed = self.probed.lock().unwrap();
+        let rule_off = self
+            .extra
+            .iter()
+            .any(|(name, _)| name == "SCCACHE_BASEDIRS");
+        if rule_off || probed.contains(compiler) {
+            return;
+        }
+        // A compiler can be a path: the folder gets a number.
+        let dir = self.path(&format!("probe-{}", probed.len()));
+        let sockets = dir.join("sockets");
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::create_dir_all(&sockets).unwrap();
+        std::fs::set_permissions(&sockets, PermissionsExt::from_mode(0o777)).unwrap();
+        let source = if compiler.contains("++") {
+            "p.cpp"
+        } else {
+            "p.c"
+        };
+        std::fs::write(dir.join(source), "int p(void) { return 0; }\n").unwrap();
+        // One file per compiler.
+        let answers = self.path("home/.local/state/slicecache/compilers");
+        let kept = || std::fs::read_dir(&answers).map_or(0, |files| files.count());
+        let before = kept();
+        // Only against a test that never ends.
+        let what = format!("the probe of {compiler} keeps no answer");
+        poll(Duration::from_secs(600), &what, || {
+            let mut c = self.command(env!("CARGO_BIN_EXE_sccache"), &dir);
+            c.env("SLICECACHE_OLD_SERVER_SOCKET", sockets.join("s.sock"));
+            let out = c.args([compiler, "-g", "-c", source, "-o", "p.o"]);
+            let out = out.output().unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{compiler} failed: {stderr}");
+            kept() > before
+        });
+        probed.insert(compiler.to_owned());
+    }
+
     /// Compile through the linked `sccache`: `sccache <compiler> <args>` in `cwd`. The compile
-    /// must pass.
+    /// must pass. See [`Self::ready`].
     pub fn cc<S: AsRef<OsStr>>(&self, cwd: &Path, compiler: &str, args: &[S]) -> Output {
+        self.ready(compiler, cwd, &[]);
         let mut c = self.command(env!("CARGO_BIN_EXE_sccache"), cwd);
         let out = c.arg(compiler).args(args).output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -277,41 +407,54 @@ pub fn prefix_maps(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The PID of the process that listens on `socket`, or `None`. The socket must be in a sandbox
-/// below `/tmp/slc-`, so that a test never signals a process of the user. It asks `lsof`, and
-/// `ss` of Linux when there is no `lsof`.
+/// The PID of the process that listens on `socket`, or `None` when no process does: no socket
+/// file, or a file that a process left when it ended. The kernel tells it: a connect to the
+/// socket, then the credentials of the peer. The socket must be in a sandbox below `/tmp/slc-`,
+/// so that a test never signals a process of the user.
+///
+/// Not `lsof`: it reads all processes, so on a busy machine one call took 25 s at load 250 and
+/// 80 to 112 s at load 550, and some calls then failed (exit 1, no PID, 'status error on' a name
+/// of garbage bytes) while the listener ran.
 pub fn pid_on(socket: &Path) -> Option<u32> {
     assert!(
         socket.starts_with("/tmp") && text(socket).contains("/slc-"),
         "{socket:?}"
     );
-    let pid = match Command::new("lsof").arg("-t").arg(socket).output() {
-        Ok(out) => String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .next()?
-            .trim()
-            .parse()
-            .ok()?,
-        // A line of `ss -xlp`: `... <socket> <inode> * 0 users:(("sccache",pid=<pid>,fd=<fd>))`.
-        Err(_) => {
-            let out = Command::new("ss").arg("-xlpn").output().unwrap();
-            let lines = String::from_utf8_lossy(&out.stdout).into_owned();
-            let line = lines
-                .lines()
-                .find(|l| l.contains(&format!(" {} ", text(socket))))?;
-            let after = &line[line.find("pid=")? + 4..];
-            after[..after.find(',')?].parse().ok()?
-        }
-    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let pid = runtime.block_on(async {
+        let stream = tokio::net::UnixStream::connect(socket).await.ok()?;
+        stream.peer_cred().ok()?.pid()
+    })?;
+    let pid = u32::try_from(pid).unwrap();
     assert_ne!(pid, std::process::id(), "the test itself has {socket:?}");
     Some(pid)
 }
 
+/// True when a process listens on `socket`.
+pub fn connects(socket: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(socket).is_ok()
+}
+
+/// Wait until a process listens on `socket`, at most `limit`, and return its PID (see
+/// [`pid_on`]). Panics with `what` at the limit.
+pub fn wait_for_listener(socket: &Path, limit: Duration, what: &str) -> u32 {
+    let mut pid = None;
+    poll(limit, what, || {
+        pid = pid_on(socket);
+        pid.is_some()
+    });
+    pid.unwrap()
+}
+
 /// Write a held compiler, the sh script `cc`, into `dir` and return its path. For a compile of a
-/// C file (`-c` and an argument that ends in `.c`), it adds its PID as a line to `marker`. When
+/// C file in `src` (`-c` and an argument `src/*.c`), it adds its PID as a line to `marker`. When
 /// that line comes after the first `free` lines, it then waits while the file `hold` is there.
 /// Then it runs the `cc` of `PATH`. Other runs, for example the `-c -` of sccache that asks for
-/// the version of the assembler, run that `cc` at once and add no line. So a test holds a compile
+/// the version of the assembler, or a compile of [`CppSandbox::keep_probe_answer`], run that
+/// `cc` at once and add no line. So a test holds a compile
 /// in a known state, adds a fault, and then removes `hold`: no time window has to fit. Its name
 /// is `cc`, because slicecache adds its path maps only for a compiler with the name of GCC or
 /// Clang. `dir` must not be on `PATH`.
@@ -325,7 +468,7 @@ pub fn held_compiler(dir: &Path, marker: &Path, free: usize, hold: &Path) -> Pat
     let (marker, hold) = (marker.display(), hold.display());
     let script = format!(
         "#!/bin/sh\nc=\nsource=\nfor a in \"$@\"; do\n  case \"$a\" in\n    \
-         -c) c=1 ;;\n    *.c) source=1 ;;\n  esac\ndone\n\
+         -c) c=1 ;;\n    src/*.c) source=1 ;;\n  esac\ndone\n\
          if [ -n \"$c\" ] && [ -n \"$source\" ]; then\n  \
          echo \"$$\" >> '{marker}'\n  \
          if [ \"$(grep -c '' '{marker}')\" -gt {free} ]; then\n    \
@@ -357,6 +500,10 @@ pub const JOBS: usize = 4;
 /// Run `make -j4` ([`JOBS`]) in `root` and return its stderr. `during` runs while make runs. The build must
 /// exit with 0 in at most 120 s.
 pub fn make(cache: &CppSandbox, root: &Path, during: impl FnOnce(&mut Child)) -> String {
+    // With ccache, the storage helper starts the server, and ccache compiles.
+    if !cache.ccache {
+        cache.ready("cc", root, &[]);
+    }
     let mut c = cache.command("make", root);
     let mut child = c
         .arg(format!("-j{JOBS}"))
