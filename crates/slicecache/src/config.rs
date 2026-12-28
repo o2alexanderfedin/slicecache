@@ -213,8 +213,8 @@ struct NoFlag {
     about: &'static str,
     /// Why it has no flag.
     no_flag: &'static str,
-    /// `None`: no key, and the reason is in [`NO_FILE_KEY`].
-    key: Option<&'static str>,
+    /// The key in the config file. Each setting with no flag has one.
+    key: &'static str,
     default: &'static str,
 }
 
@@ -229,7 +229,7 @@ const NO_FLAG: [NoFlag; 3] = [
         about: "The key of the group of machines that share the cache: 64 hex characters, from \
                 `openssl rand -hex 32`.",
         no_flag: "other users can see the flags of a process",
-        key: Some("group_key"),
+        key: "group_key",
         default: "none, share nothing",
     },
     NoFlag {
@@ -239,7 +239,7 @@ const NO_FLAG: [NoFlag; 3] = [
                 project of the user: each compile with its source in that folder gets it as \
                 the root.",
         no_flag: READ_AT_EACH_COMPILE,
-        key: Some("project_root"),
+        key: "project_root",
         default: "the nearest folder with .git above the source, else the folder of the compile",
     },
     NoFlag {
@@ -248,13 +248,14 @@ const NO_FLAG: [NoFlag; 3] = [
                 project root: dependencies outside the project. The key in the file is a list. \
                 All machines that share must give the same number of folders that exist.",
         no_flag: READ_AT_EACH_COMPILE,
-        key: Some("extra_roots"),
+        key: "extra_roots",
         default: "none",
     },
 ];
 
-/// The settings that have no key in the config file, with the reason. `--help` shows the
-/// reason.
+/// The settings that have no key in the config file, with the reason. Each one has a flag, and
+/// the help of that flag gives the reason (a test checks this).
+#[cfg(test)]
 const NO_FILE_KEY: [(&str, &str); 1] = [("SLICECACHE_CONFIG", "it names the file")];
 
 /// The names that are not settings of the user, so `--help` and the docs do not show them.
@@ -269,13 +270,9 @@ pub fn settings_help() -> String {
                     over the default):\n"
         .to_owned();
     for setting in &NO_FLAG {
-        let key = match setting.key {
-            Some(key) => key.to_owned(),
-            None => format!("none, because {}", no_file_key(setting.name)),
-        };
         let about = format!(
-            "{} It has no flag, because {} [key in the file: {key}] [default: {}]",
-            setting.about, setting.no_flag, setting.default
+            "{} It has no flag, because {} [key in the file: {}] [default: {}]",
+            setting.about, setting.no_flag, setting.key, setting.default
         );
         text += &format!("  {}\n{}", setting.name, wrap(&about, 10, 96));
     }
@@ -290,12 +287,6 @@ pub fn settings_help() -> String {
   SCCACHE_IDLE_TIMEOUT            0 with a group key, and for a server that the ccache helper
                                   starts: the server does not end
 This sccache ignores SCCACHE_SERVER_UDS and SCCACHE_SERVER_PORT, because it has its own server."
-}
-
-/// The reason why the setting `name` has no key in the config file.
-fn no_file_key(name: &str) -> &'static str {
-    let found = NO_FILE_KEY.iter().find(|(no_key, _)| *no_key == name);
-    found.map_or("", |(_, reason)| reason)
 }
 
 /// `text` in lines of at most `width` characters, each with `indent` spaces first.
@@ -1070,7 +1061,8 @@ mod tests {
             let text = &help[at..];
             let end = text.find("[default: ").unwrap();
             assert!(text[..end].contains(&key_text(setting.name)), "{text}");
-            assert_eq!(setting.key.is_some(), keys.contains(&key_of(setting.name)));
+            assert_eq!(setting.key, key_of(setting.name));
+            assert!(keys.contains(&key_of(setting.name)), "{}", setting.name);
             settings.insert(setting.name.to_owned());
         }
         for name in names_in_the_code() {
