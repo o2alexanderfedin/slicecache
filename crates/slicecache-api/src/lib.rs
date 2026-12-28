@@ -135,6 +135,10 @@ pub trait ChunkStore: Send + Sync {
     /// [`Error::Unavailable`].
     fn sync(&self) -> Result<u64>;
 
+    /// The epoch of the handle that writes now. A blob of another epoch is not covered by any
+    /// later [`sync`](Self::sync). It does not open the store again.
+    fn epoch(&self) -> u64;
+
     fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>>;
 
     /// The chunks of a blob, in the order of its bytes. A chunk can be there many times.

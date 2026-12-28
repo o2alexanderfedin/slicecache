@@ -246,6 +246,10 @@ impl ChunkStore for MemStore {
         Ok(epoch)
     }
 
+    fn epoch(&self) -> u64 {
+        self.state().epoch
+    }
+
     fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>> {
         let len = self.state().blobs.get(root).ok_or(Error::Missing)?.len;
         Ok(Box::new(Reader {

@@ -34,6 +34,10 @@ impl ChunkStore for SlowToFail {
         self.store.sync()
     }
 
+    fn epoch(&self) -> u64 {
+        self.store.epoch()
+    }
+
     fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>> {
         self.store.open(root).inspect_err(|_| {
             let call = self.call.lock().unwrap().take();

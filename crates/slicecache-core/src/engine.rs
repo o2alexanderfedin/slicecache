@@ -218,6 +218,18 @@ impl Engine {
                 }
                 let start = time(&clock);
                 let checked = open_checked(&*store, &entry);
+                let (entry, checked, is_pending) = match (checked, is_pending) {
+                    // A reopen dropped the pending blob before its sync, and the batch counts
+                    // it as lost. An older acknowledged entry of the key can still be a hit.
+                    (Err(Error::Missing), true) => match index.get(&key)? {
+                        Some(older) => {
+                            let checked = open_checked(&*store, &older);
+                            (older, checked, false)
+                        }
+                        None => (entry, Err(Error::Missing), true),
+                    },
+                    (checked, is_pending) => (entry, checked, is_pending),
+                };
                 stages.read = since(&clock, start);
                 if let (Err(Error::Missing | Error::Damaged(_)), false) = (&checked, is_pending) {
                     // Only this entry: a put may have stored a new one meanwhile. A pending put
@@ -337,6 +349,16 @@ impl Engine {
             uses.stored(key, self.parts.clock.now());
         }
         if let Durability::Lazy { .. } = self.limits.durability {
+            // The store was opened again (a collection) after the blob began: no later sync
+            // can make it durable, so it is refused before the ack, as in immediate mode. A
+            // reopen after this check is the short window that the next batch counts. Not on
+            // the runtime: a reopen holds the lock that `epoch` reads for the whole open.
+            let store = self.parts.store.clone();
+            if blob.epoch != blocking(move || Ok(store.epoch())).await? {
+                return Err(Error::Unavailable(
+                    "the store was opened again during the put".into(),
+                ));
+            }
             // The slot keeps the space until its index entry is written.
             let submitted = (self.commit)
                 .submit_lazy(key.clone(), blob, space, origin)

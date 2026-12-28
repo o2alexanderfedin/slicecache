@@ -1086,6 +1086,43 @@ async fn the_newest_put_wins_over_an_older_index_entry() {
     );
 }
 
+/// The store opens again (a collection) while the body of a lazy put still comes. No later
+/// sync can make its blob durable, so the put is refused, as in immediate mode.
+#[tokio::test]
+async fn a_lazy_put_that_is_open_across_a_reopen_is_refused() {
+    let s = start(LAZY, MemStore::default());
+    let store = s.store.clone();
+    let (body, _) = lazy_body(4, move |made| {
+        if made == 64 * KIB as u64 {
+            store.reopen();
+        }
+    });
+    let put = s.engine.put(&key("key"), None, body).await;
+    assert!(matches!(put, Err(Error::Unavailable(_))), "{put:?}");
+    let stats = s.stats().await;
+    assert_eq!((stats.pending_puts, stats.puts), (0, 0));
+    assert_eq!(s.log.read().unwrap(), []);
+    assert_eq!(s.get(&key("key")).await, None);
+}
+
+/// A pending put whose blob a reopen dropped does not hide the older acknowledged entry of its
+/// key.
+#[tokio::test]
+async fn a_lost_pending_put_falls_back_to_the_older_index_entry() {
+    let old = setup();
+    old.put(&key("key"), b"older bytes").await;
+    let s = start_on(LAZY, old.store.clone(), old.index.clone(), None);
+    s.put(&key("key"), b"newer bytes").await;
+    s.store.reopen(); // a fault reopen: the newer blob has no sync
+    assert_eq!(s.stats().await.pending_puts, 1);
+    assert!(s.get(&key("key")).await == Some(b"older bytes".to_vec()));
+    let stats = s.stats().await;
+    assert_eq!((stats.hits, stats.errors), (1, 0));
+    s.engine.stop().await; // the last batch counts the lost put
+    assert_eq!(s.stats().await.lost_puts, 1);
+    assert!(s.get(&key("key")).await == Some(b"older bytes".to_vec()));
+}
+
 #[tokio::test]
 async fn a_lazy_peer_copy_is_a_hit_before_its_sync() {
     let (a, b) = (setup(), start(LAZY, MemStore::default()));

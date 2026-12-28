@@ -29,8 +29,11 @@
 //! A reopen of the store drops the blobs of the old handle that have no sync. The rule for each
 //! cause of a reopen:
 //! - The collection (`begin_collect`, the only reopen that the engine starts): the pending
-//!   puts are committed first, under the same lock ([`commit_pending_locked`]). Only puts that
-//!   end their blob inside that window are lost, and the next batch counts them.
+//!   puts are committed first, under the same lock ([`commit_pending_locked`]). A put whose
+//!   blob began before the reopen is refused before its ack: the engine compares the epoch of
+//!   the blob with the epoch of the store, as the epoch filter of immediate mode does. Only a
+//!   put that passes this check before the reopen, and puts its slot in the map after the
+//!   commit of the pending puts, is lost. The next batch counts it.
 //! - Fault reopens, which the store starts by itself in `SliceStore::writable` when its handle
 //!   is stale: a lost lease (another process may collect, so the old handle must not write any
 //!   more), a failed write or sync (its flush already failed), and a damaged read (the store
