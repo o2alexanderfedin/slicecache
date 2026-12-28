@@ -852,15 +852,27 @@ struct Records {
 }
 
 impl Records {
+    /// A last line with no line end that is not a record is a part of a line that a killed
+    /// writer left: it counts as dropped. Any other line that is not a record is an error.
     fn parse(text: &str) -> Result<Records> {
         let mut records = Records::default();
+        let mut cut = 0;
+        let last = text.lines().count();
         for (n, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
             }
             let line_no = n + 1;
-            let raw: RawRecord = serde_json::from_str(line)
-                .with_context(|| format!("stage record line {line_no} is not a record"))?;
+            let raw: RawRecord = match serde_json::from_str(line) {
+                Ok(raw) => raw,
+                Err(_) if line_no == last && !text.ends_with('\n') => {
+                    cut += 1;
+                    continue;
+                }
+                Err(e) => {
+                    return Err(e).context(format!("stage record line {line_no} is not a record"));
+                }
+            };
             if raw.v != RECORD_VERSION {
                 bail!(
                     "stage record line {line_no} has format version {}; this tool reads version {RECORD_VERSION}",
@@ -896,6 +908,7 @@ impl Records {
                 total_us: need(raw.total_us, "total_us")?,
             });
         }
+        records.dropped += cut;
         Ok(records)
     }
 
@@ -1168,6 +1181,29 @@ mod tests {
         };
         let err = profile(&inputs).unwrap_err().to_string();
         assert!(err.contains("version"), "{err}");
+    }
+
+    #[test]
+    fn build_profile_a_cut_last_record_counts_as_dropped() {
+        // A server that was killed can leave a part of its last line, with no line end.
+        let cut = records() + "{\"v\":1,\"op\":\"get\",\"outc";
+        let p = run(&Inputs {
+            timings: Some(cut),
+            stats: Some(stats(4, 1, 1)),
+            ..with_log()
+        });
+        assert_eq!(p["records"]["gets"], 5);
+        assert_eq!(p["records"]["dropped"], 1);
+        assert_eq!(p["invalid_reasons"], json!(["records: dropped"]));
+        // A bad line that has its line end is still refused.
+        let bad = records() + "{\"v\":1,\"op\":\"get\",\"outc\n";
+        assert!(
+            profile(&Inputs {
+                timings: Some(bad),
+                ..with_log()
+            })
+            .is_err()
+        );
     }
 
     #[test]
