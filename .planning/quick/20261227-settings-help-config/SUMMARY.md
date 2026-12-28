@@ -1,0 +1,70 @@
+---
+type: quick
+date: 2026-12-27
+status: complete
+base: 15832f5
+commits:
+  - 089f08e feat(settings): --help and the config file have each setting; lazy on each OS
+---
+
+# Quick task: each setting in `--help`, the env and the config file
+
+Each command's `--help` (`slicecache --help` and the six subcommands) now shows every user setting with its flag, its variable, its config file key and its default. When a setting has no flag or no key, the help gives the reason. A new config key `timings` was added. The durability default is now `lazy` on every OS.
+
+## Inventory
+
+| Setting | Flag | Variable | Key in the file | Default | Before this task |
+|---|---|---|---|---|---|
+| Config file | `--config` | `SLICECACHE_CONFIG` | none (it names the file) | `$XDG_CONFIG_HOME` or `~/.config` + `slicecache/config.toml` | help did not give the file key |
+| Store | `--store` | `SLICECACHE_STORE` | `store` | cache folder of the user | help did not give the file key |
+| Socket | `--socket` | `SLICECACHE_SOCKET` | `socket` | `daemon.sock` in the store | help did not give the file key |
+| Largest entry | `--max-entry-bytes` | `SLICECACHE_MAX_ENTRY_BYTES` | `max_entry_bytes` | 1073741824 | help did not give the file key |
+| Store size | `--max-store-bytes` | `SLICECACHE_MAX_STORE_BYTES` | `max_store_bytes` | 25%, 10 to 200 GiB | help did not give the file key |
+| Group key | none (other users can see flags) | `SLICECACHE_GROUP_KEY` | `group_key` | none | only in the top-level help text, not in the subcommands |
+| Peers | `--peers` | `SLICECACHE_PEERS` | `peers` | none | help did not give the file key or a default |
+| Peer port | `--peer-port` | `SLICECACHE_PEER_PORT` | `peer_port` | any free port | help did not give the file key |
+| mDNS | `--mdns` | `SLICECACHE_MDNS` | `mdns` | true | help did not give the file key |
+| Stage times | `--timings` | `SLICECACHE_TIMINGS` | `timings` (new) | off | flag and variable were in the help; **there was no file key** |
+| Sync mode | `--durability` | `SLICECACHE_DURABILITY` | `durability` | `lazy` (was immediate on systems other than macOS and Linux) | in the help |
+| Sync interval | `--sync-interval-ms` | `SLICECACHE_SYNC_INTERVAL_MS` | `sync_interval_ms` | 1000 | in the help |
+| Sync limit | `--sync-max-pending` | `SLICECACHE_SYNC_MAX_PENDING` | `sync_max_pending` | 256 | in the help |
+| Project root (C/C++) | none (sccache reads it at each compile) | `SLICECACHE_PROJECT_ROOT` | none (a value of one project) | nearest `.git`, else the folder of the compile | **not in any help, not in docs/setup.md** |
+| Extra roots (C/C++) | none (sccache reads it at each compile) | `SLICECACHE_EXTRA_ROOTS` | none (a value of one project; its maps change the key of each compile) | none | **not in any help, not in docs/setup.md** |
+
+At 15832f5, `--timings`, `--durability`, `--sync-interval-ms` and `--sync-max-pending` were already in `--help`. The real gaps were the two roots, the group key in the subcommand help, the file key in each help, and the `timings` file key.
+
+`--help` also lists the sccache settings that this sccache sets (`SCCACHE_BASEDIRS`, `SCCACHE_CACHE_LINKED`, `SCCACHE_IGNORE_SERVER_IO_ERROR`, `SCCACHE_IDLE_TIMEOUT`), and the two that it ignores (`SCCACHE_SERVER_UDS`, `SCCACHE_SERVER_PORT`). docs/setup.md has the same list.
+
+## Internal names (not in help)
+
+| Name | Where | Why |
+|---|---|---|
+| `SLICECACHE_OLD_SERVER_SOCKET` | `sccache_main.rs` | `sccache --stop-server` gives it to a second run of itself; `INTERNAL` in config.rs |
+| `SLICECACHE_TEST_REQUIRE_TOOLS`, `SLICECACHE_TEST_CLONES` | tests | CI variables of the tests |
+| `SLICECACHE_MEASURE_ROOT`, `SLICECACHE_BIN` | scripts/measure | measurement scripts only |
+| `SLICECACHE_SHA`, `SLICECACHE_VERSION` | scripts/measure | shell variables of the scripts, not read from the environment |
+| `SLICECACHE_DOWNLOAD` | install.sh | another download place, for the install tests |
+| ccache URL attributes `store`, `config` | ccache helper | `slicecache setup --ccache` writes them |
+| `CRSH_*` | ccache helper | the protocol of ccache |
+
+## Checks
+
+- The sccache server reads the same config file as the daemon: `open` calls `config::from_environment`, which calls `resolve`. The fork did not need a change.
+- The compile hook (`cpp_paths.rs`) runs in the sccache client (`commands.rs`), on the environment of each compile. For this reason the two roots have no flag and no file key.
+- No config template ships. Setup writes only `group_key`, so item 5 did not apply.
+
+## Tests
+
+- (a) `tests/help.rs` `each_help_has_each_setting_of_the_docs_with_its_key_in_the_file`: for each row of the settings table in docs/setup.md, `--help` and the help of each of the 6 subcommands must show the flag (or the variable when there is no flag), `[key in the file: k]` (or `none, because`) and a `[default: ...]`. Each `SLICECACHE_*` name in a help must be in the table. Red before the change.
+- (b) `config::tests::each_setting_has_a_key_in_the_file_or_a_reason`: the keys come from the serde refusal of an unknown key. Each setting must have a key with its own name, or be in `NO_FILE_KEY` with a reason. The help text must say which. Each file key must be a setting. Also `the_settings_help_has_no_line_that_clap_wraps`.
+- (c) `config::tests::config_the_timings_file_of_the_file_is_read_and_the_flag_wins`, and in tests/config.rs `timings_from_the_file_is_used_and_the_variable_and_the_flag_win` (real binary, `~/` path) and `a_relative_timings_file_in_the_file_is_an_error`. Red before the change.
+- Durability: `config_with_no_setting_the_mode_is_lazy_on_each_os`. `the_linux_default_follows_the_measurement` now ties `DEFAULT_DURABILITY` to both the `Linux default:` and the `macOS default:` lines. `tests/durability.rs` `with_no_setting_the_mode_is_lazy`.
+- `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass. `cargo test --workspace --no-fail-fast`: 51 binaries pass and 2 fail, each on 1 test. Both of these tests pass when they run alone:
+  - `setup::the_installed_setup_ccache_stops_when_the_installed_helper_cannot_start` (a known load flake)
+  - `ccache_faults::an_owner_killed_during_a_parallel_build_does_not_stop_it` (not on the known list). This change does not alter its path on macOS: lazy was already the default there.
+
+## Deviations
+
+- `docs/cpp.md` listed 6 variables that the helper gives to its server. The code passes 9, so the list now has all 9.
+- docs/measurements/durability.md: the note on the default now says that the default became lazy on all systems. The link now points to the renamed `#the-default` section.
+- `--namespace` of `put` and `get`, and the file of `put`, got help text.
