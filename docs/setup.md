@@ -104,14 +104,16 @@ A flag wins over a variable, a variable wins over the config file, and the confi
 
 `slicecache --help` and the help of each subcommand show the same settings. The `slicecache` program and the `sccache` server read the same config file. The settings of the sccache server come from its environment and the config file when it starts; to use new values, stop it with `~/.local/share/slicecache/bin/sccache --stop-server`, and the next build starts it again.
 
-The `sccache` of slicecache gives some settings of sccache another default. A value that you set wins:
+The `sccache` of slicecache sets some settings of sccache. A value that you set wins:
 
 | Variable of sccache | Value that slicecache sets |
 |---|---|
 | `SCCACHE_BASEDIRS` | the folder of each compile, so that other folders share entries |
+| `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS` | all variables except `OUT_DIR`: their values stay in the key |
+| `SCCACHE_C_CUSTOM_CACHE_BUSTER` | C/C++ with no project root: your value, then the folders of the compile, so that other folders do not share the entry |
 | `SCCACHE_CACHE_LINKED` | `1`: cache test programs and other programs (sccache does this only on macOS) |
 | `SCCACHE_IGNORE_SERVER_IO_ERROR` | `1`: compile without the cache when there is no server |
-| `SCCACHE_IDLE_TIMEOUT` | `0` with a group key: the server does not end |
+| `SCCACHE_IDLE_TIMEOUT` | `0` with a group key, and for a server that the ccache helper starts: the server does not end |
 
 It ignores `SCCACHE_SERVER_UDS` and `SCCACHE_SERVER_PORT`, because it has its own server.
 

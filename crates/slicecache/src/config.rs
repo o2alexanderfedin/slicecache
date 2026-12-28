@@ -279,11 +279,16 @@ pub fn settings_help() -> String {
         );
         text += &format!("  {}\n{}", setting.name, wrap(&about, 10, 96));
     }
-    text + "\nSettings of sccache that this sccache changes (a value that you set wins):
+    text + "\nSettings of sccache that this sccache sets (a value that you set wins):
   SCCACHE_BASEDIRS                the folder of each compile, so other folders share entries
+  SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS
+                                  all variables except OUT_DIR: their values stay in the key
+  SCCACHE_C_CUSTOM_CACHE_BUSTER   C/C++ with no project root: your value, then the folders of
+                                  the compile, so other folders do not share the entry
   SCCACHE_CACHE_LINKED            1: cache test programs and other programs (only on macOS)
   SCCACHE_IGNORE_SERVER_IO_ERROR  1: compile without the cache when there is no server
-  SCCACHE_IDLE_TIMEOUT            0 with a group key: the server does not end
+  SCCACHE_IDLE_TIMEOUT            0 with a group key, and for a server that the ccache helper
+                                  starts: the server does not end
 This sccache ignores SCCACHE_SERVER_UDS and SCCACHE_SERVER_PORT, because it has its own server."
 }
 

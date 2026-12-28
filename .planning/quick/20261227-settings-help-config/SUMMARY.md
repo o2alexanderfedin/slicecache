@@ -5,6 +5,8 @@ status: complete
 base: 15832f5
 commits:
   - 089f08e feat(settings): --help and the config file have each setting; lazy on each OS
+  - 347e272 docs(quick-20261227): plan and summary of the settings help task
+  - (this commit) fix(settings): the sccache list of the help is complete
 ---
 
 # Quick task: each setting in `--help`, the env and the config file
@@ -33,7 +35,9 @@ Each command's `--help` (`slicecache --help` and the six subcommands) now shows 
 
 At 15832f5, `--timings`, `--durability`, `--sync-interval-ms` and `--sync-max-pending` were already in `--help`. The real gaps were the two roots, the group key in the subcommand help, the file key in each help, and the `timings` file key.
 
-`--help` also lists the sccache settings that this sccache sets (`SCCACHE_BASEDIRS`, `SCCACHE_CACHE_LINKED`, `SCCACHE_IGNORE_SERVER_IO_ERROR`, `SCCACHE_IDLE_TIMEOUT`), and the two that it ignores (`SCCACHE_SERVER_UDS`, `SCCACHE_SERVER_PORT`). docs/setup.md has the same list.
+`--help` also lists the sccache settings that this sccache sets: `SCCACHE_BASEDIRS`, `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS`, `SCCACHE_C_CUSTOM_CACHE_BUSTER` (your value, then the folders), `SCCACHE_CACHE_LINKED`, `SCCACHE_IGNORE_SERVER_IO_ERROR` and `SCCACHE_IDLE_TIMEOUT`. It also lists the two that it ignores: `SCCACHE_SERVER_UDS` and `SCCACHE_SERVER_PORT`. docs/setup.md has the same list. This list was not in the request (see Deviations).
+
+The two roots have no file key, and this is an owner decision to confirm. A key costs little: each `sccache` run already calls `config::from_environment()` before it builds the hook. docs/cpp.md says that all machines that share must set the same extra folders, and that can be a reason for an `extra_roots` key.
 
 ## Internal names (not in help)
 
@@ -51,7 +55,7 @@ At 15832f5, `--timings`, `--durability`, `--sync-interval-ms` and `--sync-max-pe
 
 - The sccache server reads the same config file as the daemon: `open` calls `config::from_environment`, which calls `resolve`. The fork did not need a change.
 - The compile hook (`cpp_paths.rs`) runs in the sccache client (`commands.rs`), on the environment of each compile. For this reason the two roots have no flag and no file key.
-- No config template ships. Setup writes only `group_key`, so item 5 did not apply.
+- No config template ships. `new_group_key` in setup.rs puts only `group_key = "..."` at the top of the file, and the README example has only `group_key`. So item 5 did not apply.
 
 ## Tests
 
@@ -68,3 +72,4 @@ At 15832f5, `--timings`, `--durability`, `--sync-interval-ms` and `--sync-max-pe
 - `docs/cpp.md` listed 6 variables that the helper gives to its server. The code passes 9, so the list now has all 9.
 - docs/measurements/durability.md: the note on the default now says that the default became lazy on all systems. The link now points to the renamed `#the-default` section.
 - `--namespace` of `put` and `get`, and the file of `put`, got help text.
+- The request did not ask for the list of sccache settings that this sccache sets. It is in `--help` and in docs/setup.md, because these values change what a user gets.
