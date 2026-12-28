@@ -207,6 +207,25 @@ impl Project {
         out.unwrap()
     }
 
+    /// Start the server and wait until its store is open: only then does `slicecache stats`
+    /// answer. A get before that is a miss with no record (late_cache.rs), and on a loaded
+    /// machine the open took 8 s, longer than the gets of this small build.
+    fn start_server(&self) {
+        assert!(self.sccache("--start-server").status.success());
+        for _ in 0..200 {
+            let stats = self
+                .sandbox
+                .store("store")
+                .command(&["stats", "--json"])
+                .output();
+            if serde_json::from_slice::<Value>(&stats.unwrap().stdout).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the store of the server did not open");
+    }
+
     fn build(&self) {
         let out = self.command(env!("CARGO")).arg("build").output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -228,6 +247,7 @@ fn stats_sum(stats: &Value, name: &str) -> u64 {
 #[test]
 fn timings_the_sccache_server_writes_a_line_per_get() {
     let project = Project::new();
+    project.start_server();
     project.build();
     let stats = project
         .command(env!("CARGO_BIN_EXE_sccache"))

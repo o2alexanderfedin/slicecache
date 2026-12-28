@@ -171,6 +171,28 @@ impl Project {
         panic!("{name} is not {wanted}: {}", self.show_stats());
     }
 
+    /// Start a server, after the end of the one before it, and wait until its store is open:
+    /// only then does `slicecache stats` answer. A get before that is a miss (late_cache.rs),
+    /// and on a loaded machine the open took 8 s, longer than the 5 s that a get waits for it.
+    fn start_server(&self) {
+        let lock = self.sandbox.path("store/daemon.lock");
+        common::wait_for_unlock(&lock).unwrap();
+        assert!(self.sccache("--start-server").status.success());
+        self.open_stats();
+    }
+
+    /// The stats of the store, after a wait until a server has it open.
+    fn open_stats(&self) -> Value {
+        for _ in 0..200 {
+            let mut c = self.sandbox.store("store").command(&["stats", "--json"]);
+            if let Ok(stats) = serde_json::from_slice::<Value>(&c.output().unwrap().stdout) {
+                return stats;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the store did not open: {}", self.show_stats());
+    }
+
     fn show_stats(&self) -> String {
         String::from_utf8(self.sccache("--show-stats").stdout).unwrap()
     }
@@ -460,6 +482,7 @@ fn entries_survive_the_end_of_the_server() {
     project.clean_build();
     project.stats("puts", 2);
     assert!(project.sccache("--stop-server").status.success());
+    project.start_server();
     project.clean_build();
     assert_eq!(project.stats("hits", 2)["puts"], 0);
 }
@@ -499,8 +522,12 @@ fn a_killed_server_does_not_stop_a_build() {
         .args(["-c", "kill -9 $(lsof -t \"$0\")", &text(&socket)])
         .status();
     assert!(killed.unwrap().success());
+    // The next build meets the dead server, starts a new one, and must pass. Its gets can come
+    // before the store is open (see `start_server`), so the hits are counted in the build after.
     project.clean_build();
-    project.stats("hits", 2);
+    let hits = project.open_stats()["hits"].as_u64().unwrap();
+    project.clean_build();
+    project.stats("hits", hits + 2);
 }
 
 /// Build with a store or settings that cannot work. `--show-stats` must give the reason.

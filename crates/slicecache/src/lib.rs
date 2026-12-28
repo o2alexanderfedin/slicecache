@@ -7,6 +7,7 @@ mod config;
 mod cpp_paths;
 mod daemon;
 mod http;
+mod keep_alive;
 mod late_cache;
 mod sccache_main;
 mod setup;

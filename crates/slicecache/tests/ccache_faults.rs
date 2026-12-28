@@ -8,7 +8,8 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, JOBS, Paused, held_compiler, lines, make, pid_on, poll, wait_for_file, warm_up,
+    CppSandbox, JOBS, Paused, get_wait, held_compiler, lines, log_time, make, pid_on, poll,
+    wait_for_file, warm_up,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -17,13 +18,10 @@ use std::time::{Duration, Instant};
 const HELPER: &str = env!("CARGO_BIN_EXE_ccache-storage-slicecache");
 
 /// ccache waits this long for each answer of a helper (its default `data-timeout`), and then
-/// counts `remote_storage_timeout`.
+/// counts `remote_storage_timeout`. A time limit on a get uses the clock of ccache
+/// ([`get_wait`]), not the time of the whole compile: at load 340 a compile with a 5 s wait for
+/// the owner took 18.7 s.
 const DATA_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// More time for a time limit on a loaded machine: in the runs of this test the load average was
-/// about 30, and a compile with a 5 s wait for the owner took up to 12.4 s. The 10 s of ccache
-/// itself is checked exactly by its counter `remote_storage_timeout`, which must stay 0.
-const LOADED: Duration = Duration::from_secs(5);
 
 /// A sandbox for ccache through the helper of this build, with a ccache log. `None` when the
 /// test skips (no ccache 4.13 or later). The setup of `tests/ccache.rs`, which keeps its own
@@ -158,21 +156,6 @@ fn logs(cache: &CppSandbox) -> String {
     format!("{ccache}\n--- helper log ---\n{}", helper_log(cache))
 }
 
-/// The time of a ccache log line `[<date>T<hh:mm:ss.micros> <pid>] <text>`, in seconds of the
-/// day, and its pid.
-fn log_time(line: &str) -> Option<(f64, &str)> {
-    let (time, rest) = line.strip_prefix('[')?.split_once('T')?.1.split_once(' ')?;
-    let pid = rest.split_once(']')?.0;
-    let parts: Vec<f64> = time
-        .split(':')
-        .map(|p| p.parse().ok())
-        .collect::<Option<_>>()?;
-    match parts[..] {
-        [h, m, s] => Some((h * 3600.0 + m * 60.0 + s, pid)),
-        _ => None,
-    }
-}
-
 /// How long ccache waited for the put of the entry of `object`, by the clock of ccache: from
 /// its log line that stores `object` in the entry to the line of the failed put, in the same
 /// ccache process. The first line is just before the put, so the wait is not shorter than this.
@@ -250,9 +233,10 @@ fn a_paused_owner_ends_a_get_before_the_data_timeout() {
     // owner is paused, the test asks only ccache.
     let paused = Paused::new(pid);
     let took = compile(&cache, &root, "cc", "b");
-    eprintln!("a get with the owner paused: the compile took {took:?}");
-    assert!(took < DATA_TIMEOUT + LOADED, "the compile took {took:?}");
     let log = logs(&cache);
+    let wait = get_wait(&log);
+    eprintln!("a get with the owner paused: the get took {wait:?}, the compile {took:?}");
+    assert!(wait < DATA_TIMEOUT, "the get took {wait:?}\n{log}");
     assert_eq!(stat(&cache, "remote_storage_timeout"), timeouts, "{log}");
     assert!(stat(&cache, "remote_storage_error") > errors, "{log}");
     // GET_DEADLINE in ccache_helper/owner.rs.
@@ -461,12 +445,13 @@ fn an_owner_that_cannot_open_the_store_costs_a_compile_one_wait() {
     let root = project(&cache, &["a"]);
     // The helper starts the owner: it runs, but serves no ccache frames.
     let took = compile(&cache, &root, "cc", "a");
-    eprintln!("an owner with no store: the compile took {took:?}");
     let log = logs(&cache);
+    let wait = get_wait(&log);
+    eprintln!("an owner with no store: the get took {wait:?}, the compile {took:?}");
     assert!(stat(&cache, "remote_storage_error") >= 1, "{log}");
     assert_eq!(stat(&cache, "remote_storage_timeout"), 0, "{log}");
     // GET_DEADLINE (5 s) in ccache_helper/owner.rs.
-    assert!(took < DATA_TIMEOUT + LOADED, "the compile took {took:?}");
+    assert!(wait < DATA_TIMEOUT, "the get took {wait:?}\n{log}");
 }
 
 #[test]

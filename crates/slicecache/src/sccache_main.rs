@@ -10,12 +10,15 @@ use crate::config;
 use crate::cpp_paths::{CppPaths, RealFs};
 use crate::daemon;
 use crate::http::{HttpFrontend, PrivateSocket};
+use crate::keep_alive::{KeepAlive, Pulse};
 use crate::late_cache::{Counted, EarlyMisses, LateCache};
 use anyhow::Result;
 use sccache::cache::Storage;
 use sccache::config::Config as Settings;
+use sccache::server::Activity;
 use slicecache_api::{Cache, Frontend};
 use slicecache_core::SystemClock;
+use slicecache_crsh::CacheBackend;
 use slicecache_sccache::SccacheStorage;
 use slicecache_store_slicefs::{StoreFolder, private_dir};
 use std::path::{Path, PathBuf};
@@ -63,7 +66,7 @@ pub fn sccache_main() {
         }
     }
     sccache::main_with_hooks(
-        Box::new(|settings, runtime| Ok(storage(settings, runtime))),
+        Box::new(|settings, runtime, activity| Ok(storage(settings, runtime, activity))),
         Box::new(hook),
     )
 }
@@ -170,10 +173,12 @@ fn stop_old_server() {
     }
 }
 
-fn storage(settings: &Settings, runtime: &Handle) -> Arc<dyn Storage> {
+fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn Storage> {
     let _inside = runtime.enter();
     daemon::raise_open_files();
-    let cache = Arc::new(LateCache::start(open));
+    // The requests of ccache and of `slicecache` keep the server alive, as compiles do.
+    let pulse: Pulse = Arc::new(move || activity.report());
+    let cache = Arc::new(LateCache::start(move |early| open(early, &pulse)));
     let state = cache.clone();
     let store = config::from_environment().map(|config| config.store.display().to_string());
     let store = store.unwrap_or_default(); // it opens only with right settings
@@ -189,7 +194,7 @@ fn storage(settings: &Settings, runtime: &Handle) -> Arc<dyn Storage> {
     ))
 }
 
-fn open(early_misses: &EarlyMisses) -> Result<Counted> {
+fn open(early_misses: &EarlyMisses, pulse: &Pulse) -> Result<Counted> {
     let config = config::from_environment()?;
     let folder = StoreFolder::open(&config.store)?;
     let engine = daemon::engine(&folder, &config, Arc::new(SystemClock::default()))?;
@@ -198,10 +203,10 @@ fn open(early_misses: &EarlyMisses) -> Result<Counted> {
     // Storage calls can run until the process ends, so only its end may give the lock back.
     std::mem::forget(folder);
     // Before the socket of `slicecache stats`: when that answers, ccache helpers find this one.
-    serve_crsh(engine.clone(), &config);
+    serve_crsh(engine.clone(), &config, pulse.clone());
     match HttpFrontend::bind(&config.socket) {
         Ok(frontend) => {
-            let cache = engine.clone();
+            let cache: Arc<dyn Cache> = Arc::new(KeepAlive::new(engine.clone(), pulse.clone()));
             tokio::spawn(async move {
                 let never = Box::pin(std::future::pending());
                 if let Err(e) = frontend.serve(cache, never).await {
@@ -216,14 +221,14 @@ fn open(early_misses: &EarlyMisses) -> Result<Counted> {
 
 /// Serve the frames of ccache storage helpers on the CRSH socket of the store. A fault leaves
 /// the server without it: ccache then gets errors, and compiles.
-fn serve_crsh(cache: Arc<dyn Cache>, config: &config::Config) {
+fn serve_crsh(cache: Arc<dyn Cache>, config: &config::Config, pulse: Pulse) {
     let socket = match PrivateSocket::bind(&config::crsh_socket(&config.store)) {
         Ok(socket) => socket,
         Err(e) => return tracing::warn!("ccache cannot use this server: {e}"),
     };
     let served = daemon::serve_crsh(
         socket,
-        cache,
+        Arc::new(KeepAlive::new(CacheBackend::new(cache), pulse)),
         config.max_entry_bytes,
         Box::pin(std::future::pending()),
     );
