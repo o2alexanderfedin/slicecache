@@ -181,9 +181,16 @@ fn a_get_with_no_owner_starts_the_server_and_then_round_trips() {
     let stored = helper.block(client.put(&key("k"), value.clone(), true));
     let read = |name: &str| std::fs::read_to_string(cache.path(name)).unwrap_or_default();
     let stored = stored.unwrap_or_else(|e| {
+        let took = start.elapsed();
+        // A put that the helper stopped waiting for still ends in the owner, with its record.
+        let wait = Instant::now();
+        while !read("timings.jsonl").contains(r#""op":"put""#)
+            && wait.elapsed() < Duration::from_secs(30)
+        {
+            std::thread::sleep(Duration::from_millis(200));
+        }
         panic!(
-            "{e:?} after {:?}; owner listens: {}\nhelper log:\n{}\nserver timings:\n{}",
-            start.elapsed(),
+            "{e:?} after {took:?}; owner listens: {}\nhelper log:\n{}\nserver timings:\n{}",
             connects(&cache.crsh_socket()),
             read("home/.local/state/slicecache/ccache-storage-slicecache.log"),
             read("timings.jsonl")

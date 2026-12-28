@@ -155,16 +155,18 @@ fn logs(cache: &CppSandbox) -> String {
     )
 }
 
-/// [`logs`] for a put that should have worked: first a wait of at most 30 s for the record of
-/// a put in the stage times. A put that the helper stopped waiting for still ends in the owner,
+/// The number of put records in the stage times of the owner.
+fn put_records(cache: &CppSandbox) -> usize {
+    let timings = std::fs::read_to_string(cache.path("timings.jsonl")).unwrap_or_default();
+    timings.matches(r#""op":"put""#).count()
+}
+
+/// [`logs`] for a put that should have worked: first a wait of at most 30 s for a put record
+/// after the `before` ones. A put that the helper stopped waiting for still ends in the owner,
 /// and its record says which stage took the time.
-fn put_logs(cache: &CppSandbox) -> String {
+fn put_logs(cache: &CppSandbox, before: usize) -> String {
     let start = Instant::now();
-    let put = || {
-        let timings = std::fs::read_to_string(cache.path("timings.jsonl")).unwrap_or_default();
-        timings.contains(r#""op":"put""#)
-    };
-    while !put() && start.elapsed() < Duration::from_secs(30) {
+    while put_records(cache) <= before && start.elapsed() < Duration::from_secs(30) {
         std::thread::sleep(Duration::from_millis(200));
     }
     logs(cache)
@@ -209,11 +211,12 @@ fn settle(cache: &CppSandbox) {
 fn works_again(cache: &CppSandbox, root: &Path, name: &str) {
     settle(cache);
     let writes = stat(cache, "remote_storage_write");
+    let puts = put_records(cache);
     compile(cache, root, "cc", name);
     assert!(
         stat(cache, "remote_storage_write") > writes,
         "{}",
-        put_logs(cache)
+        put_logs(cache, puts)
     );
     let hits = stat(cache, "remote_storage_read_hit");
     compile(cache, root, "cc", name);
@@ -277,7 +280,7 @@ fn a_paused_owner_ends_a_get_before_the_data_timeout() {
     assert!(
         stat(&cache, "remote_storage_write") >= 1,
         "{}",
-        put_logs(&cache)
+        put_logs(&cache, 0)
     );
     settle(&cache);
     let (errors, timeouts) = (
@@ -317,7 +320,7 @@ fn a_paused_owner_ends_a_put_before_the_data_timeout() {
     assert!(
         stat(&cache, "remote_storage_write") >= 1,
         "{}",
-        put_logs(&cache)
+        put_logs(&cache, 0)
     );
     settle(&cache);
     let (errors, timeouts) = (
