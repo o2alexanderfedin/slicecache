@@ -1,16 +1,32 @@
 ---
-status: investigating
+status: verifying
 trigger: "Root-cause and fix the remaining failures under load: (1) the sccache server exits when its start notice fails (client stopped waiting), leaving stale sockets; (2) the kill line of tests/sccache.rs a_killed_server... (`kill -9 $(lsof -t ...)`) fails sometimes, lsof sometimes gives no PID; (3) builds whose compiles do not reach the server ('Compile requests 0', 'puts is not N'); (4) one put error in tests/cpp.rs (the server failed one put at once)."
 created: 2026-12-28T10:20:00Z
-updated: 2026-12-28T13:30:00Z
+updated: 2026-12-28T14:05:00Z
 ---
 
 ## Current Focus
 
-hypothesis: "(1) start_server ends with `notify_server_startup(...)?` when the client stopped waiting; (3) is (1) seen from a build: each compile starts a server that times out and ends, so the compile runs locally"
-test: "fork test with a 1 ms start timeout: the server must still serve after the client gave up"
-expecting: "RED: the server process ends and the socket is stale; GREEN: a request after the timeout is served"
-next_action: "write the RED fork test in third_party/sccache/tests (start timeout 1 ms through SCCACHE_CONF server_startup_timeout_ms)"
+hypothesis: "items 1 to 4 have one root: the fork ended a server whose start notice failed (the client stopped waiting after 10 s on a busy machine), and the tests took a socket file or a fast probe for granted"
+test: "three acceptance runs of the five targets through cargo with 32 `yes` beside them (scripts/accept.sh)"
+expecting: "all pass; a failure gets its own root cause"
+next_action: "read runs/accept1..3/summary.txt; on a failure, read its diagnostics (put time, helper log, server timings)"
+
+reasoning_checkpoint:
+  hypothesis: "a server start that takes more than server_startup_timeout_ms (10 s) on a busy machine makes the client stop waiting and remove its notice socket; start_server then ends on `notify_server_startup(...)?` with NotFound, its socket file stays, the compile runs locally, and the next compile starts a server that ends the same way. The ended server keeps the store lock until its store open ends, so the next server fails its puts at once"
+  confirming_evidence:
+    - "1 ms start timeout: server log 'server started', then 'sccache: error: No such file or directory', process ends, socket stays (10:28)"
+    - "red2 under load: 'Compile requests 0' with 'compiling locally instead: Timed out waiting for server startup' in each such test, and the put error text 'another slicecache daemon uses the store folder' (11:2x)"
+    - "traced start at load 529: client timed out at 10.0 s, the server listened 4.5 s later (11:50)"
+    - "fork tests and both slicecache tests RED at e75a8449, GREEN at 864067b9 (12:10)"
+  falsification_test: "with the fix, a server whose notice fails must serve (test_server_serves_after_its_client_stopped_waiting) and a client whose wait ended must use it (a_late_start_notice_uses_the_server_that_listens); either failing would disprove the fix"
+  fix_rationale: "the notice only tells the client; a failed notice says nothing about the server, which is bound and can serve. The client that stopped waiting connects with retry to the server that listens by then. So the slow start costs time, not the server, the compile or the store lock"
+  blind_spots: "a start that takes more than 10 s plus the retries (about 5 s) still gives a local compile, by design; the 8 s put of a_get_with_no_owner (stress1) is not reproduced"
+  candidate_causes:
+    - "code: start_server returns the notice error (fork server.rs)"
+    - "environment: load 400 to 900 and swap in use (6.6 of 8 GB) stretch each start stage"
+    - "code (test): socket file taken for a listener; lsof for the PID; a probe answer taken for granted"
+  and_gate: "yes: the server ends only when the start is slower than the client wait (environment) AND the server treats a failed notice as fatal (code). The fix removes the code condition, so the environment condition alone gives at most one local compile"
 
 ## Symptoms
 
@@ -25,6 +41,18 @@ reproduction: "load 430+ (other sessions or `nice -n 19 yes` processes); or serv
 started: "seen in the full runs of sccache-idle-and-self-wrap.md and timings-and-put-stall-under-load.md (2026-12-28)"
 
 ## Eliminated
+
+- hypothesis: "a stale socket file stops the next server start"
+  evidence: "bind_unix_listener (fork) and PrivateSocket::bind (slicecache) replace a socket on which a connect is refused; a second start after the 1 ms start passed (10:28); the guard test passed with the old code"
+  timestamp: 2026-12-28T10:35:00Z
+
+- hypothesis: "lsof gives no PID because no process listens"
+  evidence: "at nice 15 and load 660+, lsof failed (exit 1, 'status error on' a garbled name) while the listener ran and a connect worked; the peer credentials gave its PID"
+  timestamp: 2026-12-28T11:30:00Z
+
+- hypothesis: "an object differs from its reference because of the server or its start"
+  evidence: "the same difference in a_compile_runs_locally_when_no_server_can_start, which has no server; the temporary probe print showed 'cc --version' over its 10 s limit (26 s) in each such case (13:00)"
+  timestamp: 2026-12-28T13:00:00Z
 
 ## Evidence
 
@@ -147,4 +175,41 @@ started: "seen in the full runs of sccache-idle-and-self-wrap.md and timings-and
   checked: "a Unix socket: bind, then connect before listen (python, /tmp)"
   found: "the file exists after bind; a connect before listen gets [Errno 61] Connection refused; after listen it connects. std UnixListener::bind makes the same two calls (bind, then listen), so a thread that loses the CPU between them shows a file on which nobody listens"
   implication: "Owner::start (ccache_helper.rs) took the file for a listener. The product clients retry a refused connect (sccache connect_with_retry; the helper treats refused as no owner and waits), so only the test was wrong. Owner::start now waits until a connect works"
+
+- timestamp: 2026-12-28T13:45:00Z
+  checked: "stress2 (the five binaries at once, 32 `yes`, load 99 to 200) and put1 (eight copies of a_get_with_no_owner_starts_the_server_and_then_round_trips at once, four rounds, load 73 to 93); the machine has 6.6 of 8 GB swap in use"
+  found: "stress2: 90/90 pass (ccache_faults 8, ccache_helper 13, cpp_faults 9, cpp 26, sccache 34). put1: 32/32 pass"
+  implication: "the 8 s put of stress1 is not reproduced. Its test now shows the put time, the helper log and the stage times of the server when it fails. Candidate (not confirmed): a stall of several seconds in one of the three processes (the test client, the helper, the owner) when the machine came off load 900 with swap in use; the helper answers in 8 s by design so that ccache (10 s) does not wait"
+
+- timestamp: 2026-12-28T14:05:00Z
+  checked: "acceptance: `cargo test -p slicecache --no-fail-fast --test sccache --test cpp --test cpp_faults --test ccache_faults --test ccache_helper` three times (scripts/accept.sh), 32 `yes` beside it, commit 1cd043d"
+  found: |
+    accept1 (load 258 to 532): 90/90 (ccache_faults 8, ccache_helper 13, cpp 26, cpp_faults 9, sccache 34), 417 s.
+    accept2: 90/90, 383 s.
+    accept3 (load 116 to 188): 88/90. ccache_faults a_paused_owner_ends_a_get_before_the_data_timeout and an_owner_killed_during_a_parallel_build_does_not_stop_it: in both, a put through the helper failed with 'the store owner did not answer in 8 s' (ccache log 13:42:50.96 to 13:42:59.21; helper log 1798494190), within the same 20 s, in two sandboxes with two owners. In the first, the owner answered the gets of the same compile just before in 0.72 ms.
+  implication: |
+    The same signature as stress1 (two ccache_helper tests at one moment) and as the open item (1) of ccache-owner-under-load.md (02:45: puts over 8 s in three sandboxes at one moment while gets took 1 ms). A CPU stall would also slow the gets. A put waits for the store sync and the index commit (commit.rs: store.sync(), then redb put_many with sync_data), which on macOS are F_FULLFSYNC: one flush of the disk for all processes. Candidate root cause (not yet captured): a disk flush of more than 8 s on the shared machine (6.6 of 8 GB swap in use) under each put that runs at that moment. The owner decision 'speed over durability, lazy on every OS' is phase 12 (origin/feature/phase-12-lazy-durability, 85 commits, not in develop), which takes the sync off the put.
+
+## Resolution
+
+root_cause: |
+  Item 1 (five whys): builds had no server -> each server ended just after 'server started' -> start_server returned the error of `notify_server_startup(...)?` -> the client had stopped waiting at 10 s and removed the folder of its notice socket (NotFound) -> on a busy machine each stage of the start stalls (traced: 14.9 s at load 529, no one slow stage) -> the fork took a failed notice for a failed start, and the client took its timeout for the end, although the server was bound and served a moment later.
+  Item 2: the kill line used `lsof -t` -> lsof reads the state of each process on the machine -> at nice 15 and load 660+ it failed (exit 1, garbled name) or took 80 to 112 s -> the test had no other source of the PID.
+  Item 3: 'Compile requests 0' -> each compile ran locally with 'Timed out waiting for server startup' -> item 1 in a cascade (each compile started a server that ended). After the fix, the first compile of a cold build can still run locally by design when its start takes more than the wait plus the retries; the tests that count stores now start the server first.
+  Item 4: 'Cache write errors 1' with the text 'another slicecache daemon uses the store folder' -> the server that ended on the failed notice (item 1) kept the store lock while its runtime drop waited for the store open -> the store open of the next server failed, its LateCache went to Failed, and a put failed at once.
+  Found in the runs: (a) objects that differ: the compiler probe took 10 to 26 s, which by design gives no prefix map and keeps no answer; (b) ccache_frames: Owner::start took the CRSH socket file for a listener, but the file comes at bind, before listen; (c) the keep-alive test counted the idle time from the end of the last request, and a stats call took up to 7 s; (d) with three cpp_faults copies at once, machines of two copies shared a group key and could dial the other copy's peer port.
+fix: |
+  Fork 864067b9 (slicecache-linked): start_server tells the client with tell_client, which logs a warning when the notice fails and goes on; connect_after_start and start_text connect with retry to a server whose notice was late. Tests: commands::test a_late_start_notice_* and tests/server.rs test_server_serves_after_its_client_stopped_waiting, test_a_stale_socket_does_not_stop_a_start.
+  slicecache: the submodule at 864067b9; tests a_server_whose_start_notice_is_late_serves_the_next_compiles (cpp.rs) and an_owner_whose_start_notice_is_late_serves_the_next_compiles (ccache_faults.rs); pid_on from the peer credentials; CppSandbox::serve / start_server / ready (server first, probe answer kept first); the cold-start count of compiles that reached the server; Owner::start waits for a connect; the idle time counted from the start of the last request; a group key per paused-peer test and spread free ports; diagnostics on the put of a_get_with_no_owner.
+verification: "pending: accept1..3"
+files_changed:
+  - third_party/sccache (src/server.rs, src/commands.rs, tests/server.rs) at 864067b9
+  - crates/slicecache/tests/common/cpp.rs
+  - crates/slicecache/tests/common/mod.rs
+  - crates/slicecache/tests/cpp.rs
+  - crates/slicecache/tests/cpp_faults.rs
+  - crates/slicecache/tests/ccache_faults.rs
+  - crates/slicecache/tests/ccache_helper.rs
+  - crates/slicecache/tests/ccache.rs
+  - crates/slicecache/tests/sccache.rs
 
