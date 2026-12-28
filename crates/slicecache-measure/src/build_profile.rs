@@ -305,7 +305,10 @@ struct Cpu {
     wall_s: Option<f64>,
     build_s: Option<f64>,
     client_s: Option<f64>,
+    /// The files of client times.
     client_files: Option<usize>,
+    /// The client calls in these files.
+    client_calls: Option<usize>,
     build_other_s: Option<f64>,
     server_total_s: Option<f64>,
     server_own_s: Option<f64>,
@@ -330,17 +333,18 @@ fn cpu_split(inputs: &Inputs) -> Result<Cpu> {
         .as_deref()
         .map(parse_cputime)
         .transpose()?;
-    let client = match &inputs.client_times {
+    let (client, client_calls) = match &inputs.client_times {
         Some(texts) => {
-            let mut sum = 0.0;
+            let (mut sum, mut calls) = (0.0, 0);
             for (i, text) in texts.iter().enumerate() {
-                sum += TimeFile::parse(text)
-                    .with_context(|| format!("client time file {}", i + 1))?
-                    .cpu();
+                let time =
+                    TimeFile::parse(text).with_context(|| format!("client time file {}", i + 1))?;
+                sum += time.cpu();
+                calls += time.calls;
             }
-            Some(sum)
+            (Some(sum), Some(calls))
         }
-        None => None,
+        None => (None, None),
     };
     let build_s = build.as_ref().map(TimeFile::cpu);
     let server_s = server.as_ref().map(TimeFile::cpu);
@@ -350,6 +354,7 @@ fn cpu_split(inputs: &Inputs) -> Result<Cpu> {
         build_s: build_s.map(round),
         client_s: client.map(round),
         client_files: inputs.client_times.as_ref().map(Vec::len),
+        client_calls,
         build_other_s: both(build_s, client, |a, b| a - b).map(round),
         server_total_s: server_s.map(round),
         server_own_s: own.map(round),
@@ -358,32 +363,44 @@ fn cpu_split(inputs: &Inputs) -> Result<Cpu> {
     })
 }
 
-/// The output of `/usr/bin/time -p`.
+/// The output of `/usr/bin/time -p`. A file can hold more than one call (`client-time.sh`
+/// appends, and a pid can be used again): the times of all calls add up.
 struct TimeFile {
     real: Option<f64>,
     user: f64,
     sys: f64,
+    /// The number of calls: the `user` lines, which must be as many as the `sys` lines.
+    calls: usize,
 }
 
 impl TimeFile {
     fn parse(text: &str) -> Result<TimeFile> {
-        let mut values: HashMap<&str, f64> = HashMap::new();
+        let (mut real, mut user, mut sys) = (Vec::new(), Vec::new(), Vec::new());
         for line in text.lines() {
             let mut words = line.split_whitespace();
             if let (Some(name @ ("real" | "user" | "sys")), Some(v), None) =
                 (words.next(), words.next(), words.next())
                 && let Ok(v) = v.parse::<f64>()
             {
-                values.insert(name, v);
+                match name {
+                    "real" => real.push(v),
+                    "user" => user.push(v),
+                    _ => sys.push(v),
+                }
             }
         }
-        let (Some(&user), Some(&sys)) = (values.get("user"), values.get("sys")) else {
-            bail!("a time file has no `user` and `sys` lines (expected `/usr/bin/time -p` output)");
-        };
+        if user.is_empty() || user.len() != sys.len() {
+            bail!(
+                "a time file has {} `user` and {} `sys` lines (expected `/usr/bin/time -p` output)",
+                user.len(),
+                sys.len()
+            );
+        }
         Ok(TimeFile {
-            real: values.get("real").copied(),
-            user,
-            sys,
+            real: (!real.is_empty()).then(|| real.iter().sum()),
+            user: user.iter().sum(),
+            sys: sys.iter().sum(),
+            calls: user.len(),
         })
     }
 
@@ -1181,6 +1198,38 @@ mod tests {
         assert!(near(&cpu["compiler_s"], 16.5));
         assert!(near(&cpu["total_s"], 29.0));
         assert_eq!(cpu["client_files"], 2);
+    }
+
+    #[test]
+    fn build_profile_client_cpu_sums_every_call_of_a_file() {
+        // client-time.sh appends: a reused pid gives a file with two calls.
+        let two_calls = "real 0.50\nuser 0.20\nsys 0.10\nreal 0.40\nuser 0.30\nsys 0.05\n";
+        let p = run(&Inputs {
+            build_time: Some("real 10\nuser 6\nsys 1\n".into()),
+            client_times: Some(vec![
+                two_calls.into(),
+                "real 1\nuser 0.10\nsys 0.00\n".into(),
+            ]),
+            ..with_log()
+        });
+        let cpu = &p["cpu"];
+        assert!(
+            (cpu["client_s"].as_f64().unwrap() - 0.75).abs() < 1e-6,
+            "{cpu}"
+        );
+        assert!((cpu["build_other_s"].as_f64().unwrap() - 6.25).abs() < 1e-6);
+        assert_eq!(cpu["client_files"], 2);
+        assert_eq!(cpu["client_calls"], 3);
+    }
+
+    #[test]
+    fn build_profile_a_time_file_with_unequal_user_and_sys_lines_is_refused() {
+        let err = profile(&Inputs {
+            client_times: Some(vec!["real 1\nuser 0.1\nsys 0.1\nuser 0.2\n".into()]),
+            ..with_log()
+        })
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("client time file 1"), "{err:#}");
     }
 
     #[test]
