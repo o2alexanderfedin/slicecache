@@ -14,9 +14,9 @@ affects: [12-07]
 actuals:
   tokens: 3600
   tasks: 2
-  commits: 2
+  commits: 4
 plan_head_before: 86c00795db77d0cdba59d569381a8ae7217b39fc
-plan_head_after: d96d4ce0344065895d2d801db262dbec7c39fb0f
+plan_head_after: 227ed0439e05482efe834dd9fed136110581d00e
 tech-stack:
   added: []
   patterns:
@@ -58,7 +58,7 @@ One Python script (standard library only) times the syncs of one slicecache grou
 | Task | Name | Commit | Files |
 |---|---|---|---|
 | 1 | fsync-bench.py with the sync call of each OS | 3a0597e | scripts/measure/fsync-bench.py |
-| 2 | One gated run per OS; durability.md with the Linux default line | d96d4ce | docs/measurements/durability.md |
+| 2 | One gated run per OS; durability.md with the Linux default line | d96d4ce, 227ed04 | docs/measurements/durability.md |
 
 ## Verification
 
@@ -87,6 +87,8 @@ One Python script (standard library only) times the syncs of one slicecache grou
 
 - Read `Linux default: lazy` and `macOS default: lazy` from docs/measurements/durability.md. Both OS defaults are lazy.
 - The Linux margin is small (11.55 ms against the 10 ms rule) and its p95 is large (93 ms). The number is from an OrbStack btrfs VM with `nodatacow`, not from bare metal. A different Linux disk can move it below 10 ms; the mode stays configurable.
+- The Linux decision also depends on assumption A4 (two data syncs per redb commit). With one data sync per commit, the group would be about 8.7 ms and the rule would give immediate. The doc states this in its caveats.
+- Harnesses pin `SLICECACHE_DURABILITY=immediate` (12-05). With lazy now the default on both OSes, a test of the per-OS default must remove that pin.
 - The macOS number (82.47 ms per group, about 20 ms per F_FULLFSYNC, four syncs per group) is much larger than the "about 21 ms per sync" figure in CONTEXT; the decision is the same.
 - Both runs were at a Mac load of about 82, one run each.
 - docs/durability.md (12-06) already links to docs/measurements/durability.md; the path matches.
