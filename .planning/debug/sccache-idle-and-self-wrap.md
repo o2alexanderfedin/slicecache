@@ -2,7 +2,7 @@
 status: awaiting_human_verify
 trigger: "Fix two bugs in the slicecache sccache fork (third_party/sccache, branch slicecache-linked), found by .planning/debug/setup-tests-under-load.md: (1) ccache-helper and `slicecache stats` requests to the linked sccache server do not reset its idle timer; (2) a copy of our `sccache` under another file name (e.g. `sccache1`) acts as a compiler wrapper because of its name, sends compiles of itself to the server, and waits forever."
 created: 2026-12-28T10:00:00Z
-updated: 2026-12-28T15:20:00Z
+updated: 2026-12-28T15:50:00Z
 ---
 
 ## Current Focus
@@ -203,6 +203,11 @@ started: "(1) since the CRSH socket moved into the sccache server. (2) upstream 
   found: the first probe was not valid: its listener ended (a 240 s sleep) during run 7, so runs 7 to 12 found nothing for that reason. In the second probe lsof found the live listener 10 of 10 times; each run took 30 to 37 s.
   implication: lsof did not miss a live process in this probe. The other candidate for the missing PID in the tests is that no process had the socket at the moment of the 30 s scan (an owner that ended or was not on it yet). Not captured; stays open on develop.
 
+- timestamp: 2026-12-28T15:47:00Z
+  checked: a_killed_server_does_not_stop_a_build of this branch (the version of eb781e9) alone - 2 runs as committed, then 8 runs with a temporary print of the lsof output, the ps line of each PID and the kill text (load 170 to 634)
+  found: as committed, 1 of 2 failed at the kill (`kill -9 $(lsof -t daemon.sock)` not a success, load 634) and 1 passed. With the print, 8 of 8 passed; lsof gave exactly one PID, the sandbox server (age 6 s to 73 s), in 1 to 46 s. The new part after the kill (a build that meets the dead server, the wait for the open store, the hits of one more build) passed in all 9 runs that reached it.
+  implication: the kill line failed 3 times in 7 runs without the print (2 in the A/B, 1 alone) and 0 times in 8 with it, and 0 of 2 on develop in the A/B; that line is the same on develop. The cause is not captured: a run with the print never failed. Open; the print is the next step for whoever sees it again.
+
 ## Resolution
 
 root_cause: |
@@ -243,6 +248,7 @@ open_on_develop:
   - "`lsof -t <socket>` gives no PID under heavy load: `pid_on` (tests/common/cpp.rs) and the kill in sccache.rs a_killed_server_does_not_stop_a_build fail with 'the owner has the store socket', 'the helper has its endpoint' or a `kill` with no argument. Both sides of the A/B. One `lsof` took 30 to 34 s at load 150 to 270. In a probe lsof found a live listener 10 of 10 times, so the candidate left is that no process had the socket at the moment of the scan; not captured."
   - "builds under heavy load whose compiles do not reach the server, or whose puts come later than the 200 x 50 ms waits of the tests ('Compile requests 0', 'puts is not N', cpp.rs and sccache.rs). Both sides. Cause not captured (cargo stderr and server logs are deleted with the sandboxes)."
   - "puts through the ccache helper that pass the 8 s deadline with the owner running (ccache-owner-under-load.md open defect 1). Seen in full run 2."
+  - "sccache.rs a_killed_server_does_not_stop_a_build fails at its kill line (`kill -9 $(lsof -t daemon.sock)`), unchanged on develop: 3 of 7 runs on the branch without a print, 0 of 8 with a print of the lsof output, 0 of 2 on develop in the A/B. Not attributed: no failing run was captured."
   - "cpp.rs a_tree_without_git_or_override_is_kept_per_folder: one put failed at once in the sccache server ('Cache write errors 1', 0.000 s). Seen once, on the branch, in full run 2; not in the A/B. Error text not kept."
 known_limits:
   - "two copies (not links) of sccache under one name, both on PATH, still call each other through the server; upstream and ccache have the same limit; a guard through a variable would stop real nested wrappers (nvcc runs a wrapped gcc). Owner decision."
