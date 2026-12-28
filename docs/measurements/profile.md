@@ -154,4 +154,31 @@ Store write of the fill (411 puts, mean entry 24.9 MB, from the stage records of
 
 ## Results: Rust warm build of SliceFS
 
-Not measured yet.
+One warm build ran on 2026-12-28 from 01:00 to 01:02 UTC (SliceFS `v2.8.2`, commit `94e990e0`; `cargo build --locked --workspace --all-targets`, no tests; Rust 1.100.1; 4 jobs at nice 15; rows in [profile/slicefs.jsonl](profile/slicefs.jsonl)). The fill was one cold build just before it (00:39 to 00:59 UTC, 494 misses, wall 1,231 s, at load 358.6 before and 198.2 after). The cold row is kept as a cold profile.
+
+- **Hits.** 494 hits and 0 misses (25 calls not cacheable). The row and its profile are valid. Wall 123.3 s, at load 198.7 before and 270.6 after (mean 234.7). The matrix warm row has 565 hits from 597 calls of an older commit; here cargo made 526 calls, and the entries hold almost the same bytes (3,842 MB against 3,845 MB). The reason for the lower count was not examined.
+- **Server time per hit.** 0.49 s (240.9 s for 494 hits): 0.27 s is in the children of the server, and 0.22 s is the CPU of the server itself. The matrix value is 0.33 s, at a load of about 30.
+- **Compiler CPU of the warm build.** 132.1 s. No compile runs on a hit, so this is the CPU of the dep-info and file-names rustc runs, which are children of the server.
+- **Dep-info reused.** 0 of 494 hits.
+
+Mean per hit (elapsed time, from the server log and the stage records):
+
+| Stage | Source | n | Mean (ms) | 90th percentile (ms) |
+|---|---|---|---|---|
+| Dep-info run | rustc `--emit=dep-info` | 492 | 268.4 | 461.4 |
+| File-names run | rustc `--print file-names` | 489 | 91.6 | 126.5 |
+| Extern hashing | the hashes of the extern crates | 483 | 34.3 | 88.1 |
+| Source hashing | the hashes of the source files | 492 | 0.7 | 1.0 |
+| `generate_hash_key` in total | the key | 492 | 273.1 | 464.0 |
+| Lookup | `lookup_us` | 482 | 0.03 | 0.03 |
+| Read, both passes | `read_us` + `body_us` | 482 | 59.8 | 139.6 |
+| Unpack in sccache | `other` | 482 | 3.2 | 4.2 |
+| Output write | `extract`: sccache writes the outputs of the hit | 493 | 8.6 | 15.7 |
+
+The 90th percentile of the read is the sum of the two 90th percentiles. The sampled shares of the CPU of the server itself (one `sample`, 30 s from 10 s after the start; shares of a sampling profile, not timed stages) are: `other` 45%, store read 27%, `key` 22% and `extract` 6%.
+
+- The largest part of a Rust hit is the dep-info rustc run: 268 ms of the 273 ms of the key.
+- The Rust stages of the key run at the same time (`try_join!`), so the dep-info run, the file-names run and the extern hashing (268, 92 and 34 ms) do not add up to the key time; the key waits for the longest stage.
+- The store time is small next to the key: the two read passes take 60 ms per hit, and the output write takes 9 ms.
+- The children of the server (the two rustc runs) use 0.27 s of the 0.49 s of server time per hit.
+- At this load (mean 234.7) the key takes 273 ms per hit, and the research value of about 80 ms in `generate_hash_key` comes from another run at another load, so this run does not show if the time of the key changed.
