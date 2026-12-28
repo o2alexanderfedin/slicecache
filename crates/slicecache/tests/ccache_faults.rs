@@ -155,6 +155,42 @@ fn logs(cache: &CppSandbox) -> String {
     format!("{ccache}\n--- helper log ---\n{}", helper_log(cache))
 }
 
+/// The time of a ccache log line `[<date>T<hh:mm:ss.micros> <pid>] <text>`, in seconds of the
+/// day, and its pid.
+fn log_time(line: &str) -> Option<(f64, &str)> {
+    let (time, rest) = line.strip_prefix('[')?.split_once('T')?.1.split_once(' ')?;
+    let pid = rest.split_once(']')?.0;
+    let parts: Vec<f64> = time
+        .split(':')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    match parts[..] {
+        [h, m, s] => Some((h * 3600.0 + m * 60.0 + s, pid)),
+        _ => None,
+    }
+}
+
+/// How long ccache waited for the put of the entry of `object`, by the clock of ccache: from
+/// its log line that stores `object` in the entry to the line of the failed put, in the same
+/// ccache process. The first line is just before the put, so the wait is not shorter than this.
+fn put_wait(log: &str, object: &str) -> Duration {
+    let lines: Vec<&str> = log.lines().collect();
+    let failed = lines
+        .iter()
+        .rposition(|l| l.contains("] Remote storage put failed"));
+    let failed = failed.unwrap_or_else(|| panic!("no failed put in the log:\n{log}"));
+    let (end, pid) = log_time(lines[failed]).expect(lines[failed]);
+    let stored = lines[..failed].iter().rev().find(|l| {
+        l.contains("] Storing embedded entry") && l.ends_with(&format!(" from {object}"))
+    });
+    let stored = stored.unwrap_or_else(|| panic!("no stored {object} before the put:\n{log}"));
+    let (begin, same) = log_time(stored).expect(stored);
+    assert_eq!(pid, same, "{stored}\n{}", lines[failed]);
+    // Over midnight, the second time is the smaller one.
+    let seconds = (end - begin).rem_euclid(86_400.0);
+    Duration::from_secs_f64(seconds)
+}
+
 /// Wait until the owner answers again, and then until the fault memory of the helper (2 s,
 /// `FAULT_MEMORY` in `ccache_helper/owner.rs`) is over, plus 1 s.
 fn settle(cache: &CppSandbox) {
@@ -252,30 +288,24 @@ fn a_paused_owner_ends_a_put_before_the_data_timeout() {
     });
     let paused = Paused::new(pid);
     let start = Instant::now();
-    // ccache writes the object when the compiler ends; the put comes after that.
-    let mut compiled = None;
     while child.try_wait().unwrap().is_none() {
-        if compiled.is_none() && root.join("c.o").exists() {
-            compiled = Some(Instant::now());
-        }
         assert!(start.elapsed() < Duration::from_secs(60), "ccache hangs");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let end = Instant::now();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
-    let (took, put) = (end - start, end - compiled.unwrap_or(start));
-    eprintln!("a put with the owner paused: {took:?} after the pause, {put:?} after the compile");
-    // The put part ends before the 10 s of ccache. The whole compile: the sleep of the slow
-    // compiler, plus those 10 s.
-    assert!(put < DATA_TIMEOUT + LOADED, "the put took {put:?}");
-    let limit = Duration::from_secs(SLOW.into()) + DATA_TIMEOUT + LOADED;
-    assert!(took < limit, "the compile took {took:?}");
     object_is_right(&cache, &root, slow.to_str().unwrap(), "c");
     let log = logs(&cache);
+    // The wait by the clock of ccache, not of this test: on a busy machine this test can see
+    // the end of ccache a second or more late. ccache itself counts a timeout after 10 s.
+    let put = put_wait(&log, "c.o");
+    eprintln!("a put with the owner paused: ccache waited {put:?} for it");
+    // PUT_DEADLINE (8 s) in ccache_helper/owner.rs, and less than the 10 s of ccache.
+    let deadline = Duration::from_secs(8);
+    assert!(put >= deadline && put < DATA_TIMEOUT, "{put:?}\n{log}");
     assert_eq!(stat(&cache, "remote_storage_timeout"), timeouts, "{log}");
     assert!(stat(&cache, "remote_storage_error") > errors, "{log}");
-    // PUT_DEADLINE in ccache_helper/owner.rs: the put, not a get, waited for the owner.
+    // The put, not a get, waited for the owner.
     assert!(log.contains("did not answer in 8 s"), "{log}");
 
     drop(paused);

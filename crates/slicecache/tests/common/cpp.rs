@@ -307,6 +307,10 @@ pub fn pid_on(socket: &Path) -> Option<u32> {
 /// (`-c`), it adds a line to `marker`, sleeps `seconds` and then runs the `cc` of `PATH`. Else it
 /// runs that `cc` at once. Its name is `cc`, because slicecache adds its path maps only for a
 /// compiler with the name of GCC or Clang. `dir` must not be on `PATH`.
+///
+/// It returns after a first run of the new file (see [`warm_up`]), with no `-c`, so with no
+/// marker line: on a busy Mac the first exec of a new file took more than 60 s, longer than
+/// the time limits of the tests that use the compiler.
 pub fn slow_compiler(dir: &Path, marker: &Path, seconds: u32) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let path = dir.join("cc");
@@ -317,6 +321,7 @@ pub fn slow_compiler(dir: &Path, marker: &Path, seconds: u32) -> PathBuf {
     );
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    warm_up(&path);
     path
 }
 
