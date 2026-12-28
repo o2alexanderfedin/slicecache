@@ -1164,7 +1164,19 @@ hits_pick() {
   m=$((n / k))
   awk -v m="$m" -v k="$k" '(NR - 1) % m == 0 && c < k { print; c++ }' "$all" >"$3"
   rm -f "${all:?}"
+  hits_check "$3"
   wc -l <"$3" | tr -d ' '
+}
+# hits_check FILE: each entry of a hits list is a path in the build folder: not absolute, no
+# "..", no glob character and no space; else the script stops. The entries go to rm and,
+# unquoted, to the ninja line.
+hits_check() {
+  local o
+  while IFS= read -r o; do
+    case "$o" in
+      /* | *..* | *'*'* | *'?'* | *'['* | *' '*) die "hits list $1: an entry is absolute, has '..', a glob character or a space" ;;
+    esac
+  done <"$1"
 }
 hits_file() { if [ "$PUBLIC" = 1 ]; then echo "$WORK/hits.txt"; else echo "$WORK/private/hits.txt"; fi; }
 
@@ -1216,6 +1228,7 @@ step_hits_warm() {
     k=$(wc -l <"$list" | tr -d ' ')
   fi
   need_space
+  hits_check "$list"
   while IFS= read -r o; do
     [ -n "$o" ] || continue
     rm -f -- "${B1:?}/$o"
