@@ -2,7 +2,7 @@
 status: investigating
 trigger: "Root-cause and fix the remaining failures under load: (1) the sccache server exits when its start notice fails (client stopped waiting), leaving stale sockets; (2) the kill line of tests/sccache.rs a_killed_server... (`kill -9 $(lsof -t ...)`) fails sometimes, lsof sometimes gives no PID; (3) builds whose compiles do not reach the server ('Compile requests 0', 'puts is not N'); (4) one put error in tests/cpp.rs (the server failed one put at once)."
 created: 2026-12-28T10:20:00Z
-updated: 2026-12-28T14:55:00Z
+updated: 2026-12-28T15:35:00Z
 ---
 
 ## Current Focus
@@ -217,6 +217,27 @@ started: "seen in the full runs of sccache-idle-and-self-wrap.md and timings-and
     The probe at the same time: 1736 flushes, p50 0.045 s, p99 0.12 s, max 0.17 s.
   implication: |
     Cause (A) captured: the time of a put is the store commit (commit.rs: store.sync(), then the index commit, each with F_FULLFSYNC on macOS), not the write, the link or the CPU. One commit took 2 to 3.2 s while one flush of a small file took at most 0.17 s, so a commit does many flushes; puts wait for the commit before theirs (group commit). With more load or more puts in the queue this passes the 8 s of the helper, which then answers an error by design (below the 10 s of ccache): a lost entry, a miss later. The disk was not stalled (probe max 0.17 s), so 'a machine-wide flush stall' is wrong; the cost is per commit. The owner decision 'speed over durability, lazy on every OS' (phase 12, origin/feature/phase-12-lazy-durability, not in develop) takes the sync off the put.
+
+- timestamp: 2026-12-28T15:20:00Z
+  checked: "the held compiler: a temporary list of home/.local/state/slicecache/compilers in cpp_faults a_server_killed_during_a_parallel_build_does_not_stop_it, after the warm-ups of the held path and of plain cc, and after the build (load 70 to 120)"
+  found: "before the build two answers (the held path, 60e6c21d...=yes, and /usr/bin/cc, e802e77c...=yes); after the build the same two files. A first list that was made before the warm-up of plain cc in make() showed a new file after the build: that was the plain cc, not the build"
+  implication: "the build of the held script uses the kept answer and makes no probe of its own"
+
+- timestamp: 2026-12-28T15:25:00Z
+  checked: "cause (A) split: temporary times around the parts of the group commit (commit.rs: the wait for the blocking pool, writes.lock(), store.sync(), index.put_many()), written by each owner to one file. base1: ccache_faults and the cpp_faults server kill with no `yes` (load 70 to 121); loop2: ccache_faults and ccache_helper at once, four rounds, 32 `yes` (load 38 to 171), with the F_FULLFSYNC probe"
+  found: |
+    base1, 46 commits: pool max 4 ms; lock max 0; commit p50 0.20 s, max 0.48 s; store.sync p50 0.16 s, max 0.38 s; index p50 0.03 s, max 0.10 s.
+    loop2, 253 commits (groups of 1 to 4 puts): pool max 1 ms; lock max 0; commit p50 0.30 s, p90 0.82 s, p99 5.6 s, max 7.4 s; store.sync p50 0.21 s, p90 0.66 s, p99 5.1 s, max 6.7 s; index max 0.18 s. Probe at the same time: 1293 flushes, p50 0.025 s, p99 0.12 s, max 0.19 s. All 4 rounds passed (no commit passed 8 s).
+  implication: |
+    The time is in store.sync(), which is SliceFS `sync` (`with_writer(|w| w.flush())`: the flush of the open pack with F_FULLFSYNC, FileSync::Full is the only value for a program). It is not the blocking pool, not the index lock of slicecache and not the index commit. One small flush of the probe never took more than 0.19 s at the same time, so the long store syncs are not a disk stall of the machine; what inside the SliceFS flush takes the time (its writer lock, its CPU work, or its number of flushes) is not split further here.
+    Correction of 14:55: 'a commit does many flushes' was a guess; the split shows only that store.sync() is the cost. And the entry is not lost: commit.rs stores the entry also when the client went away, and the records say 'stored'. What a put over 8 s costs: ccache counts a remote storage error and stops using the remote storage for the rest of that ccache run (its manifest put is skipped), and the test check of the first write fails.
+
+- timestamp: 2026-12-28T15:35:00Z
+  checked: "cause (B) as a process test, ccache_faults an_owner_that_opens_the_store_late_serves_the_next_compile: the test holds daemon.lock at the start of the owner, a compile makes the helper remember the late owner, the test gives the lock back and waits until the CRSH socket accepts, then a compile must write. Also killed1: four copies of an_owner_killed_during_a_parallel_build_does_not_stop_it at once, four rounds, 32 `yes`, the new helper"
+  found: |
+    With owner.rs from before 2dca685: FAILED; the compile after the socket came got 'Remote storage get failed: a sccache server runs but has not opened the store owner socket in 5 s' (the remembered fault), 10 s after the first one. With 2dca685: 3/3 pass (17.7 to 21.2 s).
+    killed1: 16/16 pass; no run had the late-owner memory, so these runs show no regression only.
+  implication: "the fix of (B) is the cause of the GREEN in a real helper, owner and ccache"
 
 ## Resolution
 

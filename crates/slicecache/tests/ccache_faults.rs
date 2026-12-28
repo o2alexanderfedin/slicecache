@@ -8,8 +8,8 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, JOBS, Paused, get_wait, held_compiler, lines, log_time, make, pid_on, poll,
-    wait_for_listener, warm_up,
+    CppSandbox, JOBS, Paused, connects, get_wait, held_compiler, lines, log_time, make, pid_on,
+    poll, wait_for_listener, warm_up,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -411,6 +411,42 @@ fn wait_for_a_held_compile(child: &mut std::process::Child, marker: &Path) {
 fn kill(pid: u32) {
     let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
     assert!(killed.unwrap().success(), "kill -9 {pid}");
+}
+
+/// An owner that opens the store late (another process has the store lock at its start): the
+/// helper waits one deadline for its CRSH socket and then remembers the late owner for 30 s
+/// (LATE_OWNER_MEMORY in ccache_helper/owner.rs). When the socket comes, the next compile uses
+/// it at once. Before, it got the remembered error until the end of the 30 s.
+#[test]
+fn an_owner_that_opens_the_store_late_serves_the_next_compile() {
+    let Some(cache) = sandbox() else {
+        return;
+    };
+    let root = project(&cache, &["a", "b", "c"]);
+    start_owner(&cache);
+    compile(&cache, &root, "cc", "a");
+    assert!(cache.sccache(&["--stop-server"]).status.success());
+    // The test takes the lock when the owner gives it back. Declared after the sandbox, so
+    // that it ends first and teardown gets the lock.
+    let held = std::fs::File::open(cache.store().join("daemon.lock")).unwrap();
+    held.lock().unwrap();
+    cache.start_server();
+    compile(&cache, &root, "cc", "b");
+    let late = "has not opened the store owner socket";
+    assert!(helper_log(&cache).contains(late), "{}", logs(&cache));
+    drop(held);
+    // LATER_RETRIES (10 s) in late_cache.rs, then the open of the store.
+    let socket = cache.crsh_socket();
+    poll(Duration::from_secs(120), "no owner socket", || {
+        connects(&socket)
+    });
+    let (writes, puts) = (stat(&cache, "remote_storage_write"), put_records(&cache));
+    compile(&cache, &root, "cc", "c");
+    assert!(
+        stat(&cache, "remote_storage_write") > writes,
+        "{}",
+        put_logs(&cache, puts)
+    );
 }
 
 #[test]
