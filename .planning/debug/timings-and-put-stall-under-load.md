@@ -1,16 +1,16 @@
 ---
-status: verifying
+status: awaiting_human_verify
 trigger: "(1) tests/timings.rs::timings_the_sccache_server_writes_a_line_per_get fails under load (load 250+) with 'no get line': when the store opens after the gets of the build, no get line is written. (2) Put stall: under load (owner running), several ccache puts took more than 8 s at the same moment in three sandboxes, while gets took about 1 ms; the stats lock of ccache was held 4.3 s for one small write. Owner rule: all bugs must be fixed; five whys; test first; no timeout bump as the only fix."
 created: 2026-12-28T03:40:00Z
-updated: 2026-12-28T05:50:00Z
+updated: 2026-12-28T16:45:00Z
 ---
 
 ## Current Focus
 
 hypothesis: "(P1) confirmed and fixed in cc96327. (P2) immediate puts wait for the disk flush of their group (seconds when other processes flush the disk); lazy takes the flush off the put, but in a parallel build a lazy put still waits seconds for the lock of the pending log, which the rewrite of each batch holds across create, rename and reopen"
-test: "unit test with a rename that waits: an append during the rename must end; then the j8 cell before (copy of the old binaries in /tmp/agent-abc-bin-before) and after the fix"
+test: "unit test with a rename that waits: an append during the rename must end; then the j8 cell before (a copy of the old binaries, removed after the measurement) and after the fix"
 expecting: "the unit test is red with the old locking (the append waits for the rename) and green after; the lazy j8 put max drops from seconds to the time of one write()"
-next_action: "read /tmp/agent-abc-work/final.out (3 loaded runs of --lib, timings, ccache_faults, durability with 24 syncers) and record the verification"
+next_action: "owner check: run a ccache build of a real project beside other work in lazy mode and look at the put times in the ccache log; then decide on the sccache fork change (the server must not end when its notify fails)"
 
 reasoning_checkpoint:
   hypothesis: "a lazy put waits for its pending-log append; the append takes the same mutex that FilePendingLog::rewrite holds across open(O_CREAT), write, rename and reopen; while other processes flush the disk, APFS makes these file calls wait (rename up to 5 s), so in a parallel build a put waits seconds"
@@ -85,7 +85,7 @@ started: "seen in the loaded runs of 2026-12-28 (record ccache-owner-under-load.
   implication: "candidates: (a) immediate puts wait for F_FULLFSYNC, which a busy disk makes slow; (b) lazy puts can still wait for the file operations of a pending-log rewrite; (c) CPU starvation of the server threads"
 
 - timestamp: 2026-12-28T04:15:00Z
-  checked: "driver /tmp/agent-abc-scripts/put_stall.py (not in the repo): 3 sandboxes at the same time, each with its own helper and sccache server (dedicated store, HOME, SCCACHE_DIR, SCCACHE_CONF; the socket comes from the store path), 20 ccache compiles of new C files each after one warm-up compile, so 120 puts (2 per compile); stage records of the server and the ccache log ('Stored <key> in slicecache://local (X ms)', stats.lock hold). Machine load plus 350 `nice -n 19 yes`; stress beside the compiles: none, or N processes that write 4 KiB and F_FULLFSYNC it in a loop"
+  checked: "driver put_stall.py (not in the repo; a copy is in the temporary folder /tmp/agent-abc-work/storm-logs): 3 sandboxes at the same time, each with its own helper and sccache server (dedicated store, HOME, SCCACHE_DIR, SCCACHE_CONF; the socket comes from the store path), 20 ccache compiles of new C files each after one warm-up compile, so 120 puts (2 per compile); stage records of the server and the ccache log ('Stored <key> in slicecache://local (X ms)', stats.lock hold). Machine load plus 350 `nice -n 19 yes`; stress beside the compiles: none, or N processes that write 4 KiB and F_FULLFSYNC it in a loop"
   found: "values median/p95/max in ms. Immediate, no stress (load 149 to 161): put total 324/466/613, all of it sync_us; ccache 324/466/613. Lazy, no stress (load 146 to 184): put total 0.5/21.8/37.0, the tail in sync_us (submit_lazy plus the pending-log append); ccache 1.0/22.3/37.6. Immediate, 12 syncers (load 194 to 202): put total 1121/1563/1744; ccache stats lock 386/886/1016 (a small write and rename of ccache waits for the disk too). Lazy, 12 syncers (load 160 to 195): put total 37.6/127/479, all in sync_us; stats lock 88/657/1045. No put failed"
   implication: "(a) confirmed: an immediate put is the disk flush of its group, and a busy disk makes it 1 to 2 s with 12 syncers; ccache's own stats write stalls at the same time, as at 02:45 (4.3 s). Lazy removes the flush from the put (median 1121 -> 38 ms), but its tail still grows with the disk stress (max 479 ms): (b) is still open"
 
@@ -112,7 +112,7 @@ started: "seen in the loaded runs of 2026-12-28 (record ccache-owner-under-load.
   implication: "(b) confirmed for a parallel build: the rewrite of each batch holds the lock of the appends across create, rename and reopen, and one rename took 5 s; a put whose append comes then waits for all of it. A lazy put can take seconds. The timers made the put totals larger, so the before and after numbers come from runs with no timers"
 
 - timestamp: 2026-12-28T05:13:00Z
-  checked: "before the fix, no timers (copy of the binaries of a832ad3 in /tmp/agent-abc-bin-before): 1 sandbox, 48 ccache compiles, 8 at a time, 24 syncers; lazy cell, then immediate cell"
+  checked: "before the fix, no timers (a copy of the binaries of a832ad3, removed after the measurement): 1 sandbox, 48 ccache compiles, 8 at a time, 24 syncers; lazy cell, then immediate cell"
   found: "lazy (load 82 to 124): put total median 106 ms, p95 549 ms, max 1412 ms; 96 stored, 0 failed. Immediate (load 115 to 132): put total median 2562 ms, p95 6161 ms, max 8100 ms; 3 of 96 ccache puts failed with 'Remote storage put failed: the store owner did not answer in 8 s' (the text of the report); ccache stats lock up to 6.5 s"
   implication: "the reported symptom is reproduced in immediate mode (the mode of the test harness): a put waits for two group flushes of a busy disk and passes the 8 s PUT_DEADLINE. Lazy removes the flush from the put, but a lazy put still takes up to 1.4 s because of the pending-log lock"
 
@@ -161,6 +161,26 @@ started: "seen in the loaded runs of 2026-12-28 (record ccache-owner-under-load.
   found: "run 1 (load 212 at the start, 557 to 640 during durability): lib 150/150, ccache_faults 7/7, durability 4/5 (the 20 s stop again), timings 4/4. Run 2 (load 591 to 640): lib 147/150 (three setup warm tests: 'TimedOut', 13.3 s, a first run 'did not end within 3 s'), ccache_faults 2/7 (three `sccache --start-server` 'Timed out waiting for server startup', two 'the owner has the store socket' from lsof), durability 5/5, timings 4/4. Run 3 (load 591 at the start, then the machine got free): all pass"
   implication: "at 2.5 times the load of the report the limits of the start of programs fail (setup warm limits, the 10 s start wait of the fork, lsof). None is in the code of this fix. The durability stop passed 3 of 3 in batch A (load 250 to 428) with the pending-log fix, and the file calls of a rewrite are not more than before (create, write, rename, and a close instead of a reopen), so the stop failures at load 640 and beside the storm are not attributed to the fix"
 
+- timestamp: 2026-12-28T08:20:00Z
+  checked: "the lazy SIGTERM test alone, 8 runs with the daemon of HEAD and 8 with the daemon built from the pending_log.rs of a832ad3 (the code before the fix), in turns, beside 24 F_FULLFSYNC loops; `sample` of the first daemon of each run for 60 s (logs and samples in /tmp/agent-abc-work/storm-logs/dur, a temporary folder)"
+  found: "the 20 s stop limit failed 4 of 8 with the old pending log and 4 of 8 with the new one. In the samples, the time of the stop is in SliceFS: SharedDir::write_pack -> rename of the new pack (6.4 to 22.5 s in the runs that failed, in both variants) and ChunkStore::renew -> SharedDir::swap_value -> rename (up to 11 s); the redb sync 0.4 to 0.9 s; FilePendingLog append and rewrite 0.2 to 1.0 s in both variants. Lock waits under the SliceFS writer were at most 17 samples, so the sync did not wait for the renew"
+  implication: "the stop failure predates the fix and is not in slicecache code: the test limited the stop, which must sync the store, to 20 s, and a SliceFS rename beside a flush storm takes longer. Test fix in aa2568e: the limit is a tenth of the 3600 s interval (it only tells a stop that waits for the interval from one that does not), and the test prints the stop time. With the fix, 3 runs beside the storm passed; the stop took 3.9 s, 3.0 s and 31.4 s. The slow publish rename is SliceFS speed (upstream)"
+
+- timestamp: 2026-12-28T08:35:00Z
+  checked: "the start of the linked sccache with `server_startup_timeout_ms = 1` in a sandbox sccache.conf, so that the client gives up at once (SCCACHE_ERROR_LOG with SCCACHE_LOG=debug)"
+  found: "the client said 'Timed out waiting for server startup' (exit 2). The server log: 'server started, listening on /tmp/slicecache-501/<hash>.sock', then 'notify_server_startup(Ok ...)', then 'sccache: error: No such file or directory (os error 2)', and the process ended. The socket file stayed; `sccache --stop-server` then said 'couldn't connect to server: Connection refused'"
+  implication: "observed, not only read: when the client stops waiting (10 s by default) before the server is ready, the server cannot reach the notify socket and ends, and leaves its socket files. This explains the 'Timed out waiting for server startup' failures of start_owner and, with the stale daemon.sock, the two 'the owner has the store socket' failures (lsof finds no process). The product exposure: the ccache helper starts the owner the same way (ccache_helper/start.rs), so on a busy machine a start can fail and leave no owner until the next start. The fix belongs in the fork (another agent owns it): a failed notify must not end the server (log it and serve). Not changed here"
+
+- timestamp: 2026-12-28T08:40:00Z
+  checked: "the three setup warm tests that failed in batch B run 2 (setup.rs:892, 911, 928)"
+  found: "warm_stops_waiting_for_a_slow_helper took 13.3 s with a 300 ms limit; warm_tells_a_helper_that_does_not_start_from_a_slow_one got TimedOut from a 5 s limit on a program that ends at once; a_slow_first_sccache_does_not_take_the_time_of_the_helper_check got a warning ('did not end within 3 s') where it expected an error. warm() starts its clock before the spawn, and the spawn waits for the first exec of the new file, which macOS checks (same class as the probe test of a19f3d6)"
+  implication: "test fix in aa2568e: the first test checks that a file which the helper writes after a 60 s sleep is not there; the second gives the program a 120 s guard; the third accepts the warning only when the call took at least two limits (sccache limit plus a full limit of its own for the helper). Mutants: a warm that waits for the end fails the first test (61 s); one time for both checks fails the third (5.3 s, below the 6 s bound). Under heavy load the third test cannot tell that mutant from a slow exec, because both end in the same warning"
+
+- timestamp: 2026-12-28T08:45:00Z
+  checked: "tests/ccache.rs (adjacent target, with the immediate pin) one time at HEAD with no added load (outside load about 100)"
+  found: "an_owner_that_cannot_start_is_a_fast_error failed two times: the compile took 19.5 s and 13.0 s against an 8 s limit on the clock of the test. In the ccache log of the 13 s run, ccache itself took 2.5 s to find the type of the compiler, and the failed get ('cannot start the store owner: cannot run sccache: No such file or directory') came 0.76 s after the line before it"
+  implication: "same class as the get test of ccache_faults: the limit measured the whole compile. Test fix in 32fdfe5: the test checks the text of the start fault (not a deadline) and the get wait by the clock of ccache, below the 5 s get deadline of the helper; the log helpers move to common/cpp.rs. Green at load 105 (11.8 s). A mutant that waits 6 s after a failed start fails the text check (the helper then answers from its deadline)"
+
 ## Resolution
 
 root_cause:
@@ -186,6 +206,8 @@ fix:
   - "P2 tests (76deaad): the ccache fault tests run in the default lazy mode; no test there needs a put that is durable before its ack. Stale comments ('the default depends on the OS') fixed in common/cpp.rs, sccache.rs and timings.rs"
   - "Loaded runs, same class as the put test of ccache-owner-under-load.md (34ba1fb, ddff08c): the paused-get test and the no-store test limited the whole compile to 15 s on the clock of the test; ccache itself took 20 s to find the type of the compiler at load 230. They now take the get wait from the ccache log (from the line before the failed get, same process, to that line): at least GET_DEADLINE for a paused owner, below the 10 s of ccache, and one failed request for the no-store test"
   - "Loaded runs, compiler probe (a19f3d6): the slow-compiler test limited the probe to 3 s on the clock of the test, which also counts the first exec of the new script (macOS checks it); at load 265 that passed 3 s. The fake compiler now writes a file after a 60 s sleep, and the test checks that the file is not there when the probe ends"
+  - "Adjacent target, ccache (32fdfe5): the owner-cannot-start test takes the get wait from the ccache log, and checks the text of the start fault"
+  - "Loaded runs, setup and durability (aa2568e): three setup warm tests and the lazy SIGTERM test had limits on exec or disk work outside the code under test; they now check a state, or use a guard far from the normal time (see Evidence 08:20 and 08:40)"
 files_changed:
   - crates/slicecache/src/late_cache.rs
   - crates/slicecache/src/sccache_main.rs
@@ -197,19 +219,27 @@ files_changed:
   - crates/slicecache/tests/common/cpp.rs
   - crates/slicecache/tests/sccache.rs
   - crates/slicecache/src/compiler_version.rs
+  - crates/slicecache/src/setup.rs
+  - crates/slicecache/tests/durability.rs
+  - crates/slicecache/tests/ccache.rs
 oracle_type: "P1 specified: one line per get and per put, and the miss lines agree with the misses of the stats (profile.md; the measure tool's record check). P2 specified: the PendingLog contract (each acknowledged record is in the file at the path, the last root of a key wins), plus the property that an append ends while a rename waits"
 not_changed:
   - "A lazy put still does one write() (two during a rewrite) before its ack; on a busy disk a write() waited up to 685 ms. Moving the append after the ack would break the loss count of Phase 12 (the SIGKILL test needs the record before the ack): an owner choice"
   - "Immediate mode keeps its wait for the flush by design; on a disk that other processes flush hard, an immediate put can still pass the 8 s of the helper (then the entry is a miss later, the compile passes)"
-  - "tests/ccache.rs keeps the immediate pin and counts store puts; it has the same exposure to a slow flush, but no failure was seen"
+  - "tests/ccache.rs keeps the immediate pin and counts store puts; it has the same exposure to a slow flush. Its runs: one with no added load (one failure, fixed in 32fdfe5) and the final loaded batch D"
+  - "The sccache fork: the server ends when its startup notify fails (observed, Evidence 08:35). A fork change; another agent owns the fork"
+  - "SliceFS: the publish rename of a pack (write_pack) and the lease renew rename take seconds beside a flush storm; upstream speed"
   - "The 02:45 event ran in immediate mode on develop; it is consistent with the flush wait (reproduced: 3 of 96 puts failed with its text), but that event itself cannot be captured again"
 verification:
   target_tests: "pass. P1: timings_a_get_before_the_store_is_open_writes_a_miss_line was red before cc96327 (no line for the early gets) and is green after. P2: pending_log_an_append_does_not_wait_for_the_rename_of_a_rewrite was red with the old locking (the append did not end before the 30 s guard) and is green after; pending_log_a_failed_rename_keeps_the_old_file is green"
-  mutation_check: "pass, 5 of 5 killed. P1: a miss record with the wrong outcome; no hand_over (two records for one request). P2: no copy of the appends to the new file; the swap of the files also after a failed rename. Probe test: a probe that waits for the end of the compiler (fails after 65 s)"
-  no_op_or_deletion: "pass: each fix adds behaviour (records, a second file during a rewrite, a state check); no fix only deletes code or a check"
-  revert_and_reconfirm: "pass: the red runs above are the reverted state; the before/after put series used the binaries of a832ad3 and of 9c9ecf7"
-  adjacent_tests: "pass: --lib 150/150, timings 4/4, ccache_faults 7/7, durability 5/5 on a19f3d6; cargo fmt --check and cargo clippy --workspace --all-targets -D warnings clean"
+  mutation_check: "pass, 9 of 9 killed. P1: a miss record with the wrong outcome; no hand_over (two records for one request). P2: no copy of the appends to the new file; the swap of the files also after a failed rename. Loaded-test fixes: a probe that waits for the compiler (65 s); a warm that waits for the helper (61 s); one time for both setup checks (5.3 s, below the 6 s bound, at load about 100); a helper that waits 6 s after a failed owner start (text check)"
+  no_op_or_deletion: "pass: each fix adds behaviour (records, a second file during a rewrite) or replaces a time limit with a state check; no fix only deletes code or a check"
+  revert_and_reconfirm: "pass: the red runs above are the reverted state; the before/after put series used the binaries of a832ad3 and of 9c9ecf7; the stop A/B used the daemon of HEAD and one built from the pending_log.rs of a832ad3"
+  adjacent_tests: "at 32fdfe5: cargo fmt --check clean; cargo clippy --workspace --all-targets -- -D warnings exit 0 (run at aa2568e; 32fdfe5 adds only test code, and clippy -p slicecache --all-targets is clean on it); tests/setup.rs 23/23 at load 199 to 260; tests/sccache.rs 35/36 at load 199 to 260, see open; tests/ccache.rs in batch D"
   put_distribution: "serial, 3 sandboxes, 120 puts a cell, median/p95/max ms. Immediate: none 324/466/613, fsync x12 1121/1563/1744, x24 1758/2259/2577, x48 2163/2873/3443, rename x24 449/688/986. Lazy: none 0.5/21.8/37, x12 37.6/127/479, x24 47.9/234/394, x48 63.4/191/353, rename x24 0.6/20.8/62. Parallel j8 lazy with 24 fsync loops: pair 1 before 106/549/1412 (slowest storm flush 1.5 to 2.2 s), after 60/175/337; pair 2 in reverse order after 63.5/230/479, before 63.2/272/558 (slowest flush 0.5 to 0.7 s, no real difference). Immediate j8 before: 2562/6161/8100, 3 of 96 puts failed with 'the store owner did not answer in 8 s'"
-  loaded_runs: "3 batches of 3 runs of --lib, timings, ccache_faults, durability. A (a19f3d6 minus the probe fix, 1000 yes, load 250 to 428): run 1 two failures (the probe test, fixed in a19f3d6; the 10 s start wait of the fork), runs 2 and 3 pass. B (a19f3d6, outside load 212 to 640): run 1 the durability stop at load 557 to 640, run 2 eight failures of program starts at load 591 to 640, run 3 pass. C (a19f3d6, 900 yes, load 276 to 374): 3 of 3 runs pass all targets"
+  loaded_runs: "batches of 3 runs of --lib, timings, ccache_faults, durability (D also ccache). A (before a19f3d6, 1000 yes, load 250 to 428): run 1 two failures (the probe test, fixed in a19f3d6; the 10 s start wait of the fork), runs 2 and 3 pass. B (a19f3d6, outside load 212 to 640): run 1 the durability stop, run 2 eight failures of program starts, run 3 pass (fixed in aa2568e, except the fork start). C (a19f3d6, 900 yes, load 276 to 374): 3 of 3 pass. D (32fdfe5, the final code, 600 to 800 yes, load 219 to 444): 3 of 3 runs pass all five targets (lib 150, ccache 11, ccache_faults 7, durability 5, timings 4)"
   guardrail_verdict: accepted
-  open: "the 10 s start wait of the sccache fork (fork change, described in Evidence); at load 600 and more the program-start limits of the setup warm tests, lsof in ccache_faults, and the 20 s stop of the lazy SIGTERM test"
+  open:
+    - "the sccache fork: the server ends when its startup notify fails (observed, Evidence 08:35); seen as 'Timed out waiting for server startup' and 'the owner has the store socket' at load 430 to 640. A fork change; not made here"
+    - "tests/sccache.rs lazy_puts_survive_the_idle_end_of_the_server failed one time at load about 260: sccache.rs:175, 'puts is not 2', and --show-stats then showed a new server with 0 requests. Not reproduced and not fixed. Most likely cause (not confirmed): the server reached its 30 s SCCACHE_IDLE_TIMEOUT before the poll of lazy_build read the stats, so the poll found no server; the idle limit is a race with the time of the build on a busy machine"
+    - "SliceFS: the publish rename of a pack and the lease renew rename take seconds beside a flush storm (upstream speed)"
