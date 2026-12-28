@@ -33,8 +33,8 @@ const REGIONS: [&str; 8] = [
 const KINDS: [&str; 7] = ["decode", "check", "copy", "io", "crc", "alloc", "other"];
 
 /// Leaves where a thread waits; their samples are idle and not in the region shares.
-/// `__fcntl` is the kernel wait of `File::sync_all` (F_FULLFSYNC), and `__psynch_mutexwait` is a
-/// lock wait.
+/// `__fcntl` matches all `fcntl` calls; in the samples almost all of them are the F_FULLFSYNC wait
+/// of `File::sync_all`. `__psynch_mutexwait` is a lock wait.
 const IDLE: [&str; 11] = [
     "__psynch_cvwait",
     "__psynch_mutexwait",

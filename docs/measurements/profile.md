@@ -177,7 +177,7 @@ Mean per hit (elapsed time, from the server log and the stage records):
 | Unpack in sccache | `other` | 482 | 3.2 | 4.2 |
 | Output write | `extract`: sccache writes the outputs of the hit | 493 | 8.6 | 15.7 |
 
-The sampled shares of the server itself (one `sample`, 30 s from 10 s after the start; shares of a sampling profile, not timed stages) are: store read 38.3%, `key` 31.7%, `other` 21.2%, `extract` 8.7% and `index` 0.1% of 2,101 busy samples. The split counts 863 lock waits (`__psynch_mutexwait`) and 77 `fcntl` waits as idle; before this rule they were busy samples, almost all in `other` (then 45% of 3,041 busy samples). 281 samples in `other` and `key` start the rustc runs (`posix_spawn`).
+The sampled shares of the server itself (one `sample`, 30 s from 10 s after the start; shares of a sampling profile, not timed stages) are: store read 38.3%, `key` 31.7%, `other` 21.2%, `extract` 8.7% and `index` 0.1% of 2,101 busy samples. The split counts 863 lock waits (`__psynch_mutexwait`) and 77 samples in `fcntl` (76 of them in `File::sync_all`) as idle; before this rule they were busy samples, almost all in `other` (then 45% of 3,041 busy samples). 281 samples in `other` and `key` start the rustc runs (`posix_spawn`).
 
 - The largest part of a Rust hit is the dep-info rustc run: 268 ms of the 273 ms of the key.
 - The Rust stages of the key run at the same time (`try_join!`), so the dep-info run, the file-names run and the extern hashing (268, 92 and 34 ms) do not add up to the key time; the key waits for the longest stage.
@@ -187,4 +187,4 @@ The sampled shares of the server itself (one `sample`, 30 s from 10 s after the 
 
 ## Known limit (not fixed)
 
-In profile mode the `cc` crate does not send C compiles through the wrapper, because the file name of the wrapper is `client-time.sh`, not `sccache`. So the SliceFS warm build has 494 hits against 565 in the matrix, and the time per hit in this report is not the same measure as the time per hit in the matrix.
+In profile mode the `cc` crate does not send C compiles through the wrapper, because the file name of the wrapper is `client-time.sh`, not `sccache`. This is the most likely cause of 494 hits in the SliceFS warm build against 565 in the matrix, and the time per hit in this report is not the same measure as the time per hit in the matrix.
