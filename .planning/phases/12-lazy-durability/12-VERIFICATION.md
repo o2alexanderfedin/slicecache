@@ -1,18 +1,23 @@
 ---
 phase: 12-lazy-durability
 verified: 2026-12-28T20:30:00Z
-status: gaps_found
-score: 8/9 must-haves verified
+status: passed
+score: 9/9 must-haves verified
 covered_files: [".planning/phases/12-lazy-durability/12-01-PLAN.md", ".planning/phases/12-lazy-durability/12-01-SUMMARY.md", ".planning/phases/12-lazy-durability/12-02-PLAN.md", ".planning/phases/12-lazy-durability/12-02-SUMMARY.md", ".planning/phases/12-lazy-durability/12-03-PLAN.md", ".planning/phases/12-lazy-durability/12-03-SUMMARY.md", ".planning/phases/12-lazy-durability/12-04-PLAN.md", ".planning/phases/12-lazy-durability/12-04-SUMMARY.md", ".planning/phases/12-lazy-durability/12-05-PLAN.md", ".planning/phases/12-lazy-durability/12-05-SUMMARY.md", ".planning/phases/12-lazy-durability/12-06-PLAN.md", ".planning/phases/12-lazy-durability/12-06-SUMMARY.md", ".planning/phases/12-lazy-durability/12-07-PLAN.md", ".planning/phases/12-lazy-durability/12-07-SUMMARY.md", "README.md", "crates/slicecache-api/src/lib.rs", "crates/slicecache-core/src/commit.rs", "crates/slicecache-core/src/engine.rs", "crates/slicecache-core/src/evict.rs", "crates/slicecache-core/src/fetch.rs", "crates/slicecache-core/src/lib.rs", "crates/slicecache-core/src/mem.rs", "crates/slicecache-core/tests/engine.rs", "crates/slicecache-core/tests/timings.rs", "crates/slicecache-store-slicefs/src/folder.rs", "crates/slicecache-store-slicefs/src/lib.rs", "crates/slicecache-store-slicefs/tests/engine.rs", "crates/slicecache-store-slicefs/tests/reopen.rs", "crates/slicecache-store-slicefs/tests/store.rs", "crates/slicecache/src/compiler_version.rs", "crates/slicecache/src/config.rs", "crates/slicecache/src/cpp_paths.rs", "crates/slicecache/src/daemon.rs", "crates/slicecache/src/late_cache.rs", "crates/slicecache/src/lib.rs", "crates/slicecache/src/pending_log.rs", "crates/slicecache/src/sccache_main.rs", "crates/slicecache/src/setup.rs", "crates/slicecache/tests/ccache.rs", "crates/slicecache/tests/ccache_faults.rs", "crates/slicecache/tests/common/cpp.rs", "crates/slicecache/tests/common/mod.rs", "crates/slicecache/tests/config.rs", "crates/slicecache/tests/cpp.rs", "crates/slicecache/tests/durability.rs", "crates/slicecache/tests/help.rs", "crates/slicecache/tests/sccache.rs", "crates/slicecache/tests/setup.rs", "crates/slicecache/tests/share_target.rs", "crates/slicecache/tests/stats.rs", "crates/slicecache/tests/timings.rs", "docs/cpp.md", "docs/durability.md", "docs/measurements/durability.md", "docs/measurements/profile.md", "docs/setup.md", "scripts/measure/cmake-front.sh", "scripts/measure/fsync-bench.py", "scripts/measure/lazy-miss.py", "scripts/measure/lib.sh", "scripts/measure/rust-matrix.sh"]
 covered_digest: "v4:sha256:4d2c0f1cac1d7fe79d1f29fa4ae3677eb45d83477180e7c4e43cb81fb778c751"
 behavior_unverified: 0
-overrides_applied: 1
+overrides_applied: 2
 overrides:
   - must_have: "The sync mode is set in the config. The default for each OS comes from measured numbers, and Linux fsync is measured before its default is set"
     reason: "Owner decision 2026-12-27 (12-CONTEXT.md, REQUIREMENTS.md DUR-04 as revised by commit a32f9f3): the default is lazy on every OS. macOS and Linux were measured, and Linux was measured (d96d4ce, 21:56) before its default was set (3a42277, 22:23). Other systems get lazy with no number of their own, because a lost put is only a miss."
     accepted_by: "owner (Alex Fedin), recorded in 12-CONTEXT.md"
     accepted_at: "2026-12-27T00:00:00Z"  # the records give the date only; the time of day is not recorded
-gaps:
+  - must_have: "Plan 12-07: README lists the three settings with their flag, variable, file key and per-OS default"
+    reason: "README stays short. docs/setup.md holds the one settings table, and tests/help.rs keeps it equal to --help of every command; README links to it (README.md:123). A second copy in README would drift."
+    accepted_by: "owner (Alex Fedin), dialog answer 'Keep README short' on 2026-12-28"
+    accepted_at: "2026-12-28T00:00:00Z"
+gaps: []
+old_gaps:
   - truth: "Plan 12-07: README lists the three settings with their flag, variable, file key and per-OS default"
     status: failed
     reason: "README has one link line only (README.md:123). The rows are in docs/setup.md (Settings) and docs/durability.md:24-28. 12-07-SUMMARY lists this as deviation 2 and 'To confirm' item 2, and no owner record accepts it."
@@ -27,7 +32,7 @@ gaps:
 
 **Phase Goal:** A miss and a peer hit no longer wait for the disk sync. A crash can lose an entry, but slicecache never serves wrong or partial bytes.
 **Verified:** 2026-12-28T20:30:00Z, at 4acc5dd on `feature/phase-12-lazy-durability`
-**Status:** gaps_found (all roadmap success criteria hold; one plan-level doc truth of 12-07 fails: the README rows, which an owner override can close)
+**Status:** passed (all roadmap success criteria hold; the 12-07 README rows are closed by an owner override of 2026-12-28)
 **Re-verification:** No. This is the first verification.
 
 ## Tests run by the verifier
@@ -56,7 +61,7 @@ The task allowed the two unit test commands. I also ran some integration tests b
 | 6 | Goal: a peer hit no longer waits for the disk sync. | VERIFIED | `fetch.rs:117` calls `commit_blob(.., Origin::Copy)`, which goes through the same lazy branch. Tests passed: `tests/engine.rs:1127` `a_lazy_peer_copy_is_a_hit_before_its_sync` (store syncs held; the get gives the bytes and `entries` is 0) and `:1031` `a_lazy_engine_serves_its_puts_and_peer_copies_before_their_sync` (0 syncs before the stop). Phase 14 covers further peer-path speed work. |
 | 7 | Quick task: precedence is flag > env > file > default. | VERIFIED | `config.rs:571-596` uses `args.x.or(file.x)`, and clap fills `args` from the flag, then from `env`. Tests passed: `tests/config.rs:21` `flag_wins_over_environment_over_file_over_default` (real binary); `tests/config.rs:158` `timings_from_the_file_is_used_and_the_variable_and_the_flag_win`; unit tests `config_the_durability_flag_wins_over_the_file` and `config_the_sync_numbers_of_the_file_reach_lazy_mode`. For the settings with no flag, the variable wins over the file (`config.rs:269-271`, the help header). |
 | 8 | Quick task: `--help` and the config file show every setting. | VERIFIED | `tests/help.rs:110` (passed) parses the Settings table of `docs/setup.md`. For `--help` and for each of the six subcommands, it checks that each row has its flag, variable, `[key in the file: ..]` and `[default: ..]`, and that each `SLICECACHE_*` name in a help is in the table. Unit tests `each_setting_has_a_key_in_the_file_or_a_reason` and `each_setting_is_passed_to_the_server_of_the_helper_or_not_on_purpose` passed. The settings with no flag are in `config.rs:226-252` (`NO_FLAG`) and `settings_help` (`config.rs:268-290`). |
-| 9 | Plan 12-07 truth: "README lists the three settings with their flag, variable, file key and per-OS default." | FAILED | README has one link line (`README.md:123`) that names `SLICECACHE_DURABILITY` and the default `lazy`. The rows are in `docs/setup.md` (Settings) and `docs/durability.md:24-28`. Recorded as deviation 2 and "To confirm" item 2 in 12-07-SUMMARY, with no owner acceptance. The deviation looks intentional: see the override suggestion in the Gaps Summary. |
+| 9 | Plan 12-07 truth: "README lists the three settings with their flag, variable, file key and per-OS default." | PASSED (override) | README has one link line (`README.md:123`) that names `SLICECACHE_DURABILITY` and the default `lazy`. The rows are in `docs/setup.md` (Settings) and `docs/durability.md:24-28`. Recorded as deviation 2 and "To confirm" item 2 in 12-07-SUMMARY, with no owner acceptance. The deviation looks intentional: see the override suggestion in the Gaps Summary. |
 
 **Score:** 8/9 truths verified (1 of them by override). 0 are present but behavior-unverified. 1 failed (a doc placement of plan 12-07).
 
