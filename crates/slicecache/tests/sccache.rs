@@ -171,6 +171,16 @@ impl Project {
         panic!("{name} is not {wanted}: {}", self.show_stats());
     }
 
+    /// Start a server, after the end of the one before it, and wait until its store is open:
+    /// only then does `slicecache stats` answer. A get before that is a miss (late_cache.rs),
+    /// and on a loaded machine the open took 8 s, longer than the 5 s that a get waits for it.
+    fn start_server(&self) {
+        let lock = self.sandbox.path("store/daemon.lock");
+        common::wait_for_unlock(&lock).unwrap();
+        assert!(self.sccache("--start-server").status.success());
+        self.stats("puts", 0);
+    }
+
     fn show_stats(&self) -> String {
         String::from_utf8(self.sccache("--show-stats").stdout).unwrap()
     }
@@ -460,6 +470,7 @@ fn entries_survive_the_end_of_the_server() {
     project.clean_build();
     project.stats("puts", 2);
     assert!(project.sccache("--stop-server").status.success());
+    project.start_server();
     project.clean_build();
     assert_eq!(project.stats("hits", 2)["puts"], 0);
 }
@@ -499,6 +510,7 @@ fn a_killed_server_does_not_stop_a_build() {
         .args(["-c", "kill -9 $(lsof -t \"$0\")", &text(&socket)])
         .status();
     assert!(killed.unwrap().success());
+    project.start_server();
     project.clean_build();
     project.stats("hits", 2);
 }
