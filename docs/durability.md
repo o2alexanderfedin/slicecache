@@ -23,13 +23,30 @@ When the number of waiting puts reaches 4 times the limit, a put waits for the s
 
 | Setting | Flag | Variable | Key in the file | Default |
 |---|---|---|---|---|
-| Sync mode: `immediate` or `lazy` | `--durability MODE` | `SLICECACHE_DURABILITY` | `durability` | `immediate` |
+| Sync mode: `immediate` or `lazy` | `--durability MODE` | `SLICECACHE_DURABILITY` | `durability` | macOS and Linux: `lazy`. Other systems: `immediate` |
 | Lazy mode: the longest time in milliseconds from the first put of a batch to its sync | `--sync-interval-ms MS` | `SLICECACHE_SYNC_INTERVAL_MS` | `sync_interval_ms` | 1000 |
 | Lazy mode: a batch syncs at once when this many puts wait for it | `--sync-max-pending N` | `SLICECACHE_SYNC_MAX_PENDING` | `sync_max_pending` | 256 |
 
-Today the default is `immediate` on all systems.
-
 The mode is a setting of the process that serves the store, not of one put. All front ends of that process use the same mode. The slicecache daemon serves `slicecache put` and `get` and the ccache helper. The sccache server is a process of its own: it reads the same settings when it starts, and its mode applies to its compiles and to `slicecache put` while it runs.
+
+## Default per OS
+
+The default is `lazy` on macOS and on Linux. On other systems it is `immediate`, because no sync time is measured for them.
+
+The owner of the project decided this on 2026-12-27, with this reason: "on different hardware it can be quite beneficial, while for cache we do not care that much to store reliably."
+
+The measured time of one group sync (one pack write and one index commit):
+
+| System | Median of one group sync | Disk |
+|---|---|---|
+| macOS | 82.47 ms | internal APFS disk, `F_FULLFSYNC` |
+| Linux | 11.55 ms | OrbStack VM on a Mac, btrfs, `fsync` |
+
+The Linux number is from a virtual disk, not from a bare-metal disk. Other Linux disks can give very different numbers. The method and all numbers are in [measurements/durability.md](measurements/durability.md).
+
+A lazy put that a crash loses is only a miss. The build makes the entry again, and `lost_puts` counts the loss. No crash makes the cache give wrong bytes.
+
+To keep the old behavior (each put waits for its sync), set `durability = "immediate"` in the config file, or `SLICECACHE_DURABILITY=immediate`, or `--durability immediate`.
 
 ## What happens at each event
 

@@ -16,6 +16,7 @@ A put answers the client before the disk sync. Data is written to the store firs
 ### Owner decisions (from milestone setup, 2026-12-25)
 - CORE-05 is relaxed for the index under SIGKILL: an acknowledged put can lose its index entry and is then a miss. A graceful stop still syncs everything (option B of research decision 4)
 - redb `Durability::None` is not used for acknowledged puts
+- Owner decision 2026-12-27 (plan 12-07): the default durability is `lazy` on both macOS and Linux; other systems stay `immediate` (as plan 12-07 says). Reason in the owner's words: "on different hardware it can be quite beneficial, while for cache we do not care that much to store reliably." A lost put is only a miss (counted in `lost_puts`); `durability = "immediate"` / `SLICECACHE_DURABILITY=immediate` keeps the old behavior
 - Owner ratified 2026-12-26: [Overwritten key] (a get after a lost newer put may return the older acknowledged entry of the same key) and [Fault reopens] (fault reopens started by SliceFS drop unsynced puts; they are counted in `lost_puts`, always a miss)
 
 ### Decided autonomously

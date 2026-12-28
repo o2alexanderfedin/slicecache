@@ -96,6 +96,9 @@ A flag wins over a variable, a variable wins over the config file, and the confi
 | Port for other machines (UDP and TCP) | `--peer-port PORT` | `SLICECACHE_PEER_PORT` | `peer_port` | any free port |
 | Find machines in the local network | `--mdns BOOL` | `SLICECACHE_MDNS` | `mdns` | `true` |
 | Stage times, one JSON line per get and put (for measurement) | `--timings FILE` | `SLICECACHE_TIMINGS` | - | none: off |
+| Sync mode: `lazy` answers a put before its disk sync, `immediate` after it ([durability](durability.md)) | `--durability MODE` | `SLICECACHE_DURABILITY` | `durability` | macOS and Linux: `lazy`. Other systems: `immediate` |
+| Lazy mode: the longest time in milliseconds from the first put of a batch to its sync | `--sync-interval-ms MS` | `SLICECACHE_SYNC_INTERVAL_MS` | `sync_interval_ms` | 1000 |
+| Lazy mode: a batch syncs at once when this many puts wait for it | `--sync-max-pending N` | `SLICECACHE_SYNC_MAX_PENDING` | `sync_max_pending` | 256 |
 
 The timings file gets one line per request: the stage times in microseconds, the entry length and the hex key. It holds no file contents. See [the profile method](measurements/profile.md) for the fields.
 

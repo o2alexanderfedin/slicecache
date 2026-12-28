@@ -72,6 +72,7 @@ Linux default: lazy
 macOS default: lazy
 
 - The Linux group median (11.55 ms) is at least 10 ms, so the rule gives lazy for Linux. The margin is small (1.55 ms), and the p95 is large (93 ms).
+- On 2026-12-27 the owner of the project set `lazy` as the default on Linux and on macOS, also for a reason other than this rule: a lost put is only a miss. So a new Linux number below 10 ms does not change the default by itself. See [durability.md](../durability.md#default-per-os).
 - The macOS group median (82.47 ms) is much more than the about 21 ms per sync that 12-CONTEXT.md used for its macOS choice. Each `F_FULLFSYNC` here costs about 20 ms, and one group has four of them (file, folder, two data syncs).
 
 ## Caveats
