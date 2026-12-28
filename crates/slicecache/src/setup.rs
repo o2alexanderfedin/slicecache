@@ -844,6 +844,10 @@ mod tests {
             "helper",
             &format!("echo \"[$HOME][$CARGO][$CRSH_IPC_ENDPOINT][$*]\" >> '{m}'; exit 2"),
         );
+        // The first exec of a new file can take longer than the limit on a busy Mac; this
+        // test checks what `warm` runs, not that time.
+        crate::compiler_version::tests::first_run(&helper, "first");
+        std::fs::remove_file(&marker).unwrap();
         let warmed = warm(&helper, &["--version"], after(Duration::from_secs(30)));
         assert!(
             matches!(warmed, Warm::Ended(s) if s.code() == Some(2)),

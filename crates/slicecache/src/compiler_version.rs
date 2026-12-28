@@ -385,4 +385,29 @@ pub(crate) mod tests {
             .unwrap();
         assert!(child.wait().unwrap().success());
     }
+
+    /// Run the new `program` one time with `arg` and no variables, and wait for its end, so
+    /// that its next start is fast: macOS checks a new program file at its first exec, and on
+    /// a busy machine that took more than 30 s. The program may fail. On Linux, a file that a
+    /// test just wrote can be busy for a short time (see [`write_program`]): try again.
+    pub(crate) fn first_run(program: &Path, arg: &str) {
+        let limit = Instant::now() + Duration::from_secs(10);
+        loop {
+            let ran = Command::new(program)
+                .arg(arg)
+                .env_clear()
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            match ran {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    assert!(Instant::now() < limit, "{} stays busy", program.display());
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("{} does not start: {e}", program.display()),
+                Ok(_) => return,
+            }
+        }
+    }
 }
