@@ -45,7 +45,7 @@ Audit: [v1.1-MILESTONE-AUDIT.md](milestones/v1.1-MILESTONE-AUDIT.md) (passed: 24
 
 **Milestone Goal:** Make slicecache much faster on cache hits and on misses, for C/C++ and Rust, with no loss of correctness. The main work is direct mode: a C/C++ hit that does not run the preprocessor, as in stock sccache and ccache. Measurement comes first, and a speed gain counts only if the speed matrix shows it at default settings. Output clone and hard link are deferred (OUT-01).
 
-- [ ] **Phase 11: Measurement and Profile** - A timing harness with stages; the abseil cold gap, the clang2rust large-entry hit and the Rust hit are explained
+- [x] **Phase 11: Measurement and Profile** - A timing harness with stages; the abseil cold gap, the clang2rust large-entry hit and the Rust hit are explained (completed 2026-12-27)
 - [ ] **Phase 12: Lazy Durability** - A put answers before the disk sync; a stop syncs first; a crash can lose an entry but never serve wrong bytes
 - [ ] **Phase 13: Local Direct Mode** - A C/C++ hit skips the preprocessor on the same machine, behind a switch, with correctness tests and a verify mode
 - [ ] **Phase 14: Peer Fetch Path** - A peer hit reaches the compiler before the local sync; no double write or double check; a deadline and a breaker per peer
@@ -67,16 +67,16 @@ Audit: [v1.1-MILESTONE-AUDIT.md](milestones/v1.1-MILESTONE-AUDIT.md) (passed: 24
   4. The clang2rust warm hit (about 1.23 s of server time for an entry of about 16 MiB) is split into read, check, decode and write times
   5. The Rust warm hit on SliceFS is split into dep-info runs, input hashing and store time
 
-**Plans**: 7 plans
+**Plans**: 7/7 plans complete
 
 Plans:
-- [ ] 11-01-PLAN.md — Stage records: `SLICECACHE_TIMINGS` writer, injected `Timings` part, get lookup and read (tracer)
-- [ ] 11-02-PLAN.md — Stage records: body, peer, write and sync stages and all outcomes
-- [ ] 11-03-PLAN.md — Fork stage log lines and `slicecache-measure profile-build` (log join, CPU split, sample split)
-- [ ] 11-04-PLAN.md — Load rule, measurement gate, client CPU wrapper, method and decision rule in docs/measurements/profile.md
-- [ ] 11-05-PLAN.md — Harness profile mode, hit-set steps, `profile.sh` driver, tiny smoke run
-- [ ] 11-06-PLAN.md — The one abseil cold pair and its verdict (MEAS-02)
-- [ ] 11-07-PLAN.md — Warm clang2rust hit set and warm SliceFS build, with their splits (MEAS-03, MEAS-04)
+- [x] 11-01-PLAN.md — Stage records: `SLICECACHE_TIMINGS` writer, injected `Timings` part, get lookup and read (tracer)
+- [x] 11-02-PLAN.md — Stage records: body, peer, write and sync stages and all outcomes
+- [x] 11-03-PLAN.md — Fork stage log lines and `slicecache-measure profile-build` (log join, CPU split, sample split)
+- [x] 11-04-PLAN.md — Load rule, measurement gate, client CPU wrapper, method and decision rule in docs/measurements/profile.md
+- [x] 11-05-PLAN.md — Harness profile mode, hit-set steps, `profile.sh` driver, tiny smoke run
+- [x] 11-06-PLAN.md — The one abseil cold pair and its verdict (MEAS-02)
+- [x] 11-07-PLAN.md — Warm clang2rust hit set and warm SliceFS build, with their splits (MEAS-03, MEAS-04)
 
 **Notes**: Run only the builds that the plan needs. The Linux `fsync` measurement belongs to Phase 12 (DUR-04).
 
@@ -182,7 +182,7 @@ Phases execute in numeric order: 11 → 12 → 13 → 14 → 15 → 16 → 17. P
 
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
-| 11. Measurement and Profile | v1.2 | 0/TBD | Not started | - |
+| 11. Measurement and Profile | v1.2 | 7/7 | Complete    | 2026-12-27 |
 | 12. Lazy Durability | v1.2 | 0/TBD | Not started | - |
 | 13. Local Direct Mode | v1.2 | 0/TBD | Not started | - |
 | 14. Peer Fetch Path | v1.2 | 0/TBD | Not started | - |

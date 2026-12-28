@@ -140,3 +140,31 @@ fn profile_build_refuses_records_of_another_version() {
     let err = String::from_utf8_lossy(&output.stderr);
     assert!(err.contains("version"), "{err}");
 }
+
+/// A build with no sccache server (no cache, or ccache) has no log: the profile then has only
+/// the CPU split of its time files.
+#[test]
+fn profile_build_runs_without_a_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let build_time = write(d, "build.time", "real 10.00\nuser 6.00\nsys 1.00\n");
+    let out = d.join("p.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_slicecache-measure"))
+        .arg("profile-build")
+        .arg("--build-time")
+        .arg(&build_time)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let p: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(p["valid"], true, "{p}");
+    assert_eq!(p["compiles"]["count"], 0);
+    assert!((p["cpu"]["build_s"].as_f64().unwrap() - 7.0).abs() < 1e-6);
+    assert!(p["cpu"]["server_total_s"].is_null());
+}

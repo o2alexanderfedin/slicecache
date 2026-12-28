@@ -7,7 +7,6 @@ use common::{Sandbox, xorshift};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::Duration;
 
 const MIB: usize = 1024 * 1024;
 
@@ -36,18 +35,6 @@ fn lines(file: &Path, op: &str) -> Vec<Value> {
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap());
     lines.filter(|line| line["op"] == op).collect()
-}
-
-/// Wait at most 5 s until `file` has at least `count` lines of `op`.
-fn wait_for(file: &Path, op: &str, count: usize) -> Vec<Value> {
-    for _ in 0..100 {
-        let lines = lines(file, op);
-        if lines.len() >= count {
-            return lines;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("{} has fewer than {count} {op} lines", file.display());
 }
 
 /// The one line of `lines` for `key`.
@@ -90,9 +77,10 @@ fn timings_a_get_through_the_daemon_writes_one_line_with_its_stages() {
     daemon.put("k1", &bytes);
     assert!(daemon.get("k1").as_ref() == Some(&bytes));
     assert_eq!(daemon.get("unknown"), None);
-    let gets = wait_for(&file, "get", 2);
-    let puts = wait_for(&file, "put", 1);
-    daemon.terminate();
+    // The daemon writes every record before it ends: one read after its end, no wait.
+    assert!(daemon.terminate().success());
+    let (gets, puts) = (lines(&file, "get"), lines(&file, "put"));
+    assert_eq!(gets.len(), 2, "{gets:?}");
 
     // A hit is written when its body ends, so the order of the lines is not fixed.
     let (hit, miss) = (line_of(&gets, "k1"), line_of(&gets, "unknown"));
@@ -234,14 +222,37 @@ fn rustup_home() -> PathBuf {
     std::env::var_os("RUSTUP_HOME").map_or_else(home, PathBuf::from)
 }
 
+/// The sum of the counts of `name` in `sccache --show-stats --stats-format=json`.
+fn stats_sum(stats: &Value, name: &str) -> u64 {
+    let counts = stats["stats"][name]["counts"].as_object();
+    counts.map_or(0, |counts| counts.values().filter_map(Value::as_u64).sum())
+}
+
 #[test]
 fn timings_the_sccache_server_writes_a_line_per_get() {
     let project = Project::new();
     project.build();
-    let lines = wait_for(&project.timings(), "get", 1);
-    for line in &lines {
+    let stats = project
+        .command(env!("CARGO_BIN_EXE_sccache"))
+        .args(["--show-stats", "--stats-format=json"])
+        .output()
+        .unwrap();
+    let stats: Value = serde_json::from_slice(&stats.stdout).unwrap();
+    let lookups = stats_sum(&stats, "cache_hits") + stats_sum(&stats, "cache_misses");
+    assert!(lookups > 0, "{stats}");
+    // The server writes every record before it ends: one read after its end, no wait.
+    assert!(project.sccache("--stop-server").status.success());
+    common::wait_for_unlock(&project.sandbox.path("store/daemon.lock")).unwrap();
+    let sccache = |line: &Value| line["ns"] == "sccache-plain" || line["ns"] == "sccache-zstd";
+    let gets: Vec<Value> = lines(&project.timings(), "get")
+        .into_iter()
+        .filter(sccache)
+        .collect();
+    for line in &gets {
         assert_fields(line);
     }
-    let sccache = |line: &&Value| line["ns"] == "sccache-plain" || line["ns"] == "sccache-zstd";
-    assert!(lines.iter().any(|line| sccache(&line)), "{lines:?}");
+    // A get before the store is open is a miss with no record (late_cache.rs), so the lines
+    // can be fewer than the lookups, never more.
+    assert!(!gets.is_empty(), "no get line");
+    assert!(gets.len() as u64 <= lookups, "{} > {lookups}", gets.len());
 }

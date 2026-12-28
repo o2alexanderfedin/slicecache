@@ -33,8 +33,13 @@ const REGIONS: [&str; 8] = [
 const KINDS: [&str; 7] = ["decode", "check", "copy", "io", "crc", "alloc", "other"];
 
 /// Leaves where a thread waits; their samples are idle and not in the region shares.
-const IDLE: [&str; 8] = [
+/// `__fcntl` matches all `fcntl` calls; in the samples almost all of them are the F_FULLFSYNC wait
+/// of `File::sync_all`. `__psynch_mutexwait` is a lock wait.
+const IDLE: [&str; 11] = [
     "__psynch_cvwait",
+    "__psynch_mutexwait",
+    "__fcntl",
+    "semaphore_wait_trap",
     "kevent",
     "__semwait",
     "mach_msg",
@@ -62,7 +67,8 @@ fn region_of(frame: &str) -> Option<usize> {
         "store_write"
     } else if has("ActionCache") {
         "index"
-    } else if has("generate_hash_key") {
+    } else if has("generate_hash_key") || (has("Digest") && has("update_from_file")) {
+        // The file hashing of a key runs on the blocking pool, without generate_hash_key above.
         "key"
     } else if has("extract_objects") {
         "extract"
@@ -315,6 +321,31 @@ Sort by top of stack, same collapsed (when >= 5):
         assert_eq!(s["kinds"]["decode"], 5);
         assert_eq!(s["kinds"]["alloc"], 3);
         assert_eq!(s["kinds"]["other"], 2);
+    }
+
+    #[test]
+    fn sample_semaphore_wait_is_idle_and_file_digest_is_key_in_v0_names() {
+        // `sample` prints Rust v0 names mangled. The file hashing of a key runs on the tokio
+        // blocking pool, so generate_hash_key is not its ancestor; Digest::update_from_file is.
+        let text = "Call graph:\n    10 Thread_1\n    + 10 a  (in x)\n    +   4 semaphore_wait_trap  (in libsystem_kernel.dylib) + 10  [0x1]\n    +   6 _RNvMNtCsiHqlOmTX6ou_7sccache4utilNtB2_6Digest16update_from_file  (in sccache) + 1  [0x2]\n    +     5 read  (in libsystem_kernel.dylib) + 10  [0x3]\n";
+        let s = split(text).unwrap();
+        assert_eq!(s["idle"], 4);
+        assert_eq!(s["busy"], 6);
+        assert_eq!(s["regions"]["key"]["samples"], 6);
+        assert_eq!(s["regions"]["key"]["kinds"]["io"], 5);
+    }
+
+    #[test]
+    fn sample_fcntl_and_mutex_waits_are_idle_in_every_region() {
+        // `File::sync_all` waits in `__fcntl` (F_FULLFSYNC) under the store sync and under the
+        // index commit; a thread that waits for a lock sits in `__psynch_mutexwait`.
+        let text = "Call graph:\n    20 Thread_1\n    + 20 a  (in x)\n    +   8 _$LT$s..Store$u20$as$u20$api..ChunkStore$GT$::sync::h1  (in x)\n    +   ! 6 __fcntl  (in libsystem_kernel.dylib) + 10  [0x1]\n    +   ! 2 blake3_x  (in x)\n    +   5 _$LT$s..Index$u20$as$u20$api..ActionCache$GT$::put::h2  (in x)\n    +   ! 4 __fcntl  (in libsystem_kernel.dylib) + 10  [0x2]\n    +   ! 1 write  (in libsystem_kernel.dylib) + 10  [0x3]\n    +   7 _pthread_mutex_firstfit_lock_wait  (in libsystem_pthread.dylib) + 1  [0x4]\n    +     7 __psynch_mutexwait  (in libsystem_kernel.dylib) + 10  [0x5]\n";
+        let s = split(text).unwrap();
+        assert_eq!(s["idle"], 17);
+        assert_eq!(s["busy"], 3);
+        assert_eq!(s["regions"]["sync"]["samples"], 2);
+        assert_eq!(s["regions"]["index"]["samples"], 1);
+        assert_eq!(s["regions"]["other"]["samples"], 0);
     }
 
     #[test]

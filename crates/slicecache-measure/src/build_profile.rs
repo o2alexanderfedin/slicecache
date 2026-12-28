@@ -50,10 +50,10 @@ const SCCACHE_NAMESPACES: [&str; 2] = ["sccache-plain", "sccache-zstd"];
 /// The stage record format version that this parser reads.
 const RECORD_VERSION: u64 = 1;
 
-/// The inputs of one profile. Only the log is required.
+/// The inputs of one profile. All are optional.
 #[derive(Debug, Default)]
 pub struct Inputs {
-    /// The sccache log of the server.
+    /// The sccache log of the server; empty for a build with no sccache server.
     pub log: String,
     /// The JSONL stage records of `SLICECACHE_TIMINGS` (format version 1).
     pub timings: Option<String>,
@@ -98,6 +98,13 @@ pub fn parse_duration_us(text: &str) -> Option<u64> {
         micros.push('0');
     }
     Some(secs.parse::<u64>().ok()? * 1_000_000 + micros.parse::<u64>().ok()?)
+}
+
+/// True when a log duration `<secs>.<frac> s` has at least 6 fraction digits.
+fn in_micros(text: &str) -> bool {
+    text.strip_suffix(" s")
+        .and_then(|n| n.split_once('.'))
+        .is_some_and(|(_, frac)| frac.len() >= 6)
 }
 
 /// Parse a `ps -o cputime=` text `[[dd-]hh:]mm:ss.ss` to seconds.
@@ -202,6 +209,7 @@ pub fn profile(inputs: &Inputs) -> Result<Value> {
         }
     }
     let mut joined_compiles = 0usize;
+    let mut other_below_resolution = 0usize;
     for (compile, recs) in parsed.compiles.iter().zip(&joined) {
         if recs.is_empty() {
             continue;
@@ -221,13 +229,19 @@ pub fn profile(inputs: &Inputs) -> Result<Value> {
             .filter(|r| r.op == Op::Get)
             .map(|r| r.total_us)
             .sum();
+        // A hit time in whole milliseconds (`fmt_duration_as_secs` of the fork) minus a get
+        // time in microseconds is mostly the cut of the hit time: left out and counted.
         let hit_us = compile.stage(Stage::Hit);
         if let (Outcome::Hit, Some(hit_us), true) =
             (outcome, hit_us, recs.iter().any(|r| r.op == Op::Get))
         {
-            let other = hit_us.saturating_sub(get_total);
-            groups.add("hit", Stage::Other, other);
-            groups.add("all", Stage::Other, other);
+            if compile.hit_in_ms {
+                other_below_resolution += 1;
+            } else {
+                let other = hit_us.saturating_sub(get_total);
+                groups.add("hit", Stage::Other, other);
+                groups.add("all", Stage::Other, other);
+            }
         }
     }
 
@@ -248,6 +262,7 @@ pub fn profile(inputs: &Inputs) -> Result<Value> {
             "joined": joined_compiles,
             "ambiguous": parsed.compiles.iter().filter(|c| c.ambiguous).count(),
             "unjoined_records": unjoined,
+            "other_below_resolution": other_below_resolution,
         },
         "stages": groups.finish(),
         "rust": { "dep_info_reused": parsed.dep_info_reused },
@@ -305,7 +320,13 @@ struct Cpu {
     wall_s: Option<f64>,
     build_s: Option<f64>,
     client_s: Option<f64>,
+    /// The files of client times.
     client_files: Option<usize>,
+    /// The client calls in these files.
+    client_calls: Option<usize>,
+    /// The step of the client times (0.01 s with `/usr/bin/time -p`). Each value of a call is
+    /// cut to this step, so `client_s` can be off by up to 2 steps per call.
+    client_resolution_s: Option<f64>,
     build_other_s: Option<f64>,
     server_total_s: Option<f64>,
     server_own_s: Option<f64>,
@@ -330,17 +351,19 @@ fn cpu_split(inputs: &Inputs) -> Result<Cpu> {
         .as_deref()
         .map(parse_cputime)
         .transpose()?;
-    let client = match &inputs.client_times {
+    let (client, client_calls, client_resolution) = match &inputs.client_times {
         Some(texts) => {
-            let mut sum = 0.0;
+            let (mut sum, mut calls, mut step) = (0.0, 0, None::<f64>);
             for (i, text) in texts.iter().enumerate() {
-                sum += TimeFile::parse(text)
-                    .with_context(|| format!("client time file {}", i + 1))?
-                    .cpu();
+                let time =
+                    TimeFile::parse(text).with_context(|| format!("client time file {}", i + 1))?;
+                sum += time.cpu();
+                calls += time.calls;
+                step = Some(step.map_or(time.resolution, |s| s.max(time.resolution)));
             }
-            Some(sum)
+            (Some(sum), Some(calls), step)
         }
-        None => None,
+        None => (None, None, None),
     };
     let build_s = build.as_ref().map(TimeFile::cpu);
     let server_s = server.as_ref().map(TimeFile::cpu);
@@ -350,6 +373,8 @@ fn cpu_split(inputs: &Inputs) -> Result<Cpu> {
         build_s: build_s.map(round),
         client_s: client.map(round),
         client_files: inputs.client_times.as_ref().map(Vec::len),
+        client_calls,
+        client_resolution_s: client_resolution,
         build_other_s: both(build_s, client, |a, b| a - b).map(round),
         server_total_s: server_s.map(round),
         server_own_s: own.map(round),
@@ -358,32 +383,58 @@ fn cpu_split(inputs: &Inputs) -> Result<Cpu> {
     })
 }
 
-/// The output of `/usr/bin/time -p`.
+/// The output of `/usr/bin/time -p`. A file can hold more than one call (`client-time.sh`
+/// appends, and a pid can be used again): the times of all calls add up.
 struct TimeFile {
     real: Option<f64>,
     user: f64,
     sys: f64,
+    /// The number of calls: the `user` lines, which must be as many as the `sys` lines.
+    calls: usize,
+    /// The step of the coarsest `user` or `sys` value, in seconds: 0.01 for the two
+    /// decimals of `/usr/bin/time -p`.
+    resolution: f64,
+}
+
+/// The step of a decimal number as written: 0.01 for `0.00`, 1 for `3`.
+fn step_of(text: &str) -> f64 {
+    let decimals = text.split_once('.').map_or(0, |(_, frac)| frac.len());
+    10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX))
 }
 
 impl TimeFile {
     fn parse(text: &str) -> Result<TimeFile> {
-        let mut values: HashMap<&str, f64> = HashMap::new();
+        let (mut real, mut user, mut sys) = (Vec::new(), Vec::new(), Vec::new());
+        let mut resolution: f64 = 0.0;
         for line in text.lines() {
             let mut words = line.split_whitespace();
-            if let (Some(name @ ("real" | "user" | "sys")), Some(v), None) =
+            if let (Some(name @ ("real" | "user" | "sys")), Some(text), None) =
                 (words.next(), words.next(), words.next())
-                && let Ok(v) = v.parse::<f64>()
+                && let Ok(v) = text.parse::<f64>()
             {
-                values.insert(name, v);
+                match name {
+                    "real" => real.push(v),
+                    "user" => user.push(v),
+                    _ => sys.push(v),
+                }
+                if name != "real" {
+                    resolution = resolution.max(step_of(text));
+                }
             }
         }
-        let (Some(&user), Some(&sys)) = (values.get("user"), values.get("sys")) else {
-            bail!("a time file has no `user` and `sys` lines (expected `/usr/bin/time -p` output)");
-        };
+        if user.is_empty() || user.len() != sys.len() {
+            bail!(
+                "a time file has {} `user` and {} `sys` lines (expected `/usr/bin/time -p` output)",
+                user.len(),
+                sys.len()
+            );
+        }
         Ok(TimeFile {
-            real: values.get("real").copied(),
-            user,
-            sys,
+            real: (!real.is_empty()).then(|| real.iter().sum()),
+            user: user.iter().sum(),
+            sys: sys.iter().sum(),
+            calls: user.len(),
+            resolution,
         })
     }
 
@@ -562,6 +613,8 @@ struct Compile {
     outcome: Option<Outcome>,
     stages: Vec<(Stage, u64)>,
     ambiguous: bool,
+    /// Its "Cache hit in" time has fewer than 6 decimals (whole milliseconds).
+    hit_in_ms: bool,
 }
 
 impl Compile {
@@ -606,7 +659,13 @@ impl Parser {
             if let Some((out, message)) = split_line(line)
                 && let Some(event) = parse_event(message)
             {
+                let hit_in_ms = matches!(event, Event::Stage(Stage::Hit, _))
+                    && match_template(HIT, message).is_some_and(|h| !in_micros(h[0]));
                 parser.event(out, event);
+                // A hit line always leaves its compile open (see `event`).
+                if hit_in_ms && let Some(&i) = parser.open.get(out) {
+                    parser.compiles[i].hit_in_ms = true;
+                }
             }
         }
         parser
@@ -793,15 +852,27 @@ struct Records {
 }
 
 impl Records {
+    /// A last line with no line end that is not a record is a part of a line that a killed
+    /// writer left: it counts as dropped. Any other line that is not a record is an error.
     fn parse(text: &str) -> Result<Records> {
         let mut records = Records::default();
+        let mut cut = 0;
+        let last = text.lines().count();
         for (n, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
             }
             let line_no = n + 1;
-            let raw: RawRecord = serde_json::from_str(line)
-                .with_context(|| format!("stage record line {line_no} is not a record"))?;
+            let raw: RawRecord = match serde_json::from_str(line) {
+                Ok(raw) => raw,
+                Err(_) if line_no == last && !text.ends_with('\n') => {
+                    cut += 1;
+                    continue;
+                }
+                Err(e) => {
+                    return Err(e).context(format!("stage record line {line_no} is not a record"));
+                }
+            };
             if raw.v != RECORD_VERSION {
                 bail!(
                     "stage record line {line_no} has format version {}; this tool reads version {RECORD_VERSION}",
@@ -837,6 +908,7 @@ impl Records {
                 total_us: need(raw.total_us, "total_us")?,
             });
         }
+        records.dropped += cut;
         Ok(records)
     }
 
@@ -917,9 +989,9 @@ mod tests {
             format!("{T} [obj/a.o]: Hash key: abc123"),
             format!("{T} [obj/b.o]: generate_hash_key took 0.020 s"),
             format!("{T} [obj/b.o]: Hash key: def456"),
-            format!("{T} [obj/a.o]: Cache hit in 0.050 s"),
+            format!("{T} [obj/a.o]: Cache hit in 0.050000 s"),
             format!("{T} [obj/a.o]: Extracted outputs in 0.004000 s"),
-            format!("{T} [obj/b.o]: Cache hit in 0.030 s"),
+            format!("{T} [obj/b.o]: Cache hit in 0.030000 s"),
             format!("{T} [obj/b.o]: Extracted outputs in 0.002000 s"),
             "[2026-12-26T01:00:00Z WARN sccache::server] something else".to_string(),
             format!("{T} [obj/c.o]: generate_hash_key took 0.030 s"),
@@ -1065,6 +1137,32 @@ mod tests {
     }
 
     #[test]
+    fn build_profile_other_is_left_out_when_the_hit_time_has_whole_milliseconds() {
+        // The fork prints "Cache hit in" with 3 decimals: a hit time cut to whole ms minus a
+        // get time in us is not a real stage.
+        let coarse = log()
+            .replace("Cache hit in 0.050000 s", "Cache hit in 0.050 s")
+            .replace("Cache hit in 0.030000 s", "Cache hit in 0.030 s");
+        let p = run(&Inputs {
+            log: coarse,
+            ..with_records()
+        });
+        assert!(
+            p["stages"]["hit"]["other"].is_null(),
+            "{}",
+            p["stages"]["hit"]
+        );
+        assert!(p["stages"]["all"]["other"].is_null());
+        assert_eq!(p["compiles"]["other_below_resolution"], 2);
+        // The hit stage itself stays.
+        assert_eq!(p["stages"]["hit"]["hit"]["n"], 2);
+        assert_eq!(
+            run(&with_records())["compiles"]["other_below_resolution"],
+            0
+        );
+    }
+
+    #[test]
     fn build_profile_counts_records_by_op_and_outcome() {
         let p = run(&with_records());
         assert_eq!(p["records"]["gets"], 5);
@@ -1083,6 +1181,29 @@ mod tests {
         };
         let err = profile(&inputs).unwrap_err().to_string();
         assert!(err.contains("version"), "{err}");
+    }
+
+    #[test]
+    fn build_profile_a_cut_last_record_counts_as_dropped() {
+        // A server that was killed can leave a part of its last line, with no line end.
+        let cut = records() + "{\"v\":1,\"op\":\"get\",\"outc";
+        let p = run(&Inputs {
+            timings: Some(cut),
+            stats: Some(stats(4, 1, 1)),
+            ..with_log()
+        });
+        assert_eq!(p["records"]["gets"], 5);
+        assert_eq!(p["records"]["dropped"], 1);
+        assert_eq!(p["invalid_reasons"], json!(["records: dropped"]));
+        // A bad line that has its line end is still refused.
+        let bad = records() + "{\"v\":1,\"op\":\"get\",\"outc\n";
+        assert!(
+            profile(&Inputs {
+                timings: Some(bad),
+                ..with_log()
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -1181,6 +1302,57 @@ mod tests {
         assert!(near(&cpu["compiler_s"], 16.5));
         assert!(near(&cpu["total_s"], 29.0));
         assert_eq!(cpu["client_files"], 2);
+    }
+
+    #[test]
+    fn build_profile_client_cpu_sums_every_call_of_a_file() {
+        // client-time.sh appends: a reused pid gives a file with two calls.
+        let two_calls = "real 0.50\nuser 0.20\nsys 0.10\nreal 0.40\nuser 0.30\nsys 0.05\n";
+        let p = run(&Inputs {
+            build_time: Some("real 10\nuser 6\nsys 1\n".into()),
+            client_times: Some(vec![
+                two_calls.into(),
+                "real 1\nuser 0.10\nsys 0.00\n".into(),
+            ]),
+            ..with_log()
+        });
+        let cpu = &p["cpu"];
+        assert!(
+            (cpu["client_s"].as_f64().unwrap() - 0.75).abs() < 1e-6,
+            "{cpu}"
+        );
+        assert!((cpu["build_other_s"].as_f64().unwrap() - 6.25).abs() < 1e-6);
+        assert_eq!(cpu["client_files"], 2);
+        assert_eq!(cpu["client_calls"], 3);
+    }
+
+    #[test]
+    fn build_profile_reports_the_resolution_of_the_client_times() {
+        let coarse = run(&Inputs {
+            client_times: Some(vec!["real 0.01\nuser 0.00\nsys 0.01\n".into()]),
+            ..with_log()
+        });
+        assert!((coarse["cpu"]["client_resolution_s"].as_f64().unwrap() - 0.01).abs() < 1e-12);
+        // The coarsest value of all files counts.
+        let mixed = run(&Inputs {
+            client_times: Some(vec![
+                "real 0.001\nuser 0.000120\nsys 0.000031\n".into(),
+                "real 0.1\nuser 0.1\nsys 0.0\n".into(),
+            ]),
+            ..with_log()
+        });
+        assert!((mixed["cpu"]["client_resolution_s"].as_f64().unwrap() - 0.1).abs() < 1e-12);
+        assert!(run(&with_log())["cpu"]["client_resolution_s"].is_null());
+    }
+
+    #[test]
+    fn build_profile_a_time_file_with_unequal_user_and_sys_lines_is_refused() {
+        let err = profile(&Inputs {
+            client_times: Some(vec!["real 1\nuser 0.1\nsys 0.1\nuser 0.2\n".into()]),
+            ..with_log()
+        })
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("client time file 1"), "{err:#}");
     }
 
     #[test]

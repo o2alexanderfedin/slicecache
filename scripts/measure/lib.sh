@@ -223,7 +223,11 @@ now_iso() {
 }
 
 load_avg() {
-  sysctl -n vm.loadavg | tr -d '{}' | awk '{$1=$1; print}'
+  if [ -r /proc/loadavg ]; then # Linux
+    awk '{print $1, $2, $3}' /proc/loadavg
+  else
+    sysctl -n vm.loadavg | tr -d '{}' | awk '{$1=$1; print}'
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -231,6 +235,8 @@ load_avg() {
 # Settings (environment, with defaults):
 #   LOAD_START          (24)    a build starts at this 1-minute load or less, or after the wait
 #   GATE_WAIT_MIN       (30)    the gate waits at most this many minutes for the load to fall
+#   MEASURE_NO_LOAD_WAIT (0)    1: never wait for the load (as --no-wait); the owner's decision of
+#                               2026-12-27 for a machine that is always busy (profile.md, "The gate")
 #   LOAD_PAIR_MAX       (8)     the mean loads of the two arms of a pair may differ by this much
 #   MEASURE_QUIET_HOURS (00-06) local hours with no measurement build; "none" turns it off
 # Test inputs (only for test-lib.sh): GATE_PS_FILE, GATE_SELF_PID, GATE_NOW_HM, GATE_LOAD.
@@ -309,23 +315,23 @@ _gate_others() {
 _gate_check_others() {
   local psf="${GATE_PS_FILE:-}" tmp="" others
   if [ -z "$psf" ]; then
-    tmp="$(mktemp -t gate-ps)" || { echo "gate: cannot create a temp file"; return 1; }
+    tmp="$(mktemp "${TMPDIR:-/tmp}/gate-ps.XXXXXX")" || { echo "gate: cannot create a temp file"; return 1; }
     # A plain redirect, not a command substitution: a subshell has the same command line
     # as the script and would match. -ww: do not cut long command lines at the terminal width.
     if ! ps -axww -o pid=,ppid=,command= >"$tmp"; then
-      rm -f "$tmp"
+      rm -f "${tmp:?}"
       echo "gate refused: cannot read the process list"
       return 1
     fi
     psf="$tmp"
   fi
   if [ ! -s "$psf" ]; then
-    [ -n "$tmp" ] && rm -f "$tmp"
+    [ -n "$tmp" ] && rm -f "${tmp:?}"
     echo "gate refused: the process list is empty"
     return 1
   fi
   others="$(_gate_others "$psf" "${GATE_SELF_PID:-$$}")"
-  [ -n "$tmp" ] && rm -f "$tmp"
+  [ -n "$tmp" ] && rm -f "${tmp:?}"
   if [ -n "$others" ]; then
     echo "gate refused: another measurement runs:"
     printf '%s\n' "$others" | sed 's/^/  pid /'
@@ -347,11 +353,13 @@ _gate_above() {
   awk -v l="$1" -v s="$2" 'BEGIN { exit !(l == "" || l + 0 > s + 0) }'
 }
 
-# Minutes of the day of "HH" or "HH:MM".
+# Minutes of the day of "HH" or "HH:MM" (hours 0-23, minutes 0-59).
 _gate_minutes() {
   awk -v t="$1" 'BEGIN {
     if (t !~ /^[0-9][0-9]?(:[0-9][0-9])?$/) exit 1
-    split(t, a, ":"); print (a[1] + 0) * 60 + (a[2] + 0) }'
+    split(t, a, ":")
+    if (a[1] + 0 > 23 || a[2] + 0 > 59) exit 1
+    print (a[1] + 0) * 60 + (a[2] + 0) }'
 }
 
 # measure_gate MINUTES [--no-wait]
@@ -360,7 +368,7 @@ _gate_minutes() {
 # 60 s steps above LOAD_START, then lets the build start at any load); 3. quiet hours, with the
 # time after any wait. The load never makes the gate refuse. The gate never retries a build.
 measure_gate() {
-  local minutes="${1:-}" nowait=0 load start waited=0 maxwait now_hm now q qs qe
+  local minutes="${1:-}" nowait=0 load start waited=0 maxwait now_hm now q qse
   case "$minutes" in
     "" | *[!0-9]*)
       echo "usage: measure_gate MINUTES [--no-wait]   (MINUTES: expected duration of the build)" >&2
@@ -374,8 +382,18 @@ measure_gate() {
       return 2
     fi
   fi
+  # The test hooks GATE_PS_FILE, GATE_SELF_PID, GATE_LOAD and GATE_NOW_HM work only under
+  # test-lib.sh (GATE_TEST=1). A value that is left in the environment must not turn a check off.
+  if [ "${GATE_TEST:-0}" != 1 ]; then
+    unset GATE_PS_FILE GATE_SELF_PID GATE_LOAD GATE_NOW_HM
+  fi
   start="${LOAD_START:-24}"
   maxwait="${GATE_WAIT_MIN:-30}"
+  case "${MEASURE_NO_LOAD_WAIT:-0}" in
+    1 | true | yes) nowait=1 ;;
+    0 | false | no | "") ;;
+    *) echo "gate: MEASURE_NO_LOAD_WAIT='$MEASURE_NO_LOAD_WAIT' is not 1, true or yes; the gate waits for the load" ;;
+  esac
 
   # 1. Other measurements.
   _gate_check_others || return 1
@@ -405,10 +423,10 @@ measure_gate() {
   # 3. Quiet hours, with the time after any wait.
   q="${MEASURE_QUIET_HOURS:-00-06}"
   [ "$q" = "none" ] && return 0
-  qs="$(_gate_minutes "${q%%-*}")" && qe="$(_gate_minutes "${q#*-}")" || {
-    echo "gate refused: MEASURE_QUIET_HOURS='$q' is not HH-HH or HH:MM-HH:MM"
+  if ! qse="$(_gate_quiet "$q")"; then
+    echo "gate refused: MEASURE_QUIET_HOURS='$q' is not HH-HH or HH:MM-HH:MM with two different times (or none)"
     return 1
-  }
+  fi
   if [ -n "${GATE_NOW_HM:-}" ]; then
     now_hm="$GATE_NOW_HM"
     now="$(_gate_minutes "$now_hm")" || { echo "gate refused: GATE_NOW_HM='$now_hm' is not HH:MM"; return 1; }
@@ -417,14 +435,111 @@ measure_gate() {
     now_hm="$(date +%H:%M)"
     now="$(_gate_minutes "$now_hm")"
   fi
-  if awk -v n="$now" -v m="$minutes" -v s="$qs" -v e="$qe" 'BEGIN {
-      if (s == e) exit 1
-      if (e < s) e += 1440
-      for (k = -1; k <= 1; k++)
-        if (n < e + 1440 * k && n + m > s + 1440 * k) exit 0
-      exit 1 }'; then
+  # shellcheck disable=SC2086 # qse is "START END"
+  if _gate_overlaps "$now" "$minutes" $qse; then
     echo "gate refused: quiet hours $q: a build of $minutes minutes from $now_hm local time overlaps them"
     return 1
   fi
   return 0
+}
+
+# _gate_quiet Q: prints "START END" (minutes of the day) of the quiet hours Q (HH-HH or
+# HH:MM-HH:MM). Exactly one dash, two valid times, and start != end; else returns 1.
+_gate_quiet() {
+  local q="$1" qs="" qe=""
+  case "$q" in
+    *-*-* | -* | *-) return 1 ;;
+    *-*) qs="$(_gate_minutes "${q%%-*}")" && qe="$(_gate_minutes "${q#*-}")" || return 1 ;;
+    *) return 1 ;;
+  esac
+  [ "$qs" != "$qe" ] || return 1
+  echo "$qs $qe"
+}
+
+# _gate_overlaps NOW MINUTES START END: true when NOW to NOW + MINUTES (minutes of the day)
+# overlaps START to END, also across 00:00.
+_gate_overlaps() {
+  awk -v n="$1" -v m="$2" -v s="$3" -v e="$4" 'BEGIN {
+    if (e < s) e += 1440
+    for (k = -1; k <= 1; k++)
+      if (n < e + 1440 * k && n + m > s + 1440 * k) exit 0
+    exit 1 }'
+}
+
+# measure_overrun START_HM MINUTES: the check after a build that started at START_HM (local
+# HH:MM) and ran MINUTES minutes. Returns 1 and prints the reason when the build ran into the
+# quiet hours (MEASURE_QUIET_HOURS): its expected minutes were too few, and the driver must stop.
+measure_overrun() {
+  local start q qse
+  q="${MEASURE_QUIET_HOURS:-00-06}"
+  [ "$q" = "none" ] && return 0
+  start="$(_gate_minutes "$1")" || { echo "gate overrun check: start time '$1' is not HH:MM"; return 1; }
+  case "${2:-}" in "" | *[!0-9]*) echo "gate overrun check: minutes '${2:-}' is not a whole number"; return 1 ;; esac
+  qse="$(_gate_quiet "$q")" || { echo "gate overrun check: MEASURE_QUIET_HOURS='$q' is not valid"; return 1; }
+  # shellcheck disable=SC2086 # qse is "START END"
+  if _gate_overlaps "$start" "$2" $qse; then
+    echo "gate overrun: the build from $1 local time ran $2 minutes and ran into the quiet hours $q"
+    return 1
+  fi
+  return 0
+}
+
+# gate_after_build START_HM T0 FILE WHAT: measure_overrun for a build that started at START_HM
+# (local HH:MM) and at epoch second T0. On an overrun it prints the reason, writes it with the
+# UTC time and WHAT (the script and step) to FILE, and returns 1: the caller then starts no
+# further build.
+gate_after_build() {
+  local min out
+  min=$((($(date +%s) - $2 + 59) / 60))
+  out="$(measure_overrun "$1" "$min")" && return 0
+  printf '%s\n' "$out"
+  {
+    printf '%s\n' "$out"
+    echo "time_utc: $(now_iso)"
+    echo "script: $4 (ran; no further build starts)"
+  } >"$3"
+  return 1
+}
+
+# scale_minutes MINUTES K N: the expected minutes of N compiles when MINUTES is the estimate for
+# K of them: ceil(MINUTES * N / K), never below MINUTES. K = 0 keeps MINUTES.
+scale_minutes() {
+  local v
+  for v in "${1:-}" "${2:-}" "${3:-}"; do
+    case "$v" in "" | *[!0-9]*) echo "usage: scale_minutes MINUTES K N (whole numbers)" >&2; return 2 ;; esac
+  done
+  awk -v m="$1" -v k="$2" -v n="$3" 'BEGIN {
+    if (k == 0) { print m; exit }
+    v = m * n / k; c = int(v); if (c < v) c++
+    if (c < m) c = m
+    print c }'
+}
+
+# privacy_scan ROWS SHAS HITS: the check before clang2rust rows go public. Prints the reason and
+# returns 1 when ROWS holds a home path, a commit SHA of SHAS (each line of 7 or more
+# characters: the full SHAs and their 7-character prefixes), or an output name of HITS (the
+# name or its file name). A missing SHAS or HITS file refuses too.
+privacy_scan() {
+  python3 -I - "$1" "$2" "$3" <<'PY'
+import os, sys
+rows, shas, hits = sys.argv[1:4]
+for f in (shas, hits):
+    if not os.path.exists(f):
+        sys.exit("refusing the copy: " + os.path.basename(f) + " is missing")
+text = open(rows).read()
+bad = []
+if "/Users/" in text or "/home/" in text:
+    bad.append("a home path")
+for s in open(shas).read().split():
+    if len(s) >= 7 and s in text:
+        bad.append("a commit SHA")
+        break
+for line in open(hits).read().splitlines():
+    line = line.strip()
+    if line and (line in text or os.path.basename(line) in text):
+        bad.append("a sampled output name")
+        break
+if bad:
+    sys.exit("refusing the copy: " + ", ".join(bad))
+PY
 }

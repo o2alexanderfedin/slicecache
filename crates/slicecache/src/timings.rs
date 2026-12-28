@@ -1,6 +1,7 @@
 //! The stage times of each request, one JSON line per request, in the file that
 //! `SLICECACHE_TIMINGS` names. A thread of its own writes the file, so a request never waits
-//! for it: when the queue is full, the record is dropped and counted.
+//! for it: when the queue is full, the record is dropped and counted. The drop of the writer
+//! waits until the records in the queue are written and flushed.
 
 use rustix::fs::{Mode, OFlags};
 use serde::Serialize;
@@ -11,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// The records that can wait for the writer. A record that does not fit is dropped.
@@ -21,7 +23,10 @@ const VERSION: u32 = 1;
 
 /// Writes each record as one JSON line.
 pub struct JsonlTimings {
-    queue: SyncSender<StageRecord>,
+    /// `None` only in [`Drop::drop`].
+    queue: Option<SyncSender<StageRecord>>,
+    /// The writer thread; `None` only in [`Drop::drop`].
+    writer: Option<JoinHandle<()>>,
     /// The records that were dropped since the start.
     dropped: Arc<AtomicU64>,
 }
@@ -44,10 +49,14 @@ impl JsonlTimings {
         let (queue, records) = sync_channel(capacity);
         let dropped = Arc::new(AtomicU64::new(0));
         let counted = dropped.clone();
-        std::thread::Builder::new()
+        let writer = std::thread::Builder::new()
             .name("slicecache-timings".into())
             .spawn(move || write_all(records, sink, &counted))?;
-        Ok(Arc::new(JsonlTimings { queue, dropped }))
+        Ok(Arc::new(JsonlTimings {
+            queue: Some(queue),
+            writer: Some(writer),
+            dropped,
+        }))
     }
 
     /// The records that were dropped since the start, because the queue was full or the file
@@ -61,8 +70,26 @@ impl JsonlTimings {
 
 impl Timings for JsonlTimings {
     fn record(&self, record: StageRecord) {
-        if self.queue.try_send(record).is_err() {
+        let sent = self
+            .queue
+            .as_ref()
+            .is_some_and(|queue| queue.try_send(record).is_ok());
+        if !sent {
             self.dropped.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+impl Drop for JsonlTimings {
+    /// Close the queue, then wait until the writer has written the records that wait, its
+    /// last dropped line and its flush. Without it, the records of the end of a run are lost
+    /// when the process ends (for example at `sccache --stop-server`).
+    fn drop(&mut self) {
+        drop(self.queue.take()); // the writer ends when the queue is closed and empty
+        if let Some(writer) = self.writer.take()
+            && writer.join().is_err()
+        {
+            tracing::warn!("the writer of the stage times failed at its end");
         }
     }
 }
@@ -244,6 +271,35 @@ mod tests {
             assert_eq!(line["op"], "get");
         }
         assert_eq!(lines[1 + CAPACITY], r#"{"v":1,"op":"dropped","count":10}"#);
+    }
+
+    /// A sink that is slow on each write.
+    struct Slow(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Slow {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(200));
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn timings_a_drop_waits_until_every_record_is_written() {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let timings = JsonlTimings::start(Box::new(Slow(out.clone())), QUEUE).unwrap();
+        for _ in 0..5 {
+            timings.record(record(b"k"));
+        }
+        drop(timings);
+        // No wait here: the drop has joined the writer.
+        let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+        assert_eq!(text.lines().count(), 5, "{text}");
+        assert!(text.ends_with('\n'), "{text}");
     }
 
     #[test]
