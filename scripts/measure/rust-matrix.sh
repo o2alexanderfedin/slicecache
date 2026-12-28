@@ -70,6 +70,7 @@ safe_rm() { # a strict descendant of WORK, or nothing
 }
 
 SCCACHE=${SCCACHE_BIN:-$repo/target/release/sccache}
+# SLICECACHE_BIN is for these scripts only, not a setting of slicecache.
 SLICECACHE=${SLICECACHE_BIN:-$repo/target/release/slicecache}
 need_slicecache() { for b in "$SCCACHE" "$SLICECACHE"; do [ -x "$b" ] || die "missing program $b"; done; }
 [ -x /usr/bin/time ] || die "/usr/bin/time is missing"

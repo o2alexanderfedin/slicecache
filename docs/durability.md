@@ -23,17 +23,15 @@ When the number of waiting puts reaches 4 times the limit, a put waits for the s
 
 | Setting | Flag | Variable | Key in the file | Default |
 |---|---|---|---|---|
-| Sync mode: `immediate` or `lazy` | `--durability MODE` | `SLICECACHE_DURABILITY` | `durability` | macOS and Linux: `lazy`. Other systems: `immediate` |
+| Sync mode: `immediate` or `lazy` | `--durability MODE` | `SLICECACHE_DURABILITY` | `durability` | `lazy` |
 | Lazy mode: the longest time in milliseconds from the first put of a batch to its sync | `--sync-interval-ms MS` | `SLICECACHE_SYNC_INTERVAL_MS` | `sync_interval_ms` | 1000 |
 | Lazy mode: a batch syncs at once when this many puts wait for it | `--sync-max-pending N` | `SLICECACHE_SYNC_MAX_PENDING` | `sync_max_pending` | 256 |
 
 The mode is a setting of the process that serves the store, not of one put. All front ends of that process use the same mode. The slicecache daemon serves `slicecache put` and `get` and the ccache helper. The sccache server is a process of its own: it reads the same settings when it starts, and its mode applies to its compiles and to `slicecache put` while it runs.
 
-## Default per OS
+## The default
 
-The default is `lazy` on macOS and on Linux. On other systems it is `immediate`, because no sync time is measured for them.
-
-The owner of the project decided this on 2026-12-27, with this reason: "on different hardware it can be quite beneficial, while for cache we do not care that much to store reliably."
+The default is `lazy` on all systems. A sync can be slow on some disks, and lazy mode then saves much time. A cache does not need a strong promise: a put that a crash loses is only a miss, and the build makes the entry again.
 
 The measured time of one group sync (one pack write and one index commit):
 

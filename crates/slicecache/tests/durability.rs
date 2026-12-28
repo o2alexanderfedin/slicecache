@@ -212,7 +212,7 @@ fn sigkill_after_an_overwrite_gives_an_acknowledged_value_or_a_miss() {
 }
 
 #[test]
-fn with_no_setting_the_mode_is_the_default_of_the_os() {
+fn with_no_setting_the_mode_is_lazy() {
     let sandbox = Sandbox::new();
     // The harness pins immediate; this test removes the pin, so the daemon uses its default.
     // The long interval makes sure that no batch starts by itself during the test.
@@ -224,10 +224,8 @@ fn with_no_setting_the_mode_is_the_default_of_the_os() {
     let daemon = client.start();
     let (key, bytes) = entry(7);
     daemon.put(&key, &bytes);
-    let lazy = cfg!(any(target_os = "macos", target_os = "linux"));
-    // Lazy: the put waits for its sync and has no index entry yet. Immediate: it is synced.
-    let (pending, entries) = if lazy { (1, 0) } else { (0, 1) };
-    assert_eq!(counter(&client, "pending_puts"), pending);
-    assert_eq!(counter(&client, "entries"), entries);
+    // Lazy on each OS: the put waits for its sync and has no index entry yet.
+    assert_eq!(counter(&client, "pending_puts"), 1);
+    assert_eq!(counter(&client, "entries"), 0);
     assert!(daemon.get(&key) == Some(bytes), "the put is a hit");
 }

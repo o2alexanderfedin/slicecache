@@ -11,7 +11,8 @@ fail() {
 
 # A function, so that a download that stops in the middle runs nothing.
 main() {
-    # Another place of the files, for tests.
+    # Another place of the files, for tests only: no setting of slicecache, so its --help does
+    # not show it.
     from=${SLICECACHE_DOWNLOAD:-https://github.com/o2alexanderfedin/slicecache/releases/latest/download}
     case "$(uname -s)" in
     Darwin) system=apple-darwin ;;

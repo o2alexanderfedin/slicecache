@@ -67,6 +67,8 @@ in_aged_cache() {
 }
 
 # Print the data root. Created when missing, after all refusal checks passed.
+# SLICECACHE_MEASURE_ROOT is for these scripts only, not a setting of slicecache: its --help does
+# not show it.
 measure_root() {
   local root repo home
   root="${SLICECACHE_MEASURE_ROOT:-$HOME/slicecache-measure}"

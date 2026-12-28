@@ -118,7 +118,7 @@ Planned:
 - [Setup and settings](docs/setup.md): what setup changes, all settings, sharing without the config file, the store, the local daemon
 - [C and C++ builds](docs/cpp.md) and [what to change in a C/C++ project to share between folders](docs/cpp-relocatable-paths.md)
 - [Share disk space between worktrees](docs/share-target.md)
-- [Durability](docs/durability.md): when a stored entry is on the disk, what a crash can lose, and the sync mode (`SLICECACHE_DURABILITY`; default `lazy` on macOS and Linux)
+- [Durability](docs/durability.md): when a stored entry is on the disk, what a crash can lose, and the sync mode (`SLICECACHE_DURABILITY`; default `lazy`)
 - [Why slicecache](docs/why.md): the reasons for the main design choices
 - [Development](docs/development.md): build from source, design rules
 - Measurements: [Rust and C/C++ across cache setups](docs/measurements/matrix/), [C/C++ through CMake](docs/measurements/cmake-front.md), [Rust through sccache](docs/measurements/sccache-front.md) and [across folders](docs/measurements/share-across-folders.md)

@@ -11,7 +11,7 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// The CI variable: a comma list of tools that must be on `PATH`. A test that needs one of them
-/// fails when it is missing, and does not skip.
+/// fails when it is missing, and does not skip. Only for the tests, so `--help` does not show it.
 pub const REQUIRE_TOOLS: &str = "SLICECACHE_TEST_REQUIRE_TOOLS";
 
 /// The sandbox of one C/C++ test. Each child process starts from an empty environment and gets

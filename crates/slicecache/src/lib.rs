@@ -30,15 +30,14 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+const START: &str = "To start: `slicecache setup`. To share the cache with your other machines: \
+                     `slicecache setup --share` on the first one, and `slicecache setup --join` \
+                     on the others. All of them have the same group key: `group_key` in the \
+                     config file, or SLICECACHE_GROUP_KEY";
+
 /// A build cache that keeps each piece of data one time and shares it with your other machines
 #[derive(Parser)]
-#[command(
-    version,
-    after_help = "To start: `slicecache setup`. To share the cache with your other machines: \
-                  `slicecache setup --share` on the first one, and `slicecache setup --join` on \
-                  the others. All of them have the same group key: `group_key` in the config \
-                  file, or SLICECACHE_GROUP_KEY"
-)]
+#[command(version, after_help = format!("{START}\n\n{}", config::settings_help()))]
 struct Cli {
     #[command(flatten)]
     config: ConfigArgs,
@@ -46,19 +45,26 @@ struct Cli {
     command: Command,
 }
 
+// Each subcommand shows the settings with no flag too: clap gives the text after the flags of
+// `Cli` only to `slicecache --help`.
 #[derive(Subcommand)]
 enum Command {
     /// Install the programs and switch the cache on for all cargo projects and CMake builds of this user
+    #[command(after_help = config::settings_help())]
     Setup(setup::SetupArgs),
     /// Serve the cache until SIGTERM or SIGINT
+    #[command(after_help = config::settings_help())]
     Daemon,
     /// Store a file under a key
+    #[command(after_help = config::settings_help())]
     Put {
         #[command(flatten)]
         key: KeyArgs,
+        /// The file to store
         file: PathBuf,
     },
     /// Get the bytes of a key. A miss has exit code 1
+    #[command(after_help = config::settings_help())]
     Get {
         #[command(flatten)]
         key: KeyArgs,
@@ -67,12 +73,14 @@ enum Command {
         output: Option<PathBuf>,
     },
     /// Show what the cache did since the daemon started and what it holds now
+    #[command(after_help = config::settings_help())]
     Stats {
         /// Print one JSON object on one line
         #[arg(long)]
         json: bool,
     },
     /// Share equal disk blocks between cargo target folders. It needs no daemon
+    #[command(after_help = config::settings_help())]
     ShareTarget {
         /// The target folders [default: of all git worktrees of this repository]
         folders: Vec<PathBuf>,
@@ -81,6 +89,7 @@ enum Command {
 
 #[derive(Args)]
 struct KeyArgs {
+    /// The namespace of the key: 1 to 32 characters of a-z, 0-9, - and _
     #[arg(long, default_value = "manual")]
     namespace: String,
     /// The bytes of the key, as they are

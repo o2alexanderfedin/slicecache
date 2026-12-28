@@ -27,23 +27,12 @@ const SYNC_INTERVAL_MS: u64 = 1000;
 /// waits for its batch, so a disk that stalls cannot make the pending puts grow without end.
 const SYNC_MAX_PENDING: usize = 256;
 
-/// The default mode on Linux: the `Linux default:` line of docs/measurements/durability.md (a
-/// test checks this). The median group sync there is 11.55 ms on an OrbStack VM (btrfs), above
-/// the 10 ms rule of that page, and the owner chose lazy on 2026-12-27 also because a lost put
-/// is only a miss.
-const LINUX_DEFAULT: DurabilityMode = DurabilityMode::Lazy;
-
-/// The mode when no flag, variable or file sets it, for the OS name `os`
-/// (`std::env::consts::OS`). macOS: lazy (the median group sync is 82.47 ms with
-/// `F_FULLFSYNC`). Linux: [`LINUX_DEFAULT`]. Other systems: immediate, because no sync time is
-/// measured for them.
-fn default_durability(os: &str) -> DurabilityMode {
-    match os {
-        "macos" => DurabilityMode::Lazy,
-        "linux" => LINUX_DEFAULT,
-        _ => DurabilityMode::Immediate,
-    }
-}
+/// The mode when no flag, variable or file sets it, on each OS. A lost lazy put is only a miss,
+/// and on some disks a sync is slow (median group sync: 82.47 ms on macOS with `F_FULLFSYNC`,
+/// 11.55 ms on a Linux VM with btrfs), so the cache does not wait for it. The `Linux default:`
+/// and `macOS default:` lines of docs/measurements/durability.md say the same (a test checks
+/// this).
+const DEFAULT_DURABILITY: DurabilityMode = DurabilityMode::Lazy;
 
 /// With no size limit set, the cache may use this share of the disk space that it can have
 /// (what it uses and what is free), but at least 10 GiB and at most 200 GiB. One large build
@@ -97,16 +86,20 @@ pub struct Network {
 // because clap would show it as the description of the program.
 #[derive(Args)]
 pub struct ConfigArgs {
-    /// The config file [default: slicecache/config.toml in $XDG_CONFIG_HOME or ~/.config]
+    /// The config file [key in the file: none, because it names the file] [default:
+    /// slicecache/config.toml in $XDG_CONFIG_HOME or ~/.config]
     #[arg(long, global = true, value_name = "FILE", env = "SLICECACHE_CONFIG")]
     config: Option<PathBuf>,
-    /// The folder of the cache [default: slicecache in the cache folder of the user]
+    /// The folder of the cache [key in the file: store] [default: slicecache in the cache folder
+    /// of the user]
     #[arg(long, global = true, value_name = "DIR", env = "SLICECACHE_STORE")]
     store: Option<PathBuf>,
-    /// The socket of the daemon [default: daemon.sock in the store folder]
+    /// The socket of the daemon [key in the file: socket] [default: daemon.sock in the store
+    /// folder]
     #[arg(long, global = true, value_name = "PATH", env = "SLICECACHE_SOCKET")]
     socket: Option<PathBuf>,
-    /// The size of the largest entry that the daemon takes [default: 1073741824]
+    /// The size of the largest entry that the daemon takes [key in the file: max_entry_bytes]
+    /// [default: 1073741824]
     #[arg(
         long,
         global = true,
@@ -115,7 +108,7 @@ pub struct ConfigArgs {
     )]
     max_entry_bytes: Option<u64>,
     /// The disk space of the cache. Over it, old entries are removed. 0 is no limit
-    /// [default: 25% of the space that the cache can have (what it uses and what is free), at
+    /// [key in the file: max_store_bytes] [default: 25% of the space that the cache can have (what it uses and what is free), at
     /// least 10 GiB and at most 200 GiB]
     #[arg(
         long,
@@ -126,6 +119,7 @@ pub struct ConfigArgs {
     max_store_bytes: Option<u64>,
     // The group key has no flag, because other users can see the flags of a process.
     /// Machines to share the cache with, as host:port,host:port. It needs a group key
+    /// [key in the file: peers] [default: none]
     #[arg(
         long,
         global = true,
@@ -134,17 +128,19 @@ pub struct ConfigArgs {
         value_delimiter = ','
     )]
     peers: Option<Vec<String>>,
-    /// The UDP and TCP port for other machines [default: any free port]
+    /// The UDP and TCP port for other machines [key in the file: peer_port] [default: any free
+    /// port]
     #[arg(long, global = true, value_name = "PORT", env = "SLICECACHE_PEER_PORT")]
     peer_port: Option<u16>,
-    /// Find other machines in the local network [default: true]
+    /// Find other machines in the local network [key in the file: mdns] [default: true]
     #[arg(long, global = true, value_name = "BOOL", env = "SLICECACHE_MDNS")]
     mdns: Option<bool>,
-    /// A file for one JSON line of stage times per request [default: none, off]
+    /// A file for one JSON line of stage times per request, for measurement [key in the file:
+    /// timings] [default: none, off]
     #[arg(long, global = true, value_name = "FILE", env = "SLICECACHE_TIMINGS")]
     timings: Option<PathBuf>,
     /// When a put is acknowledged: after its sync (immediate), or before it (lazy)
-    /// [default: lazy on macOS and Linux, immediate on other systems]
+    /// [key in the file: durability] [default: lazy]
     #[arg(
         long,
         global = true,
@@ -152,7 +148,8 @@ pub struct ConfigArgs {
         env = "SLICECACHE_DURABILITY"
     )]
     durability: Option<DurabilityMode>,
-    /// Lazy mode: the most time from the first put of a batch to its sync [default: 1000]
+    /// Lazy mode: the most time from the first put of a batch to its sync
+    /// [key in the file: sync_interval_ms] [default: 1000]
     #[arg(
         long,
         global = true,
@@ -160,7 +157,8 @@ pub struct ConfigArgs {
         env = "SLICECACHE_SYNC_INTERVAL_MS"
     )]
     sync_interval_ms: Option<u64>,
-    /// Lazy mode: a batch syncs at once when this many puts wait for it [default: 256]
+    /// Lazy mode: a batch syncs at once when this many puts wait for it
+    /// [key in the file: sync_max_pending] [default: 256]
     #[arg(
         long,
         global = true,
@@ -203,6 +201,118 @@ const NOT_FOR_THE_SERVER: [&str; 7] = [
     "SLICECACHE_EXTRA_ROOTS",
 ];
 
+/// A setting that has no flag. `--help` shows it after the flags.
+struct NoFlag {
+    name: &'static str,
+    about: &'static str,
+    /// Why it has no flag.
+    no_flag: &'static str,
+    /// `None`: no key, and the reason is in [`NO_FILE_KEY`].
+    key: Option<&'static str>,
+    default: &'static str,
+}
+
+/// sccache reads the two roots in its client, from the environment of each compile.
+const READ_AT_EACH_COMPILE: &str = "sccache reads it from the environment of the build at each \
+                                    compile";
+
+const NO_FLAG: [NoFlag; 3] = [
+    NoFlag {
+        name: "SLICECACHE_GROUP_KEY",
+        about: "The key of the group of machines that share the cache: 64 hex characters, from \
+                `openssl rand -hex 32`.",
+        no_flag: "other users can see the flags of a process",
+        key: Some("group_key"),
+        default: "none, share nothing",
+    },
+    NoFlag {
+        name: "SLICECACHE_PROJECT_ROOT",
+        about: "The project root of a C/C++ compile, when it holds the source: for a tree with \
+                no .git.",
+        no_flag: READ_AT_EACH_COMPILE,
+        key: None,
+        default: "the nearest folder with .git above the source, else the folder of the compile",
+    },
+    NoFlag {
+        name: "SLICECACHE_EXTRA_ROOTS",
+        about: "More folders, with : between them, that each C/C++ compile treats as the \
+                project root: dependencies outside the project.",
+        no_flag: READ_AT_EACH_COMPILE,
+        key: None,
+        default: "none",
+    },
+];
+
+/// The settings that have no key in the config file, with the reason. `--help` shows the
+/// reason.
+const NO_FILE_KEY: [(&str, &str); 3] = [
+    ("SLICECACHE_CONFIG", "it names the file"),
+    (
+        "SLICECACHE_PROJECT_ROOT",
+        "it is a value of one project, and one config file serves all projects",
+    ),
+    (
+        "SLICECACHE_EXTRA_ROOTS",
+        "it is a value of one project, and its maps change the key of each compile",
+    ),
+];
+
+/// The names that are not settings of the user, so `--help` and the docs do not show them.
+/// `sccache --stop-server` gives the socket of an old server to a second run of itself.
+#[cfg(test)]
+const INTERNAL: [&str; 1] = ["SLICECACHE_OLD_SERVER_SOCKET"];
+
+/// The text of `--help` after the flags: the settings with no flag, and the settings of sccache
+/// that this sccache changes.
+pub fn settings_help() -> String {
+    let mut text = "Settings with no flag (a variable wins over the config file, and the file \
+                    over the default):\n"
+        .to_owned();
+    for setting in &NO_FLAG {
+        let key = match setting.key {
+            Some(key) => key.to_owned(),
+            None => format!("none, because {}", no_file_key(setting.name)),
+        };
+        let about = format!(
+            "{} It has no flag, because {} [key in the file: {key}] [default: {}]",
+            setting.about, setting.no_flag, setting.default
+        );
+        text += &format!("  {}\n{}", setting.name, wrap(&about, 10, 96));
+    }
+    text + "\nSettings of sccache that this sccache changes (a value that you set wins):
+  SCCACHE_BASEDIRS                the folder of each compile, so other folders share entries
+  SCCACHE_CACHE_LINKED            1: cache test programs and other programs (only on macOS)
+  SCCACHE_IGNORE_SERVER_IO_ERROR  1: compile without the cache when there is no server
+  SCCACHE_IDLE_TIMEOUT            0 with a group key: the server does not end
+This sccache ignores SCCACHE_SERVER_UDS and SCCACHE_SERVER_PORT, because it has its own server."
+}
+
+/// The reason why the setting `name` has no key in the config file.
+fn no_file_key(name: &str) -> &'static str {
+    let found = NO_FILE_KEY.iter().find(|(no_key, _)| *no_key == name);
+    found.map_or("", |(_, reason)| reason)
+}
+
+/// `text` in lines of at most `width` characters, each with `indent` spaces first.
+fn wrap(text: &str, indent: usize, width: usize) -> String {
+    let mut lines = vec![String::new()];
+    for word in text.split(' ') {
+        let line = lines.last_mut().expect("one line");
+        if !line.is_empty() && indent + line.len() + 1 + word.len() > width {
+            lines.push(word.to_owned());
+        } else {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+    }
+    lines
+        .iter()
+        .map(|line| format!("{:indent$}{line}\n", ""))
+        .collect()
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
@@ -217,6 +327,7 @@ struct FileConfig {
     durability: Option<DurabilityMode>,
     sync_interval_ms: Option<u64>,
     sync_max_pending: Option<usize>,
+    timings: Option<PathBuf>,
 }
 
 /// The settings of a program that has no flags of slicecache.
@@ -457,8 +568,8 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         None if peers.is_empty() => None,
         None => bail!("there is a list of peers, but no group key"),
     };
-    // A measurement switch: only a flag or a variable sets it, and no config file.
     let timings = args.timings.as_deref().map(absolute).transpose()?;
+    let timings = timings.or(file.timings);
     let interval = args.sync_interval_ms.or(file.sync_interval_ms);
     let interval = interval.unwrap_or(SYNC_INTERVAL_MS);
     if interval == 0 {
@@ -470,7 +581,7 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         bail!("the setting sync_max_pending must be at least 1");
     }
     let mode = args.durability.or(file.durability);
-    let durability = match mode.unwrap_or_else(|| default_durability(std::env::consts::OS)) {
+    let durability = match mode.unwrap_or(DEFAULT_DURABILITY) {
         DurabilityMode::Immediate => Durability::Immediate,
         DurabilityMode::Lazy => Durability::Lazy {
             interval: Duration::from_millis(interval),
@@ -516,7 +627,12 @@ fn read_file(path: &Path) -> Result<Option<FileConfig>> {
     // `~/` is the home folder of the user, so one file can serve all users. Other relative
     // paths are refused: the daemon and a client can run in different folders, so they would
     // get different stores.
-    for (key, value) in [("store", &mut file.store), ("socket", &mut file.socket)] {
+    let paths = [
+        ("store", &mut file.store),
+        ("socket", &mut file.socket),
+        ("timings", &mut file.timings),
+    ];
+    for (key, value) in paths {
         let Some(path) = value.take() else { continue };
         let path = match path.strip_prefix("~") {
             Ok(rest) => home()
@@ -604,29 +720,17 @@ mod tests {
     }
 
     #[test]
-    fn config_with_no_setting_the_mode_is_lazy_on_macos_and_linux() {
-        let want = if cfg!(any(target_os = "macos", target_os = "linux")) {
-            Durability::Lazy {
-                interval: Duration::from_millis(1000),
-                max_pending: 256,
-            }
-        } else {
-            Durability::Immediate
+    fn config_with_no_setting_the_mode_is_lazy_on_each_os() {
+        let lazy = Durability::Lazy {
+            interval: Duration::from_millis(1000),
+            max_pending: 256,
         };
-        assert_eq!(durability("", |_| ()), want);
+        assert_eq!(durability("", |_| ()), lazy);
+        assert_eq!(DEFAULT_DURABILITY, DurabilityMode::Lazy);
     }
 
-    #[test]
-    fn config_the_default_mode_per_os() {
-        assert_eq!(default_durability("macos"), DurabilityMode::Lazy);
-        assert_eq!(default_durability("linux"), DurabilityMode::Lazy);
-        assert_eq!(default_durability("linux"), LINUX_DEFAULT);
-        assert_eq!(default_durability("freebsd"), DurabilityMode::Immediate);
-        assert_eq!(default_durability("windows"), DurabilityMode::Immediate);
-    }
-
-    /// The Linux default in the code is the `Linux default:` line of the measurement, and the
-    /// measurement says lazy for macOS. A change of one without the other fails here.
+    /// The default in the code is the `Linux default:` and the `macOS default:` line of the
+    /// measurement. A change of one side without the other fails here.
     #[test]
     fn the_linux_default_follows_the_measurement() {
         let doc = include_str!("../../../docs/measurements/durability.md");
@@ -634,16 +738,14 @@ mod tests {
             let mut lines = doc.lines().filter_map(|line| line.strip_prefix(prefix));
             let value = lines.next().unwrap_or_else(|| panic!("no line {prefix}"));
             assert!(lines.next().is_none(), "two lines {prefix}");
-            value.trim()
+            match value.trim() {
+                "lazy" => DurabilityMode::Lazy,
+                "immediate" => DurabilityMode::Immediate,
+                other => panic!("the default {other} is not a mode"),
+            }
         };
-        let linux = match value("Linux default: ") {
-            "lazy" => DurabilityMode::Lazy,
-            "immediate" => DurabilityMode::Immediate,
-            other => panic!("the Linux default {other} is not a mode"),
-        };
-        assert_eq!(LINUX_DEFAULT, linux);
-        assert_eq!(value("macOS default: "), "lazy");
-        assert_eq!(default_durability("macos"), DurabilityMode::Lazy);
+        assert_eq!(value("Linux default: "), DEFAULT_DURABILITY);
+        assert_eq!(value("macOS default: "), DEFAULT_DURABILITY);
     }
 
     #[test]
@@ -681,6 +783,22 @@ mod tests {
             max_pending: 3,
         };
         assert_eq!(durability(file, flags), lazy);
+    }
+
+    #[test]
+    fn config_the_timings_file_of_the_file_is_read_and_the_flag_wins() {
+        let timings =
+            |file: &str, change: fn(&mut ConfigArgs)| config(file, change).unwrap().timings;
+        assert_eq!(timings("", |_| ()), None);
+        let file = "timings = \"/tmp/file.jsonl\"\n";
+        assert_eq!(
+            timings(file, |_| ()),
+            Some(PathBuf::from("/tmp/file.jsonl"))
+        );
+        let flag = |args: &mut ConfigArgs| args.timings = Some(PathBuf::from("/tmp/flag.jsonl"));
+        assert_eq!(timings(file, flag), Some(PathBuf::from("/tmp/flag.jsonl")));
+        let text = refusal("timings = \"t.jsonl\"\n", |_| ());
+        assert!(text.contains("`timings` must be absolute"), "{text}");
     }
 
     #[test]
@@ -848,14 +966,7 @@ mod tests {
 
     #[test]
     fn each_setting_is_passed_to_the_server_of_the_helper_or_not_on_purpose() {
-        use clap::CommandFactory;
-        #[derive(Parser)]
-        struct NoFlags {
-            #[command(flatten)]
-            config: ConfigArgs,
-        }
-        let command = NoFlags::command();
-        let mut names: Vec<String> = command
+        let mut names: Vec<String> = command()
             .get_arguments()
             .filter_map(|arg| Some(arg.get_env()?.to_string_lossy().into_owned()))
             .collect();
@@ -866,5 +977,96 @@ mod tests {
             let not_passed = NOT_FOR_THE_SERVER.contains(&name.as_str());
             assert!(passed != not_passed, "{name} must be in one list");
         }
+    }
+
+    /// The flags and variables of the settings.
+    fn command() -> clap::Command {
+        use clap::CommandFactory;
+        #[derive(Parser)]
+        struct NoFlags {
+            #[command(flatten)]
+            config: ConfigArgs,
+        }
+        NoFlags::command()
+    }
+
+    /// The keys of the config file: the list in the refusal of an unknown key.
+    fn file_keys() -> Vec<String> {
+        let refused = toml::from_str::<FileConfig>("not_a_key = 1").err().unwrap();
+        let message = refused.message();
+        let (_, list) = message.split_once("expected one of ").expect(message);
+        list.split(", ")
+            .map(|key| key.trim_matches('`').to_owned())
+            .collect()
+    }
+
+    fn key_of(name: &str) -> String {
+        name.strip_prefix("SLICECACHE_").unwrap().to_lowercase()
+    }
+
+    /// What the help of the setting `name` says about its key in the file.
+    fn key_text(name: &str) -> String {
+        match NO_FILE_KEY.iter().find(|(no_key, _)| *no_key == name) {
+            Some((_, reason)) => format!("[key in the file: none, because {reason}]"),
+            None => format!("[key in the file: {}]", key_of(name)),
+        }
+    }
+
+    /// Each setting of the user has a key in the config file with its own name, or is in
+    /// NO_FILE_KEY with a reason. Its help says which. Each key of the file is a setting.
+    #[test]
+    fn each_setting_has_a_key_in_the_file_or_a_reason() {
+        let keys = file_keys();
+        assert!(keys.contains(&"store".to_owned()), "{keys:?}");
+        let mut settings = std::collections::BTreeSet::new();
+        for arg in command().get_arguments() {
+            let Some(name) = arg.get_env() else { continue };
+            let name = name.to_str().unwrap().to_owned();
+            let help = arg.get_long_help().or(arg.get_help()).unwrap().to_string();
+            assert!(help.contains(&key_text(&name)), "{name}: {help}");
+            assert!(help.contains("[default: "), "{name}: {help}");
+            settings.insert(name);
+        }
+        let help = settings_help().replace(['\n'], " ");
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for setting in &NO_FLAG {
+            let at = help.find(&format!("{} ", setting.name)).unwrap();
+            let text = &help[at..];
+            let end = text.find("[default: ").unwrap();
+            assert!(text[..end].contains(&key_text(setting.name)), "{text}");
+            assert_eq!(setting.key.is_some(), keys.contains(&key_of(setting.name)));
+            settings.insert(setting.name.to_owned());
+        }
+        for name in names_in_the_code() {
+            if !INTERNAL.contains(&name.as_str()) {
+                settings.insert(name);
+            }
+        }
+        for name in &settings {
+            let key = key_of(name);
+            let no_key = NO_FILE_KEY.iter().any(|(no_key, _)| no_key == name);
+            assert!(
+                keys.contains(&key) != no_key,
+                "{name}: give it the key `{key}` in the file, or a reason in NO_FILE_KEY"
+            );
+        }
+        for key in &keys {
+            let found = settings.iter().any(|name| key_of(name) == *key);
+            assert!(found, "the key {key} of the file is no setting");
+        }
+        for (name, reason) in NO_FILE_KEY {
+            assert!(settings.contains(name) && !reason.is_empty(), "{name}");
+        }
+        for name in INTERNAL {
+            assert!(names_in_the_code().contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_settings_help_has_no_line_that_clap_wraps() {
+        for line in settings_help().lines() {
+            assert!(line.chars().count() <= 100, "{line}");
+        }
+        assert_eq!(wrap("a b c", 2, 5), "  a b\n  c\n");
     }
 }

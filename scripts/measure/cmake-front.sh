@@ -151,6 +151,7 @@ need_space() {
 
 # ---------------------------------------------------------------- binaries
 SCCACHE=${SCCACHE_BIN:-$repo/target/release/sccache}
+# SLICECACHE_BIN is for these scripts only, not a setting of slicecache.
 SLICECACHE=${SLICECACHE_BIN:-$repo/target/release/slicecache}
 MEASURE=${MEASURE_BIN:-${MEASURE:-$repo/target/release/slicecache-measure}}
 SCCACHE_REF=${SCCACHE_REF_BIN:-} # stock sccache of the sccache-ref arm; read before SCCACHE_* go

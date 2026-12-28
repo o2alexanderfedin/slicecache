@@ -75,7 +75,7 @@ ccache is only used where a build calls it, for example `CC = ccache cc` in a Ma
 
 When no slicecache server runs, the helper starts the `sccache` that is next to it. This server does not stop after 10 minutes with no build. Stop it with `~/.local/share/slicecache/bin/sccache --stop-server`.
 
-The server that the helper starts gets these settings from the environment of ccache: `SLICECACHE_GROUP_KEY`, `SLICECACHE_PEERS`, `SLICECACHE_PEER_PORT`, `SLICECACHE_MDNS`, `SLICECACHE_MAX_STORE_BYTES` and `SLICECACHE_TIMINGS`. Thus a machine that shares through these variables also shares the entries of ccache, and a measurement gets the stage times of the ccache requests too. The server does not get the other `SLICECACHE_*` variables:
+The server that the helper starts gets these settings from the environment of ccache: `SLICECACHE_GROUP_KEY`, `SLICECACHE_PEERS`, `SLICECACHE_PEER_PORT`, `SLICECACHE_MDNS`, `SLICECACHE_MAX_STORE_BYTES`, `SLICECACHE_TIMINGS`, `SLICECACHE_DURABILITY`, `SLICECACHE_SYNC_INTERVAL_MS` and `SLICECACHE_SYNC_MAX_PENDING`. Thus a machine that shares through these variables also shares the entries of ccache, a measurement gets the stage times of the ccache requests too, and the server syncs as these variables say. The server does not get the other `SLICECACHE_*` variables:
 
 - `SLICECACHE_STORE` and `SLICECACHE_CONFIG` come from the URL that setup wrote.
 - `SLICECACHE_SOCKET`: one server serves all projects, and the helper finds it by the store.
