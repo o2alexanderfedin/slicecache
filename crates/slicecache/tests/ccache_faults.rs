@@ -2,7 +2,8 @@
 //! (4.13 or later), the storage helper `ccache-storage-slicecache` and the store owner. Each test
 //! checks four things: the compile or the build exits with 0, each object is byte-equal to a
 //! compile of the same line with no cache, a counter of ccache or of the store shows that the
-//! fault fired, and, for a slow fault, the compile ends inside a time limit.
+//! fault fired, and, for a slow fault, the wait ends inside a time limit (for a put, by the
+//! clock of ccache in its log, because on a busy machine the test itself sees the end late).
 
 mod common;
 
@@ -59,7 +60,14 @@ fn start_owner(cache: &CppSandbox) -> u32 {
     // The server opens the store first; a loaded machine can take seconds.
     let bound = wait_for_file(&socket, Duration::from_secs(30));
     assert!(bound, "the server does not serve {}", socket.display());
-    owner_pid(cache)
+    // The server binds `daemon.sock` after the CRSH socket (sccache_main.rs, `open`).
+    let daemon = cache.store().join("daemon.sock");
+    let mut pid = None;
+    poll(Duration::from_secs(30), "no owner on daemon.sock", || {
+        pid = pid_on(&daemon);
+        pid.is_some()
+    });
+    pid.unwrap()
 }
 
 /// The PID of the store owner: the process on `<store>/daemon.sock`.
@@ -173,6 +181,8 @@ fn log_time(line: &str) -> Option<(f64, &str)> {
 /// How long ccache waited for the put of the entry of `object`, by the clock of ccache: from
 /// its log line that stores `object` in the entry to the line of the failed put, in the same
 /// ccache process. The first line is just before the put, so the wait is not shorter than this.
+/// The two texts are the same in ccache 4.13 and 4.14.4: `Storing {} entry #{} {} ({} bytes){}`
+/// in `core/result.cpp` and `Remote storage put failed: {}` in `storage/remote/helper.cpp`.
 fn put_wait(log: &str, object: &str) -> Duration {
     let lines: Vec<&str> = log.lines().collect();
     let failed = lines
@@ -181,7 +191,9 @@ fn put_wait(log: &str, object: &str) -> Duration {
     let failed = failed.unwrap_or_else(|| panic!("no failed put in the log:\n{log}"));
     let (end, pid) = log_time(lines[failed]).expect(lines[failed]);
     let stored = lines[..failed].iter().rev().find(|l| {
-        l.contains("] Storing embedded entry") && l.ends_with(&format!(" from {object}"))
+        l.contains("] Storing ")
+            && l.contains(" entry #")
+            && l.ends_with(&format!(" from {object}"))
     });
     let stored = stored.unwrap_or_else(|| panic!("no stored {object} before the put:\n{log}"));
     let (begin, same) = log_time(stored).expect(stored);
