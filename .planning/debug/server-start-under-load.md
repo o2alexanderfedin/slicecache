@@ -2,7 +2,7 @@
 status: awaiting_human_verify
 trigger: "Root-cause and fix the remaining failures under load: (1) the sccache server exits when its start notice fails (client stopped waiting), leaving stale sockets; (2) the kill line of tests/sccache.rs a_killed_server... (`kill -9 $(lsof -t ...)`) fails sometimes, lsof sometimes gives no PID; (3) builds whose compiles do not reach the server ('Compile requests 0', 'puts is not N'); (4) one put error in tests/cpp.rs (the server failed one put at once)."
 created: 2026-12-28T10:20:00Z
-updated: 2026-12-28T16:05:00Z
+updated: 2026-12-28T16:25:00Z
 ---
 
 ## Current Focus
@@ -21,7 +21,7 @@ reasoning_checkpoint:
     - "fork tests and both slicecache tests RED at e75a8449, GREEN at 864067b9 (12:10)"
   falsification_test: "with the fix, a server whose notice fails must serve (test_server_serves_after_its_client_stopped_waiting) and a client whose wait ended must use it (a_late_start_notice_uses_the_server_that_listens); either failing would disprove the fix"
   fix_rationale: "the notice only tells the client; a failed notice says nothing about the server, which is bound and can serve. The client that stopped waiting connects with retry to the server that listens by then. So the slow start costs time, not the server, the compile or the store lock"
-  blind_spots: "a start that takes more than 10 s plus the retries (about 5 s) still gives a local compile, by design; the 8 s put of a_get_with_no_owner (stress1) is not reproduced"
+  blind_spots: "a start that takes more than 10 s plus the retries (about 5 s) still gives a local compile, by design. The 8 s put (cause A) is outside this hypothesis: it was seen again (accept3) and split (loop2), and its fix is phase 12"
   candidate_causes:
     - "code: start_server returns the notice error (fork server.rs)"
     - "environment: load 400 to 900 and swap in use (6.6 of 8 GB) stretch each start stage"
@@ -53,6 +53,14 @@ started: "seen in the full runs of sccache-idle-and-self-wrap.md and timings-and
 - hypothesis: "an object differs from its reference because of the server or its start"
   evidence: "the same difference in a_compile_runs_locally_when_no_server_can_start, which has no server; the temporary probe print showed 'cc --version' over its 10 s limit (26 s) in each such case (13:00)"
   timestamp: 2026-12-28T13:00:00Z
+
+- hypothesis: "cause A: the put waits for the blocking pool or for the index lock of slicecache (writes.lock())"
+  evidence: "loop2, 253 commits under load: pool wait max 1 ms, lock wait max 0; the time is in store.sync() (max 6.7 s)"
+  timestamp: 2026-12-28T15:25:00Z
+
+- hypothesis: "cause A: a disk stall of the whole machine at that moment"
+  evidence: "a small flush of the probe beside the runs took at most 0.17 to 0.19 s (loop1, loop2) while store syncs took 2 to 6.7 s; the gets of the same owner took under 1 ms. Limit: the probe rewrites one block of one file, so it does not show that a sync of new files and folders is fast"
+  timestamp: 2026-12-28T15:25:00Z
 
 ## Evidence
 
@@ -244,6 +252,16 @@ started: "seen in the full runs of sccache-idle-and-self-wrap.md and timings-and
   found: "accept4 (load 69 to 160): 91/91, 290 s. accept5 (load 98 to 201): 91/91, 281 s. accept6 (load 111 to 163): 91/91, 280 s (ccache_faults 9, ccache_helper 13, cpp 26, cpp_faults 9, sccache 34). No sccache, slicecache or helper process of ssul/target-* is left; no `yes` is left"
   implication: "the five targets pass three times in a row under load on the final commit"
 
+- timestamp: 2026-12-28T16:20:00Z
+  checked: "the record of the same put stall on phase 12 (origin/feature/phase-12-lazy-durability .planning/debug/timings-and-put-stall-under-load.md, P2; its branch bugfix/timings-and-put-stall is merged into phase 12 as f8123b5), and commit.rs on phase 12"
+  found: "P2 there: 'immediate mode: a put waits for the flush of its group (SliceFS sync with F_FULLFSYNC, then the redb commit) ... a put can wait for two, so it passes the 8 s PUT_DEADLINE of the helper'; fix there: lazy mode, the default of phase 12 (commit.rs on that branch: 'Lazy: the success of a put comes before its sync'), the ccache fault tests run in lazy mode, and FilePendingLog no longer holds its lock across a rename"
+  implication: "cause A here is P2 of that record; this record adds the split (the time is in store.sync(), not pool, lock or index). Correction of 15:25: the probe rewrites one block of one file, so it does not show that a sync of new files and folders is fast; 'not a disk stall of the machine' holds only for small single-file flushes"
+
+- timestamp: 2026-12-28T16:25:00Z
+  checked: "three copies of the final cpp_faults at once (the debug3 condition), no `yes`, load 93 to 107"
+  found: "27/27 pass, a_paused_peer_holds_a_compile_for_a_short_time 3/3 and a_server_killed_during_a_parallel_build_does_not_stop_it 3/3"
+  implication: "the group key per test and the spread ports hold under the condition that showed the fault; the held-compiler probe warm-up holds in three copies"
+
 ## Resolution
 
 root_cause: |
@@ -255,10 +273,12 @@ root_cause: |
 fix: |
   Fork 864067b9 (slicecache-linked, pushed): start_server tells the client with tell_client, which logs a warning when the notice fails and goes on; connect_after_start and start_text connect with retry to a server whose notice was late. Tests: commands::test a_late_start_notice_*, tests/server.rs test_server_serves_after_its_client_stopped_waiting and test_a_stale_socket_does_not_stop_a_start.
   slicecache: submodule at 864067b9 (adaafb1). Product: owner.rs ends the late-owner memory when the owner socket accepts (2dca685; unit test an_owner_that_comes_during_the_long_memory_is_used_at_once, process test an_owner_that_opens_the_store_late_serves_the_next_compile). Tests: a_server_whose_start_notice_is_late_serves_the_next_compiles (cpp.rs) and an_owner_whose_start_notice_is_late_serves_the_next_compiles (ccache_faults.rs); pid_on from the peer credentials; CppSandbox::serve / start_server / ready (server first, probe answer kept first, also for the held compiler); the cold-start count of compiles that reached the server; Owner::start waits for a connect; the idle time from the start of the last request; a group key per paused-peer test and spread free ports; owner stage times in the dumps of a failed put.
-  Not fixed here (cause A, owner decision): the durable commit on the put path. Phase 12 (origin/feature/phase-12-lazy-durability, not in develop) takes the sync off the put; whether the SliceFS flush itself can be faster is upstream work.
+  Not fixed here (cause A, owner decision): the durable commit on the put path, P2 of timings-and-put-stall-under-load.md. Phase 12 (origin/feature/phase-12-lazy-durability, not in develop) takes the sync off the put in its default lazy mode; whether the SliceFS flush itself can be faster is upstream work.
+  Product faults seen and not fixed (compiler_version.rs ProbedCompilers::output): (1) a probe whose compiler ends just before the 10 s limit can lose its text: the reader thread gets the rest of the time (about 0 ms) to send it ('exit status 0, then no text: timed out waiting on channel after 10.14 s'), so the answer is 'no map' (one debug3 failure; the test warm-up now hides it). (2) A probe waited up to 26 s against its 10 s limit (the 2 ms sleeps, or kill and wait of a child on a starved machine; not split).
+  Inferred, not observed: the 12.5 s gap of the keep-alive test (stats calls of up to 7 s were seen, not 12.5 s).
 verification: |
   RED/GREEN: fork tests fail at e75a8449 and pass at 864067b9 (also 4/4 once more at 864067b9); both late-notice tests of slicecache fail with fork e75a8449 and pass with 864067b9; owner.rs unit test RED then GREEN (19/19 helper tests, 126/126 lib tests); the process test of the late owner fails with owner.rs before 2dca685 and passes 3/3 with it.
-  Under load (32 `yes` plus the work of other sessions on the machine): final commit 15c366b, three cargo runs of the five targets, 91/91 each (load 69 to 201). Earlier runs on older commits: accept1 and accept2 90/90; accept3 88/90 (causes A and B); loop1 (8 rounds), loop2 (4 rounds), killed1 (16 runs), put1 (32 runs).
+  Under load (32 `yes` plus the work of other sessions on the machine): final commit 15c366b, three cargo runs of the five targets, 91/91 each (load 69 to 201, below the 430+ of the reports: the coordinator limits `yes` to 32). The evidence at load 430+ for items 1 to 4 is green1 and accept1 (earlier commits, same fork). Three copies of the final cpp_faults at once: 27/27. Earlier runs on older commits: accept1 and accept2 90/90; accept3 88/90 (causes A and B); loop1 (8 rounds), loop2 (4 rounds), killed1 (16 runs), put1 (32 runs).
   Cause A has no regression test: it needs phase 12. With the present code a ccache first-write check can still fail when one store commit passes 8 s (seen at 13:42 and 13:43; max seen in loop2: 7.4 s).
   Gates: cargo fmt --check clean; cargo clippy --workspace --all-targets -- -D warnings exit 0 (warnings only from the sccache fork, a dependency); fork clippy with its CI flags clean.
 files_changed:
