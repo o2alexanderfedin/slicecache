@@ -178,7 +178,19 @@ impl Project {
         let lock = self.sandbox.path("store/daemon.lock");
         common::wait_for_unlock(&lock).unwrap();
         assert!(self.sccache("--start-server").status.success());
-        self.stats("puts", 0);
+        self.open_stats();
+    }
+
+    /// The stats of the store, after a wait until a server has it open.
+    fn open_stats(&self) -> Value {
+        for _ in 0..200 {
+            let mut c = self.sandbox.store("store").command(&["stats", "--json"]);
+            if let Ok(stats) = serde_json::from_slice::<Value>(&c.output().unwrap().stdout) {
+                return stats;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the store did not open: {}", self.show_stats());
     }
 
     fn show_stats(&self) -> String {
@@ -510,9 +522,12 @@ fn a_killed_server_does_not_stop_a_build() {
         .args(["-c", "kill -9 $(lsof -t \"$0\")", &text(&socket)])
         .status();
     assert!(killed.unwrap().success());
-    project.start_server();
+    // The next build meets the dead server, starts a new one, and must pass. Its gets can come
+    // before the store is open (see `start_server`), so the hits are counted in the build after.
     project.clean_build();
-    project.stats("hits", 2);
+    let hits = project.open_stats()["hits"].as_u64().unwrap();
+    project.clean_build();
+    project.stats("hits", hits + 2);
 }
 
 /// Build with a store or settings that cannot work. `--show-stats` must give the reason.
