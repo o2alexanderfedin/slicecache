@@ -33,8 +33,10 @@ const MARK: &str = "# slicecache setup";
 /// The programs that setup installs, from the folder of this program.
 const PROGRAMS: [&str; 3] = ["sccache", "slicecache", ccache::HELPER];
 
-/// The time that a call of ccache may take.
-const CCACHE_LIMIT: Duration = Duration::from_secs(5);
+/// The time that a call of ccache may take. It is long, because a busy machine can hold a start
+/// for seconds: at a load average of 677, `ccache --version` did not end in 5 s. A ccache that
+/// hangs costs this time one time.
+const CCACHE_LIMIT: Duration = Duration::from_secs(30);
 
 /// The time that the first run of a new helper may take (see [`warm`]).
 const WARM_LIMIT: Duration = Duration::from_secs(30);
@@ -499,20 +501,11 @@ fn warm(program: &Path, args: &[&str], end: Instant) -> Warm {
 /// not on PATH or older than 4.13, or when the helper is not next to this program.
 fn ccache_group(program: Option<&Path>, helper: &str, config_args: &ConfigArgs) -> Result<String> {
     let program = program.context("ccache is not on PATH; install ccache 4.13 or later first")?;
-    let mut c = Command::new(program);
-    c.arg("--version");
-    let text =
-        run_for(c, CCACHE_LIMIT, true).map(|(_, out)| String::from_utf8_lossy(&out).into_owned());
-    let found = text.as_deref().and_then(ccache::version);
-    match found {
-        Some(version) if ccache::new_enough(version) => (),
-        Some((major, minor, patch)) => bail!(
+    match ccache_version(program, CCACHE_LIMIT)? {
+        version if ccache::new_enough(version) => (),
+        (major, minor, patch) => bail!(
             "{} is ccache {major}.{minor}.{patch}; slicecache needs ccache 4.13 or later, the \
              first one with storage helpers",
-            program.display()
-        ),
-        None => bail!(
-            "cannot read the version of {}; slicecache needs ccache 4.13 or later",
             program.display()
         ),
     }
@@ -533,6 +526,26 @@ fn ccache_group(program: Option<&Path>, helper: &str, config_args: &ConfigArgs) 
         .to_str()
         .context("the path of the store is not UTF-8")?;
     ccache::group(helper, &ccache::remote_storage(helper, config, store))
+}
+
+/// The version of the ccache `program`, from `program --version`, which may take `limit`.
+fn ccache_version(program: &Path, limit: Duration) -> Result<(u32, u32, u32)> {
+    let mut c = Command::new(program);
+    c.arg("--version");
+    let Some((_, out)) = run_for(c, limit, true) else {
+        bail!(
+            "`{} --version` did not start or did not end in {} s, so setup cannot check that \
+             it is ccache 4.13 or later",
+            program.display(),
+            limit.as_secs()
+        );
+    };
+    ccache::version(&String::from_utf8_lossy(&out)).with_context(|| {
+        format!(
+            "cannot read the version of {}; slicecache needs ccache 4.13 or later",
+            program.display()
+        )
+    })
 }
 
 /// Stop the storage helpers of ccache for `url`. Best effort: a fault is ignored.
@@ -890,6 +903,37 @@ mod tests {
         let refused = matches!(warmed, Warm::CannotStart(_))
             || matches!(warmed, Warm::Ended(s) if s.code() == Some(126));
         assert!(refused, "{warmed:?}");
+    }
+
+    #[test]
+    fn a_ccache_that_does_not_answer_in_time_is_named_so() {
+        let folder = tempfile::tempdir().unwrap();
+        let ccache = script(
+            folder.path(),
+            "ccache",
+            "[ \"$1\" = --version ] && /bin/sleep 30\necho 'ccache version 4.14.0'",
+        );
+        crate::compiler_version::tests::first_run(&ccache, "first");
+        let start = Instant::now();
+        let e = ccache_version(&ccache, Duration::from_secs(1)).unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        let e = format!("{e:#}");
+        assert!(
+            e.contains("--version` did not start or did not end in 1 s"),
+            "{e}"
+        );
+
+        let ccache = script(folder.path(), "old", "echo 'ccache version 4.12.1'");
+        crate::compiler_version::tests::first_run(&ccache, "first");
+        assert_eq!(ccache_version(&ccache, CCACHE_LIMIT).unwrap(), (4, 12, 1));
+        let ccache = script(folder.path(), "other", "echo 'other 1.0'");
+        crate::compiler_version::tests::first_run(&ccache, "first");
+        let e = format!("{:#}", ccache_version(&ccache, CCACHE_LIMIT).unwrap_err());
+        assert!(e.contains("cannot read the version of"), "{e}");
     }
 
     #[test]
