@@ -5,8 +5,11 @@ mod common;
 
 use common::{Sandbox, xorshift};
 use serde_json::Value;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::Duration;
 
 const MIB: usize = 1024 * 1024;
 
@@ -251,8 +254,54 @@ fn timings_the_sccache_server_writes_a_line_per_get() {
     for line in &gets {
         assert_fields(line);
     }
-    // A get before the store is open is a miss with no record (late_cache.rs), so the lines
-    // can be fewer than the lookups, never more.
-    assert!(!gets.is_empty(), "no get line");
-    assert!(gets.len() as u64 <= lookups, "{} > {lookups}", gets.len());
+    // One line per lookup, also for a get that comes before the store is open (a busy machine
+    // can open it after the gets of this build): see the next test.
+    assert_eq!(gets.len() as u64, lookups, "{gets:?}");
+}
+
+/// A busy machine can open the store after the gets of a build. Such a get is a miss that the
+/// server answers before its store is open, and it must have its line too. Another process
+/// keeps the store for the whole build here, so each get comes before the open.
+#[test]
+fn timings_a_get_before_the_store_is_open_writes_a_miss_line() {
+    let project = Project::new();
+    let store = project.sandbox.path("store");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&store)
+        .unwrap();
+    let held = std::fs::File::create(store.join("daemon.lock")).unwrap();
+    held.lock().unwrap();
+    project.build();
+    common::give_back(held).unwrap();
+    let stats = project
+        .command(env!("CARGO_BIN_EXE_sccache"))
+        .args(["--show-stats", "--stats-format=json"])
+        .output()
+        .unwrap();
+    let stats: Value = serde_json::from_slice(&stats.stdout).unwrap();
+    let lookups = stats_sum(&stats, "cache_hits") + stats_sum(&stats, "cache_misses");
+    assert!(lookups > 0, "{stats}");
+    // The server opens the store at its next try. Only then it has the lock to its end, and
+    // the wait for the lock below is a wait for the end of the server.
+    common::cpp::poll(Duration::from_secs(60), "the store is open", || {
+        UnixStream::connect(store.join("daemon.sock")).is_ok()
+    });
+    assert!(project.sccache("--stop-server").status.success());
+    common::wait_for_unlock(&store.join("daemon.lock")).unwrap();
+    let gets = lines(&project.timings(), "get");
+    assert_eq!(gets.len() as u64, lookups, "{gets:?}");
+    for line in &gets {
+        assert_fields(line);
+        assert_eq!(line["outcome"], "miss", "{line}");
+        assert_eq!(line["bytes"], 0, "{line}");
+        assert_eq!(us(line, "lookup_us") + us(line, "read_us"), 0, "{line}");
+    }
+    // The server refused the put of the compile, because the store was not open.
+    let puts = lines(&project.timings(), "put");
+    assert!(!puts.is_empty(), "no put line");
+    for line in &puts {
+        assert_fields(line);
+        assert_eq!(line["outcome"], "error", "{line}");
+    }
 }
