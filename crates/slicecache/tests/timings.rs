@@ -248,5 +248,8 @@ fn timings_the_sccache_server_writes_a_line_per_get() {
     for line in &gets {
         assert_fields(line);
     }
-    assert_eq!(gets.len() as u64, lookups, "{gets:?}");
+    // A get before the store is open is a miss with no record (late_cache.rs), so the lines
+    // can be fewer than the lookups, never more.
+    assert!(!gets.is_empty(), "no get line");
+    assert!(gets.len() as u64 <= lookups, "{} > {lookups}", gets.len());
 }
