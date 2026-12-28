@@ -103,9 +103,11 @@ call() {
   shift 4
   gate "$min" "$step"
   echo "== profile.sh $MODE: $step ($(now_iso), expected $min min)"
+  # A file of an earlier run must not report a refusal or an overrun of this call.
+  [ "$wd" = "$W" ] || rm -f "${wd:?}/gate-refused.txt"
   rm -f "${wd:?}/gate-overrun.txt"
   EXPECT_MIN=$min WORK=$wd bash "$here/$script" "$@" || rc=$?
-  if [ -e "$wd/gate-refused.txt" ] && [ "$wd" != "$W" ]; then
+  if [ "$rc" != 0 ] && [ -e "$wd/gate-refused.txt" ] && [ "$wd" != "$W" ]; then
     cp "$wd/gate-refused.txt" "$W/gate-refused.txt"
   fi
   [ "$rc" = 0 ] || stop "step $step failed (exit $rc)"
