@@ -19,9 +19,9 @@ affects: [13-11, 16, 17]
 actuals:
   tokens: 10859
   tasks: 2
-  commits: 3
+  commits: 5
 plan_head_before: bf6ffc3e04eaf6ff1019a1bda16f690af743d7ff
-plan_head_after: cf9ea5faf3b21ee32d58df76f086a8ceef4dba2d
+plan_head_after: ecd10ac3fc16c29039d3018ae6b88d9337041267
 
 tech-stack:
   added: []
@@ -32,7 +32,7 @@ tech-stack:
 key-files:
   created: []
   modified:
-    - third_party/sccache (fork d106c9f6: src/compiler/{preprocessor_cache,c,compiler,mod}.rs, src/cache/{storage,disk,readonly,multilevel}.rs, src/test/mock_storage.rs, src/lib.rs)
+    - third_party/sccache (fork 6951d750: src/compiler/{preprocessor_cache,c,compiler,mod}.rs, src/cache/{storage,disk,readonly,multilevel}.rs, src/test/mock_storage.rs, src/lib.rs, benches/preprocessor_cache_bench.rs)
     - crates/slicecache-sccache/src/lib.rs
     - crates/slicecache/src/sccache_main.rs
 
@@ -74,7 +74,7 @@ coverage:
         ref: "crates/slicecache/tests/direct.rs, direct_key.rs, direct_depfile.rs, cpp.rs"
         status: pass
 
-duration: 45min
+duration: 45min (an estimate: no start time was recorded)
 completed: 2026-12-28
 ---
 
@@ -100,8 +100,11 @@ completed: 2026-12-28
 | 4 | `00b6a3d` | slicecache | feat(13-05): the composition root makes the file digest memo; SccacheStorage gives it to the fork |
 | 5 | `d106c9f6` | fork | File digest memo: read the clock before the file, as the old code did |
 | 6 | `cf9ea5f` | slicecache | fix(13-05): move the sccache fork to d106c9f6; the memo reads its clock before the file |
+| 7 | `22996bc` | slicecache | docs(13-05): complete the plan of the file digest memo as an owned value |
+| 8 | `6951d750` | fork | Preprocessor cache bench: the add_result and lookup_result_digest of today |
+| 9 | `ecd10ac` | slicecache | fix(13-05): move the sccache fork to 6951d750; the preprocessor cache bench builds again |
 
-All three fork commits are on `origin/slicecache-linked`. They were pushed fast-forward from `ae3bb769`. The pointer is at `d106c9f6`.
+All four fork commits are on `origin/slicecache-linked`. They were pushed fast-forward from `ae3bb769`. The pointer is at `6951d750`.
 
 ## TDD Gate Compliance (red results)
 
@@ -112,11 +115,12 @@ All three fork commits are on `origin/slicecache-linked`. They were pushed fast-
 | `the_storage_gives_the_injected_digest_memo` | at `290f432` (fork `d6c1c6ca`) | compile errors: E0425 / E0433 `cannot find type FileDigests`, E0432 `unresolved import sccache::FileClock` | Valid red |
 | fork `the_clock_is_read_before_the_file` | at fork `c37d8341` | FAILED: digest `d0390756…` (the file before the clock read) != `d21d2fd2…` (the file after it) | Valid red: the clock was read after the file |
 
-## Test results (at `cf9ea5f`, fork `d106c9f6`)
+## Test results (at `cf9ea5f`, fork `d106c9f6`; `6951d750` changes only the bench)
 
 - Fork `cargo test --no-default-features --lib`: 740 passed, 0 failed. At `ae3bb769` there were 734. This plan adds 6 memo tests and the clock test, and removes `test_file_digest_recent_file_not_cached`.
 - `cargo test -p slicecache-sccache`: 8 passed.
 - `cargo test -p slicecache --test direct --test direct_key --test direct_depfile --test cpp`: direct 2/2, direct_key 5/5, direct_depfile 8/8, cpp 28/28.
+- `cargo check --manifest-path third_party/sccache/Cargo.toml --no-default-features --benches` at fork `6951d750`: exit 0 (only the old fork warnings). The bench is not run.
 - `cargo fmt --all --check` and the fork's `cargo fmt -- --check`: clean.
 - `cargo clippy --workspace --all-targets -- -D warnings`: exit 0. The fork's 11 old warnings (cache.rs, storage.rs imports, rust.rs, lru_disk_cache, server.rs) are printed as before. None of them comes from a line that this plan changed.
 - `cargo test --workspace` at `cf9ea5f`: exit 0, 710 passed, 0 failed, 1 ignored (the old `#[ignore]` in slicecache-net-libp2p tests/node.rs), over 56 test binaries. (709 at `36fcf78`; this plan adds `the_storage_gives_the_injected_digest_memo`.)
@@ -133,6 +137,12 @@ All three fork commits are on `origin/slicecache-linked`. They were pushed fast-
 
 **2. [Rule 3 - Blocking] Root export of the memo types**
 - The fork's `compiler` module is private, so slicecache could not name `FileDigests`. `src/lib.rs` now exports `FileClock`, `FileDigests`, `MAX_FILE_DIGESTS` and `SystemFileClock`, as it already does for `PreprocessorCacheEntry`. Fork `c37d8341`.
+
+**3. [Rule 1 - Bug] The fork's preprocessor cache bench did not build**
+- **Found during:** a check of the callers outside `src/` after the first SUMMARY.
+- **Issue:** `benches/preprocessor_cache_bench.rs` called `add_result` with the start time that 13-04 removed, and `lookup_result_digest` with the arguments from before this plan. Neither the `--lib` tests nor the workspace clippy compile the fork's benches, so no check showed it.
+- **Fix:** the bench uses today's `add_result`, and it gives the lookup a `FileDigests` on the wall clock, so it still measures the steady state with remembered digests (its 2.5 s settle wait stays).
+- **Commit:** fork `6951d750`, pointer `ecd10ac`
 
 ### Process notes
 
@@ -157,5 +167,5 @@ None. T-13-14: a digest is reused only when the whole stat is equal and the file
 ## Self-Check: PASSED
 
 - This SUMMARY is present; no new source files were planned.
-- Commits 290f432, 00b6a3d and cf9ea5f are ancestors of HEAD (`git rev-list --count bf6ffc3..HEAD` = 3 before the docs commit). Fork commits d6c1c6ca, c37d8341 and d106c9f6 are on origin/slicecache-linked, and the pointer is d106c9f6.
+- Commits 290f432, 00b6a3d, cf9ea5f, 22996bc and ecd10ac are ancestors of HEAD (`git rev-list --count bf6ffc3..HEAD` = 5 before this docs commit). Fork commits d6c1c6ca, c37d8341, d106c9f6 and 6951d750 are on origin/slicecache-linked, and the pointer is 6951d750.
 - Acceptance greps: the static memo 0, `pub struct FileDigests` 1, `fn file_digests` in storage.rs 1, `fn two_memos_share_nothing` 1, `FileDigests` in sccache_main.rs 2, `fn the_storage_gives_the_injected_digest_memo` 1.
