@@ -121,7 +121,7 @@ Requirements: DIR-01, DIR-03, DIR-04, DIR-05, DIR-06, DIR-07. Not in this phase:
 - Direct mode on by default and the speed matrix: phase 16 (DIR-02, DIR-08).
 - Manifests shared with peers: phase 17 (PEER-04).
 - A sample fraction for verify mode in daily use: not now; the owner chose all hits.
-- Two folders that keep overwriting each other's direct entry (`extra_roots`, generated headers in an out-of-tree build folder): this costs hits, not correctness. Phase 15 (direct-mode hardening) handles it.
+- Two folders that keep overwriting each other's direct entry (`extra_roots`, generated headers in an out-of-tree build folder): this costs hits, not correctness. Phase 16 (direct mode by default) handles it before the default goes on; the research names phase 15 "hardening", but in the roadmap phase 15 is Rust and Cold Build.
 - In normal (non-direct) mode, the fork caches files that use `.incbin`, so a changed binary file gives a stale object. This is a separate bug that exists today. It gets its own issue and fix (owner rule: all bugs are fixed).
 
 </deferred>
