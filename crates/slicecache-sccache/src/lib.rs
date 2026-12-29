@@ -370,7 +370,6 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
-    use std::time::SystemTime;
     use tokio::sync::{Semaphore, watch};
 
     /// One put that the fake took: (namespace, key, bytes).
@@ -489,7 +488,7 @@ mod tests {
     fn direct_entry(result_key: &str) -> PreprocessorCacheEntry {
         let mut entry = PreprocessorCacheEntry::new();
         let files: [(String, std::path::PathBuf); 0] = [];
-        entry.add_result(SystemTime::UNIX_EPOCH, result_key, files, &[], None);
+        entry.add_result(result_key, files, &[], None);
         entry
     }
 

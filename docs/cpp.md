@@ -172,6 +172,16 @@ It is off by default. To switch it on, set `direct_mode = true` in the config fi
 - A source with no `#include` gets no direct entry.
 - It works with the server-side storage only, not with the client-side mode of sccache.
 
+### What the direct key holds
+
+A direct hit skips the preprocessor, so its key must hold each input that can change the object for the same source text and flags. Besides the compiler, the language, the flags, the source path and the source text, the key holds:
+
+- **Variables.** The variables of the normal key: `SCCACHE_C_CUSTOM_CACHE_BUSTER`, `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`, `OBJCPLUS_INCLUDE_PATH`, `MACOSX_DEPLOYMENT_TARGET`, `IPHONEOS_DEPLOYMENT_TARGET`, `TVOS_DEPLOYMENT_TARGET`, `WATCHOS_DEPLOYMENT_TARGET`, `SDKROOT`, `CCC_OVERRIDE_OPTIONS` and `SCCACHE_DTLTO_INPUTS_DIGEST`. It also holds `DEVELOPER_DIR` and `SOURCE_DATE_EPOCH`, which change only the preprocessed text. The two keys read one list. For example, a changed deployment target gives another object from the same preprocessed text, so it is a direct miss.
+- **The working folder**, without the project root. A relative `-I.` finds other headers in another folder of the same tree, so two folders of one tree get two keys. The same folder in another clone of the project gets the same key.
+- **The dependency flags.** These are the names `-MD`, `-MMD`, `-MP`, `-MG`, and whether `-MF`, `-MT` and `-MQ` are on the command line that the compiler gets. Their values are not in the key: a direct hit writes the `.d` with the target of this compile (see below). sccache adds `-MT <object>` and `-MF <object>.d` to a compile with `-MD` or `-MMD` that has none. Thus `-MD` alone and `-MD -MT x.o` give the same key, and so do `-MD -MF a.d` and `-MD -MF b.d`.
+
+A direct entry holds no timestamps of the headers, only their paths, sizes and hashes. Two entries of the same files have the same bytes, made on any machine and at any time. A stored entry is untrusted: an entry of another format, or one that names a result key that is not 64 lowercase hex digits, is a miss.
+
 ### The .d file after a direct hit
 
 A compile with `-MD` or `-MMD` writes a `.d` file, which make and ninja read to know which headers an object needs. A direct hit writes this file from the cache, before the object:
