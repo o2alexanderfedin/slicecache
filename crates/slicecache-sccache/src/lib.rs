@@ -1230,13 +1230,17 @@ mod tests {
         fake.insert(DIRECT_NAMESPACE, "d1", bytes_of(&direct_entry("r1")));
         fake.failed_direct.store(true, Relaxed);
         storage.remove_preprocessor_cache_entry("d1");
-        let counted = async {
-            while counters.remove_failed() < 1 {
-                tokio::task::yield_now().await;
-            }
-        };
-        let counted = tokio::time::timeout(Duration::from_secs(10), counted).await;
-        assert!(counted.is_ok(), "the lost removal is never counted");
+        // The writer keeps the order: once the entry after the tombstone failed too, the
+        // tombstone was tried.
+        storage
+            .put_preprocessor_cache_entry("d2", direct_entry("r5"))
+            .await
+            .unwrap();
+        storage.put("r5", result()).await.unwrap();
+        while counters.dropped() < 1 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(counters.remove_failed(), 1, "the lost removal is counted");
         let got = storage.get_preprocessor_cache_entry("d1").await.unwrap();
         assert!(
             got.is_none(),
