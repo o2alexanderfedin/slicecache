@@ -68,6 +68,9 @@ pub struct Config {
     /// C/C++: a hit can skip the preprocessor (direct mode). The sccache server reads it when it
     /// starts.
     pub direct_mode: bool,
+    /// C/C++: with direct mode, check each direct hit against the preprocessor (verify mode).
+    /// The sccache server reads it when it starts.
+    pub verify_direct: bool,
 }
 
 /// The value of the setting `durability`.
@@ -182,7 +185,7 @@ pub struct ConfigArgs {
 /// They decide how the server shares, so a user who shares only through the environment gets a
 /// server that shares. A server that the helper starts also writes the stage times, and syncs
 /// as the settings of durability say.
-pub const SERVER_SETTINGS: [&str; 10] = [
+pub const SERVER_SETTINGS: [&str; 11] = [
     "SLICECACHE_GROUP_KEY",
     "SLICECACHE_PEERS",
     "SLICECACHE_PEER_PORT",
@@ -193,6 +196,7 @@ pub const SERVER_SETTINGS: [&str; 10] = [
     "SLICECACHE_SYNC_INTERVAL_MS",
     "SLICECACHE_SYNC_MAX_PENDING",
     "SLICECACHE_DIRECT_MODE", // the server that the helper starts serves C/C++ compiles
+    "SLICECACHE_VERIFY_DIRECT",
 ];
 
 /// The settings that the helper does not give to that server: the store and the config come
@@ -228,7 +232,7 @@ struct NoFlag {
 const READ_AT_EACH_COMPILE: &str = "sccache reads it at each compile, from the environment of \
                                     the build or the config file";
 
-const NO_FLAG: [NoFlag; 4] = [
+const NO_FLAG: [NoFlag; 5] = [
     NoFlag {
         name: "SLICECACHE_GROUP_KEY",
         about: "The key of the group of machines that share the cache: 64 hex characters, from \
@@ -265,10 +269,24 @@ const NO_FLAG: [NoFlag; 4] = [
         key: "direct_mode",
         default: "false",
     },
+    NoFlag {
+        name: VERIFY_DIRECT,
+        about: "C/C++: with direct mode, check each direct hit: the preprocessor runs, the \
+                compile uses its result, and an entry with another result is removed and \
+                counted (verify mode, for test builds; no speed gain while on). Without \
+                direct mode it does nothing. The value is true or false.",
+        no_flag: "the sccache server reads it when it starts, from its environment or the \
+                  config file",
+        key: "verify_direct",
+        default: "false",
+    },
 ];
 
 /// The variable of the setting `direct_mode`.
 const DIRECT_MODE: &str = "SLICECACHE_DIRECT_MODE";
+
+/// The variable of the setting `verify_direct`.
+const VERIFY_DIRECT: &str = "SLICECACHE_VERIFY_DIRECT";
 
 /// The settings that have no key in the config file, with the reason. Each one has a flag, and
 /// the help of that flag gives the reason (a test checks this).
@@ -344,6 +362,7 @@ struct FileConfig {
     project_root: Option<PathBuf>,
     extra_roots: Option<Vec<PathBuf>>,
     direct_mode: Option<bool>,
+    verify_direct: Option<bool>,
 }
 
 /// The settings of a program that has no flags of slicecache.
@@ -615,6 +634,11 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         project_root: file.project_root,
         extra_roots: file.extra_roots.unwrap_or_default(),
         direct_mode: switch(DIRECT_MODE, std::env::var_os(DIRECT_MODE), file.direct_mode)?,
+        verify_direct: switch(
+            VERIFY_DIRECT,
+            std::env::var_os(VERIFY_DIRECT),
+            file.verify_direct,
+        )?,
     })
 }
 
@@ -844,6 +868,37 @@ mod tests {
         assert!(!switch(DIRECT_MODE, None, None).unwrap());
         let refused = switch(DIRECT_MODE, variable("yes"), None).unwrap_err();
         assert!(refused.to_string().contains(DIRECT_MODE), "{refused}");
+    }
+
+    #[test]
+    fn config_verify_direct_is_off_with_no_setting_and_does_not_switch_on_direct_mode() {
+        let read = |file: &str| {
+            let config = config(file, |_| ()).unwrap();
+            (config.direct_mode, config.verify_direct)
+        };
+        assert_eq!(read(""), (false, false));
+        assert_eq!(read("verify_direct = true\n"), (false, true));
+        assert_eq!(read("verify_direct = false\n"), (false, false));
+        let both = "direct_mode = true\nverify_direct = true\n";
+        assert_eq!(read(both), (true, true));
+    }
+
+    #[test]
+    fn config_the_verify_direct_variable_wins_over_the_file() {
+        let variable = |value: &str| Some(OsString::from(value));
+        assert!(!switch(VERIFY_DIRECT, variable("false"), Some(true)).unwrap());
+        assert!(switch(VERIFY_DIRECT, variable("true"), Some(false)).unwrap());
+        let refused = switch(VERIFY_DIRECT, variable("yes"), None).unwrap_err();
+        assert!(refused.to_string().contains(VERIFY_DIRECT), "{refused}");
+    }
+
+    #[test]
+    fn config_a_verify_direct_that_is_not_a_bool_is_refused_and_the_error_names_the_file() {
+        let text = refusal("verify_direct = \"yes\"\n", |_| ());
+        assert!(
+            text.contains("the config file") && text.contains("config.toml"),
+            "{text}"
+        );
     }
 
     #[test]

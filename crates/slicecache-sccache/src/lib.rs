@@ -62,6 +62,11 @@ const MAX_DIRECT_ENTRY: u64 = 16 << 20;
 /// dropped: a compile must never wait for the writer.
 const WRITER_QUEUE: usize = 1024;
 
+/// What a removed direct entry is: the store has no delete, so verify mode puts this in its
+/// place, and a get of it is no entry. A stored entry starts with the format version of the
+/// fork, which is never 0, so no entry is this.
+const TOMBSTONE: &[u8] = &[0];
+
 pub type Location = Box<dyn Fn() -> String + Send + Sync>;
 
 /// The settings of direct mode.
@@ -69,6 +74,9 @@ pub type Location = Box<dyn Fn() -> String + Send + Sync>;
 pub struct DirectMode {
     /// A C/C++ hit can skip the preprocessor.
     pub on: bool,
+    /// Verify mode: each found direct entry is checked against the preprocessor, which then
+    /// always runs. Only with `on`.
+    pub verify: bool,
 }
 
 /// The in-memory memos of direct mode. The composition root makes them, one each per server,
@@ -87,7 +95,8 @@ pub struct DirectMemos {
 /// changed include, a refusal by a rule before the lookup ("not allowed"), or a fault. A
 /// refusal also adds 1 to the count of its rule. A rule can also refuse the entry of a compile
 /// after the preprocessor ran: that compile has its lookup outcome already, so the refusal adds
-/// only to the count of its rule.
+/// only to the count of its rule. With verify mode on, a found entry is a verify check (and
+/// maybe a verify mismatch), not a hit.
 #[derive(Clone, Debug, Default)]
 pub struct DirectCounters(Arc<Counts>);
 
@@ -100,6 +109,8 @@ struct Counts {
     misses_changed: AtomicU64,
     misses_not_allowed: AtomicU64,
     misses_fault: AtomicU64,
+    verify_checks: AtomicU64,
+    verify_mismatches: AtomicU64,
     /// The refusals per rule.
     not_allowed: Mutex<BTreeMap<&'static str, u64>>,
 }
@@ -141,6 +152,16 @@ impl DirectCounters {
         self.0.misses_fault.load(Relaxed)
     }
 
+    /// Compiles whose found direct entry verify mode checked against the preprocessor.
+    pub fn verify_checks(&self) -> u64 {
+        self.0.verify_checks.load(Relaxed)
+    }
+
+    /// Checks of verify mode whose entry gave another result than the preprocessor.
+    pub fn verify_mismatches(&self) -> u64 {
+        self.0.verify_mismatches.load(Relaxed)
+    }
+
     /// The refusals per rule, before the lookup and after the preprocessor.
     pub fn not_allowed(&self) -> BTreeMap<String, u64> {
         let rules = self.0.not_allowed.lock().unwrap_or_else(|e| e.into_inner());
@@ -162,6 +183,11 @@ impl DirectCounters {
                 &self.0.misses_not_allowed
             }
             DirectOutcome::EntryRefused(rule) => return self.refused(rule),
+            DirectOutcome::VerifyOk => &self.0.verify_checks,
+            DirectOutcome::VerifyMismatch => {
+                self.0.verify_mismatches.fetch_add(1, Relaxed);
+                &self.0.verify_checks
+            }
         };
         counter.fetch_add(1, Relaxed);
     }
@@ -285,12 +311,15 @@ impl SccacheStorage {
     }
 
     fn take_pending(&self, key: &str) -> Vec<Pending> {
+        self.take_pending_where(|p| p.result_key == key)
+    }
+
+    fn take_pending_where(&self, taken: impl Fn(&Pending) -> bool) -> Vec<Pending> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if pending.is_empty() {
             return Vec::new();
         }
-        let (taken, kept): (VecDeque<_>, VecDeque<_>) =
-            pending.drain(..).partition(|p| p.result_key == key);
+        let (taken, kept): (VecDeque<_>, VecDeque<_>) = pending.drain(..).partition(taken);
         *pending = kept;
         taken.into()
     }
@@ -321,8 +350,14 @@ async fn write_direct_entries(
     counters: DirectCounters,
 ) {
     while let Some((key, bytes)) = queue.recv().await {
+        let tombstone = bytes == TOMBSTONE;
         match put(cache.as_ref(), DIRECT_NAMESPACE, &key, bytes).await {
+            // A removal is not a direct entry.
+            Ok(()) if tombstone => {}
             Ok(()) => counters.put(),
+            Err(e) if tombstone => {
+                tracing::warn!("a wrong direct entry was not removed: {key}: {e}");
+            }
             Err(e) => {
                 tracing::warn!("a direct entry was not stored: {e}");
                 counters.drop_some(1);
@@ -401,7 +436,10 @@ impl CacheStorage for SccacheStorage {
 impl PreprocessorCacheStorage for SccacheStorage {
     fn preprocessor_cache_mode_config(&self) -> PreprocessorCacheModeConfig {
         if self.direct.on {
-            PreprocessorCacheModeConfig::activated()
+            PreprocessorCacheModeConfig {
+                verify: self.direct.verify,
+                ..PreprocessorCacheModeConfig::activated()
+            }
         } else {
             PreprocessorCacheModeConfig::default()
         }
@@ -427,7 +465,22 @@ impl PreprocessorCacheStorage for SccacheStorage {
         let bytes = self
             .load_at_most(DIRECT_NAMESPACE, key, MAX_DIRECT_ENTRY)
             .await?;
+        let bytes = bytes.filter(|bytes| bytes != TOMBSTONE);
         Ok(bytes.map(|bytes| Box::new(Cursor::new(bytes)) as Box<dyn ReadSeek>))
+    }
+
+    /// Verify mode found that the entry of `key` gives a wrong result. A tombstone goes to the
+    /// writer, so a new entry of the key that the compile puts later is written after it. A
+    /// pending entry of the key goes too: its result would bring the wrong entry back.
+    fn remove_preprocessor_cache_entry(&self, key: &str) {
+        let dropped = self.take_pending_where(|p| p.direct_key == key).len();
+        self.counters.drop_some(dropped);
+        let sent = self
+            .writer
+            .try_send((key.to_owned(), Bytes::from_static(TOMBSTONE)));
+        if let Err(e) = sent {
+            tracing::warn!("a wrong direct entry is not removed: {key}: {e}");
+        }
     }
 
     /// No store I/O: the entry waits in the pending map until its result is stored.
@@ -587,7 +640,10 @@ mod tests {
             Box::new(String::new),
             Vec::new(),
             CacheMode::ReadWrite,
-            DirectMode { on: true },
+            DirectMode {
+                on: true,
+                verify: false,
+            },
             counters.clone(),
             DirectMemos {
                 file_digests,
@@ -823,6 +879,139 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    /// Store a direct entry `d9` through the writer and wait for it: the writer keeps the
+    /// order, so what was queued before it is stored too.
+    async fn after_the_writer(fake: &Fake, storage: &SccacheStorage) {
+        storage
+            .put_preprocessor_cache_entry("d9", direct_entry("r9"))
+            .await
+            .unwrap();
+        storage.put("r9", result()).await.unwrap();
+        let mut puts = fake.puts.subscribe();
+        let done = |puts: &Vec<Put>| puts.iter().any(|put| put.1 == "d9");
+        puts.wait_for(done).await.unwrap();
+    }
+
+    /// D-03: verify mode removes a wrong direct entry. The store has no delete, so a tombstone
+    /// takes its place, and a get of it is no entry. The tombstone is not a direct put.
+    #[tokio::test]
+    async fn a_removed_direct_entry_reads_as_no_entry() {
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        fake.insert(DIRECT_NAMESPACE, "d1", bytes_of(&direct_entry("r1")));
+        let got = storage.get_preprocessor_cache_entry("d1").await.unwrap();
+        assert!(got.is_some(), "the positive control");
+
+        storage.remove_preprocessor_cache_entry("d1");
+        after_the_writer(&fake, &storage).await;
+        let got = storage.get_preprocessor_cache_entry("d1").await.unwrap();
+        assert!(got.is_none(), "a removed entry must read as no entry");
+        wait_counted(&counters, 1).await;
+        assert_eq!(counters.puts(), 1, "only d9 is a direct put");
+        assert_eq!(counters.dropped(), 0);
+    }
+
+    /// D-03, research pitfall 4: the new entry that the compile puts after the remove is the
+    /// last one written, so it stays and a get finds it.
+    #[tokio::test]
+    async fn the_remove_comes_before_the_new_entry() {
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        let new = direct_entry("r2");
+        let new_bytes = bytes_of(&new);
+        storage.remove_preprocessor_cache_entry("d");
+        storage
+            .put_preprocessor_cache_entry("d", new)
+            .await
+            .unwrap();
+        storage.put("r2", result()).await.unwrap();
+        let mut puts = fake.puts.subscribe();
+        let stored = |puts: &Vec<Put>| puts.iter().any(|put| put.2 == new_bytes);
+        let puts = puts.wait_for(stored).await.unwrap().clone();
+        let direct: Vec<_> = puts
+            .iter()
+            .filter(|put| put.0 == DIRECT_NAMESPACE)
+            .collect();
+        assert_eq!(
+            direct.len(),
+            2,
+            "the tombstone and the new entry: {direct:?}"
+        );
+        assert_eq!(
+            direct[1].2, new_bytes,
+            "the new entry is the last one written"
+        );
+        let got = storage.get_preprocessor_cache_entry("d").await.unwrap();
+        assert!(got.is_some(), "the new entry is found");
+        wait_counted(&counters, 1).await;
+        assert_eq!(counters.puts(), 1);
+    }
+
+    /// A pending entry of the removed key, put before the remove, would bring the wrong entry
+    /// back once its result is stored, so the remove drops it.
+    #[tokio::test]
+    async fn a_remove_drops_a_pending_entry_of_its_key() {
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        storage
+            .put_preprocessor_cache_entry("d1", direct_entry("r1"))
+            .await
+            .unwrap();
+        storage.remove_preprocessor_cache_entry("d1");
+        storage.put("r1", result()).await.unwrap();
+        after_the_writer(&fake, &storage).await;
+        let got = storage.get_preprocessor_cache_entry("d1").await.unwrap();
+        assert!(got.is_none(), "the old pending entry must not come back");
+        assert_eq!(counters.dropped(), 1);
+    }
+
+    /// The fork gets verify mode only with direct mode on.
+    #[tokio::test]
+    async fn the_config_carries_verify() {
+        let fake = Fake::open();
+        let config = |on, verify| {
+            let storage = SccacheStorage::new(
+                fake.clone(),
+                Box::new(String::new),
+                Vec::new(),
+                CacheMode::ReadWrite,
+                DirectMode { on, verify },
+                DirectCounters::default(),
+                DirectMemos {
+                    file_digests: Arc::new(FileDigests::new(10, Arc::new(StoppedClock))),
+                    search_lists: Arc::new(SearchListMemo::new(10)),
+                },
+            );
+            storage.preprocessor_cache_mode_config()
+        };
+        let on = config(true, true);
+        assert!(on.use_preprocessor_cache_mode && on.verify);
+        assert!(!config(true, false).verify);
+        let off = config(false, true);
+        assert!(!off.use_preprocessor_cache_mode && !off.verify);
+    }
+
+    /// Verify mode: each check adds 1 to the checks, and a mismatch adds 1 to the mismatches
+    /// too. Neither is a direct hit.
+    #[tokio::test]
+    async fn record_direct_counts_verify_checks_and_mismatches() {
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        for outcome in [
+            DirectOutcome::VerifyOk,
+            DirectOutcome::VerifyOk,
+            DirectOutcome::VerifyMismatch,
+        ] {
+            storage.record_direct(outcome);
+        }
+        let got = [
+            counters.verify_checks(),
+            counters.verify_mismatches(),
+            counters.hits(),
+        ];
+        assert_eq!(got, [3, 1, 0]);
     }
 
     /// Each outcome that the fork gives to `record_direct` adds 1 to its counter. A refusal

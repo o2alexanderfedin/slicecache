@@ -197,8 +197,11 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
     // The requests of ccache and of `slicecache` keep the server alive, as compiles do.
     let pulse: Pulse = Arc::new(move || activity.report());
     // Off when the settings cannot be read: then the cache does not open either.
+    let on = config.as_ref().is_some_and(|config| config.direct_mode);
+    // Verify mode checks direct hits, so it does nothing without direct mode.
     let direct = DirectMode {
-        on: config.as_ref().is_some_and(|config| config.direct_mode),
+        on,
+        verify: on && config.as_ref().is_some_and(|config| config.verify_direct),
     };
     let counters = DirectCounters::default();
     // One memo of file digests for the server, only in memory. Its clock is the wall clock
