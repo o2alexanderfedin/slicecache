@@ -172,6 +172,22 @@ It is off by default. To switch it on, set `direct_mode = true` in the config fi
 - A source with no `#include` gets no direct entry.
 - It works with the server-side storage only, not with the client-side mode of sccache.
 
+### When a compile does not use direct mode
+
+One check decides for each compile if it can use direct mode. When the check says no, the compile does not read or write a direct entry. It runs the preprocessor, as with direct mode off, and it gets a normal hit or a miss. It never gets a wrong object. The check says no in these cases:
+
+- **A flag that is not on the allow list** (rule `flag`). The list has the flags of a typical build: `-c`, `-o`, `-I`, `-iquote`, `-isystem`, `-idirafter`, `-D`, `-U`, `-include`, `-imacros`, `-std=`, `-O…`, `-g…`, `-W…`, `-w`, `-pedantic…`, `-m…`, `-arch`, `-target`, `-isysroot`, `--sysroot`, `-stdlib=`, `-pthread`, `-pipe`, the dependency flags `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ` and `-MP`, `-x` with `c`, `c++`, `objective-c`, `objective-c++` or `assembler-with-cpp`, and the `-f…` flags. Each other flag keeps the compile from direct mode, for example `-ansi`. These flags are never on the list:
+  - Precompiled headers and modules: `-include-pch`, `-emit-pch`, `-fpch-…`, `-fmodules…`, `-fmodule-…`, `-fcxx-modules`, `-fimplicit-modules`, `-fprebuilt-…`, `-fbuiltin-module-map`, and `-x` with a header language such as `c-header` or `c++-header`. A header or a module build does not use direct mode either. sccache does not cache a compile with `-fmodules` at all.
+  - Any `-Xclang` flag. CMake writes `-Xclang -include-pch` for `target_precompile_headers`, so such a target does not use direct mode.
+  - `-Xpreprocessor`, `-Wp,…`, `-MG`, `-H`, `-save-temps`, `-ivfsoverlay`, `--embed-dir`, `-iprefix`, `-iwithprefix…`, `-iwithsysroot`, `-gcc-toolchain`, framework folders (`-F`, `-iframework`), a header map (`-I` of a `.hmap` file) and an argument file (`@file`).
+- **A precompiled header next to an `-include` file** (rule `pch`). For `-include cfg.h`, GCC and Clang can read `cfg.h.pch` or `cfg.h.gch` instead of `cfg.h`, and the preprocessed text does not name that file.
+- **A time macro in an argument** (rule `time_macro`), for example `-DSTAMP=__TIME__`. `__TIME__`, `__DATE__` and `__TIMESTAMP__` change with the clock, so a stored result cannot be right.
+- **Other compilers.** Direct mode is for GCC and Clang only.
+
+Some rules can also stop a compile after the preprocessor ran: then the compile writes no direct entry. For example, a header that changed during the compile (rule `too_new`), a path of the project left in the preprocessed text (rule `basedir_in_text`), or a `-D` value with a path that goes into the key as written (rule `path_define`).
+
+To see why compiles do not use direct mode, run `slicecache stats`. Each compile with direct mode on counts one time in `direct hits` or in one of the `direct misses` lines: no entry, changed (a header changed), not allowed (a rule said no before the lookup), or fault. The lines `direct not allowed: <rule>` count each refusal by its rule. `slicecache stats --json` has the same numbers, with the rule counts in `direct_not_allowed`.
+
 ### What the direct key holds
 
 A direct hit skips the preprocessor, so its key must hold each input that can change the object for the same source text and flags. Besides the compiler, the language, the flags, the source path and the source text, the key holds:
