@@ -48,7 +48,9 @@ fn run(cache: &CppSandbox, cwd: &Path, program: &str, args: &[&str]) -> String {
 fn target(path: &Path) -> String {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     let text = String::from_utf8(bytes).unwrap();
-    let end = text.find(": ").unwrap_or_else(|| panic!("no target in {text}"));
+    let end = text
+        .find(": ")
+        .unwrap_or_else(|| panic!("no target in {text}"));
     text[..end].to_owned()
 }
 
@@ -107,7 +109,9 @@ fn touch_header(root: &Path, name: &str) {
         .max()
         .unwrap();
     let header = File::options().write(true).open(root.join(name)).unwrap();
-    header.set_modified(newest + Duration::from_secs(10)).unwrap();
+    header
+        .set_modified(newest + Duration::from_secs(10))
+        .unwrap();
 }
 
 /// In tree with make: folder one, then folder two (a copy at another path), each with its own
@@ -132,7 +136,11 @@ fn make_in_two_folders(
     cache.wait_for("direct_puts", 2);
     let before = direct_hits(cache);
     run_make(&two);
-    assert_eq!(direct_hits(cache), before + 2, "folder two gets direct hits");
+    assert_eq!(
+        direct_hits(cache),
+        before + 2,
+        "folder two gets direct hits"
+    );
     two
 }
 
@@ -205,13 +213,20 @@ fn ninja_finds_no_work_after_a_direct_hit_in_another_folder() {
             before = direct_hits(&cache);
         }
     }
-    assert_eq!(direct_hits(&cache), before + 2, "folder two gets direct hits");
+    assert_eq!(
+        direct_hits(&cache),
+        before + 2,
+        "folder two gets direct hits"
+    );
     let build = two.join("build");
     let dry = run(&cache, &build, "ninja", &["-n"]);
     assert!(dry.contains("no work to do"), "{dry}");
     let deps = run(&cache, &build, "ninja", &["-t", "deps"]);
     for header in ["inc/h.h", "inc/g.h"] {
-        assert!(names(deps.as_bytes(), &two.join("proj").join(header)), "{deps}");
+        assert!(
+            names(deps.as_bytes(), &two.join("proj").join(header)),
+            "{deps}"
+        );
     }
     names_none_of(deps.as_bytes(), &one);
 }
@@ -288,8 +303,16 @@ fn the_depfile_is_written_before_the_object() {
     let before = direct_hits(&cache);
     cache.cc(&root, "cc", &args);
     assert_eq!(direct_hits(&cache), before + 1, "a direct hit");
-    let mtime = |name: &str| std::fs::metadata(root.join(name)).unwrap().modified().unwrap();
-    assert!(mtime("o.d") <= mtime("o.o"), "the .d is newer than the object");
+    let mtime = |name: &str| {
+        std::fs::metadata(root.join(name))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    assert!(
+        mtime("o.d") <= mtime("o.o"),
+        "the .d is newer than the object"
+    );
 }
 
 /// Each pair of compiles uses the same flag names and other values, so the second one is a
@@ -309,14 +332,22 @@ fn the_depfile_names_this_target_after_a_direct_hit() {
             "b.o",
         ),
         (
-            ["-MD", "-MF", "c.d", "-MT", "first.o", "-c", "src/y.c", "-Iinc"],
-            ["-MD", "-MF", "d.d", "-MT", "custom.o", "-c", "src/y.c", "-Iinc"],
+            [
+                "-MD", "-MF", "c.d", "-MT", "first.o", "-c", "src/y.c", "-Iinc",
+            ],
+            [
+                "-MD", "-MF", "d.d", "-MT", "custom.o", "-c", "src/y.c", "-Iinc",
+            ],
             "d.d",
             "custom.o",
         ),
         (
-            ["-MD", "-MF", "e.d", "-MQ", "first.o", "-c", "src/z.c", "-Iinc"],
-            ["-MD", "-MF", "f.d", "-MQ", "q$x.o", "-c", "src/z.c", "-Iinc"],
+            [
+                "-MD", "-MF", "e.d", "-MQ", "first.o", "-c", "src/z.c", "-Iinc",
+            ],
+            [
+                "-MD", "-MF", "f.d", "-MQ", "q$x.o", "-c", "src/z.c", "-Iinc",
+            ],
             "f.d",
             "q$$x.o",
         ),
@@ -326,7 +357,11 @@ fn the_depfile_names_this_target_after_a_direct_hit() {
         cache.wait_for("direct_puts", n as u64 + 1);
         let before = direct_hits(&cache);
         cache.cc(&root, "cc", second);
-        assert_eq!(direct_hits(&cache), before + 1, "{second:?} is a direct hit");
+        assert_eq!(
+            direct_hits(&cache),
+            before + 1,
+            "{second:?} is a direct hit"
+        );
         assert_eq!(target(&root.join(depfile)), *wanted, "{second:?}");
     }
 }
@@ -347,8 +382,6 @@ fn an_implicit_depfile_is_written_on_a_direct_hit() {
     assert_eq!(direct_hits(&cache), before + 1, "a direct hit");
     assert_eq!(target(&root.join("w.d")), "w.o");
 }
-
-
 
 /// A result stored by a compile with no dependency flags has no `.d`. A compile that wants
 /// one reaches it through the direct entry: that is a miss and a compile, never a failed
