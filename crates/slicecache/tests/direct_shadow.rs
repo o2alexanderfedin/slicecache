@@ -250,6 +250,55 @@ fn a_new_forced_include_in_the_working_folder_is_a_miss() {
     });
 }
 
+/// A guarded header read a second time leaves no line marker. `src/s.c` includes `a.h` (in
+/// `inc`), which includes `"val.h"` (found beside it), then includes `"val.h"` itself (found
+/// through `-Iinc`, but the guard stops the read). A new `src/val.h` comes first for the second
+/// include.
+#[test]
+fn a_new_header_beside_a_second_includer_is_a_miss() {
+    let cache = direct_sandbox();
+    let root = cache.path("second");
+    let source = "#include \"a.h\"\n#include \"val.h\"\nint v(void) { return VAL + A; }\n";
+    project(
+        &root,
+        &[
+            ("inc/a.h", "#pragma once\n#include \"val.h\"\n#define A 1\n"),
+            ("inc/val.h", "#pragma once\n#define VAL 11\n"),
+            ("src/s.c", source),
+        ],
+    );
+    let args = ["-Iinc", "-c", "src/s.c", "-o", "s.o"];
+    shadow_case(&cache, &root, "cc", &args, || {
+        write(
+            &root,
+            "src/val.h",
+            "#pragma once\n#undef VAL\n#define VAL 99\n",
+        )
+    });
+}
+
+/// `#include "../inc/g.h"` and then `#include <g.h>` (through `-I<abs>/inc`, after `-Iinc0`)
+/// name one file. Unguarded, the second read has a line marker with the first spelling
+/// (`src/../inc/g.h`); guarded, it has none. A new `inc0/g.h` comes first for the second include.
+#[test]
+fn a_shadow_of_a_second_spelling_is_a_miss() {
+    for guard in ["", "#pragma once\n"] {
+        // A server per case: the entry that the miss of one case writes later must not count
+        // as the entry of the next case.
+        let cache = direct_sandbox();
+        let root = cache.path("spelling");
+        let source = "#include \"../inc/g.h\"\n#include <g.h>\nint v(void) { return G; }\n";
+        let header = format!("{guard}#define G 11\n");
+        project(&root, &[("inc/g.h", header.as_str()), ("src/s.c", source)]);
+        std::fs::create_dir_all(root.join("inc0")).unwrap();
+        let inc = format!("-I{}", root.join("inc").display());
+        let args = ["-Iinc0", inc.as_str(), "-c", "src/s.c", "-o", "s.o"];
+        shadow_case(&cache, &root, "cc", &args, || {
+            write(&root, "inc0/g.h", "#undef G\n#define G 22\n")
+        });
+    }
+}
+
 /// sccache #2863 form: folder one builds; folder two is a copy plus an extra `inc1/val.h`.
 /// Folder two must not get the object of folder one.
 #[test]
