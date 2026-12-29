@@ -481,7 +481,8 @@ pub struct Stats {
     #[serde(default)]
     pub direct_puts: u64,
     /// Since the start: C/C++ direct entries that were never stored, because their result was
-    /// not stored or the writer had too many (sccache server only).
+    /// not stored, the writer had too many, the entry was longer than a get reads, or it did
+    /// not have exactly one result (sccache server only).
     #[serde(default)]
     pub direct_dropped: u64,
     /// Since the start: removals of a wrong direct entry (verify mode) that the store did not

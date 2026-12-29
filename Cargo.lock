@@ -3474,6 +3474,7 @@ dependencies = [
  "sccache",
  "slicecache-api",
  "slicecache-core",
+ "tempfile",
  "tokio",
  "tracing",
 ]

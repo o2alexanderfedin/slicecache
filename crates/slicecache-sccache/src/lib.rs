@@ -128,8 +128,8 @@ impl DirectCounters {
         self.0.puts.load(Relaxed)
     }
 
-    /// Direct entries that were never stored: their result was refused, or the writer queue
-    /// was full.
+    /// Direct entries that were never stored: their result was refused, the writer queue was
+    /// full, the entry was longer than a get reads, or it did not have exactly one result.
     pub fn dropped(&self) -> u64 {
         self.0.dropped.load(Relaxed)
     }
@@ -637,31 +637,45 @@ impl PreprocessorCacheStorage for SccacheStorage {
         self.counters.drop_some(withdrawn.len());
     }
 
-    /// No store I/O: the entry waits in the pending map until its result is stored.
+    /// No store I/O: the entry waits in the pending map until its result is stored. The fork
+    /// makes each entry with one result (review IN-04); an entry with none or with more would
+    /// be written when its first result is stored, maybe before the others, so it is dropped.
+    /// So is an entry that a get would not read (review IN-03).
     async fn put_preprocessor_cache_entry(
         &self,
         key: &str,
         entry: PreprocessorCacheEntry,
     ) -> anyhow::Result<()> {
+        let mut result_keys = entry.result_keys();
+        let (Some(result_key), None) = (result_keys.next(), result_keys.next()) else {
+            tracing::debug!("a direct entry without exactly one result is not written: {key}");
+            self.counters.drop_some(1);
+            return Ok(());
+        };
         let mut bytes = Vec::new();
         if let Err(e) = entry.serialize_to(&mut bytes) {
             tracing::debug!("a direct entry cannot be written: {e}");
             return Ok(());
         }
-        let bytes = Bytes::from(bytes);
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        for result_key in entry.result_keys() {
-            if pending.len() >= PENDING_BOUND {
-                // Its result never came, for example because the compile failed.
-                pending.pop_front();
-                self.counters.drop_some(1);
-            }
-            pending.push_back(Pending {
-                result_key: result_key.to_owned(),
-                direct_key: key.to_owned(),
-                bytes: bytes.clone(),
-            });
+        if bytes.len() as u64 > MAX_DIRECT_ENTRY {
+            tracing::debug!(
+                "a direct entry of {} bytes is not written: {key}",
+                bytes.len()
+            );
+            self.counters.drop_some(1);
+            return Ok(());
         }
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.len() >= PENDING_BOUND {
+            // Its result never came, for example because the compile failed.
+            pending.pop_front();
+            self.counters.drop_some(1);
+        }
+        pending.push_back(Pending {
+            result_key: result_key.to_owned(),
+            direct_key: key.to_owned(),
+            bytes: Bytes::from(bytes),
+        });
         Ok(())
     }
 }
@@ -1246,6 +1260,56 @@ mod tests {
             .unwrap();
         assert_eq!(found, new_bytes);
         assert_eq!(counters.remove_failed(), 1);
+    }
+
+    /// IN-03: an entry over the length that a get reads is never written: it would only cost
+    /// the writer and the store.
+    #[tokio::test]
+    async fn an_entry_too_long_to_read_is_not_written() {
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        let dir = tempfile::TempDir::new().unwrap();
+        let header = dir.path().join("h.h");
+        std::fs::write(&header, "int h;\n").unwrap();
+        let digest = "x".repeat(usize::try_from(MAX_DIRECT_ENTRY).unwrap());
+        let mut long = PreprocessorCacheEntry::new();
+        long.add_result("r1", [(digest, header)], &[], &[], None);
+        storage
+            .put_preprocessor_cache_entry("d1", long)
+            .await
+            .unwrap();
+        storage.put("r1", result()).await.unwrap();
+        assert_eq!(counters.dropped(), 1);
+        after_the_writer(&fake, &storage).await;
+        let names: Vec<String> = fake.direct_puts().into_iter().map(|p| p.1).collect();
+        assert_eq!(names, ["d9"], "only the entry of the helper is written");
+    }
+
+    /// IN-04: the fork makes each entry with one result. An entry with none or with more would
+    /// be written when its first result is stored, maybe before the others, so it is not
+    /// written, and it counts as dropped.
+    #[tokio::test]
+    async fn an_entry_without_exactly_one_result_is_not_written() {
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        let mut two = direct_entry("r1");
+        let files: [(String, std::path::PathBuf); 0] = [];
+        two.add_result("r2", files, &[], &[], None);
+        assert_eq!(two.result_keys().count(), 2);
+        storage
+            .put_preprocessor_cache_entry("d1", two)
+            .await
+            .unwrap();
+        let none = PreprocessorCacheEntry::new();
+        storage
+            .put_preprocessor_cache_entry("d2", none)
+            .await
+            .unwrap();
+        assert_eq!(counters.dropped(), 2);
+        storage.put("r1", result()).await.unwrap();
+        after_the_writer(&fake, &storage).await;
+        let names: Vec<String> = fake.direct_puts().into_iter().map(|p| p.1).collect();
+        assert_eq!(names, ["d9"], "only the entry of the helper is written");
     }
 
     /// The fork gets verify mode only with direct mode on.
