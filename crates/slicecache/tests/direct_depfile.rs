@@ -10,7 +10,9 @@
 
 mod common;
 
-use common::cpp::{CppSandbox, copy_tree, direct_hits, direct_sandbox, holds, reference_object};
+use common::cpp::{
+    CppSandbox, copy_tree, direct_hits, direct_sandbox, holds, reference_object, sccache_count,
+};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -387,8 +389,9 @@ fn an_implicit_depfile_is_written_on_a_direct_hit() {
 /// one has other dependency flags, so another direct key (plan 13-04), but the same normal
 /// key: the preprocessor writes its `.d`, the normal hit gives the object, and its direct entry
 /// names that result. The next such compile reaches the result through that direct entry:
-/// that is a miss and a compile, never a failed build, and the compile after it gets a `.d`
-/// from the cache.
+/// that is a cache miss and a compile, never a failed build, and the compile after it gets a
+/// `.d` from the cache. Both find their direct entry, so both count as direct hits (the
+/// preprocessor did not run; see the table of the counts in docs/cpp.md).
 #[test]
 fn a_result_without_a_depfile_is_a_miss_not_a_failed_build() {
     let cache = direct_sandbox();
@@ -405,11 +408,17 @@ fn a_result_without_a_depfile_is_a_miss_not_a_failed_build() {
     std::fs::remove_file(root.join("m.d")).unwrap();
     let puts = cache.stats()["puts"].as_u64().unwrap();
     let before = direct_hits(&cache);
+    let misses = sccache_count(&cache, "cache_misses");
     cache.cc(&root, "cc", &with_depfile);
     assert_eq!(
         direct_hits(&cache),
-        before,
-        "a result without a .d is no direct hit"
+        before + 1,
+        "the direct entry was found"
+    );
+    assert_eq!(
+        sccache_count(&cache, "cache_misses"),
+        misses + 1,
+        "a result without a .d is a cache miss"
     );
     assert_eq!(target(&root.join("m.d")), "m.o");
     // The compile stores its result, now with the `.d`.
@@ -417,6 +426,11 @@ fn a_result_without_a_depfile_is_a_miss_not_a_failed_build() {
 
     std::fs::remove_file(root.join("m.d")).unwrap();
     cache.cc(&root, "cc", &with_depfile);
-    assert_eq!(direct_hits(&cache), before + 1, "a direct hit");
+    assert_eq!(direct_hits(&cache), before + 2, "a direct hit");
+    assert_eq!(
+        sccache_count(&cache, "cache_misses"),
+        misses + 1,
+        "and a cache hit"
+    );
     assert_eq!(target(&root.join("m.d")), "m.o");
 }
