@@ -168,7 +168,7 @@ It is off by default. To switch it on, set `direct_mode = true` in the config fi
 
 - A direct entry is written only after the result entry that it names is stored. Thus a direct hit never names a result that is not in the cache. The write does not hold the compile.
 - A fault of a direct entry is a miss: the compile runs the preprocessor, as with direct mode off. It never fails the build.
-- When you switch it on, the C/C++ entries are cold one time: the preprocessed text then keeps its line markers, so the keys change.
+- When you switch it on, the C/C++ entries are cold one time: the preprocessed text then keeps its line markers and the include directives (`-dI`), so the keys of the results change. For the same reason, machines with direct mode on and machines with it off share no C/C++ results through their peers. Switch it on for all machines of a group at the same time.
 - A source with no `#include` gets no direct entry.
 - It works with the server-side storage only, not with the client-side mode of sccache.
 

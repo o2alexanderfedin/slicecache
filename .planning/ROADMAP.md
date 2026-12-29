@@ -173,7 +173,7 @@ Plans:
   4. Each new row passes the row rules of Phase 11, and no arm uses a ccache sloppiness option or any other setting that is not the default
 
 **Plans**: TBD
-**Notes**: Where it can, one measurement session serves the verify runs, DIR-08 and the matrix rows.
+**Notes**: Where it can, one measurement session serves the verify runs, DIR-08 and the matrix rows. With direct mode on, the C/C++ result keys differ from those with it off (the preprocessed text keeps its line markers and the `-dI` lines), so peers with the two settings share no C/C++ results (review 13 IN-01). The default switch must change every machine of a group at the same time, and its release notes must say so.
 
 ### Phase 17: Peer-Shared Manifests
 
