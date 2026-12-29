@@ -798,6 +798,33 @@ pub fn source(root: &Path, name: &str, body: &str) {
     std::fs::write(root.join(name), format!("#include \"cfg.h\"\n{body}")).unwrap();
 }
 
+/// True when `compiler` (as the sandbox runs it) is Clang. Some flags exist only in Clang
+/// (`-Xclang`, `-include-pch`, `-fcolor-diagnostics`) and others only in GCC
+/// (`-fpch-preprocess`), so a test of such a flag picks the form of the compiler.
+pub fn is_clang(cache: &CppSandbox, compiler: &str) -> bool {
+    let out = cache
+        .command(compiler, Path::new("/"))
+        .arg("--version")
+        .output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{compiler} --version: {out:?}");
+    String::from_utf8_lossy(&out.stdout).contains("clang")
+}
+
+/// The first of `stds` (for example `-std=c23`, then `-std=c2x`) with which a plain compile of
+/// `#embed` works, or `None` when the compiler has no `#embed` (GCC before 15).
+pub fn embed_std(cache: &CppSandbox, dir: &Path, stds: &[&'static str]) -> Option<&'static str> {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("one.bin"), "A").unwrap();
+    let body = "const unsigned char e[] = {\n#embed \"one.bin\"\n};\n";
+    std::fs::write(dir.join("embed.c"), body).unwrap();
+    stds.iter().copied().find(|std| {
+        let mut c = cache.command("cc", dir);
+        let out = c.args([std, "-c", "embed.c", "-o", "embed.o"]).output();
+        out.unwrap().status.success()
+    })
+}
+
 /// The count of the rule `rule` in `direct_not_allowed`; 0 when the rule has none yet.
 pub fn refused(cache: &CppSandbox, rule: &str) -> u64 {
     cache.stats()["direct_not_allowed"][rule]

@@ -12,8 +12,8 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, direct_hits, direct_sandbox, never_direct, positive_control, reference_object,
-    refused, source, text_count, tree,
+    CppSandbox, direct_hits, direct_sandbox, is_clang, never_direct, positive_control,
+    reference_object, refused, source, text_count, tree,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -68,16 +68,32 @@ fn the_stats_count_each_direct_outcome() {
 }
 
 /// D-07: PCH and module flags never give a direct hit. A module build is not cached at all
-/// (sccache refuses `-fmodules`), so it has no direct outcome; the other three are refused by
-/// the rule `flag`.
+/// (sccache refuses `-fmodules` and `-fmodules-ts`), so it has no direct outcome; the other
+/// flags are refused by the rule `flag`. The PCH flags of Clang (`-Xclang -include-pch`,
+/// `-include-pch`, `-fpch-instantiate-templates`, `-fmodules`) do not exist in GCC, so with GCC
+/// the test uses the flags of GCC (`-fpch-preprocess`, `-fpch-deps`, `-fmodules-ts`).
 #[test]
 fn pch_and_module_flags_are_never_direct() {
     let cache = direct_sandbox();
     let root = cache.path("pch");
     tree(&root);
     positive_control(&cache, &root);
-    make_pch(&cache, &root);
     source(&root, "src/p.c", "int p(void) { return CFG; }\n");
+    source(&root, "src/t.cpp", "int t() { return CFG; }\n");
+    if !is_clang(&cache, "cc") || !is_clang(&cache, "c++") {
+        let preprocess = ["-fpch-preprocess", "-Iinc", "-c", "src/p.c", "-o", "p.o"];
+        never_direct(&cache, &root, "cc", &preprocess, "flag");
+        let deps = ["-fpch-deps", "-Iinc", "-c", "src/t.cpp", "-o", "t.o"];
+        never_direct(&cache, &root, "c++", &deps, "flag");
+        not_cached(
+            &cache,
+            &root,
+            "c++",
+            &["-fmodules-ts", "-Iinc", "-c", "src/t.cpp", "-o", "m.o"],
+        );
+        return;
+    }
+    make_pch(&cache, &root);
 
     let xclang = [
         "-Xclang",
@@ -102,7 +118,6 @@ fn pch_and_module_flags_are_never_direct() {
     ];
     never_direct(&cache, &root, "cc", &plain, "flag");
 
-    source(&root, "src/t.cpp", "int t() { return CFG; }\n");
     let templates = [
         "-fpch-instantiate-templates",
         "-Iinc",
@@ -116,14 +131,20 @@ fn pch_and_module_flags_are_never_direct() {
     // The module cache of clang stays in the sandbox.
     let modules = format!("-fmodules-cache-path={}", cache.path("modules").display());
     let args = ["-fmodules", &modules, "-Iinc", "-c", "src/p.c", "-o", "m.o"];
-    let (hits, stats) = (direct_hits(&cache), cache.stats());
+    not_cached(&cache, &root, "cc", &args);
+}
+
+/// Compile `args` twice: no direct hit, and no direct outcome at all, because sccache does not
+/// cache the compile.
+fn not_cached(cache: &CppSandbox, root: &Path, compiler: &str, args: &[&str]) {
+    let (hits, stats) = (direct_hits(cache), cache.stats());
     for _ in 0..2 {
-        cache.cc(&root, "cc", &args);
+        cache.cc(root, compiler, args);
     }
     assert_eq!(
-        direct_hits(&cache),
+        direct_hits(cache),
         hits,
-        "-fmodules must never be a direct hit"
+        "{args:?} must never be a direct hit"
     );
     let after = cache.stats();
     for name in [
@@ -181,9 +202,13 @@ fn a_cmake_pch_build_gets_no_direct_hit() {
     cache.wait_at_least("direct_puts", 1);
     run("ninja", &["-C", "build", "-t", "clean"]);
     run("cmake", &["--build", "build"]);
-    // Only plain.c, the positive control, is a direct hit.
+    // Only plain.c, the positive control, is a direct hit. With Clang, CMake builds the PCH with
+    // `-Xclang -emit-pch` and uses it with `-Xclang -include-pch` (rule `flag`); with GCC, it
+    // builds it with `-x c-header` (rule `flag`) and uses it through `-include cmake_pch.h`, next
+    // to `cmake_pch.h.gch` (rule `pch`). Each of the two builds refuses the PCH build and its user.
     assert_eq!(direct_hits(&cache), 1, "{}", cache.show_stats());
-    assert!(refused(&cache, "flag") >= 4, "{}", cache.stats());
+    let refusals = refused(&cache, "flag") + refused(&cache, "pch");
+    assert!(refusals >= 4, "{}", cache.stats());
     assert_eq!(run("build/app", &[]), "3\n");
 
     let header = "#ifndef CFG_H\n#define CFG_H\n#define CFG 4\n#endif\n";
@@ -258,29 +283,24 @@ fn typical_build_flags_stay_direct() {
     let inc = format!("-I{}", root.join("inc").display());
     let sys: PathBuf = root.join("sys");
     let sys = sys.to_str().unwrap();
-    let flags = |std: &'static str, object: &'static str, depfile: &'static str| {
+    // The color flag that CMake writes: `-fcolor-diagnostics` for Clang, and
+    // `-fdiagnostics-color=always` for GCC, which does not know the first one.
+    let color = |compiler: &str| {
+        if is_clang(&cache, compiler) {
+            "-fcolor-diagnostics"
+        } else {
+            "-fdiagnostics-color=always"
+        }
+    };
+    let flags = |std: &'static str, object: &'static str, depfile: &'static str, color| {
         vec![
-            "-O2",
-            "-g",
-            "-Wall",
-            "-Wextra",
-            std,
-            "-fPIC",
-            "-DNDEBUG",
-            &inc,
-            "-isystem",
-            sys,
-            "-MD",
-            "-MT",
-            object,
-            "-MF",
-            depfile,
-            "-fcolor-diagnostics",
+            "-O2", "-g", "-Wall", "-Wextra", std, "-fPIC", "-DNDEBUG", &inc, "-isystem", sys,
+            "-MD", "-MT", object, "-MF", depfile, color,
         ]
     };
-    let mut c = flags("-std=c11", "x.o", "x.d");
+    let mut c = flags("-std=c11", "x.o", "x.d", color("cc"));
     c.extend(["-o", "x.o", "-c", "src/x.c"]);
-    let mut cxx = flags("-std=c++17", "y.o", "y.d");
+    let mut cxx = flags("-std=c++17", "y.o", "y.d", color("c++"));
     cxx.extend(["-o", "y.o", "-c", "src/y.cpp"]);
     for (puts, (compiler, args)) in [("cc", &c), ("c++", &cxx)].into_iter().enumerate() {
         let hits = direct_hits(&cache);

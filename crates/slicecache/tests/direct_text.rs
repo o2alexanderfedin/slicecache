@@ -12,8 +12,8 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, direct_hits, direct_sandbox, never_direct, never_direct_after, positive_control,
-    reference_object, source, tree,
+    CppSandbox, direct_hits, direct_sandbox, embed_std, never_direct, never_direct_after,
+    positive_control, reference_object, source, tree,
 };
 use std::path::Path;
 
@@ -57,11 +57,21 @@ fn time_macros_are_never_direct_hits() {
 
 /// D-08, D-17: `#embed` in the source and in an include, and `__has_embed` in an include. The
 /// preprocessed text has the data as numbers and no line marker of the data file, so after a
-/// change of the data a direct hit would give the old object.
+/// change of the data a direct hit would give the old object. The language level is the first
+/// one with `#embed` (`-std=c23`, or `-std=c2x` of older compilers); a compiler with no
+/// `#embed` (GCC before 15) cannot read such a file, so it has nothing to cache: the test skips.
 #[test]
 fn embed_is_never_a_direct_hit() {
     let cache = direct_sandbox();
     let root = cache.path("embed");
+    let Some(std) = embed_std(
+        &cache,
+        &cache.path("embed-check"),
+        &["-std=c23", "-std=c2x"],
+    ) else {
+        eprintln!("skipped: cc has no #embed");
+        return;
+    };
     tree(&root);
     positive_control(&cache, &root);
 
@@ -69,7 +79,7 @@ fn embed_is_never_a_direct_hit() {
     let body = "const unsigned char e[] = {\n#embed \"data.bin\"\n};\n\
                 int e0(void) { return e[0] + CFG; }\n";
     source(&root, "src/e.c", body);
-    let args = ["-std=c23", "-Iinc", "-c", "src/e.c", "-o", "e.o"];
+    let args = [std, "-Iinc", "-c", "src/e.c", "-o", "e.o"];
     let change = || std::fs::write(root.join("src/data.bin"), "WXYZ").unwrap();
     never_direct_after(&cache, &root, "cc", &args, "embed", change);
     same_as_plain(&cache, &root, "cc", &args[..4], "e.o");
@@ -79,7 +89,7 @@ fn embed_is_never_a_direct_hit() {
     std::fs::write(root.join("inc/emb.h"), header).unwrap();
     let body = "#include \"emb.h\"\nint h0(void) { return h[0] + CFG; }\n";
     source(&root, "src/h.c", body);
-    let args = ["-std=c23", "-Iinc", "-c", "src/h.c", "-o", "h.o"];
+    let args = [std, "-Iinc", "-c", "src/h.c", "-o", "h.o"];
     let change = || std::fs::write(root.join("inc/hdata.bin"), "WXYZ").unwrap();
     never_direct_after(&cache, &root, "cc", &args, "embed", change);
     same_as_plain(&cache, &root, "cc", &args[..4], "h.o");
@@ -91,7 +101,7 @@ fn embed_is_never_a_direct_hit() {
     std::fs::write(root.join("inc/hasemb.h"), header).unwrap();
     let body = "#include \"hasemb.h\"\nint p(void) { return EMPTY + CFG; }\n";
     source(&root, "src/p.c", body);
-    let args = ["-std=c23", "-Iinc", "-c", "src/p.c", "-o", "p.o"];
+    let args = [std, "-Iinc", "-c", "src/p.c", "-o", "p.o"];
     let change = || std::fs::write(root.join("inc/pdata.bin"), "").unwrap();
     never_direct_after(&cache, &root, "cc", &args, "embed", change);
     same_as_plain(&cache, &root, "cc", &args[..4], "p.o");
