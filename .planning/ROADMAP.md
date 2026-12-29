@@ -47,7 +47,7 @@ Audit: [v1.1-MILESTONE-AUDIT.md](milestones/v1.1-MILESTONE-AUDIT.md) (passed: 24
 
 - [x] **Phase 11: Measurement and Profile** - A timing harness with stages; the abseil cold gap, the clang2rust large-entry hit and the Rust hit are explained (completed 2026-12-27)
 - [x] **Phase 12: Lazy Durability** - A put answers before the disk sync; a stop syncs first; a crash can lose an entry but never serve wrong bytes (completed 2026-12-28)
-- [ ] **Phase 13: Local Direct Mode** - A C/C++ hit skips the preprocessor on the same machine, behind a switch, with correctness tests and a verify mode
+- [x] **Phase 13: Local Direct Mode** - A C/C++ hit skips the preprocessor on the same machine, behind a switch, with correctness tests and a verify mode (completed 2026-12-29)
 - [ ] **Phase 14: Peer Fetch Path** - A peer hit reaches the compiler before the local sync; no double write or double check; a deadline and a breaker per peer
 - [ ] **Phase 15: Rust and Cold Build** - Fix the causes that the profile found for Rust hits and for cold builds, or show that they are noise
 - [ ] **Phase 16: Direct Mode by Default and Speed Matrix** - Verify shows zero mismatches, direct mode goes on by default, and the matrix proves the gains
@@ -117,7 +117,7 @@ Plans:
   4. With verify mode on, slicecache preprocesses every direct hit (owner decision 2026-12-28), compares the result key, and reports and counts every mismatch
   5. The fork's file digest memo is an owned value that the composition root injects. No static holds it
 
-**Plans**: 11/11 plans executed (waves 1-10; 13-11 runs in wave 7, before 13-08)
+**Plans**: 11/11 plans complete (waves 1-10; 13-11 runs in wave 7, before 13-08)
 
 Plans:
 - [x] 13-01-PLAN.md — Direct mode end to end behind `direct_mode`: storage methods, entry written after its result is stored, a fault is a miss, direct hit with no preprocessor run (tracer); pending map and ordered writer
@@ -198,7 +198,7 @@ Phases execute in numeric order: 11 → 12 → 13 → 14 → 15 → 16 → 17. P
 |-------|-----------|----------------|--------|-----------|
 | 11. Measurement and Profile | v1.2 | 7/7 | Complete    | 2026-12-27 |
 | 12. Lazy Durability | v1.2 | 7/7 | Complete    | 2026-12-28 |
-| 13. Local Direct Mode | v1.2 | 11/11 | In Progress | - |
+| 13. Local Direct Mode | v1.2 | 11/11 | Complete    | 2026-12-29 |
 | 14. Peer Fetch Path | v1.2 | 0/TBD | Not started | - |
 | 15. Rust and Cold Build | v1.2 | 0/TBD | Not started | - |
 | 16. Direct Mode by Default and Speed Matrix | v1.2 | 0/TBD | Not started | - |

@@ -16,7 +16,7 @@
     {
       "number": "13",
       "name": "Local Direct Mode",
-      "status": "in_progress"
+      "status": "complete"
     },
     {
       "number": "14",
@@ -41,8 +41,8 @@
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step (verify)",
-    "reason": "Phase 3 of 7 · 29% · ready to verify"
+    "label": "Advance to the next step (plan phase 14)",
+    "reason": "Phase 4 of 7 — needs a plan"
   },
-  "updated_at": "2026-12-29T14:28:21.473Z"
+  "updated_at": "2026-12-29T18:02:13.005Z"
 }
