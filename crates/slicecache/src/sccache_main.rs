@@ -16,11 +16,11 @@ use anyhow::Result;
 use sccache::cache::Storage;
 use sccache::config::Config as Settings;
 use sccache::server::Activity;
-use sccache::{FileDigests, MAX_FILE_DIGESTS, SystemFileClock};
+use sccache::{FileDigests, MAX_FILE_DIGESTS, MAX_SEARCH_LISTS, SearchListMemo, SystemFileClock};
 use slicecache_api::{Cache, Frontend, Timings};
 use slicecache_core::SystemClock;
 use slicecache_crsh::CacheBackend;
-use slicecache_sccache::{DirectCounters, DirectMode, SccacheStorage};
+use slicecache_sccache::{DirectCounters, DirectMemos, DirectMode, SccacheStorage};
 use slicecache_store_slicefs::{StoreFolder, private_dir};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -209,6 +209,9 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
         MAX_FILE_DIGESTS,
         Arc::new(SystemFileClock),
     ));
+    // One memo of the compilers' `-E -v` runs (their built-in include folders) for the server,
+    // only in memory and bounded.
+    let search_lists = Arc::new(SearchListMemo::new(MAX_SEARCH_LISTS));
     let counted = counters.clone();
     let opens = move |early: &EarlyMisses| {
         let (clock, timings, counted) = (clock.clone(), timings.clone(), counted.clone());
@@ -229,7 +232,10 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
         settings.fallback_cache.rw_mode.into(),
         direct,
         counters,
-        file_digests,
+        DirectMemos {
+            file_digests,
+            search_lists,
+        },
     ))
 }
 

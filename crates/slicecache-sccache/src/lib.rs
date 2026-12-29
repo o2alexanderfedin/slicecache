@@ -29,7 +29,7 @@ use sccache::cache::{
 };
 use sccache::config::PreprocessorCacheModeConfig;
 use sccache::lru_disk_cache::ReadSeek;
-use sccache::{FileDigests, PreprocessorCacheEntry};
+use sccache::{FileDigests, PreprocessorCacheEntry, SearchListMemo};
 use slicecache_api::{Cache, EntryKey, Error, Namespace, Result};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Cursor;
@@ -69,6 +69,15 @@ pub type Location = Box<dyn Fn() -> String + Send + Sync>;
 pub struct DirectMode {
     /// A C/C++ hit can skip the preprocessor.
     pub on: bool,
+}
+
+/// The in-memory memos of direct mode. The composition root makes them, one each per server,
+/// and nothing persists them.
+pub struct DirectMemos {
+    /// The digests of the files that direct mode hashes.
+    pub file_digests: Arc<FileDigests>,
+    /// The search lists of the compilers' `-E -v` runs (their built-in include folders).
+    pub search_lists: Arc<SearchListMemo>,
 }
 
 /// What the storage did with direct entries since the start, and what direct mode did for the
@@ -191,9 +200,8 @@ pub struct SccacheStorage {
     pending: Mutex<VecDeque<Pending>>,
     /// To the writer task of the direct entries.
     writer: mpsc::Sender<(String, Bytes)>,
-    /// The digests of the files that direct mode hashes; the composition root makes it, and
-    /// nothing persists it.
-    file_digests: Arc<FileDigests>,
+    /// The memos of direct mode that the fork gets.
+    memos: DirectMemos,
 }
 
 impl SccacheStorage {
@@ -205,7 +213,7 @@ impl SccacheStorage {
         mode: CacheMode,
         direct: DirectMode,
         counters: DirectCounters,
-        file_digests: Arc<FileDigests>,
+        memos: DirectMemos,
     ) -> Self {
         let (writer, queue) = mpsc::channel(WRITER_QUEUE);
         tokio::spawn(write_direct_entries(cache.clone(), queue, counters.clone()));
@@ -218,7 +226,7 @@ impl SccacheStorage {
             counters,
             pending: Mutex::default(),
             writer,
-            file_digests,
+            memos,
         }
     }
 
@@ -400,7 +408,11 @@ impl PreprocessorCacheStorage for SccacheStorage {
     }
 
     fn file_digests(&self) -> Option<&FileDigests> {
-        Some(&self.file_digests)
+        Some(&self.memos.file_digests)
+    }
+
+    fn search_lists(&self) -> Option<&SearchListMemo> {
+        Some(&self.memos.search_lists)
     }
 
     fn record_direct(&self, outcome: DirectOutcome) {
@@ -555,13 +567,19 @@ mod tests {
     }
 
     fn storage(fake: &Arc<Fake>) -> (SccacheStorage, DirectCounters) {
-        storage_with(fake, Arc::new(FileDigests::new(10, Arc::new(StoppedClock))))
+        storage_with(
+            fake,
+            Arc::new(FileDigests::new(10, Arc::new(StoppedClock))),
+            Arc::new(SearchListMemo::new(10)),
+        )
     }
 
-    /// As [`storage`], with the digest memo `file_digests`.
+    /// As [`storage`], with the digest memo `file_digests` and the search-list memo
+    /// `search_lists`.
     fn storage_with(
         fake: &Arc<Fake>,
         file_digests: Arc<FileDigests>,
+        search_lists: Arc<SearchListMemo>,
     ) -> (SccacheStorage, DirectCounters) {
         let counters = DirectCounters::default();
         let storage = SccacheStorage::new(
@@ -571,7 +589,10 @@ mod tests {
             CacheMode::ReadWrite,
             DirectMode { on: true },
             counters.clone(),
-            file_digests,
+            DirectMemos {
+                file_digests,
+                search_lists,
+            },
         );
         (storage, counters)
     }
@@ -590,9 +611,21 @@ mod tests {
     async fn the_storage_gives_the_injected_digest_memo() {
         let fake = Fake::open();
         let digests = Arc::new(FileDigests::new(10, Arc::new(StoppedClock)));
-        let (storage, _) = storage_with(&fake, digests.clone());
+        let lists = Arc::new(SearchListMemo::new(10));
+        let (storage, _) = storage_with(&fake, digests.clone(), lists);
         let given = storage.file_digests().expect("the storage gives its memo");
         assert!(std::ptr::eq(given, Arc::as_ptr(&digests)));
+    }
+
+    /// The search-list memo that the composition root makes is the one the fork gets.
+    #[tokio::test]
+    async fn the_storage_gives_the_injected_search_list_memo() {
+        let fake = Fake::open();
+        let digests = Arc::new(FileDigests::new(10, Arc::new(StoppedClock)));
+        let lists = Arc::new(SearchListMemo::new(10));
+        let (storage, _) = storage_with(&fake, digests, lists.clone());
+        let given = storage.search_lists().expect("the storage gives its memo");
+        assert!(std::ptr::eq(given, Arc::as_ptr(&lists)));
     }
 
     /// A direct entry that names the result `result_key`.
