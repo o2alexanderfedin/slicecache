@@ -180,7 +180,7 @@ A compile with `-MD` or `-MMD` writes a `.d` file, which make and ninja read to 
 - Its target is the target of this compile: the `-MT` value, the `-MQ` value quoted for make, or else the `-o` path. Thus `make -q` and `ninja -n` find no work after a hit, and make rebuilds after an edit of a header.
 - `-MD` or `-MMD` with no `-MF` also writes the `.d` (next to the object, with the extension `.d`), as the compiler does.
 - A hit that cannot write the `.d` or the object is a miss: the compile runs. For example, a result stored by a compile with no `-MD` has no `.d`. It never fails the build.
-- A project root whose path has a space, a tab, `#` or `$` gets no `.d` from the cache: such a compile is a miss.
+- A project root whose path has a space, a tab, `#` or `$` shares no `.d` with other folders. The compiler writes such a path escaped for make, so the cache keeps the `.d` with its root: a direct hit in the same folder writes it, and in another folder the compile is a miss.
 
 Direct entries are shared across folders on one machine in the same way as normal hits (see [Paths in objects and debug info](#paths-in-objects-and-debug-info)). A header under an extra root, or a generated header in a build folder outside the project, keeps the direct entry per folder: in the other folder the compile runs the preprocessor (a normal hit or a miss). It never gets a wrong object.
 
