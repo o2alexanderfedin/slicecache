@@ -44,6 +44,12 @@ pub const DIRECT_NAMESPACE: &str = "sccache-direct";
 /// in one.
 const PIECE: usize = 256 * 1024;
 
+/// The direct entries that can wait for their result. Over this, the oldest goes.
+const PENDING_BOUND: usize = 1024;
+
+/// A direct entry longer than this is not read: a miss.
+const MAX_DIRECT_ENTRY: u64 = 16 << 20;
+
 /// The direct entries that the writer can have in its queue. When it is full, a new one is
 /// dropped: a compile must never wait for the writer.
 const WRITER_QUEUE: usize = 1024;
@@ -328,5 +334,323 @@ impl PreprocessorCacheStorage for SccacheStorage {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::time::SystemTime;
+    use tokio::sync::{Semaphore, watch};
+
+    /// One put that the fake took: (namespace, key, bytes).
+    type Put = (String, String, Bytes);
+
+    /// A cache in memory, with hooks for faults.
+    struct Fake {
+        entries: Mutex<HashMap<EntryKey, Bytes>>,
+        /// Each put that the fake took, in order. A test waits on it.
+        puts: watch::Sender<Vec<Put>>,
+        /// Each get and put that reached the fake.
+        calls: AtomicU64,
+        /// A put of a result entry gets `Error::Full`.
+        refuse_results: AtomicBool,
+        /// The body of a get fails after the length.
+        broken_bodies: AtomicBool,
+        /// A put of a direct entry waits for a permit.
+        gate: Semaphore,
+    }
+
+    impl Fake {
+        fn new(gate_permits: usize) -> Arc<Fake> {
+            Arc::new(Fake {
+                entries: Mutex::default(),
+                puts: watch::Sender::new(Vec::new()),
+                calls: AtomicU64::new(0),
+                refuse_results: AtomicBool::new(false),
+                broken_bodies: AtomicBool::new(false),
+                gate: Semaphore::new(gate_permits),
+            })
+        }
+
+        /// No gate: each direct put goes through.
+        fn open() -> Arc<Fake> {
+            Fake::new(Semaphore::MAX_PERMITS)
+        }
+
+        /// Wait until the fake took `n` puts, and return them.
+        async fn wait_puts(&self, n: usize) -> Vec<Put> {
+            let mut puts = self.puts.subscribe();
+            let puts = puts.wait_for(|puts| puts.len() >= n).await.unwrap();
+            puts.clone()
+        }
+
+        fn direct_puts(&self) -> Vec<Put> {
+            let puts = self.puts.borrow();
+            let direct = puts.iter().filter(|(ns, _, _)| ns == DIRECT_NAMESPACE);
+            direct.cloned().collect()
+        }
+
+        fn insert(&self, form: &str, key: &str, bytes: Bytes) {
+            let key = entry_key(form, key).unwrap();
+            self.entries.lock().unwrap().insert(key, bytes);
+        }
+    }
+
+    #[async_trait]
+    impl Cache for Fake {
+        async fn get(&self, key: &EntryKey) -> Option<slicecache_api::Hit> {
+            self.calls.fetch_add(1, Relaxed);
+            let bytes = self.entries.lock().unwrap().get(key).cloned()?;
+            let len = bytes.len() as u64;
+            let body: Vec<std::io::Result<Bytes>> = if self.broken_bodies.load(Relaxed) {
+                vec![Err(std::io::Error::other("the disk cannot read it"))]
+            } else {
+                vec![Ok(bytes)]
+            };
+            let body = stream::iter(body).boxed();
+            Some(slicecache_api::Hit { len, body })
+        }
+
+        async fn put(
+            &self,
+            key: &EntryKey,
+            _len: Option<u64>,
+            body: slicecache_api::BodyStream,
+        ) -> Result<()> {
+            self.calls.fetch_add(1, Relaxed);
+            let ns = key.namespace().as_str().to_owned();
+            if ns == PLAIN && self.refuse_results.load(Relaxed) {
+                return Err(Error::Full);
+            }
+            if ns == DIRECT_NAMESPACE {
+                self.gate.acquire().await.unwrap().forget();
+            }
+            let pieces: Vec<Bytes> = body.try_collect().await.unwrap();
+            let bytes = Bytes::from(pieces.concat());
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(key.clone(), bytes.clone());
+            let name = String::from_utf8(key.key().to_vec()).unwrap();
+            self.puts.send_modify(|puts| puts.push((ns, name, bytes)));
+            Ok(())
+        }
+
+        async fn stats(&self) -> Result<slicecache_api::Stats> {
+            Ok(slicecache_api::Stats::default())
+        }
+    }
+
+    fn storage(fake: &Arc<Fake>) -> (SccacheStorage, DirectCounters) {
+        let counters = DirectCounters::default();
+        let storage = SccacheStorage::new(
+            fake.clone(),
+            Box::new(String::new),
+            Vec::new(),
+            CacheMode::ReadWrite,
+            DirectMode { on: true },
+            counters.clone(),
+        );
+        (storage, counters)
+    }
+
+    /// A direct entry that names the result `result_key`.
+    fn direct_entry(result_key: &str) -> PreprocessorCacheEntry {
+        let mut entry = PreprocessorCacheEntry::new();
+        let files: [(String, std::path::PathBuf); 0] = [];
+        entry.add_result(SystemTime::UNIX_EPOCH, result_key, files, &[], None);
+        entry
+    }
+
+    fn bytes_of(entry: &PreprocessorCacheEntry) -> Bytes {
+        let mut bytes = Vec::new();
+        entry.serialize_to(&mut bytes).unwrap();
+        Bytes::from(bytes)
+    }
+
+    /// A result entry as sccache stores it.
+    fn result() -> CacheWrite {
+        CacheWrite::new().plain(true)
+    }
+
+    /// Wait until the writer counted `n` direct puts. The writer counts after the put of the fake
+    /// returns, so the fake can show a put a moment before the count.
+    async fn wait_counted(counters: &DirectCounters, n: u64) {
+        while counters.puts() < n {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Guard: Task 1 made this pass. A direct hit must never name a result that is not there.
+    #[tokio::test]
+    async fn a_direct_entry_waits_for_its_result() {
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        let entry = direct_entry("r1");
+        let bytes = bytes_of(&entry);
+        storage
+            .put_preprocessor_cache_entry("d1", entry)
+            .await
+            .unwrap();
+        assert!(
+            fake.puts.borrow().is_empty(),
+            "the direct entry went before its result"
+        );
+
+        storage.put("r1", result()).await.unwrap();
+        let puts = fake.wait_puts(2).await;
+        assert_eq!(puts[0].0, PLAIN);
+        assert_eq!(
+            puts[1],
+            (DIRECT_NAMESPACE.to_owned(), "d1".to_owned(), bytes)
+        );
+        wait_counted(&counters, 1).await;
+    }
+
+    /// Guard: Task 1 made this pass. A refused result must not leave a direct entry that names
+    /// it.
+    #[tokio::test]
+    async fn a_refused_result_drops_its_direct_entry() {
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        storage
+            .put_preprocessor_cache_entry("d1", direct_entry("r1"))
+            .await
+            .unwrap();
+        fake.refuse_results.store(true, Relaxed);
+        storage.put("r1", result()).await.unwrap();
+        assert_eq!(counters.dropped(), 1);
+
+        // The writer stores in order: a later direct entry that comes through shows that the
+        // dropped one never reached the writer.
+        fake.refuse_results.store(false, Relaxed);
+        storage
+            .put_preprocessor_cache_entry("d2", direct_entry("r2"))
+            .await
+            .unwrap();
+        storage.put("r2", result()).await.unwrap();
+        fake.wait_puts(2).await;
+        wait_counted(&counters, 1).await;
+        let names: Vec<String> = fake.direct_puts().into_iter().map(|p| p.1).collect();
+        assert_eq!(names, ["d2"]);
+    }
+
+    /// Guard: Task 1 made this pass. A direct miss and then a hit of the preprocessed key never
+    /// calls put, so the get stores the direct entry.
+    #[tokio::test]
+    async fn a_get_hit_of_the_result_flushes_its_direct_entry() {
+        let fake = Fake::open();
+        let finished = Bytes::from(result().finish().unwrap());
+        fake.insert(PLAIN, "r1", finished);
+        let (storage, counters) = storage(&fake);
+        storage
+            .put_preprocessor_cache_entry("d1", direct_entry("r1"))
+            .await
+            .unwrap();
+        assert!(matches!(storage.get("r1").await.unwrap(), Lookup::Hit(_)));
+        let puts = fake.wait_puts(1).await;
+        assert_eq!(
+            (puts[0].0.as_str(), puts[0].1.as_str()),
+            (DIRECT_NAMESPACE, "d1")
+        );
+        wait_counted(&counters, 1).await;
+    }
+
+    /// Guard: Task 1 made this pass. The compile must never wait for the store of a direct entry.
+    #[tokio::test]
+    async fn the_put_of_a_result_does_not_wait_for_the_direct_put() {
+        let fake = Fake::new(0); // the gate holds each direct put
+        let (storage, counters) = storage(&fake);
+        storage
+            .put_preprocessor_cache_entry("d1", direct_entry("r1"))
+            .await
+            .unwrap();
+        // This returns while the gate holds the direct put.
+        storage.put("r1", result()).await.unwrap();
+        assert_eq!(counters.puts(), 0);
+        assert!(fake.direct_puts().is_empty());
+
+        fake.gate.add_permits(1);
+        fake.wait_puts(2).await;
+        wait_counted(&counters, 1).await;
+        assert_eq!(counters.puts(), 1);
+    }
+
+    /// Guard: Task 1 made this pass. One writer keeps the order, so the newer entry of a key is
+    /// the one that stays.
+    #[tokio::test]
+    async fn direct_puts_keep_their_order() {
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        let (a, b) = (direct_entry("ra"), direct_entry("rb"));
+        let b_bytes = bytes_of(&b);
+        storage.put_preprocessor_cache_entry("d", a).await.unwrap();
+        storage.put_preprocessor_cache_entry("d", b).await.unwrap();
+        storage.put("ra", result()).await.unwrap();
+        storage.put("rb", result()).await.unwrap();
+        fake.wait_puts(4).await;
+        wait_counted(&counters, 2).await;
+        let last = fake.direct_puts().pop().unwrap();
+        assert_eq!(last.2, b_bytes);
+        let stored = fake.entries.lock().unwrap();
+        let stored = stored.get(&entry_key(DIRECT_NAMESPACE, "d").unwrap());
+        assert_eq!(stored, Some(&b_bytes));
+    }
+
+    /// Entries whose result never comes (a failed compile) must not grow the map without end.
+    #[tokio::test]
+    async fn the_pending_map_is_bounded() {
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        for n in 0..=PENDING_BOUND {
+            let entry = direct_entry(&format!("r{n}"));
+            storage
+                .put_preprocessor_cache_entry(&format!("d{n}"), entry)
+                .await
+                .unwrap();
+        }
+        assert_eq!(counters.dropped(), 1, "the oldest entry goes");
+        assert_eq!(
+            fake.calls.load(Relaxed),
+            0,
+            "a pending entry makes no store call"
+        );
+
+        // The oldest is gone: its result flushes nothing. The next one is still there.
+        storage.put("r0", result()).await.unwrap();
+        storage.put("r1", result()).await.unwrap();
+        fake.wait_puts(3).await;
+        wait_counted(&counters, 1).await;
+        let names: Vec<String> = fake.direct_puts().into_iter().map(|p| p.1).collect();
+        assert_eq!(names, ["d1"]);
+    }
+
+    /// A fault is a miss in sccache, so the get gives it as an error. An entry over the length
+    /// limit is not read at all.
+    #[tokio::test]
+    async fn a_body_fault_of_the_direct_get_is_an_error_and_a_long_entry_is_a_miss() {
+        let fake = Fake::open();
+        let (storage, _) = storage(&fake);
+        fake.insert(DIRECT_NAMESPACE, "d1", Bytes::from_static(b"entry"));
+        fake.broken_bodies.store(true, Relaxed);
+        assert!(storage.get_preprocessor_cache_entry("d1").await.is_err());
+
+        fake.broken_bodies.store(false, Relaxed);
+        let long = usize::try_from(MAX_DIRECT_ENTRY).unwrap() + 1;
+        fake.insert(DIRECT_NAMESPACE, "d2", Bytes::from(vec![0; long]));
+        let got = storage.get_preprocessor_cache_entry("d2").await.unwrap();
+        assert!(got.is_none(), "a long entry must be a miss");
+        let at_limit = usize::try_from(MAX_DIRECT_ENTRY).unwrap();
+        fake.insert(DIRECT_NAMESPACE, "d3", Bytes::from(vec![0; at_limit]));
+        assert!(
+            storage
+                .get_preprocessor_cache_entry("d3")
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 }
