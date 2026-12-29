@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 13
 current_phase_name: Local Direct Mode
 status: planning
-stopped_at: Phase 13 context gathered
-last_updated: "2026-12-29T00:29:55.542Z"
+stopped_at: Completed 13-01-PLAN.md
+last_updated: "2026-12-29T02:40:46.819Z"
 last_activity: 2026-12-28
 last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: c0c3333cd33bbdf973afc061478d06120f51b0e5
+state_head: 689a1e11046c09ab020f3c7c349d5b3d729ab008
 progress:
   total_phases: 7
   completed_phases: 2
-  total_plans: 14
-  completed_plans: 14
+  total_plans: 25
+  completed_plans: 15
   percent: 29
 ---
 
@@ -89,6 +89,7 @@ Progress: [███░░░░░░░] 29%
 | Phase 10 P03 | 45min | 3 tasks | 6 files |
 | Phase 08 P03 | 73min | 4 tasks | 8 files |
 | Phase 09 P06 | 50min | 3 tasks | 6 files |
+| Phase 13 P01 | 38min | 2 tasks | 20 files |
 
 ## Accumulated Context
 
@@ -151,6 +152,9 @@ From v1.0:
 - [Phase 08]: clang2rust on Linux (D-28) not measured, by the time rule of the 08-03 run; Linux stays abseil only
 - [Phase 09]: 09-06: the ccache arm follows docs/cpp.md (base_dir plus -ffile-prefix-map, hash_dir at its default), not CCACHE_NOHASHDIR
 - [Phase 09]: 09-06: ccache-cold/-warm/-folder run ccache with slicecache storage; the stock ccache single steps are ccache-ref-cold/-warm/-folder
+- [Phase 13]: direct_mode is a no-flag setting read by the sccache server at start; it is in SERVER_SETTINGS
+- [Phase 13]: Direct counters live in slicecache-sccache and reach slicecache stats through the Counted wrapper
+- [Phase 13]: A direct entry waits in a bounded pending map (1024) until its result is stored or found; one ordered writer stores it
 
 ### Pending Todos
 
@@ -185,9 +189,9 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-29T00:29:54.459Z
-Stopped at: Phase 13 context gathered
-Resume file: .planning/phases/13-local-direct-mode/13-CONTEXT.md
+Last session: 2026-12-29T02:40:46.231Z
+Stopped at: Completed 13-01-PLAN.md
+Resume file: None
 
 ### Quick Tasks Completed
 
