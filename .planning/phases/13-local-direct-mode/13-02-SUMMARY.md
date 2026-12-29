@@ -14,6 +14,8 @@ provides:
   - "Fork: with_depfile_target puts this compile's target in a restored .d (the ccache rule)"
   - "Fork: -MD/-MMD without -MF registers the .d as the output \"d\" (GCC and Clang)"
   - "Fork: an output fault on a direct hit is a miss; CacheRead::missing_object, so no output is written before every object is known"
+  - "Fork: a .d whose tree root make must escape is pinned to that root (object d_root); in another root it is a miss"
+  - "Fork: -MP with no -MD or -MMD registers no .d output"
   - "crates/slicecache/tests/direct_depfile.rs (8 tests)"
   - "docs/cpp.md: ### The .d file after a direct hit"
 affects: [13-04, 13-05, 16, 17]
@@ -21,9 +23,9 @@ affects: [13-04, 13-05, 16, 17]
 actuals:
   tokens: 19000
   tasks: 3
-  commits: 7
+  commits: 9
 plan_head_before: 4e44100f3ecf397762f4482a1baf10093d099493
-plan_head_after: 5161aff7d6bc69a9ea87e5bf00170fac39e0b69e
+plan_head_after: 6d6a787912fe0fa60349ae6eab52c600002d5583
 
 tech-stack:
   added: []
@@ -34,9 +36,8 @@ tech-stack:
 key-files:
   created:
     - crates/slicecache/tests/direct_depfile.rs
-    - .planning/phases/13-local-direct-mode/deferred-items.md
   modified:
-    - third_party/sccache (fork f604b198: src/compiler/{compiler,c,gcc,preprocessor_cache}.rs, src/cache/{cache_io,utils}.rs, src/util.rs, docs/Local.md, tests/system.rs)
+    - third_party/sccache (fork f8a551af: src/compiler/{compiler,c,gcc,preprocessor_cache}.rs, src/cache/{cache_io,utils}.rs, src/util.rs, docs/Local.md, tests/system.rs)
     - docs/cpp.md
 
 key-decisions:
@@ -44,6 +45,7 @@ key-decisions:
   - "-MQ quoting follows Clang's QuoteTarget and GCC's munge ($ -> $$, # -> \\#, a space or tab gets a backslash and the backslashes before it are doubled), not ccache's escape_filename, so a hit writes the same bytes as the compiler on a miss"
   - "The implicit .d is registered only for GCC and Clang, whose default path (output with the extension .d) is known; nvcc and others keep their old outputs"
   - "depfile_target is None for MSVC: its -MT picks a runtime library"
+  - "A tree root that make must escape is pinned, not mangled: compilers escape it in different ways, so the stored .d keeps the root and only a compile in that root restores it"
   - "A missing object is reported as DecompressionFailure (as get_object already did), so a normal hit stays a miss for it; only a direct hit turns other output errors into a miss"
 
 requirements-completed: [DIR-03, DIR-06, DIR-01]
@@ -89,6 +91,13 @@ coverage:
       - kind: unit
         ref: "fork compiler.rs#a_direct_hit_whose_result_is_gone_compiles, a_direct_hit_that_cannot_write_its_outputs_compiles, a_missing_object_writes_no_output"
         status: pass
+  - id: D6
+    description: "A tree root that make must escape never gives a .d that names another folder; -MP alone is still cached"
+    requirement: DIR-03
+    verification:
+      - kind: unit
+        ref: "fork compiler.rs#a_depfile_of_a_root_that_needs_escaping_stays_in_its_tree; gcc.rs#test_parse_arguments_mp_alone_has_no_depfile"
+        status: pass
   - id: D5
     description: "Guards: a header under an extra root stays right in another folder; the .d is not newer than the object"
     requirement: DIR-06
@@ -97,7 +106,7 @@ coverage:
         ref: "crates/slicecache/tests/direct_depfile.rs#a_header_under_an_extra_root_stays_right_in_another_folder, the_depfile_is_written_before_the_object"
         status: pass
 
-duration: 75min
+duration: 135min
 completed: 2026-12-29
 ---
 
@@ -108,7 +117,7 @@ completed: 2026-12-29
 ## Performance
 
 - **Started:** about 2026-12-29T02:30Z
-- **Completed:** 2026-12-29T03:45Z
+- **Completed:** 2026-12-29T04:45Z
 - **Tasks:** 3 of 3
 - **Files:** 9 in the fork, 3 in slicecache (1 test file, docs/cpp.md, deferred-items.md)
 
@@ -118,6 +127,8 @@ completed: 2026-12-29
 - **Target rewrite (Task 2).** `Compilation::depfile_target()` is new in c.rs. It gives the last `-MT` or `-MQ` of `dependency_args`, and the argument parser always adds `-MT <output>` when a `-MD`-style flag has no target. `with_depfile_target` in compiler.rs puts that target before the first `": "` of the restored `.d`, as ccache's `write_dependency_file` does.
 - **Implicit `.d` (Task 2).** gcc.rs registers `<output>.d` as the output `"d"` when `-MD` or `-MMD` has no `-MF`, for GCC and Clang (sccache #3248).
 - **Never a failed build (Task 3).** On a `DirectCacheType::Hit`, an extraction error that is not a `DecompressionFailure` is now `Miss(CacheReadError)`, with a debug line. `extract_outputs` first calls `CacheRead::missing_object`, so it writes no output unless every needed object is in the entry.
+- **A root that make must escape (review fix).** A compiler writes a root that has a space, a tab, `#` or `$` in escaped form, so `mangle_depfile` cannot find it. Such a root is now stored next to the `.d` as the object `d_root` (`root_kept_in_depfile`). Only a compile in the same root restores that `.d`, and in another root the compile is a miss.
+- **`-MP` alone (review fix).** The implicit `.d` is registered only when `-MD` or `-MMD` is present. `-MP` by itself writes no `.d`, and registering one would have kept such compiles out of the cache.
 - **Docs.** docs/cpp.md has the new subsection `### The .d file after a direct hit`.
 
 ## Conflict resolution of the cherry-pick
@@ -145,8 +156,11 @@ The commit keeps its upstream author. The committer is the fork owner. The `-x` 
 | 8 | `f604b198` | fork | A direct hit that cannot write its outputs is a miss, never a failed build |
 | 9 | `c2953a9` | slicecache | feat(13-02): pointer to f604b198 and the docs/cpp.md subsection (GREEN, Task 3) |
 | 10 | `5161aff` | slicecache | style(13-02): format tests/direct_depfile.rs |
+| 11 | `061443b` | slicecache | docs(13-02): complete the plan of the .d file after a direct hit |
+| 12 | `f8a551af` | fork | A .d of a root that make must escape stays in its tree; -MP alone has no .d |
+| 13 | `6d6a787` | slicecache | fix(13-02): pointer to f8a551af, the docs bullet, deferred-items.md removed |
 
-All three fork commits are on `origin/slicecache-linked`, pushed fast-forward. Each fork commit holds its own unit tests and its fix, as in 13-01. The red runs of those unit tests came before the fixes; see the table below.
+All four fork commits are on `origin/slicecache-linked`, pushed fast-forward. Each fork commit holds its own unit tests and its fix, as in 13-01. The red runs of those unit tests came before the fixes; see the table below.
 
 ## TDD Gate Compliance (red results)
 
@@ -163,18 +177,20 @@ All three fork commits are on `origin/slicecache-linked`, pushed fast-forward. E
 | fork `a_missing_object_writes_no_output` | before the Task 3 code | FAILED: `the .d of an entry with no object` (the `.d` was written, then the missing `obj` failed) | Valid red: a miss left a stale `.d` |
 | fork `a_direct_hit_that_cannot_write_its_outputs_compiles` | before the Task 3 code | FAILED: `failed to persist temporary file: Is a directory (os error 21)` from `get_cached_or_compile` | Valid red: the error was returned, which the server answers with retcode -2 |
 | fork `a_direct_hit_whose_result_is_gone_compiles` | before the Task 3 code | ok | Guard. A result miss after a direct hit already compiles |
+| fork `a_depfile_of_a_root_that_needs_escaping_stays_in_its_tree` | at fork `f604b198` | FAILED: `another tree must miss` (the `.d` of root `a b` was restored in root `b`, naming the first tree) | Valid red |
+| fork `test_parse_arguments_mp_alone_has_no_depfile` | with the `-MD`/`-MMD` guard taken out | FAILED: `outputs contains 2 elements, expected 1` | Valid red |
 | fork `the_target_of_a_depfile_is_rewritten`, `a_restored_depfile_names_this_target`, `the_dependency_target_is_the_last_target_flag` | written with the function | not run red; the functions did not exist yet, so a red run would only be a compile error | No valid red. The integration test above is the red for this code |
 
 ## Test results
 
-- Fork `cargo test --no-default-features --lib`: 722 passed, 0 failed. `compiler::`: 488 passed. `cache::`: 124 passed.
+- Fork `cargo test --no-default-features --lib`: 724 passed, 0 failed at `f8a551af`. At `f604b198` the counts were 722, with `compiler::` 488 and `cache::` 124.
 - `cargo test -p slicecache --test direct_depfile --test direct --test cpp --test sccache`: direct_depfile 8/8, direct 2/2, cpp 28/28, sccache 36/36.
 - `cargo fmt --all --check` is clean, and the fork's `cargo fmt --check` is clean.
 - `cargo clippy --workspace --all-targets -- -D warnings` exits 0. The fork still has its 11 old warnings (cache.rs, storage.rs, rust.rs, mock_storage.rs). None is in a file that this plan changed.
 
 ## Workspace run
 
-After the rebase on 13-03 (HEAD `5161aff`, fork `f604b198`):
+After the rebase on 13-03 and the review fix (HEAD `6d6a787`, fork `f8a551af`):
 
 - `cargo clippy --workspace --all-targets -- -D warnings`: exit 0.
 - `cargo test --workspace`: 704 passed, 0 failed, 1 ignored (the old `#[ignore]` in slicecache-net-libp2p tests/node.rs), over 46 test binaries. This includes 13-03's `peers` tests and `direct_depfile` 8/8.
@@ -211,9 +227,24 @@ After the rebase on 13-03 (HEAD `5161aff`, fork `f604b198`):
 **5. [Process] Rebase on 13-03**
 - 13-03 pushed while this plan ran. My 7 commits were rebased on `4e44100` with no conflict. `plan_head_before` is that new base.
 
+**6. [Rule 1 - Bug] A root that make must escape kept its path in a stored `.d`**
+- **Found during:** review, after the first SUMMARY
+- **Issue:** `mangle_depfile` looks for the raw root, but the `.d` holds the escaped root (`a\ b`). A direct hit in another folder then wrote a `.d` that named the first folder. That breaks must-have 1 and T-13-05.
+- **Fix:** I added `root_kept_in_depfile` and the entry object `d_root`. `extract_outputs` gives `Ok(false)`, a miss, when this compile's root is not the stored one. Fork test: `a_depfile_of_a_root_that_needs_escaping_stays_in_its_tree`.
+- **Commit:** fork `f8a551af`, pointer `6d6a787`
+
+**7. [Rule 1 - Bug] `-MP` alone was registered as writing a `.d`**
+- **Found during:** review
+- **Issue:** The arm for `NeedDepTarget` also matches `-MP`, which writes no `.d`. The new implicit output made the put fail, so such a compile was never cached.
+- **Fix:** The flag `writes_depfile` is set only by `-MD` or `-MMD`. Test: `test_parse_arguments_mp_alone_has_no_depfile`.
+- **Commit:** fork `f8a551af`
+
+**8. [Process] STATE.md plan position edited by hand**
+- `state.advance-plan` could not read `Plan: Not started`. I set it to `Plan: 3 of 11` (3 of the 11 plans have a SUMMARY) and ran the command again. It now reads `Plan: 4 of 11`.
+
 ## Deferred Issues
 
-- A project root whose path has a space, a tab, `#` or `$` keeps its path in a stored `.d`. A direct hit in another folder then writes a `.d` that names the first folder. This holds for direct mode only, which is off by default. See `.planning/phases/13-local-direct-mode/deferred-items.md`. It needs its own issue and fix before phase 16.
+None. The escaped-root item that the first SUMMARY deferred is fixed (deviation 6), so deferred-items.md was removed.
 
 ## Known Stubs
 
@@ -230,7 +261,7 @@ None. The plan's threat model covers the changed surfaces: T-13-05 (the target r
 
 ## Self-Check: PASSED
 
-- Files: crates/slicecache/tests/direct_depfile.rs, docs/cpp.md, deferred-items.md and this SUMMARY are present.
-- Commits 44043a4, cb78e34, b5751bc, 4fc8ad9, c64d0d7, c2953a9 and 5161aff are ancestors of HEAD. Fork commits 738bfe7c, cad87bf2 and f604b198 are on origin/slicecache-linked.
+- Files: crates/slicecache/tests/direct_depfile.rs, docs/cpp.md and this SUMMARY are present.
+- Commits 44043a4, cb78e34, b5751bc, 4fc8ad9, c64d0d7, c2953a9, 5161aff, 061443b and 6d6a787 are ancestors of HEAD. Fork commits 738bfe7c, cad87bf2, f604b198 and f8a551af are on origin/slicecache-linked, and the pointer is f8a551af.
 - All acceptance greps of the three tasks give the expected values.
-- `.planning/WINDOWS.md` did not take the deferred item: `gsd-tools windows append` reported that its table disagrees with its JSON entries. That ledger is best-effort, so I did not edit it. The item is in deferred-items.md.
+- `.planning/WINDOWS.md` did not take the deferred item: `gsd-tools windows append` reported that its table disagrees with its JSON entries. That ledger is best-effort, so I did not edit it. The item is now fixed, so nothing is left to record there.
