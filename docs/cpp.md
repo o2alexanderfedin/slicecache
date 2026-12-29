@@ -207,6 +207,17 @@ A direct hit skips the preprocessor, so its key must hold each input that can ch
 
 A direct entry holds no timestamps of the headers, only their paths, sizes and hashes. Two entries of the same files have the same bytes, made on any machine and at any time. A stored entry is untrusted: an entry of another format, or one that names a result key that is not 64 lowercase hex digits, is a miss.
 
+### A new header that shadows an old one
+
+The compiler finds a header in the first folder of its search path that has a file of that name. A new file of the same name in an earlier folder therefore changes what the preprocessor reads, also when no header of the entry changed (sccache issue #3110). Direct mode checks for this:
+
+- When it writes a direct entry, it takes the search path of the compile: the folder of the file that has the `#include` (for a forced `-include` or `-imacros` file, the working folder), the `-iquote`, `-I`, `-isystem` and `-idirafter` folders, the folders of `CPATH` and the other `*_INCLUDE_PATH` variables, and the built-in folders of the compiler (for example `/usr/local/include` and the SDK folders). For each header, it records each earlier folder that has no file of its name.
+- On a hit, it looks in each of these folders again. A new file of that name in one of them makes the compile a miss (`direct misses, changed`), so the compile runs the preprocessor and gets the right object. This also holds for a user header that has the name of a system header, such as `inc/stdio.h`, and for another folder of the project that has an extra header.
+- The built-in folders come from one `<compiler> -x <language> -E -v /dev/null` run per compiler, flag set, working folder and key variables. The server keeps the answer in memory. A folder in the flags that does not exist yet is checked too, because the compiler leaves it out of the `-E -v` list.
+- A header found through a framework folder of the compiler (`X.framework/Headers/Y.h`) is checked as `X/Y.h`. Frameworks given with `-F` or `-iframework` do not use direct mode (rule `flag`).
+- When the check cannot model a compile, the compile writes no direct entry (rule `include_not_modelled`): a header that no folder of the search path holds, a framework path of another form, a failed `-E -v` run, or preprocessed text that ends inside a header. A file of the name that is newer than the start of the compile writes no entry either (rule `too_new`).
+- A header outside the project and every extra root that a relative `-I` (for example `-I../inc`) finds keeps the direct entry in its own clone: another clone with the same flags has its own copy of that folder.
+
 ### The .d file after a direct hit
 
 A compile with `-MD` or `-MMD` writes a `.d` file, which make and ninja read to know which headers an object needs. A direct hit writes this file from the cache, before the object:
