@@ -87,23 +87,26 @@ fn a_compiler_override_change_is_a_direct_miss() {
 /// One tree, two working folders `a` and `b`, the same source and the same arguments: `-I.`
 /// finds `a/inc.h` from `a` and `b/inc.h` from `b`. Compile `source` (as `spell` writes it for a
 /// tree root) twice in `a` (the second is a direct hit), then in `b`: `b` must not get the object
-/// of `a`.
-fn two_cwds(cache: &CppSandbox, spell: impl Fn(&Path) -> String) {
+/// of `a`. With `outside`, `a` and `b` are build folders next to the tree, not in it.
+fn two_cwds(cache: &CppSandbox, outside: bool, spell: impl Fn(&Path) -> String) {
     let root = cache.path("cwds");
     std::fs::create_dir_all(root.join(".git")).unwrap();
-    for (folder, value) in [("a", 1), ("b", 2), ("common", 0)] {
-        std::fs::create_dir_all(root.join(folder)).unwrap();
-        if value > 0 {
-            let header = format!("#define INC_VALUE {value}\n");
-            std::fs::write(root.join(folder).join("inc.h"), header).unwrap();
-        }
+    std::fs::create_dir_all(root.join("common")).unwrap();
+    let (a, b) = if outside {
+        (cache.path("build-a"), cache.path("build-b"))
+    } else {
+        (root.join("a"), root.join("b"))
+    };
+    for (folder, value) in [(&a, 1), (&b, 2)] {
+        std::fs::create_dir_all(folder).unwrap();
+        let header = format!("#define INC_VALUE {value}\n");
+        std::fs::write(folder.join("inc.h"), header).unwrap();
     }
     let text = "#include \"inc.h\"\nint x(void) { return INC_VALUE; }\n";
     std::fs::write(root.join("common/x.c"), text).unwrap();
     let source = spell(&root);
     let args = ["-I.", "-c", &source, "-o", "x.o"];
 
-    let (a, b) = (root.join("a"), root.join("b"));
     cache.cc(&a, "cc", &args);
     cache.wait_for("direct_puts", 1);
     cache.cc(&a, "cc", &args);
@@ -141,7 +144,17 @@ fn two_cwds(cache: &CppSandbox, spell: impl Fn(&Path) -> String) {
 #[test]
 fn relative_include_from_two_cwds_is_not_a_wrong_hit() {
     let cache = direct_sandbox();
-    two_cwds(&cache, |root| {
+    two_cwds(&cache, false, |root| {
+        root.join("common/x.c").to_str().unwrap().to_owned()
+    });
+}
+
+/// D-21 with two build folders next to the tree. Each is a basedir of its own compile (the
+/// working folder outside the project root), so the basedirs take it out of the key.
+#[test]
+fn two_build_folders_outside_the_tree_are_not_a_wrong_hit() {
+    let cache = direct_sandbox();
+    two_cwds(&cache, true, |root| {
         root.join("common/x.c").to_str().unwrap().to_owned()
     });
 }
@@ -152,5 +165,5 @@ fn relative_include_from_two_cwds_is_not_a_wrong_hit() {
 #[test]
 fn a_source_above_the_working_folder_from_two_cwds() {
     let cache = direct_sandbox();
-    two_cwds(&cache, |_| "../common/x.c".to_owned());
+    two_cwds(&cache, false, |_| "../common/x.c".to_owned());
 }
