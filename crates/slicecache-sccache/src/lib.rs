@@ -31,9 +31,9 @@ use sccache::config::PreprocessorCacheModeConfig;
 use sccache::lru_disk_cache::ReadSeek;
 use sccache::{FileDigests, PreprocessorCacheEntry, SearchListMemo};
 use slicecache_api::{Cache, EntryKey, Error, Namespace, Result};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Cursor;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -58,8 +58,9 @@ const PENDING_BOUND: usize = 1024;
 /// A direct entry longer than this is not read: a miss.
 const MAX_DIRECT_ENTRY: u64 = 16 << 20;
 
-/// The direct entries that the writer can have in its queue. When it is full, a new one is
-/// dropped: a compile must never wait for the writer.
+/// The direct entries that the writer can have in its queue. When it has so many, a new one is
+/// dropped: a compile must never wait for the writer. A removal is never dropped (review
+/// WR-06): it is rare, and it goes into the same queue, so that it keeps its order.
 const WRITER_QUEUE: usize = 1024;
 
 /// What a removed direct entry is: the store has no delete, so verify mode puts this in its
@@ -116,6 +117,7 @@ struct Counts {
     verify_checks: AtomicU64,
     verify_mismatches: AtomicU64,
     verify_failed: AtomicU64,
+    remove_failed: AtomicU64,
     /// The refusals per rule.
     not_allowed: Mutex<BTreeMap<&'static str, u64>>,
 }
@@ -172,6 +174,12 @@ impl DirectCounters {
     /// signal, or it did not start), or an input changed during the compile.
     pub fn verify_failed(&self) -> u64 {
         self.0.verify_failed.load(Relaxed)
+    }
+
+    /// Removals of a wrong direct entry (verify mode) that the store did not take. Until a new
+    /// entry of the key is written, the server answers a get of the key with no entry.
+    pub fn remove_failed(&self) -> u64 {
+        self.0.remove_failed.load(Relaxed)
     }
 
     /// The counts as `sccache --show-stats` shows them: a direct miss is any of the four
@@ -235,6 +243,67 @@ impl DirectCounters {
     fn drop_some(&self, n: usize) {
         self.0.dropped.fetch_add(n as u64, Relaxed);
     }
+
+    fn remove_lost(&self) {
+        self.0.remove_failed.fetch_add(1, Relaxed);
+    }
+}
+
+/// What the writer stores, in the order of the queue.
+enum Write {
+    /// A direct entry.
+    Entry(String, Bytes),
+    /// The removal of the direct entry of a key: a [`TOMBSTONE`] in its place.
+    Removal(String),
+}
+
+/// The direct keys whose entry verify mode removed, while the store can still have the old
+/// entry: its tombstone is in the queue, or the store did not take it. A get of such a key is
+/// no entry. The writer and the storage share it.
+#[derive(Clone, Default)]
+struct Removed(Arc<Mutex<HashMap<String, Removal>>>);
+
+#[derive(Default)]
+struct Removal {
+    /// Tombstones of the key in the queue.
+    queued: usize,
+    /// The last tombstone of the key that the writer ended was not stored.
+    failed: bool,
+}
+
+impl Removed {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Removal>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn holds(&self, key: &str) -> bool {
+        self.lock().contains_key(key)
+    }
+
+    fn queued(&self, key: &str) {
+        self.lock().entry(key.to_owned()).or_default().queued += 1;
+    }
+
+    /// The writer ended a tombstone of `key`; `stored` says if the store took it.
+    fn ended(&self, key: &str, stored: bool) {
+        let mut removed = self.lock();
+        if let Some(removal) = removed.get_mut(key) {
+            removal.queued = removal.queued.saturating_sub(1);
+            removal.failed = !stored;
+            if removal.queued == 0 && stored {
+                removed.remove(key);
+            }
+        }
+    }
+
+    /// The store took a new entry of `key`: an old entry is gone, unless a tombstone of the
+    /// key is still in the queue.
+    fn replaced(&self, key: &str) {
+        let mut removed = self.lock();
+        if removed.get(key).is_some_and(|removal| removal.queued == 0) {
+            removed.remove(key);
+        }
+    }
 }
 
 /// A direct entry that waits for its result.
@@ -256,7 +325,11 @@ pub struct SccacheStorage {
     /// The direct entries that wait for their result, oldest first.
     pending: Mutex<VecDeque<Pending>>,
     /// To the writer task of the direct entries.
-    writer: mpsc::Sender<(String, Bytes)>,
+    writer: mpsc::UnboundedSender<Write>,
+    /// The direct entries in the queue of the writer (not the removals).
+    queued: Arc<AtomicUsize>,
+    /// The keys whose entry was removed, while the store can still have it.
+    removed: Removed,
     /// The memos of direct mode that the fork gets.
     memos: DirectMemos,
 }
@@ -272,8 +345,16 @@ impl SccacheStorage {
         counters: DirectCounters,
         memos: DirectMemos,
     ) -> Self {
-        let (writer, queue) = mpsc::channel(WRITER_QUEUE);
-        tokio::spawn(write_direct_entries(cache.clone(), queue, counters.clone()));
+        let (writer, queue) = mpsc::unbounded_channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let removed = Removed::default();
+        tokio::spawn(write_direct_entries(Writer {
+            cache: cache.clone(),
+            queue,
+            queued: queued.clone(),
+            removed: removed.clone(),
+            counters: counters.clone(),
+        }));
         SccacheStorage {
             cache,
             location,
@@ -283,6 +364,8 @@ impl SccacheStorage {
             counters,
             pending: Mutex::default(),
             writer,
+            queued,
+            removed,
             memos,
         }
     }
@@ -327,9 +410,18 @@ impl SccacheStorage {
     /// The pending direct entries of the result `key`, which is stored now: to the writer.
     fn flush(&self, key: &str) {
         for entry in self.take_pending(key) {
-            let sent = self.writer.try_send((entry.direct_key, entry.bytes));
-            if let Err(e) = sent {
-                tracing::debug!("a direct entry is dropped: {e}");
+            if self.queued.fetch_add(1, Relaxed) >= WRITER_QUEUE {
+                self.queued.fetch_sub(1, Relaxed);
+                tracing::debug!("a direct entry is dropped: the writer has too many");
+                self.counters.drop_some(1);
+                continue;
+            }
+            if self
+                .writer
+                .send(Write::Entry(entry.direct_key, entry.bytes))
+                .is_err()
+            {
+                self.queued.fetch_sub(1, Relaxed);
                 self.counters.drop_some(1);
             }
         }
@@ -373,25 +465,41 @@ async fn put(cache: &dyn Cache, form: &str, key: &str, mut bytes: Bytes) -> Resu
     cache.put(&entry_key(form, key)?, len, body).await
 }
 
-/// The writer task: it stores the direct entries one at a time, in the order of the queue, until
-/// the storage is dropped.
-async fn write_direct_entries(
+/// The writer task and what it shares with the storage.
+struct Writer {
     cache: Arc<dyn Cache>,
-    mut queue: mpsc::Receiver<(String, Bytes)>,
+    queue: mpsc::UnboundedReceiver<Write>,
+    queued: Arc<AtomicUsize>,
+    removed: Removed,
     counters: DirectCounters,
-) {
-    while let Some((key, bytes)) = queue.recv().await {
-        let tombstone = bytes == TOMBSTONE;
-        match put(cache.as_ref(), DIRECT_NAMESPACE, &key, bytes).await {
-            // A removal is not a direct entry.
-            Ok(()) if tombstone => {}
-            Ok(()) => counters.put(),
-            Err(e) if tombstone => {
-                tracing::warn!("a wrong direct entry was not removed: {key}: {e}");
+}
+
+/// The writer task: it stores the direct entries and the removals one at a time, in the order
+/// of the queue, until the storage is dropped.
+async fn write_direct_entries(mut w: Writer) {
+    while let Some(write) = w.queue.recv().await {
+        match write {
+            Write::Entry(key, bytes) => {
+                w.queued.fetch_sub(1, Relaxed);
+                match put(w.cache.as_ref(), DIRECT_NAMESPACE, &key, bytes).await {
+                    Ok(()) => {
+                        w.removed.replaced(&key);
+                        w.counters.put();
+                    }
+                    Err(e) => {
+                        tracing::warn!("a direct entry was not stored: {e}");
+                        w.counters.drop_some(1);
+                    }
+                }
             }
-            Err(e) => {
-                tracing::warn!("a direct entry was not stored: {e}");
-                counters.drop_some(1);
+            Write::Removal(key) => {
+                let tombstone = Bytes::from_static(TOMBSTONE);
+                let stored = put(w.cache.as_ref(), DIRECT_NAMESPACE, &key, tombstone).await;
+                if let Err(e) = &stored {
+                    tracing::warn!("a wrong direct entry was not removed: {key}: {e}");
+                    w.counters.remove_lost();
+                }
+                w.removed.ended(&key, stored.is_ok());
             }
         }
     }
@@ -497,6 +605,9 @@ impl PreprocessorCacheStorage for SccacheStorage {
         &self,
         key: &str,
     ) -> anyhow::Result<Option<Box<dyn ReadSeek>>> {
+        if self.removed.holds(key) {
+            return Ok(None);
+        }
         let bytes = self
             .load_at_most(DIRECT_NAMESPACE, key, MAX_DIRECT_ENTRY)
             .await?;
@@ -506,15 +617,15 @@ impl PreprocessorCacheStorage for SccacheStorage {
 
     /// Verify mode found that the entry of `key` gives a wrong result. A tombstone goes to the
     /// writer, so a new entry of the key that the compile puts later is written after it. A
-    /// pending entry of the key goes too: its result would bring the wrong entry back.
+    /// pending entry of the key goes too: its result would bring the wrong entry back. Until
+    /// the store took the tombstone, or a new entry of the key, a get of the key is no entry.
     fn remove_preprocessor_cache_entry(&self, key: &str) {
         let dropped = self.take_pending_where(|p| p.direct_key == key).len();
         self.counters.drop_some(dropped);
-        let sent = self
-            .writer
-            .try_send((key.to_owned(), Bytes::from_static(TOMBSTONE)));
-        if let Err(e) = sent {
-            tracing::warn!("a wrong direct entry is not removed: {key}: {e}");
+        self.removed.queued(key);
+        if self.writer.send(Write::Removal(key.to_owned())).is_err() {
+            tracing::warn!("a wrong direct entry is not removed: {key}: the writer stopped");
+            self.counters.remove_lost();
         }
     }
 
@@ -577,6 +688,8 @@ mod tests {
         refuse_results: AtomicBool,
         /// The body of a get fails after the length.
         broken_bodies: AtomicBool,
+        /// A put of a direct entry or a tombstone fails.
+        failed_direct: AtomicBool,
         /// A put of a direct entry waits for a permit.
         gate: Semaphore,
     }
@@ -589,6 +702,7 @@ mod tests {
                 calls: AtomicU64::new(0),
                 refuse_results: AtomicBool::new(false),
                 broken_bodies: AtomicBool::new(false),
+                failed_direct: AtomicBool::new(false),
                 gate: Semaphore::new(gate_permits),
             })
         }
@@ -645,6 +759,9 @@ mod tests {
             }
             if ns == DIRECT_NAMESPACE {
                 self.gate.acquire().await.unwrap().forget();
+                if self.failed_direct.load(Relaxed) {
+                    return Err(Error::Unavailable("the disk is gone".to_owned()));
+                }
             }
             let pieces: Vec<Bytes> = body.try_collect().await.unwrap();
             let bytes = Bytes::from(pieces.concat());
@@ -1041,6 +1158,94 @@ mod tests {
             [bytes_of(&direct_entry("r2")), bytes_of(&direct_entry("r9"))],
             "only the entry for r2 and the d9 of the helper are written"
         );
+    }
+
+    /// WR-06: a removal is never lost to a full writer queue. While its tombstone waits, a get
+    /// of the key is no entry; then the store holds the tombstone.
+    #[tokio::test]
+    async fn a_full_queue_keeps_the_removal() {
+        let fake = Fake::new(0); // the gate holds each direct put
+        let (storage, counters) = storage(&fake);
+        fake.insert(DIRECT_NAMESPACE, "old", bytes_of(&direct_entry("r0")));
+        let got = storage.get_preprocessor_cache_entry("old").await.unwrap();
+        assert!(got.is_some(), "the positive control");
+        // The writer holds one entry at the gate, and the queue gets WRITER_QUEUE more.
+        for n in 0..=WRITER_QUEUE {
+            let entry = direct_entry(&format!("r{n}"));
+            storage
+                .put_preprocessor_cache_entry(&format!("d{n}"), entry)
+                .await
+                .unwrap();
+            storage.put(&format!("r{n}"), result()).await.unwrap();
+        }
+        storage
+            .put_preprocessor_cache_entry("over", direct_entry("rover"))
+            .await
+            .unwrap();
+        storage.put("rover", result()).await.unwrap();
+        assert!(counters.dropped() >= 1, "the queue is full");
+
+        storage.remove_preprocessor_cache_entry("old");
+        let got = storage.get_preprocessor_cache_entry("old").await.unwrap();
+        assert!(
+            got.is_none(),
+            "a removed entry is no entry while its tombstone waits"
+        );
+
+        fake.gate.add_permits(Semaphore::MAX_PERMITS / 2);
+        let tombstone = (
+            DIRECT_NAMESPACE.to_owned(),
+            "old".to_owned(),
+            Bytes::from_static(TOMBSTONE),
+        );
+        let mut puts = fake.puts.subscribe();
+        puts.wait_for(|puts| puts.contains(&tombstone))
+            .await
+            .unwrap();
+        let got = storage.get_preprocessor_cache_entry("old").await.unwrap();
+        assert!(got.is_none());
+        assert_eq!(counters.remove_failed(), 0);
+    }
+
+    /// WR-06: a tombstone that the store does not take is counted, and the server keeps the
+    /// key as removed until a new entry of the key is stored.
+    #[tokio::test]
+    async fn a_failed_removal_is_counted_and_the_entry_stays_hidden() {
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        fake.insert(DIRECT_NAMESPACE, "d1", bytes_of(&direct_entry("r1")));
+        fake.failed_direct.store(true, Relaxed);
+        storage.remove_preprocessor_cache_entry("d1");
+        let counted = async {
+            while counters.remove_failed() < 1 {
+                tokio::task::yield_now().await;
+            }
+        };
+        let counted = tokio::time::timeout(Duration::from_secs(10), counted).await;
+        assert!(counted.is_ok(), "the lost removal is never counted");
+        let got = storage.get_preprocessor_cache_entry("d1").await.unwrap();
+        assert!(
+            got.is_none(),
+            "the wrong entry is still in the store, but hidden"
+        );
+
+        fake.failed_direct.store(false, Relaxed);
+        let new = direct_entry("r2");
+        let new_bytes = bytes_of(&new);
+        storage
+            .put_preprocessor_cache_entry("d1", new)
+            .await
+            .unwrap();
+        storage.put("r2", result()).await.unwrap();
+        wait_counted(&counters, 1).await;
+        let got = storage.get_preprocessor_cache_entry("d1").await.unwrap();
+        use std::io::Read as _;
+        let mut found = Vec::new();
+        got.expect("the new entry is found")
+            .read_to_end(&mut found)
+            .unwrap();
+        assert_eq!(found, new_bytes);
+        assert_eq!(counters.remove_failed(), 1);
     }
 
     /// The fork gets verify mode only with direct mode on.

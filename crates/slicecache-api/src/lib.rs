@@ -484,6 +484,11 @@ pub struct Stats {
     /// not stored or the writer had too many (sccache server only).
     #[serde(default)]
     pub direct_dropped: u64,
+    /// Since the start: removals of a wrong direct entry (verify mode) that the store did not
+    /// take (sccache server only). The server answers a get of such a key with no entry until
+    /// a new entry of the key is stored; after a restart the wrong entry can be found again.
+    #[serde(default)]
+    pub direct_remove_failed: u64,
     /// Since the start: C/C++ compiles whose direct entry gave the result (sccache server
     /// only). Each compile with direct mode on counts in one of `direct_hits` and the four
     /// `direct_misses_*`; with verify mode on, a found entry counts in `verify_checks` instead

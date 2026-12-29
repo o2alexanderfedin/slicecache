@@ -86,6 +86,7 @@ impl Cache for WithEarlyMisses {
         stats.misses += self.early.0.load(Relaxed);
         stats.direct_puts += self.direct.puts();
         stats.direct_dropped += self.direct.dropped();
+        stats.direct_remove_failed += self.direct.remove_failed();
         stats.direct_hits += self.direct.hits();
         stats.direct_misses_no_entry += self.direct.misses_no_entry();
         stats.direct_misses_changed += self.direct.misses_changed();

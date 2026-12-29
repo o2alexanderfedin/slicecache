@@ -162,6 +162,7 @@ fn stats_text(stats: &Stats) -> String {
         line("lost puts", stats.lost_puts),
         line("direct puts", stats.direct_puts),
         line("direct entries dropped", stats.direct_dropped),
+        line("direct removals lost", stats.direct_remove_failed),
         line("direct hits", stats.direct_hits),
         line("direct misses, no entry", stats.direct_misses_no_entry),
         line("direct misses, changed", stats.direct_misses_changed),

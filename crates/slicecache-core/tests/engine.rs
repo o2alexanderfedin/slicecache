@@ -491,6 +491,7 @@ async fn the_counters_tell_what_happened() {
         pending_puts: 0,
         direct_puts: 0,
         direct_dropped: 0,
+        direct_remove_failed: 0,
         direct_hits: 0,
         direct_misses_no_entry: 0,
         direct_misses_changed: 0,
