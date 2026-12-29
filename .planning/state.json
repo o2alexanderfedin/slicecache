@@ -16,7 +16,7 @@
     {
       "number": "13",
       "name": "Local Direct Mode",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "14",
@@ -41,8 +41,8 @@
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step (plan phase 13)",
-    "reason": "Phase 3 of 7 — needs a plan"
+    "label": "Advance to the next step",
+    "reason": "Phase 3 of 7 · 29% · executing"
   },
-  "updated_at": "2026-12-28T23:23:00.839Z"
+  "updated_at": "2026-12-29T03:54:11.953Z"
 }

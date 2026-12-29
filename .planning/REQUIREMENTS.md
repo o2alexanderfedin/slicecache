@@ -28,10 +28,10 @@
 
 - [x] **DIR-01**: The slicecache store implements the fork's direct-mode storage (manifest get and put in its own namespace). The put is detached and the get returns a miss on every fault, so direct mode never fails a build
 - [ ] **DIR-02**: Direct mode is behind a switch and off by default until DIR-05 shows zero mismatches on the owner's builds (abseil, SQLite, clang2rust); then it is on by default
-- [ ] **DIR-03**: A direct hit writes a `.d` file that names the current folder's headers and the correct target (cherry-pick of upstream `1287db4b`; tests for a second folder, a changed `-MT`, `ninja -n` and `make -q`)
+- [x] **DIR-03**: A direct hit writes a `.d` file that names the current folder's headers and the correct target (cherry-pick of upstream `1287db4b`; tests for a second folder, a changed `-MT`, `ninja -n` and `make -q`)
 - [ ] **DIR-04**: Direct mode does not give a wrong hit when a new header shadows an old one in the search path, when a file uses `#embed` or `__has_include`, when a PCH flag changes, or when `__TIME__`/`__DATE__` is used. Each case has a test
 - [ ] **DIR-05**: A verify mode preprocesses a sample of direct hits, compares the result key, and reports every mismatch
-- [ ] **DIR-06**: Direct-mode entries keep working when the project is in another folder on the same machine (sharing across folders, as in v1.1)
+- [x] **DIR-06**: Direct-mode entries keep working when the project is in another folder on the same machine (sharing across folders, as in v1.1)
 - [ ] **DIR-07**: The fork's file digest memo is an owned value injected from the composition root, not a static
 - [ ] **DIR-08**: On abseil with a full cache, slicecache CPU is at most stock sccache's CPU plus 10%
 
@@ -86,10 +86,10 @@
 | DUR-04 | Phase 12 | Complete |
 | DIR-01 | Phase 13 | Complete |
 | DIR-02 | Phase 16 | Pending |
-| DIR-03 | Phase 13 | Pending |
+| DIR-03 | Phase 13 | Complete |
 | DIR-04 | Phase 13 | Pending |
 | DIR-05 | Phase 13 | Pending |
-| DIR-06 | Phase 13 | Pending |
+| DIR-06 | Phase 13 | Complete |
 | DIR-07 | Phase 13 | Pending |
 | DIR-08 | Phase 16 | Pending |
 | PEER-01 | Phase 14 | Pending |

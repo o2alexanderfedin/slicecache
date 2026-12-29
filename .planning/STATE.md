@@ -4,17 +4,17 @@ milestone: v1.2
 milestone_name: Speed
 current_phase: 13
 current_phase_name: Local Direct Mode
-status: planning
-stopped_at: Completed 13-03-PLAN.md
-last_updated: "2026-12-29T03:15:14.417Z"
+status: executing
+stopped_at: Completed 13-02-PLAN.md
+last_updated: "2026-12-29T03:54:17.512Z"
 last_activity: 2026-12-28
 last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: f690c74c08af74834e82d9d570ec968d672bfa83
+state_head: 5161aff7d6bc69a9ea87e5bf00170fac39e0b69e
 progress:
   total_phases: 7
   completed_phases: 2
   total_plans: 25
-  completed_plans: 16
+  completed_plans: 17
   percent: 29
 ---
 
@@ -30,8 +30,8 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 13 of 17 (Local Direct Mode)
-Plan: Not started
-Status: Ready to plan
+Plan: 4 of 11
+Status: Ready to execute
 Last activity: 2026-12-28 — Phase 12 complete, transitioned to Phase 13
 
 Progress: [███░░░░░░░] 29%
@@ -91,6 +91,7 @@ Progress: [███░░░░░░░] 29%
 | Phase 09 P06 | 50min | 3 tasks | 6 files |
 | Phase 13 P01 | 38min | 2 tasks | 20 files |
 | Phase 13 P03 | 30min | 2 tasks | 2 files |
+| Phase 13 P02 | 75min | 3 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -157,6 +158,9 @@ From v1.0:
 - [Phase 13]: Direct counters live in slicecache-sccache and reach slicecache stats through the Counted wrapper
 - [Phase 13]: A direct entry waits in a bounded pending map (1024) until its result is stored or found; one ordered writer stores it
 - [Phase 13]: 13-03: LocalDirect at the composition root keeps sccache-direct local (no peer candidates, no offer); the engine owns it, it keeps a Weak of the engine
+- [Phase 13]: 13-02: the -MQ target of a restored .d is quoted as Clang and GCC quote it, not as ccache escapes it, so a hit writes the bytes the compiler writes on a miss
+- [Phase 13]: 13-02: the implicit .d (-MD without -MF) is an output for GCC and Clang only
+- [Phase 13]: 13-02: an output fault on a direct hit is a miss; a missing object stays a DecompressionFailure, and nothing is written before every object is known
 
 ### Pending Todos
 
@@ -191,8 +195,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-29T03:15:13.819Z
-Stopped at: Completed 13-03-PLAN.md
+Last session: 2026-12-29T03:54:16.903Z
+Stopped at: Completed 13-02-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
