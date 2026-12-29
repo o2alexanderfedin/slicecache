@@ -11,9 +11,10 @@
 
 mod common;
 
-use common::cpp::{CppSandbox, direct_hits, direct_sandbox, reference_object};
+use common::cpp::{CppSandbox, direct_hits, direct_sandbox, poll, reference_object};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// A project at `root` with `.git`, the header `inc/cfg.h` (with a guard, so that a PCH of it
 /// and an `#include` of it can meet) and `src/ok.c`, the source of the positive control.
@@ -56,14 +57,28 @@ fn positive_control(cache: &CppSandbox, root: &Path) {
 /// Compile `args` with `compiler` in `root` twice: no new direct hit, and the count of `rule`
 /// grows by 2 (one refusal per compile).
 ///
-/// Between the two, a new sibling source with no trigger is compiled, and the test waits for
-/// its direct entry. One writer stores the direct entries in order, so a direct entry of the
-/// first trigger compile (a fault of the rule) would be stored by then, and the second trigger
-/// compile would find it.
+/// Between the two, the test waits until the first trigger compile stored its result or found
+/// it (either sends its direct entry to the writer), then compiles a new sibling source with no
+/// trigger and waits for its direct entry. One writer stores the direct entries in order, so a
+/// direct entry of the first trigger compile (a fault of the rule) would be stored by then, and
+/// the second trigger compile would find it.
 fn never_direct(cache: &CppSandbox, root: &Path, compiler: &str, args: &[&str], rule: &str) {
     let (hits, before) = (direct_hits(cache), refused(cache, rule));
-    let puts = cache.stats()["direct_puts"].as_u64().unwrap();
+    let results = |stats: &Value| {
+        ["puts", "hits"]
+            .map(|n| stats[n].as_u64().unwrap())
+            .iter()
+            .sum::<u64>()
+    };
+    let stats = cache.stats();
+    let (puts, results_before) = (stats["direct_puts"].as_u64(), results(&stats));
     cache.cc(root, compiler, args);
+    // Only against a test that never ends.
+    poll(
+        Duration::from_secs(600),
+        "the result of the trigger",
+        || results(&cache.stats()) > results_before,
+    );
 
     let count = std::fs::read_dir(root.join("src")).unwrap().count();
     let sibling = format!("src/sibling{count}.c");
@@ -74,7 +89,7 @@ fn never_direct(cache: &CppSandbox, root: &Path, compiler: &str, args: &[&str], 
     );
     let object = format!("sibling{count}.o");
     cache.cc(root, "cc", &["-Iinc", "-c", &sibling, "-o", &object]);
-    cache.wait_at_least("direct_puts", puts + 1);
+    cache.wait_at_least("direct_puts", puts.unwrap() + 1);
 
     cache.cc(root, compiler, args);
     assert_eq!(
@@ -88,6 +103,18 @@ fn never_direct(cache: &CppSandbox, root: &Path, compiler: &str, args: &[&str], 
         "{args:?}: each compile counts under the rule {rule}: {}",
         cache.stats()
     );
+    let label = format!("direct not allowed: {rule}");
+    assert_eq!(text_count(cache, &label), Some(refused(cache, rule)));
+}
+
+/// The number on the line `label` of `slicecache stats`.
+fn text_count(cache: &CppSandbox, label: &str) -> Option<u64> {
+    let out = cache.sandbox.store("store").command(&["stats"]).output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let line = text.lines().map(str::trim).find(|l| l.starts_with(label));
+    line.and_then(|l| l[label.len()..].trim().parse().ok())
 }
 
 /// A PCH of `inc/cfg.h` at `inc/cfg.h.pch`, made with a plain compile (not through the cache).
@@ -127,14 +154,6 @@ fn the_stats_count_each_direct_outcome() {
     }
     assert!(stats["direct_not_allowed"].is_object(), "{stats}");
 
-    let out = cache
-        .sandbox
-        .store("store")
-        .command(&["stats"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let text = String::from_utf8(out.stdout).unwrap();
     for (label, name) in [
         ("direct hits", "direct_hits"),
         ("direct misses, no entry", "direct_misses_no_entry"),
@@ -142,9 +161,8 @@ fn the_stats_count_each_direct_outcome() {
         ("direct misses, not allowed", "direct_misses_not_allowed"),
         ("direct misses, fault", "direct_misses_fault"),
     ] {
-        let line = text.lines().map(str::trim).find(|l| l.starts_with(label));
-        let number = line.and_then(|l| l[label.len()..].trim().parse::<u64>().ok());
-        assert_eq!(number, cache.stats()[name].as_u64(), "{label}: {text}");
+        let number = text_count(&cache, label);
+        assert_eq!(number, cache.stats()[name].as_u64(), "{label}");
     }
 }
 
