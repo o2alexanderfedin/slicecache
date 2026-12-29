@@ -172,6 +172,20 @@ It is off by default. To switch it on, set `direct_mode = true` in the config fi
 - A source with no `#include` gets no direct entry.
 - It works with the server-side storage only, not with the client-side mode of sccache.
 
+### The .d file after a direct hit
+
+A compile with `-MD` or `-MMD` writes a `.d` file, which make and ninja read to know which headers an object needs. A direct hit writes this file from the cache, before the object:
+
+- It names the headers of the folder of this compile, also when the direct entry was made in another folder. The cache keeps the `.d` without the project root and puts the root of this compile back.
+- Its target is the target of this compile: the `-MT` value, the `-MQ` value quoted for make, or else the `-o` path. Thus `make -q` and `ninja -n` find no work after a hit, and make rebuilds after an edit of a header.
+- `-MD` or `-MMD` with no `-MF` also writes the `.d` (next to the object, with the extension `.d`), as the compiler does.
+- A hit that cannot write the `.d` or the object is a miss: the compile runs. For example, a result stored by a compile with no `-MD` has no `.d`. It never fails the build.
+- A project root whose path has a space, a tab, `#` or `$` gets no `.d` from the cache: such a compile is a miss.
+
+Direct entries are shared across folders on one machine in the same way as normal hits (see [Paths in objects and debug info](#paths-in-objects-and-debug-info)). A header under an extra root, or a generated header in a build folder outside the project, keeps the direct entry per folder: in the other folder the compile runs the preprocessor (a normal hit or a miss). It never gets a wrong object.
+
+This release changes the format of the stored C/C++ entries, so these entries are cold one time after the update.
+
 ## Limits
 
 - **Compiler.** The map needs GCC 8, Clang 10 or Apple clang 13 or later. slicecache asks each compiler for its version one time (`--version`, and `-dumpversion` for GCC) and keeps the answer in `$XDG_STATE_HOME/slicecache/compilers`, or in `~/.local/state/slicecache/compilers` when `XDG_STATE_HOME` is not set. An older compiler, or one whose version is not known, gets no map: its compile works, but its key is per folder, as for other compilers.
