@@ -41,6 +41,15 @@ Requirements: DIR-01, DIR-03, DIR-04, DIR-05, DIR-06, DIR-07. Not in this phase:
 - **D-15:** Cherry-pick upstream `1287db4b` (`.d` stored without the tree root). After a direct hit, the `.d` names the headers of the current folder and the correct target, also with a changed `-MT`; `ninja -n` and `make -q` report no work. Write the `.d` before the object. Test the `.d` target rewrite first; add code only if the test fails.
 - **D-16:** A direct entry made in one folder is a direct hit in another folder on the same machine (sharing across folders, as in v1.1: relative paths, `project_root`, `extra_roots`).
 
+### Answers to the research's open questions (2026-12-28; each follows from "no wrong object")
+- **D-17 (`__has_include`, refines D-08):** do not turn direct mode off for every `__has_include`. That would turn it off for nearly all C++, because libc++ and abseil use it. Use the "add the file to the entry" branch of D-08: a scan of the directive lines finds each literal probe. The entry records the probe and its answer, and a hit checks the probe again. A probe in a system header is recorded and checked too. There is no exemption. If the check costs too much in phase 16, measure it first, then the owner can decide. A probe whose name is not literal (built by a macro) means no direct mode for that compile. `#embed`, `__has_embed` and `.incbin` (any blank after it, also a tab) mean no direct mode.
+- **D-18 (`__TIME__`, `__DATE__`, `__TIMESTAMP__`):** keep the strict text of D-09. All three mean no direct mode. The research found none of them in the system headers of a C++ hello world, so the rule costs nothing there.
+- **D-19 (key environment, extends D-10):** the direct key hashes the union of the two env lists of the fork (direct and normal), plus `DEVELOPER_DIR` and `SOURCE_DATE_EPOCH`. Reason: `MACOSX_DEPLOYMENT_TARGET` gave a different object from the same preprocessed text.
+- **D-20 (dependency flags, extends D-15):** a direct hit rewrites the target of the `.d` from the current `-o`/`-MT`/`-MQ`, as ccache does. `-MD` without `-MF` writes the `.d` on a hit. A hit whose stored result has no `.d`, for a compile that wants one, is a miss, never a failed build.
+- **D-21 (relative `-I` from two working folders):** this is a wrong-result case, so fix it in this phase. The key holds what makes the search path differ.
+- **D-22:** built-in include folders come from one `-E -v` run per compiler and flag set, kept in memory (an owned value, as in D-14).
+- **D-23:** direct entries stay local in this phase. A direct miss does not ask peers, and peers are not offered the direct namespace. Wrap both at the composition root.
+
 ### Claude's Discretion
 - Exact names of the counters and log lines; the shape of the pending-entry map; how the allow list is stored; the test layout. Follow the patterns of phases 11 and 12.
 
@@ -112,6 +121,8 @@ Requirements: DIR-01, DIR-03, DIR-04, DIR-05, DIR-06, DIR-07. Not in this phase:
 - Direct mode on by default and the speed matrix: phase 16 (DIR-02, DIR-08).
 - Manifests shared with peers: phase 17 (PEER-04).
 - A sample fraction for verify mode in daily use: not now; the owner chose all hits.
+- Two folders that keep overwriting each other's direct entry (`extra_roots`, generated headers in an out-of-tree build folder): this costs hits, not correctness. Phase 15 (direct-mode hardening) handles it.
+- In normal (non-direct) mode, the fork caches files that use `.incbin`, so a changed binary file gives a stale object. This is a separate bug that exists today. It gets its own issue and fix (owner rule: all bugs are fixed).
 
 </deferred>
 
