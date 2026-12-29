@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 13
 current_phase_name: Local Direct Mode
 status: executing
-stopped_at: Completed 13-08-PLAN.md
-last_updated: "2026-12-29T11:20:51.261Z"
+stopped_at: Completed 13-09-PLAN.md
+last_updated: "2026-12-29T13:20:59.220Z"
 last_activity: 2026-12-28
 last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: 4a9380da4643bcec954639a36f005d87a651e916
+state_head: 106c5854999a016fc81472d4f8a788fc38a99a6a
 progress:
   total_phases: 7
   completed_phases: 2
   total_plans: 25
-  completed_plans: 23
+  completed_plans: 24
   percent: 29
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 13 of 17 (Local Direct Mode)
-Plan: 10 of 11
+Plan: 11 of 11
 Status: Ready to execute
 Last activity: 2026-12-28 — Phase 12 complete, transitioned to Phase 13
 
@@ -98,6 +98,7 @@ Progress: [███░░░░░░░] 29%
 | Phase 13 P07 | about 70 min | 2 tasks | 7 files |
 | Phase 13 P11 | 45 min | 2 tasks | 12 files |
 | Phase 13 P08 | 3h | 2 tasks | 10 files |
+| Phase 13 P09 | 6h | 2 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -185,6 +186,10 @@ From v1.0:
 - [Phase 13]: 13-08: the fallback split matches the normalized and the resolved (canonicalize) folder, because the client's working folder is /private/tmp where -I says /tmp
 - [Phase 13]: 13-08: an include outside every basedir that a marker spells relative pins its result to its tree (fixes the 13-04 item)
 - [Phase 13]: 13-08: FORMAT_VERSION 4; absent candidates per include, folders stored relative to the working folder, the tree root, or absolute
+- [Phase 13]: 13-09: a literal __has_include probe records its folders and answers and is rechecked on every hit (system headers too, FORMAT_VERSION 5)
+- [Phase 13]: 13-09: an angle probe in a #define body is recorded only when no identifier of its name can be a macro (parameters, #define names, -D/-U names, -dM predefined macros); quoted, include_next, alias and pasted probe names are rule probe
+- [Phase 13]: 13-09: computed includes are read from -dI lines; their digest goes into the result key
+- [Phase 13]: 13-09: a header build (PCH) preprocesses with -dD so a macro edit changes the key (bug also in 0.6.0, GCC PCH normal mode)
 
 ### Pending Todos
 
@@ -219,8 +224,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-29T11:20:50.491Z
-Stopped at: Completed 13-08-PLAN.md
+Last session: 2026-12-29T13:20:58.790Z
+Stopped at: Completed 13-09-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
