@@ -332,3 +332,89 @@ pub async fn serve_crsh(
     server.serve(socket.tokio_listener()?, shutdown).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slicecache_api::Namespace;
+
+    /// Gives one peer for every key.
+    struct OnePeer;
+
+    #[async_trait]
+    impl PeerLookup for OnePeer {
+        async fn candidates(&self, _: &EntryKey) -> Vec<PeerId> {
+            vec![PeerId("a".into())]
+        }
+    }
+
+    /// Offers every key, and has every chunk.
+    struct OffersAll;
+
+    #[async_trait]
+    impl PeerService for OffersAll {
+        async fn offer(&self, _: &EntryKey) -> slicecache_api::Result<Option<Offer>> {
+            let chunks = vec![ChunkId([7; 33])];
+            Ok(Some(Offer { len: 5, chunks }))
+        }
+
+        async fn chunks(&self, ids: &[ChunkId], _: usize) -> slicecache_api::Result<Vec<Bytes>> {
+            Ok(ids.iter().map(|_| Bytes::from_static(b"bytes")).collect())
+        }
+    }
+
+    fn key(ns: &str) -> EntryKey {
+        EntryKey::new(Namespace::parse(ns).unwrap(), b"key".to_vec()).unwrap()
+    }
+
+    fn local(service: &Arc<dyn PeerService>) -> LocalDirect {
+        let local = LocalDirect::new(Arc::new(OnePeer));
+        local.serve(Arc::downgrade(service));
+        local
+    }
+
+    /// Fails when `candidates` loses its namespace check: then a direct miss asks the peer.
+    #[tokio::test]
+    async fn the_direct_namespace_has_no_peer_candidates() {
+        let service: Arc<dyn PeerService> = Arc::new(OffersAll);
+        let local = local(&service);
+        assert!(local.candidates(&key(DIRECT_NAMESPACE)).await.is_empty());
+        let plain = local.candidates(&key("sccache-plain")).await;
+        assert_eq!(plain, vec![PeerId("a".into())]);
+    }
+
+    /// Fails when `offer` loses its namespace check, or when it stops asking the engine for
+    /// other namespaces.
+    #[tokio::test]
+    async fn the_direct_namespace_is_never_offered() {
+        let service: Arc<dyn PeerService> = Arc::new(OffersAll);
+        let local = local(&service);
+        assert!(local.offer(&key(DIRECT_NAMESPACE)).await.unwrap().is_none());
+        let offer = local.offer(&key("sccache")).await.unwrap().unwrap();
+        assert_eq!((offer.len, offer.chunks), (5, vec![ChunkId([7; 33])]));
+        let chunks = local.chunks(&[ChunkId([7; 33])], 1 << 20).await.unwrap();
+        assert_eq!(chunks, vec![Bytes::from_static(b"bytes")]);
+    }
+
+    /// Fails when the wrapper keeps the engine alive or panics on a Weak that does not
+    /// upgrade: a peer must get a miss, never an error or a panic.
+    #[tokio::test]
+    async fn a_dropped_engine_offers_nothing() {
+        let service: Arc<dyn PeerService> = Arc::new(OffersAll);
+        let local = local(&service);
+        drop(service);
+        assert!(local.offer(&key("sccache")).await.unwrap().is_none());
+        let chunks = local.chunks(&[ChunkId([7; 33])], 1 << 20).await.unwrap();
+        assert!(chunks.is_empty());
+
+        let unset = LocalDirect::new(Arc::new(OnePeer));
+        assert!(unset.offer(&key("sccache")).await.unwrap().is_none());
+        assert!(
+            unset
+                .chunks(&[ChunkId([7; 33])], 1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
