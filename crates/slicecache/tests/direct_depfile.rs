@@ -291,3 +291,60 @@ fn the_depfile_is_written_before_the_object() {
     let mtime = |name: &str| std::fs::metadata(root.join(name)).unwrap().modified().unwrap();
     assert!(mtime("o.d") <= mtime("o.o"), "the .d is newer than the object");
 }
+
+/// Each pair of compiles uses the same flag names and other values, so the second one is a
+/// direct hit (also when the names of the dependency flags are in the direct key). The `.d` of
+/// the second one names its own target: the `-o` path, the `-MT` value as written, or the
+/// `-MQ` value quoted for make.
+#[test]
+fn the_depfile_names_this_target_after_a_direct_hit() {
+    let cache = direct_sandbox();
+    let root = cache.path("target");
+    tree_with_sources(&root, &["x", "y", "z"]);
+    let pairs: [([&str; 8], [&str; 8], &str, &str); 3] = [
+        (
+            ["-MD", "-MF", "a.d", "-o", "a.o", "-c", "src/x.c", "-Iinc"],
+            ["-MD", "-MF", "b.d", "-o", "b.o", "-c", "src/x.c", "-Iinc"],
+            "b.d",
+            "b.o",
+        ),
+        (
+            ["-MD", "-MF", "c.d", "-MT", "first.o", "-c", "src/y.c", "-Iinc"],
+            ["-MD", "-MF", "d.d", "-MT", "custom.o", "-c", "src/y.c", "-Iinc"],
+            "d.d",
+            "custom.o",
+        ),
+        (
+            ["-MD", "-MF", "e.d", "-MQ", "first.o", "-c", "src/z.c", "-Iinc"],
+            ["-MD", "-MF", "f.d", "-MQ", "q$x.o", "-c", "src/z.c", "-Iinc"],
+            "f.d",
+            "q$$x.o",
+        ),
+    ];
+    for (n, (first, second, depfile, wanted)) in pairs.iter().enumerate() {
+        cache.cc(&root, "cc", first);
+        cache.wait_for("direct_puts", n as u64 + 1);
+        let before = direct_hits(&cache);
+        cache.cc(&root, "cc", second);
+        assert_eq!(direct_hits(&cache), before + 1, "{second:?} is a direct hit");
+        assert_eq!(target(&root.join(depfile)), *wanted, "{second:?}");
+    }
+}
+
+/// `-MMD -MP` with no `-MF`: the compiler writes `<object>.d`, and a direct hit must too.
+#[test]
+fn an_implicit_depfile_is_written_on_a_direct_hit() {
+    let cache = direct_sandbox();
+    let root = cache.path("implicit");
+    tree_with_sources(&root, &["w"]);
+    let args = ["-Iinc", "-MMD", "-MP", "-c", "src/w.c", "-o", "w.o"];
+    cache.cc(&root, "cc", &args);
+    assert_eq!(target(&root.join("w.d")), "w.o");
+    cache.wait_for("direct_puts", 1);
+    std::fs::remove_file(root.join("w.d")).unwrap();
+    let before = direct_hits(&cache);
+    cache.cc(&root, "cc", &args);
+    assert_eq!(direct_hits(&cache), before + 1, "a direct hit");
+    assert_eq!(target(&root.join("w.d")), "w.o");
+}
+
