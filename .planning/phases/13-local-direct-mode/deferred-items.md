@@ -38,4 +38,5 @@
 
 ## From plan 13-10: `ServerStats` addition leaves out the direct counts
 
-- **Status: open (found, not fixed: out of the scope of 13-10).** In the fork, `impl std::ops::AddAssign for ServerStats` (`src/server.rs`) adds every count except `direct_cache_hits` and `direct_cache_misses` (upstream code). The verify counts of 13-10 are added there. A sum of two `ServerStats` loses the direct hits and misses. It needs a unit test of the sum that is red first.
+- **Status: fixed in the review fix of phase 13 (WR-03, fork `c8e8e11f`).** The sum destructures the right side with each field named, so a new field does not compile until it is added. Test: `the_sum_of_server_stats_adds_every_count` in the fork's `src/server.rs` (red before the fix: `direct_cache_hits` and `direct_cache_misses` were 1, not 2).
+- **Before the fix:** In the fork, `impl std::ops::AddAssign for ServerStats` (`src/server.rs`) adds every count except `direct_cache_hits` and `direct_cache_misses` (upstream code). The verify counts of 13-10 are added there. A sum of two `ServerStats` loses the direct hits and misses. It needs a unit test of the sum that is red first.
