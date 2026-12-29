@@ -15,7 +15,7 @@ mod common;
 
 use common::cpp::{
     copy_tree, direct_hits, direct_sandbox, hit_twice, is_a_right_miss, plain_object, project,
-    shadow_case, write,
+    shadow_case, stat, write,
 };
 use std::path::Path;
 
@@ -221,6 +221,32 @@ fn a_new_header_beside_a_second_includer_of_a_computed_include_is_a_miss() {
             "#pragma once\n#undef VAL\n#define VAL 99\n",
         )
     });
+}
+
+/// A line of a raw string that looks like an include line of `-dI` is not one. Direct mode takes
+/// the lines of `-dI` out of the preprocessed text, so such a line must still go into the key:
+/// with `"aa.h"` changed to `"bb.h"`, the compile must not get the object of the old text.
+#[test]
+fn a_raw_string_line_like_an_include_stays_in_the_key() {
+    let cache = direct_sandbox();
+    let root = cache.path("raw");
+    let source = |name: &str| {
+        format!(
+            "static const char *k = R\"(\n#include \"{name}\"\n)\";\nconst char *f() {{ return k; }}\n"
+        )
+    };
+    project(&root, &[("src/s.cpp", source("aa.h").as_str())]);
+    let args = ["-c", "src/s.cpp", "-o", "s.o"];
+    let puts = stat(&cache, "puts");
+    cache.cc(&root, "c++", &args);
+    cache.wait_at_least("puts", puts + 1);
+    write(&root, "src/s.cpp", &source("bb.h"));
+    cache.cc(&root, "c++", &args);
+    let object = std::fs::read(root.join("s.o")).unwrap();
+    assert!(
+        object == plain_object(&cache, &root, &root, "c++", &args),
+        "the object of the old raw string came back"
+    );
 }
 
 /// `#include "../inc/g.h"` and then `#include <g.h>` (through `-I<abs>/inc`, after `-Iinc0`)

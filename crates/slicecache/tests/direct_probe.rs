@@ -183,6 +183,11 @@ fn system_headers_still_hit_with_the_probe_check() {
 /// direct hit: `inc/opt.h` appears between the two compiles, and the object is the one of a
 /// plain compile. `extra_args` go before the other arguments.
 fn probe_is_never_direct(name: &str, header: &str, extra_args: &[&str]) {
+    probe_is_never_direct_after(name, header, extra_args, "inc/opt.h");
+}
+
+/// [`probe_is_never_direct`], with the file `appears` made between the two compiles.
+fn probe_is_never_direct_after(name: &str, header: &str, extra_args: &[&str], appears: &str) {
     let cache = direct_sandbox();
     let root = cache.path(name);
     tree(&root);
@@ -195,7 +200,7 @@ fn probe_is_never_direct(name: &str, header: &str, extra_args: &[&str]) {
     );
     let mut args = extra_args.to_vec();
     args.extend(["-Iinc", "-c", "src/p.c", "-o", "p.o"]);
-    let change = || write(&root, "inc/opt.h", "");
+    let change = || write(&root, appears, "");
     never_direct_after(&cache, &root, "cc", &args, "probe", change);
     let got = std::fs::read(root.join("p.o")).unwrap();
     let wanted = plain_object(&cache, &root, &root, "cc", &args);
@@ -222,12 +227,63 @@ fn a_probe_name_made_by_pasting_is_never_direct() {
     probe_is_never_direct("pasted", &header, &[]);
 }
 
-/// A probe in a macro body is answered where the macro is used, not where it is defined, so
-/// it is not recorded: `#define HAS_OPT __has_include(<opt.h>)` and then `#if HAS_OPT`.
+/// A quoted probe in a macro body is answered in the folder of the file that uses the macro,
+/// not of the file that defines it, so it is not recorded:
+/// `#define HAS_OPT __has_include("opt.h")` and then `#if HAS_OPT`.
 #[test]
-fn a_probe_in_a_macro_body_is_never_direct() {
-    let header = format!("#define HAS_OPT __has_include(<opt.h>)\n#if HAS_OPT\n{OPT_BRANCHES}");
+fn a_quoted_probe_in_a_macro_body_is_never_direct() {
+    let header = format!("#define HAS_OPT __has_include(\"opt.h\")\n#if HAS_OPT\n{OPT_BRANCHES}");
     probe_is_never_direct("body", &header, &[]);
+}
+
+/// The name of an angle probe in a macro body is expanded where the macro is used: with
+/// `#define OPT_NAME opt` before the use, `__has_include(<OPT_NAME.h>)` asks for `opt.h`. A
+/// name with a macro of the compile in it is not recorded.
+#[test]
+fn a_macro_in_the_name_of_a_probe_in_a_macro_body_is_never_direct() {
+    let header = format!(
+        "#define HAS_OPT __has_include(<OPT_NAME.h>)\n#define OPT_NAME opt\n#if HAS_OPT\n\
+         {OPT_BRANCHES}"
+    );
+    probe_is_never_direct("defined", &header, &[]);
+}
+
+/// As above, with the macro of the name from `-DOPT_NAME=opt`.
+#[test]
+fn a_define_argument_in_the_name_of_a_probe_in_a_macro_body_is_never_direct() {
+    let header =
+        format!("#define HAS_OPT __has_include(<OPT_NAME.h>)\n#if HAS_OPT\n{OPT_BRANCHES}");
+    probe_is_never_direct("argument_name", &header, &["-DOPT_NAME=opt"]);
+}
+
+/// As above, with a macro that the compiler defines: `<__STDC__.h>` asks for `1.h`.
+#[test]
+fn a_predefined_macro_in_the_name_of_a_probe_in_a_macro_body_is_never_direct() {
+    let header =
+        format!("#define HAS_OPT __has_include(<__STDC__.h>)\n#if HAS_OPT\n{OPT_BRANCHES}");
+    probe_is_never_direct_after("predefined", &header, &[], "inc/1.h");
+}
+
+/// libstdc++ `c++config.h` has `#define _GLIBCXX_USE_TBB_PAR_BACKEND __has_include(<tbb/tbb.h>)`.
+/// An angle probe in a macro body whose name has no macro in it is recorded like a probe on an
+/// `#if` line: a direct hit, and a miss when the file appears.
+#[test]
+fn a_tbb_like_probe_in_a_macro_body_is_direct_and_rechecked() {
+    let cache = direct_sandbox();
+    let root = cache.path("tbb");
+    let header = format!(
+        "#ifndef USE_SUB\n#define USE_SUB __has_include(<sub/opt.h>)\n#endif\n\
+         #if USE_SUB\n{OPT_BRANCHES}"
+    );
+    let source = "#include \"probe.h\"\nint p(void) { return OPT; }\n";
+    project(
+        &root,
+        &[("inc/probe.h", header.as_str()), ("src/p.c", source)],
+    );
+    let args = ["-Iinc", "-c", "src/p.c", "-o", "p.o"];
+    hit_twice(&cache, &root, "cc", &args);
+    write(&root, "inc/sub/opt.h", "");
+    is_a_right_miss(&cache, &root, &root, "cc", &args);
 }
 
 /// The first part of a pasted probe name in an argument: `-DPFX=__has_`, and a header that
