@@ -8,6 +8,7 @@ use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -483,6 +484,29 @@ pub struct Stats {
     /// not stored or the writer had too many (sccache server only).
     #[serde(default)]
     pub direct_dropped: u64,
+    /// Since the start: C/C++ compiles whose direct entry gave the result (sccache server
+    /// only). Each compile with direct mode on counts in one of `direct_hits` and the four
+    /// `direct_misses_*`.
+    #[serde(default)]
+    pub direct_hits: u64,
+    /// Since the start: C/C++ compiles that found no direct entry, or one that cannot be read.
+    #[serde(default)]
+    pub direct_misses_no_entry: u64,
+    /// Since the start: C/C++ compiles whose direct entry names an include that changed.
+    #[serde(default)]
+    pub direct_misses_changed: u64,
+    /// Since the start: C/C++ compiles that a rule kept from direct mode before the lookup
+    /// (a flag, a time macro, ...); see `direct_not_allowed`.
+    #[serde(default)]
+    pub direct_misses_not_allowed: u64,
+    /// Since the start: C/C++ compiles whose direct get had a fault (a miss, never a failed
+    /// build).
+    #[serde(default)]
+    pub direct_misses_fault: u64,
+    /// Since the start: the refusals of direct mode per rule, before the lookup and after the
+    /// preprocessor (when a rule kept a compile from writing its direct entry).
+    #[serde(default)]
+    pub direct_not_allowed: BTreeMap<String, u64>,
 }
 
 /// The cache as a front end sees it.

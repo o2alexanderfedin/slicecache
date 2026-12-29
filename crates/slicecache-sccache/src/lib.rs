@@ -24,13 +24,14 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use sccache::cache::{
-    Cache as Lookup, CacheMode, CacheRead, CacheStorage, CacheWrite, PreprocessorCacheStorage,
+    Cache as Lookup, CacheMode, CacheRead, CacheStorage, CacheWrite, DirectOutcome,
+    PreprocessorCacheStorage,
 };
 use sccache::config::PreprocessorCacheModeConfig;
 use sccache::lru_disk_cache::ReadSeek;
 use sccache::{FileDigests, PreprocessorCacheEntry};
 use slicecache_api::{Cache, EntryKey, Error, Namespace, Result};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -70,8 +71,14 @@ pub struct DirectMode {
     pub on: bool,
 }
 
-/// What the storage did with direct entries since the start. The composition root adds them to
-/// the stats of the cache.
+/// What the storage did with direct entries since the start, and what direct mode did for the
+/// compiles. The composition root adds them to the stats of the cache.
+///
+/// Each compile with direct mode on has one lookup outcome: a hit, or a miss with no entry, a
+/// changed include, a refusal by a rule before the lookup ("not allowed"), or a fault. A
+/// refusal also adds 1 to the count of its rule. A rule can also refuse the entry of a compile
+/// after the preprocessor ran: that compile has its lookup outcome already, so the refusal adds
+/// only to the count of its rule.
 #[derive(Clone, Debug, Default)]
 pub struct DirectCounters(Arc<Counts>);
 
@@ -79,6 +86,13 @@ pub struct DirectCounters(Arc<Counts>);
 struct Counts {
     puts: AtomicU64,
     dropped: AtomicU64,
+    hits: AtomicU64,
+    misses_no_entry: AtomicU64,
+    misses_changed: AtomicU64,
+    misses_not_allowed: AtomicU64,
+    misses_fault: AtomicU64,
+    /// The refusals per rule.
+    not_allowed: Mutex<BTreeMap<&'static str, u64>>,
 }
 
 impl DirectCounters {
@@ -91,6 +105,61 @@ impl DirectCounters {
     /// was full.
     pub fn dropped(&self) -> u64 {
         self.0.dropped.load(Relaxed)
+    }
+
+    /// Compiles whose direct entry gave the result.
+    pub fn hits(&self) -> u64 {
+        self.0.hits.load(Relaxed)
+    }
+
+    /// Compiles that found no direct entry, or one that cannot be read.
+    pub fn misses_no_entry(&self) -> u64 {
+        self.0.misses_no_entry.load(Relaxed)
+    }
+
+    /// Compiles whose direct entry names an include that changed.
+    pub fn misses_changed(&self) -> u64 {
+        self.0.misses_changed.load(Relaxed)
+    }
+
+    /// Compiles that a rule kept from direct mode before the lookup.
+    pub fn misses_not_allowed(&self) -> u64 {
+        self.0.misses_not_allowed.load(Relaxed)
+    }
+
+    /// Compiles whose direct get had a fault.
+    pub fn misses_fault(&self) -> u64 {
+        self.0.misses_fault.load(Relaxed)
+    }
+
+    /// The refusals per rule, before the lookup and after the preprocessor.
+    pub fn not_allowed(&self) -> BTreeMap<String, u64> {
+        let rules = self.0.not_allowed.lock().unwrap_or_else(|e| e.into_inner());
+        rules
+            .iter()
+            .map(|(rule, n)| ((*rule).to_owned(), *n))
+            .collect()
+    }
+
+    /// Count what direct mode did for one compile (see the type doc).
+    pub fn record(&self, outcome: DirectOutcome) {
+        let counter = match outcome {
+            DirectOutcome::Hit => &self.0.hits,
+            DirectOutcome::NoEntry => &self.0.misses_no_entry,
+            DirectOutcome::Changed => &self.0.misses_changed,
+            DirectOutcome::Fault => &self.0.misses_fault,
+            DirectOutcome::NotAllowed(rule) => {
+                self.refused(rule);
+                &self.0.misses_not_allowed
+            }
+            DirectOutcome::EntryRefused(rule) => return self.refused(rule),
+        };
+        counter.fetch_add(1, Relaxed);
+    }
+
+    fn refused(&self, rule: &'static str) {
+        let mut rules = self.0.not_allowed.lock().unwrap_or_else(|e| e.into_inner());
+        *rules.entry(rule).or_default() += 1;
     }
 
     fn put(&self) {
@@ -332,6 +401,10 @@ impl PreprocessorCacheStorage for SccacheStorage {
 
     fn file_digests(&self) -> Option<&FileDigests> {
         Some(&self.file_digests)
+    }
+
+    fn record_direct(&self, outcome: DirectOutcome) {
+        self.counters.record(outcome);
     }
 
     /// An error here (the body cannot be read) goes to sccache, which makes it a miss.
@@ -717,5 +790,39 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    /// Each outcome that the fork gives to `record_direct` adds 1 to its counter. A refusal
+    /// before the lookup is a miss and a count of its rule; a refusal after the preprocessor is
+    /// only a count of its rule.
+    #[tokio::test]
+    async fn record_direct_counts_each_outcome() {
+        use sccache::direct_rules::{FLAG, PCH, TOO_NEW};
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        for outcome in [
+            DirectOutcome::Hit,
+            DirectOutcome::Hit,
+            DirectOutcome::NoEntry,
+            DirectOutcome::Changed,
+            DirectOutcome::Fault,
+            DirectOutcome::NotAllowed(FLAG),
+            DirectOutcome::NotAllowed(FLAG),
+            DirectOutcome::NotAllowed(PCH),
+            DirectOutcome::EntryRefused(TOO_NEW),
+        ] {
+            storage.record_direct(outcome);
+        }
+        let got = [
+            counters.hits(),
+            counters.misses_no_entry(),
+            counters.misses_changed(),
+            counters.misses_fault(),
+            counters.misses_not_allowed(),
+        ];
+        assert_eq!(got, [2, 1, 1, 1, 3]);
+        let rules = [("flag", 2), ("pch", 1), ("too_new", 1)];
+        let rules = rules.map(|(rule, n)| (rule.to_owned(), n));
+        assert_eq!(counters.not_allowed(), BTreeMap::from(rules));
     }
 }

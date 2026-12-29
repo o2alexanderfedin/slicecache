@@ -491,6 +491,12 @@ async fn the_counters_tell_what_happened() {
         pending_puts: 0,
         direct_puts: 0,
         direct_dropped: 0,
+        direct_hits: 0,
+        direct_misses_no_entry: 0,
+        direct_misses_changed: 0,
+        direct_misses_not_allowed: 0,
+        direct_misses_fault: 0,
+        direct_not_allowed: Default::default(),
     };
     assert_eq!(s.stats().await, expected);
 

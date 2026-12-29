@@ -522,9 +522,16 @@ impl Cache for Engine {
             disk_bytes: totals.disk_bytes + chunk_bytes,
             lost_puts: self.commit.lost_puts(),
             pending_puts: self.commit.pending_len() as u64,
-            // Only the storage of the sccache server writes direct entries.
+            // Only the storage of the sccache server writes direct entries and counts what
+            // direct mode did.
             direct_puts: 0,
             direct_dropped: 0,
+            direct_hits: 0,
+            direct_misses_no_entry: 0,
+            direct_misses_changed: 0,
+            direct_misses_not_allowed: 0,
+            direct_misses_fault: 0,
+            direct_not_allowed: Default::default(),
         })
     }
 }

@@ -68,6 +68,12 @@ fn stats_count_hits_misses_puts_and_bytes() {
         "pending_puts": 0,
         "direct_puts": 0,
         "direct_dropped": 0,
+        "direct_hits": 0,
+        "direct_misses_no_entry": 0,
+        "direct_misses_changed": 0,
+        "direct_misses_not_allowed": 0,
+        "direct_misses_fault": 0,
+        "direct_not_allowed": {},
     });
     assert_eq!(Value::Object(stats.clone()), expected);
     // The pending log is private, and empty when the puts are immediate.
@@ -99,6 +105,11 @@ fn the_text_has_the_same_numbers_as_the_json() {
         ("lost puts", "lost_puts"),
         ("direct puts", "direct_puts"),
         ("direct entries dropped", "direct_dropped"),
+        ("direct hits", "direct_hits"),
+        ("direct misses, no entry", "direct_misses_no_entry"),
+        ("direct misses, changed", "direct_misses_changed"),
+        ("direct misses, not allowed", "direct_misses_not_allowed"),
+        ("direct misses, fault", "direct_misses_fault"),
         ("evicted entries", "evicted"),
         ("not stored (full)", "refused"),
         ("served from local store", "bytes_served_local"),

@@ -86,6 +86,14 @@ impl Cache for WithEarlyMisses {
         stats.misses += self.early.0.load(Relaxed);
         stats.direct_puts += self.direct.puts();
         stats.direct_dropped += self.direct.dropped();
+        stats.direct_hits += self.direct.hits();
+        stats.direct_misses_no_entry += self.direct.misses_no_entry();
+        stats.direct_misses_changed += self.direct.misses_changed();
+        stats.direct_misses_not_allowed += self.direct.misses_not_allowed();
+        stats.direct_misses_fault += self.direct.misses_fault();
+        for (rule, n) in self.direct.not_allowed() {
+            *stats.direct_not_allowed.entry(rule).or_default() += n;
+        }
         Ok(stats)
     }
 }
