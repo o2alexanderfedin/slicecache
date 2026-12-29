@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 13
 current_phase_name: Local Direct Mode
 status: executing
-stopped_at: Completed 13-04-PLAN.md
-last_updated: "2026-12-29T05:20:21.505Z"
+stopped_at: Completed 13-05-PLAN.md
+last_updated: "2026-12-29T06:45:30.337Z"
 last_activity: 2026-12-28
 last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: f08e68fa1885a851522d169dcdc1d11f83bf4935
+state_head: cf9ea5faf3b21ee32d58df76f086a8ceef4dba2d
 progress:
   total_phases: 7
   completed_phases: 2
   total_plans: 25
-  completed_plans: 18
+  completed_plans: 19
   percent: 29
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 13 of 17 (Local Direct Mode)
-Plan: 5 of 11
+Plan: 6 of 11
 Status: Ready to execute
 Last activity: 2026-12-28 — Phase 12 complete, transitioned to Phase 13
 
@@ -93,6 +93,7 @@ Progress: [███░░░░░░░] 29%
 | Phase 13 P03 | 30min | 2 tasks | 2 files |
 | Phase 13 P02 | 75min | 3 tasks | 12 files |
 | Phase 13 P04 | 60min | 2 tasks | 6 files |
+| Phase 13 P05 | 45min | 2 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -165,6 +166,7 @@ From v1.0:
 - [Phase 13]: 13-04: dependency flags in the direct key come from the command line the compiler gets; -MD and -MD -MT x.o share a key
 - [Phase 13]: 13-04: the working folder enters the direct key through strip_basedirs_from_arg, so clones and out-of-tree build folders keep one key
 - [Phase 13]: 13-04: PreprocessorCacheEntry::read refuses a result key that is not 64 lowercase hex digits; any read error is a miss
+- [Phase 13]: 13-05: the file digest memo is an owned FileDigests (bound MAX_FILE_DIGESTS, injected FileClock) made in sccache_main::storage and read by the fork through PreprocessorCacheStorage::file_digests; the clock is read before the file
 
 ### Pending Todos
 
@@ -199,8 +201,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-29T05:20:20.828Z
-Stopped at: Completed 13-04-PLAN.md
+Last session: 2026-12-29T06:45:29.887Z
+Stopped at: Completed 13-05-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed

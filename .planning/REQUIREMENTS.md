@@ -32,7 +32,7 @@
 - [ ] **DIR-04**: Direct mode does not give a wrong hit when a new header shadows an old one in the search path, when a file uses `#embed` or `__has_include`, when a PCH flag changes, or when `__TIME__`/`__DATE__` is used. Each case has a test
 - [ ] **DIR-05**: A verify mode preprocesses a sample of direct hits, compares the result key, and reports every mismatch
 - [x] **DIR-06**: Direct-mode entries keep working when the project is in another folder on the same machine (sharing across folders, as in v1.1)
-- [ ] **DIR-07**: The fork's file digest memo is an owned value injected from the composition root, not a static
+- [x] **DIR-07**: The fork's file digest memo is an owned value injected from the composition root, not a static
 - [ ] **DIR-08**: On abseil with a full cache, slicecache CPU is at most stock sccache's CPU plus 10%
 
 ### Peer path (PEER)
@@ -90,7 +90,7 @@
 | DIR-04 | Phase 13 | Pending |
 | DIR-05 | Phase 13 | Pending |
 | DIR-06 | Phase 13 | Complete |
-| DIR-07 | Phase 13 | Pending |
+| DIR-07 | Phase 13 | Complete |
 | DIR-08 | Phase 16 | Pending |
 | PEER-01 | Phase 14 | Pending |
 | PEER-02 | Phase 14 | Pending |

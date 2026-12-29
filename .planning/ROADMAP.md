@@ -117,14 +117,14 @@ Plans:
   4. With verify mode on, slicecache preprocesses a sample of direct hits, compares the result key, and reports and counts every mismatch
   5. The fork's file digest memo is an owned value that the composition root injects. No static holds it
 
-**Plans**: 4/11 plans executed (waves 1-10; 13-11 runs in wave 7, before 13-08)
+**Plans**: 5/11 plans executed (waves 1-10; 13-11 runs in wave 7, before 13-08)
 
 Plans:
 - [x] 13-01-PLAN.md — Direct mode end to end behind `direct_mode`: storage methods, entry written after its result is stored, a fault is a miss, direct hit with no preprocessor run (tracer); pending map and ordered writer
 - [x] 13-02-PLAN.md — Cherry-pick `1287db4b`, `.d` target rewrite, implicit `-MF`, a lost `.d` is a miss; direct hits in another folder with `make -q` and `ninja -n` clean
 - [x] 13-03-PLAN.md — Direct entries stay local: the `sccache-direct` namespace is never asked of or offered to peers
 - [x] 13-04-PLAN.md — Direct key: one env list (with `DEVELOPER_DIR`, `SOURCE_DATE_EPOCH`), working folder, dependency flag names, no timestamps, `FORMAT_VERSION` 3 with a golden test
-- [ ] 13-05-PLAN.md — The fork's file digest memo as an owned `FileDigests` with an injected clock, made at the composition root
+- [x] 13-05-PLAN.md — The fork's file digest memo as an owned `FileDigests` with an injected clock, made at the composition root
 - [ ] 13-06-PLAN.md — Direct outcome counters in `slicecache stats`; one decision function; PCH/module allow list, implicit PCH, time macros in arguments
 - [ ] 13-07-PLAN.md — Text rules: time macros, `#embed`, `__has_embed`, `.incbin`, non-literal `__has_include` give no direct hit; system headers stay direct
 - [ ] 13-08-PLAN.md — Shadow check: search list from the arguments, forced includes and the built-in folders, absent earlier candidates checked on each hit
@@ -198,7 +198,7 @@ Phases execute in numeric order: 11 → 12 → 13 → 14 → 15 → 16 → 17. P
 |-------|-----------|----------------|--------|-----------|
 | 11. Measurement and Profile | v1.2 | 7/7 | Complete    | 2026-12-27 |
 | 12. Lazy Durability | v1.2 | 7/7 | Complete    | 2026-12-28 |
-| 13. Local Direct Mode | v1.2 | 4/11 | In Progress | - |
+| 13. Local Direct Mode | v1.2 | 5/11 | In Progress | - |
 | 14. Peer Fetch Path | v1.2 | 0/TBD | Not started | - |
 | 15. Rust and Cold Build | v1.2 | 0/TBD | Not started | - |
 | 16. Direct Mode by Default and Speed Matrix | v1.2 | 0/TBD | Not started | - |
