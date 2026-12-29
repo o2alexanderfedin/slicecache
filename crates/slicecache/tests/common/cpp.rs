@@ -714,3 +714,67 @@ pub fn log_wait(log: &str, begins: impl Fn(&str) -> bool, end: &str) -> Duration
     let seconds = (until - since).rem_euclid(86_400.0);
     Duration::from_secs_f64(seconds)
 }
+
+/// A [`CppSandbox`] with direct mode on (`SLICECACHE_DIRECT_MODE=true`) for its server.
+pub fn direct_sandbox() -> CppSandbox {
+    let mut cache = CppSandbox::new();
+    cache.env("SLICECACHE_DIRECT_MODE", "true");
+    cache
+}
+
+/// Write a counting compiler, the sh script `dir/<real>`, and return its path. For a run with
+/// the argument `-E` (a preprocessor run), it adds its arguments as one line to `log`. Then it
+/// runs `real` of `PATH`. It has the name of the real compiler, because slicecache adds its path
+/// maps only for a compiler with the name of GCC or Clang. `dir` must not be on `PATH`.
+pub fn counting_compiler(dir: &Path, real: &str, log: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(real);
+    let log = log.display();
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"-E\" ]; then\n    \
+         echo \"$*\" >> '{log}'\n    break\n  fi\ndone\nexec {real} \"$@\"\n"
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    warm_up(&path);
+    path
+}
+
+/// The preprocessor runs in the log of a [`counting_compiler`] for `source`. The runs of the
+/// compiler detection and of the include-folder probes name other files, so they do not count.
+pub fn preprocessor_runs(log: &Path, source: &str) -> usize {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let tail = format!("/{source}");
+    let names = |line: &&str| {
+        let mut words = line.split(' ');
+        words.any(|word| word == source || word.ends_with(&tail))
+    };
+    text.lines().filter(|line| line.contains("-E")).filter(names).count()
+}
+
+/// The direct-mode hits of the sccache server of `cache`: the sum of `direct_cache_hits` of
+/// `sccache --show-stats --stats-format=json`.
+pub fn direct_hits(cache: &CppSandbox) -> u64 {
+    let out = cache.sccache(&["--show-stats", "--stats-format=json"]);
+    let stats: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let counts = &stats["stats"]["direct_cache_hits"]["counts"];
+    let counts = counts.as_object().expect("direct_cache_hits has counts");
+    counts.values().map(|n| n.as_u64().unwrap()).sum()
+}
+
+/// The object of a plain compile (no cache) in `cwd` with `compiler`, `args`, the path maps of
+/// slicecache for the project root `cwd`, and `-o <out>`.
+pub fn reference_object(
+    cache: &CppSandbox,
+    cwd: &Path,
+    compiler: &str,
+    args: &[&str],
+    out: &str,
+) -> Vec<u8> {
+    let mut c = cache.command(compiler, cwd);
+    c.args(args).args(prefix_maps(cwd)).args(["-o", out]);
+    let done = c.output().unwrap();
+    let stderr = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{compiler} {args:?}: {stderr}");
+    std::fs::read(cwd.join(out)).unwrap()
+}
