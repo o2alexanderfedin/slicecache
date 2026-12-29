@@ -170,7 +170,8 @@ fn get_in(sandbox: &Sandbox, client: &Client, ns: &str, key: &str) -> Option<Vec
 
 /// D-23: entries of the namespace `sccache-direct` stay on the machine that made them. B does
 /// not ask A for one, and A does not offer one. An entry of another namespace still comes from
-/// A, so the peers work.
+/// A, so the peers work. This test passes with the rule of B's lookup alone; the rule of A's
+/// offer has its own unit test in daemon.rs.
 #[test]
 fn direct_entries_stay_local() {
     let sandbox = Sandbox::new();
@@ -182,10 +183,15 @@ fn direct_entries_stay_local() {
     let own = get_in(&sandbox, &a.client, "sccache-direct", "k1");
     assert!(own == Some(direct), "A does not have its own direct entry");
 
+    // The proofs of the group were sent and read before both daemons counted one peer, so
+    // after that only a request moves bytes.
+    let before = number(&b.client, "bytes_received");
     let got = get_in(&sandbox, &b.client, "sccache-direct", "k1");
     assert!(got.is_none(), "B got the direct entry from A");
-    let received = number(&b.client, "bytes_received");
-    assert_eq!(received, 0, "{}", stats(&b.client));
+    let after = stats(&b.client);
+    assert_eq!(after["bytes_received"], before, "B asked A: {after}");
+    assert_eq!(after["bytes_served_peers"], 0, "{after}");
+
     assert!(get_in(&sandbox, &b.client, "test", "k2") == Some(plain));
-    assert!(number(&b.client, "bytes_received") > 0);
+    assert!(number(&b.client, "bytes_received") > before);
 }
