@@ -12,6 +12,13 @@
 //!   it. With the lazy durability of the store, its put does not wait for a sync either.
 //! - A fault is a miss: an error of the direct get goes to sccache, which goes on to the
 //!   preprocessor; an error of the writer is a log line, never a build fault.
+//! - Limits, so that direct entries cannot make the server use memory without end: at most
+//!   `PENDING_BOUND` entries wait (the oldest goes, because its result most likely never
+//!   comes: the compile failed); a full writer queue drops a new entry instead of holding the
+//!   compile; and a direct entry over `MAX_DIRECT_ENTRY` bytes is not read (a miss).
+//!
+//! Each dropped entry is counted in [`DirectCounters::dropped`]. A dropped entry costs only a
+//! direct miss later.
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
@@ -144,9 +151,23 @@ impl SccacheStorage {
     /// All bytes of an entry. They are read before sccache writes its first output file, because
     /// a fault after that could not become a miss.
     async fn load(&self, form: &str, key: &str) -> anyhow::Result<Option<Bytes>> {
+        self.load_at_most(form, key, u64::MAX).await
+    }
+
+    /// As [`Self::load`], but an entry longer than `limit` is not read: a miss.
+    async fn load_at_most(
+        &self,
+        form: &str,
+        key: &str,
+        limit: u64,
+    ) -> anyhow::Result<Option<Bytes>> {
         let Some(hit) = self.cache.get(&entry_key(form, key)?).await else {
             return Ok(None);
         };
+        if hit.len > limit {
+            tracing::debug!("the entry {key} of {form} is longer than {limit} bytes: a miss");
+            return Ok(None);
+        }
         let mut bytes = BytesMut::with_capacity(usize::try_from(hit.len)?);
         let mut body = hit.body;
         while let Some(piece) = body.try_next().await? {
@@ -309,7 +330,9 @@ impl PreprocessorCacheStorage for SccacheStorage {
         &self,
         key: &str,
     ) -> anyhow::Result<Option<Box<dyn ReadSeek>>> {
-        let bytes = self.load(DIRECT_NAMESPACE, key).await?;
+        let bytes = self
+            .load_at_most(DIRECT_NAMESPACE, key, MAX_DIRECT_ENTRY)
+            .await?;
         Ok(bytes.map(|bytes| Box::new(Cursor::new(bytes)) as Box<dyn ReadSeek>))
     }
 
@@ -327,6 +350,11 @@ impl PreprocessorCacheStorage for SccacheStorage {
         let bytes = Bytes::from(bytes);
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         for result_key in entry.result_keys() {
+            if pending.len() >= PENDING_BOUND {
+                // Its result never came, for example because the compile failed.
+                pending.pop_front();
+                self.counters.drop_some(1);
+            }
             pending.push_back(Pending {
                 result_key: result_key.to_owned(),
                 direct_key: key.to_owned(),
