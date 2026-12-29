@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 13
 current_phase_name: Local Direct Mode
 status: executing
-stopped_at: Completed 13-07-PLAN.md
-last_updated: "2026-12-29T09:26:01.790Z"
+stopped_at: Completed 13-11-PLAN.md
+last_updated: "2026-12-29T09:57:35.702Z"
 last_activity: 2026-12-28
 last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: 6edde497ecab85b8ce9f1e723085564e153dbaaf
+state_head: d4399396da0be747fbe3bbc41c18b504b7d49169
 progress:
   total_phases: 7
   completed_phases: 2
   total_plans: 25
-  completed_plans: 21
+  completed_plans: 22
   percent: 29
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 13 of 17 (Local Direct Mode)
-Plan: 8 of 11
+Plan: 9 of 11
 Status: Ready to execute
 Last activity: 2026-12-28 — Phase 12 complete, transitioned to Phase 13
 
@@ -96,6 +96,7 @@ Progress: [███░░░░░░░] 29%
 | Phase 13 P05 | 45min | 2 tasks | 12 files |
 | Phase 13 P06 | 75 min | 2 tasks | 20 files |
 | Phase 13 P07 | about 70 min | 2 tasks | 7 files |
+| Phase 13 P11 | 45 min | 2 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -175,6 +176,10 @@ From v1.0:
 - [Phase 13]: 13-07: one scan of the whole text of each file (source and includes, system headers too) refuses direct mode for a time macro, #embed/__has_embed on a directive line, or a non-literal __has_include; the scan is kept with each remembered digest
 - [Phase 13]: 13-07: the date and timestamp digest adjustment is gone; all three time macros refuse (only ignore_time_macros, never set by slicecache, turns the time rule off)
 - [Phase 13]: 13-07: __has_include or __has_embed in an argument refuses direct mode; ccache's .incbin rule and a quote-or-backslash .include rule run on the preprocessed text
+- [Phase 13]: 13-11: BuiltinFolders keeps the -iquote block apart from the angle block; the list holds the user folders that exist, so 13-08 takes user folders from the arguments
+- [Phase 13]: 13-11: the -E -v probe gets the preprocessor, common and arch arguments through without_output_files, so it cannot overwrite a .d or diagnostics file
+- [Phase 13]: 13-11: a failed -E -v run gives None and is not kept in SearchListMemo; the caller writes no direct entry
+- [Phase 13]: 13-11: SccacheStorage::new takes FileDigests and SearchListMemo together as DirectMemos
 
 ### Pending Todos
 
@@ -209,8 +214,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-29T09:26:01.317Z
-Stopped at: Completed 13-07-PLAN.md
+Last session: 2026-12-29T09:57:35.268Z
+Stopped at: Completed 13-11-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed

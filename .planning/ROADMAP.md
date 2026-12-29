@@ -117,7 +117,7 @@ Plans:
   4. With verify mode on, slicecache preprocesses a sample of direct hits, compares the result key, and reports and counts every mismatch
   5. The fork's file digest memo is an owned value that the composition root injects. No static holds it
 
-**Plans**: 7/11 plans executed (waves 1-10; 13-11 runs in wave 7, before 13-08)
+**Plans**: 8/11 plans executed (waves 1-10; 13-11 runs in wave 7, before 13-08)
 
 Plans:
 - [x] 13-01-PLAN.md — Direct mode end to end behind `direct_mode`: storage methods, entry written after its result is stored, a fault is a miss, direct hit with no preprocessor run (tracer); pending map and ordered writer
@@ -130,7 +130,7 @@ Plans:
 - [ ] 13-08-PLAN.md — Shadow check: search list from the arguments, forced includes and the built-in folders, absent earlier candidates checked on each hit
 - [ ] 13-09-PLAN.md — Literal `__has_include` and `__has_include_next` probes recorded and checked on each hit, system headers too
 - [ ] 13-10-PLAN.md — Verify mode (`verify_direct`): every hit checked against the preprocessor, mismatch removes the entry, is logged and counted
-- [ ] 13-11-PLAN.md — Built-in include folders from one `-E -v` run, in an owned `SearchListMemo` made at the composition root
+- [x] 13-11-PLAN.md — Built-in include folders from one `-E -v` run, in an owned `SearchListMemo` made at the composition root
 
 **Notes**: Upstream `1287db4b` is cherry-picked for the `.d` file. The direct entry is written only after its result is stored. PCH and module flags use an allow list. Research flag: a short experiment on `#embed` in `clang -E` output, the key environment list (`CPATH`, `SDKROOT`) and the PCH flags of the owner's projects comes before the design.
 
@@ -198,7 +198,7 @@ Phases execute in numeric order: 11 → 12 → 13 → 14 → 15 → 16 → 17. P
 |-------|-----------|----------------|--------|-----------|
 | 11. Measurement and Profile | v1.2 | 7/7 | Complete    | 2026-12-27 |
 | 12. Lazy Durability | v1.2 | 7/7 | Complete    | 2026-12-28 |
-| 13. Local Direct Mode | v1.2 | 7/11 | In Progress | - |
+| 13. Local Direct Mode | v1.2 | 8/11 | In Progress | - |
 | 14. Peer Fetch Path | v1.2 | 0/TBD | Not started | - |
 | 15. Rust and Cold Build | v1.2 | 0/TBD | Not started | - |
 | 16. Direct Mode by Default and Speed Matrix | v1.2 | 0/TBD | Not started | - |
