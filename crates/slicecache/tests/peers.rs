@@ -141,3 +141,51 @@ fn a_port_that_is_in_use_does_not_stop_the_daemon() {
     daemon.put("key", b"bytes");
     assert_eq!(daemon.get("key").unwrap(), b"bytes");
 }
+
+/// A put of `bytes` under `key` in the namespace `ns`, as `Client::try_put` does in `test`.
+fn put_in(sandbox: &Sandbox, client: &Client, ns: &str, key: &str, bytes: &[u8]) {
+    let file = tempfile::NamedTempFile::new_in(sandbox.path("")).unwrap();
+    std::fs::write(file.path(), bytes).unwrap();
+    let mut c = client.command(&["put", "--namespace", ns, key]);
+    let out = c.arg(file.path()).output().unwrap();
+    assert!(out.status.success(), "put {ns} {key}: {out:?}");
+}
+
+/// A get of `key` in the namespace `ns`, as `Client::get` does in `test`. `None` is a miss.
+fn get_in(sandbox: &Sandbox, client: &Client, ns: &str, key: &str) -> Option<Vec<u8>> {
+    let dir = tempfile::tempdir_in(sandbox.path("")).unwrap();
+    let file = dir.path().join("out");
+    let mut c = client.command(&["get", "--namespace", ns, key, "--output"]);
+    let out = c.arg(&file).output().unwrap();
+    match out.status.code() {
+        Some(0) => Some(std::fs::read(&file).unwrap()),
+        Some(1) => {
+            assert_eq!(out.stderr, b"miss\n");
+            assert!(!file.exists(), "a miss writes no file");
+            None
+        }
+        _ => panic!("get {ns} {key}: {out:?}"),
+    }
+}
+
+/// D-23: entries of the namespace `sccache-direct` stay on the machine that made them. B does
+/// not ask A for one, and A does not offer one. An entry of another namespace still comes from
+/// A, so the peers work.
+#[test]
+fn direct_entries_stay_local() {
+    let sandbox = Sandbox::new();
+    let (a, b) = pair(&sandbox);
+    let direct = xorshift(2, 64 << 10);
+    let plain = xorshift(3, 64 << 10);
+    put_in(&sandbox, &a.client, "sccache-direct", "k1", &direct);
+    put_in(&sandbox, &a.client, "test", "k2", &plain);
+    let own = get_in(&sandbox, &a.client, "sccache-direct", "k1");
+    assert!(own == Some(direct), "A does not have its own direct entry");
+
+    let got = get_in(&sandbox, &b.client, "sccache-direct", "k1");
+    assert!(got.is_none(), "B got the direct entry from A");
+    let received = number(&b.client, "bytes_received");
+    assert_eq!(received, 0, "{}", stats(&b.client));
+    assert!(get_in(&sandbox, &b.client, "test", "k2") == Some(plain));
+    assert!(number(&b.client, "bytes_received") > 0);
+}
