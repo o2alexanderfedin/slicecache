@@ -258,6 +258,12 @@ impl ChunkStore for SliceStore {
         Ok(handle.epoch)
     }
 
+    /// The epoch of the current handle, also when it is stale: a stale handle opens again at
+    /// its next write, so its blobs get no later sync either way.
+    fn epoch(&self) -> u64 {
+        self.current().epoch
+    }
+
     fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>> {
         let handle = self.current();
         let file = FileReader::open(&handle.store, ObjectId(root.0))
@@ -468,7 +474,7 @@ fn error(e: chunk_store::Error) -> Error {
 mod tests {
     use super::*;
     use slicecache_api::{EntryKey, Namespace};
-    use slicecache_core::{GroupCommit, MemIndex, VirtualClock};
+    use slicecache_core::{Durability, GroupCommit, MemIndex, MemPendingLog, VirtualClock};
     use std::sync::mpsc;
     use tempfile::TempDir;
 
@@ -563,7 +569,15 @@ mod tests {
         let s = setup();
         let index = Arc::new(MemIndex::default());
         let (store, clock) = (s.store.clone(), s.clock.clone());
-        let commit = GroupCommit::start(store.clone(), index.clone(), clock, Duration::ZERO);
+        let immediate = Durability::Immediate;
+        let commit = GroupCommit::start(
+            store.clone(),
+            index.clone(),
+            clock,
+            Duration::ZERO,
+            immediate,
+            Arc::new(MemPendingLog::default()),
+        );
         let key = EntryKey::new(Namespace::parse("test").unwrap(), b"key".into()).unwrap();
 
         let lost = put(&store, &data());

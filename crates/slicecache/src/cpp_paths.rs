@@ -15,14 +15,16 @@
 //!    A compiler that is not GCC or Clang by its name (`nvcc`, `tcc`, ...), or one that is too
 //!    old for `-ffile-prefix-map` (GCC before 8, Clang before 10, Apple clang before 13, see
 //!    [`crate::compiler_version`]): no map, and a key per folder as in 6.
-//! 4. The root: `SLICECACHE_PROJECT_ROOT` when it holds the source, else the nearest `.git` above
-//!    the source, else the cwd when it holds the source. A root of `/` is no root.
+//! 4. The root: `SLICECACHE_PROJECT_ROOT` (else the key `project_root` of the config file) when
+//!    it holds the source, else the nearest `.git` above the source, else the cwd when it holds
+//!    the source. A root of `/` is no root.
 //! 5. A root: two maps and two basedirs for it, and also for the cwd when the cwd is outside it.
 //!    "Outside" is decided on the real folders, because the compiler records the real cwd: a
 //!    build folder that is a link out of the root is outside it. Each folder of
-//!    `SLICECACHE_EXTRA_ROOTS` (`:` between them) gets two maps and two basedirs too, unless the
-//!    root holds it; an entry that is not absolute, is `/`, cannot be resolved or holds `:` or
-//!    `=` is skipped. When step 4 finds no root, an extra root that holds the source is the root.
+//!    `SLICECACHE_EXTRA_ROOTS` (`:` between them; else the key `extra_roots`) gets two maps and
+//!    two basedirs too, unless the root holds it; an entry that is not absolute, is `/`, cannot
+//!    be resolved or holds `:` or `=` is skipped. When step 4 finds no root, an extra root that
+//!    holds the source is the root.
 //! 6. No root: no basedir, no map, and the folders go into `SCCACHE_C_CUSTOM_CACHE_BUSTER`, so
 //!    another folder misses.
 //!
@@ -275,9 +277,19 @@ impl Change {
     }
 }
 
+/// The two roots of the config file (keys `project_root` and `extra_roots`). For each, the
+/// variable in the environment of the compile wins when it is set, also to the empty value.
+#[derive(Clone, Debug, Default)]
+pub struct FileRoots {
+    pub project_root: Option<PathBuf>,
+    pub extra_roots: Vec<PathBuf>,
+}
+
 /// The C/C++ path rule as the hook of the linked sccache.
 pub struct CppPaths<P: FsProbe> {
     probe: P,
+    /// The roots of the config file.
+    file: FileRoots,
     /// Whether a compiler takes `-ffile-prefix-map`; asked last, only for GCC or Clang by name.
     compilers: Box<dyn PrefixMapSupport>,
     /// The user set `SCCACHE_BASEDIRS` before slicecache changed the environment.
@@ -295,10 +307,16 @@ impl<P: FsProbe> CppPaths<P> {
     ) -> Self {
         CppPaths {
             probe,
+            file: FileRoots::default(),
             compilers,
             user_basedirs,
             pwd,
         }
+    }
+
+    /// The hook with the roots of the config file.
+    pub fn with_file_roots(self, file: FileRoots) -> Self {
+        CppPaths { file, ..self }
     }
 
     /// The cwd as the shell spells it: `PWD` when it names the same folder, else `cwd`.
@@ -349,8 +367,10 @@ impl<P: FsProbe> CppPaths<P> {
         env_vars: &[(OsString, OsString)],
         extras: &[PathBuf],
     ) -> Option<PathBuf> {
-        let wanted = env_vars.iter().find(|(k, _)| k == PROJECT_ROOT);
-        let wanted = wanted.map(|(_, v)| lexical(Path::new(v)));
+        let wanted = match env_vars.iter().find(|(k, _)| k == PROJECT_ROOT) {
+            Some((_, value)) => Some(lexical(Path::new(value))),
+            None => self.file.project_root.as_deref().map(lexical),
+        };
         if let Some(root) = wanted
             && root.is_absolute()
             && !is_slash(&root)
@@ -370,13 +390,15 @@ impl<P: FsProbe> CppPaths<P> {
             .cloned()
     }
 
-    /// The folders of `SLICECACHE_EXTRA_ROOTS` that can be a basedir and a map, each once.
+    /// The folders of `SLICECACHE_EXTRA_ROOTS`, else of the config file, that can be a basedir
+    /// and a map, each once.
     fn extra_roots(&self, env_vars: &[(OsString, OsString)]) -> Vec<PathBuf> {
-        let Some((_, value)) = env_vars.iter().find(|(k, _)| k == EXTRA_ROOTS) else {
-            return Vec::new();
+        let parts: Vec<PathBuf> = match env_vars.iter().find(|(k, _)| k == EXTRA_ROOTS) {
+            Some((_, value)) => std::env::split_paths(value).collect(),
+            None => self.file.extra_roots.clone(),
         };
         let mut out: Vec<PathBuf> = Vec::new();
-        for part in std::env::split_paths(value) {
+        for part in parts {
             let folder = lexical(&part);
             if folder.is_absolute() && self.spellings(&folder).is_some() && !out.contains(&folder) {
                 out.push(folder);
@@ -743,6 +765,65 @@ mod tests {
         assert_eq!(cmdline[2..], maps(&folders));
         assert_eq!(var(&env_vars, BASEDIRS), Some(folders.join(":")));
         assert_eq!(var(&env_vars, BUSTER), None);
+    }
+
+    /// `extra_roots` of the config file works as the variable, with the same skips. A set
+    /// variable wins, and an empty one switches the list of the file off.
+    #[test]
+    fn extra_roots_of_the_file_are_used_and_the_variable_wins() {
+        let fs = || {
+            root_fs()
+                .real("/deps/gt", "/private/deps/gt")
+                .real("/deps/other", "/deps/other")
+        };
+        let file = FileRoots {
+            project_root: None,
+            extra_roots: vec!["/deps/gt".into(), "/missing".into(), "/".into()],
+        };
+        let hook = || hook(fs()).with_file_roots(file.clone());
+        let (cmdline, env_vars) = compile(&hook(), "-c src/a.c", "/tmp/p", &[]);
+        let folders = ["/tmp/p", "/deps/gt", "/private/tmp/p", "/private/deps/gt"];
+        assert_eq!(cmdline[2..], maps(&folders));
+        assert_eq!(var(&env_vars, BASEDIRS), Some(folders.join(":")));
+
+        let env = [(EXTRA_ROOTS, "/deps/other")];
+        let (cmdline, _) = compile(&hook(), "-c src/a.c", "/tmp/p", &env);
+        let folders = ["/tmp/p", "/deps/other", "/deps/other", "/private/tmp/p"];
+        assert_eq!(cmdline[2..], maps(&folders));
+
+        let env = [(EXTRA_ROOTS, "")];
+        let (cmdline, _) = compile(&hook(), "-c src/a.c", "/tmp/p", &env);
+        assert_eq!(cmdline[2..], maps(&["/tmp/p", "/private/tmp/p"]));
+    }
+
+    /// `project_root` of the config file is the root of a source in it, also above a `.git`. A
+    /// set variable wins, and an empty one switches the value of the file off.
+    #[test]
+    fn the_project_root_of_the_file_is_used_and_the_variable_wins() {
+        let fs = || {
+            FakeFs::default()
+                .with("/w/proj/.git")
+                .real("/w", "/w")
+                .real("/w/proj", "/w/proj")
+                .real("/w/build", "/w/build")
+        };
+        let file = FileRoots {
+            project_root: Some("/w".into()),
+            extra_roots: Vec::new(),
+        };
+        let hook = || hook(fs()).with_file_roots(file.clone());
+        let line = "-c /w/proj/src/a.c";
+        let (cmdline, _) = compile(&hook(), line, "/w/build", &[]);
+        assert_eq!(cmdline[2..], maps(&["/w", "/w"]));
+
+        let env = [(PROJECT_ROOT, "/w/proj")];
+        let (cmdline, _) = compile(&hook(), line, "/w/build", &env);
+        let folders = ["/w/proj", "/w/proj", "/w/build", "/w/build"];
+        assert_eq!(cmdline[2..], maps(&folders));
+
+        let env = [(PROJECT_ROOT, "")];
+        let (cmdline, _) = compile(&hook(), line, "/w/build", &env);
+        assert_eq!(cmdline[2..], maps(&folders));
     }
 
     #[test]
@@ -1149,7 +1230,12 @@ mod tests {
                  exit 0\n",
                 runs = root.join("runs").display(),
             );
-            crate::compiler_version::tests::write_program(&root.join("bin/gcc"), &script);
+            let gcc = root.join("bin/gcc");
+            crate::compiler_version::tests::write_program(&gcc, &script);
+            // Else the probe can see the first exec of the new file as a slow compiler. The
+            // count of runs starts after it.
+            crate::compiler_version::tests::first_run(&gcc, "--version");
+            std::fs::remove_file(root.join("runs")).unwrap();
             FakeGcc { dir }
         }
 

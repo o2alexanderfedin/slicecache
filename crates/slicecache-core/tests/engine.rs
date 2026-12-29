@@ -4,13 +4,13 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use slicecache_api::{
-    ActionCache, BodyStream, Cache, ChunkId, Entry, EntryKey, Error, Frontend, Namespace, Offer,
-    PeerId, PeerService, Stats,
+    ActionCache, BodyStream, Cache, ChunkId, Clock, Entry, EntryKey, Error, Frontend, Namespace,
+    Offer, PeerId, PeerService, PendingLog, Root, Stats,
 };
 use slicecache_core::{
-    AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Engine, FIND_WAIT, FixedChunker,
-    KEEP_FOR, Limits, LruLimit, MemFrontend, MemIndex, MemStore, MemTransport, Parts, REST,
-    SizeLimit, VirtualClock,
+    AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Durability, Engine, FIND_WAIT,
+    FixedChunker, KEEP_FOR, Limits, LruLimit, MemFrontend, MemIndex, MemPendingLog, MemStore,
+    MemTransport, Parts, REST, SizeLimit, VirtualClock,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,12 +28,25 @@ struct Setup {
     index: Arc<MemIndex>,
     clock: Arc<VirtualClock>,
     transport: Arc<MemTransport>,
+    log: Arc<MemPendingLog>,
 }
 
 const NO_LIMITS: Limits = Limits {
     max_entry_bytes: u64::MAX,
     commit_wait: Duration::ZERO,
+    durability: Durability::Immediate,
 };
+
+/// Lazy durability with an interval that a test ends only on purpose.
+const LAZY: Limits = Limits {
+    durability: Durability::Lazy {
+        interval: HOUR,
+        max_pending: 1000,
+    },
+    ..NO_LIMITS
+};
+
+const HOUR: Duration = Duration::from_secs(3600);
 
 fn setup() -> Setup {
     start(NO_LIMITS, MemStore::default())
@@ -44,7 +57,28 @@ fn start(limits: Limits, store: MemStore) -> Setup {
 }
 
 fn start_with(limits: Limits, store: MemStore, max_bytes: Option<u64>) -> Setup {
-    let index = Arc::new(MemIndex::default());
+    start_on(limits, store, Arc::new(MemIndex::default()), max_bytes)
+}
+
+/// An engine on a store and an index that another engine may have used.
+fn start_on(
+    limits: Limits,
+    store: MemStore,
+    index: Arc<MemIndex>,
+    max_bytes: Option<u64>,
+) -> Setup {
+    let log = Arc::new(MemPendingLog::default());
+    start_after(limits, store, index, log, max_bytes)
+}
+
+/// The same with a pending log that another engine may have left.
+fn start_after(
+    limits: Limits,
+    store: MemStore,
+    index: Arc<MemIndex>,
+    log: Arc<MemPendingLog>,
+    max_bytes: Option<u64>,
+) -> Setup {
     let clock = VirtualClock::new();
     let transport = Arc::new(MemTransport::default());
     let go = Arc::new(FixedChunker(4096));
@@ -59,6 +93,8 @@ fn start_with(limits: Limits, store: MemStore, max_bytes: Option<u64>) -> Setup 
         transport: transport.clone(),
         clock: clock.clone(),
         eviction: max_bytes.map(|max_bytes| Arc::new(policy(max_bytes)) as _),
+        timings: None,
+        pending_log: log.clone(),
     };
     Setup {
         engine: Engine::start(parts, limits),
@@ -66,6 +102,7 @@ fn start_with(limits: Limits, store: MemStore, max_bytes: Option<u64>) -> Setup 
         index,
         clock,
         transport,
+        log,
     }
 }
 
@@ -450,6 +487,8 @@ async fn the_counters_tell_what_happened() {
         entries: 2, // the damaged one was removed
         entry_bytes: 3 * MIB as u64 + 5,
         disk_bytes: 3 * MIB as u64 + 10, // nothing deletes its data yet
+        lost_puts: 0,
+        pending_puts: 0,
     };
     assert_eq!(s.stats().await, expected);
 
@@ -986,4 +1025,330 @@ async fn an_offer_to_a_peer_is_a_use_of_the_entry() {
     s.engine.offer(&key("a")).await.unwrap().unwrap();
     s.engine.stop().await;
     assert_eq!(s.held(), ["b", "a"]);
+}
+
+#[tokio::test]
+async fn a_lazy_engine_serves_its_puts_and_peer_copies_before_their_sync() {
+    let lazy = Limits {
+        durability: Durability::Lazy {
+            interval: Duration::from_secs(3600),
+            max_pending: 256,
+        },
+        ..NO_LIMITS
+    };
+    let (a, b) = (setup(), start(lazy, MemStore::default()));
+    b.connect("a", a.engine.clone());
+    let (copied, own) = (data(MIB + 3), data(70_000));
+    a.put(&key("copied"), &copied).await;
+    b.put(&key("own"), &own).await;
+    assert!(b.get(&key("copied")).await.unwrap() == copied);
+    assert!(b.get(&key("own")).await.unwrap() == own);
+    let stats = b.stats().await;
+    assert_eq!((stats.hits, stats.entries, b.store.syncs()), (2, 0, 0));
+    b.engine.stop().await;
+    assert_eq!((b.stats().await.entries, b.store.syncs()), (2, 1));
+    assert!(b.get(&key("own")).await.unwrap() == own);
+}
+
+#[tokio::test]
+async fn a_lazy_put_is_a_hit_before_its_sync() {
+    let s = start(LAZY, MemStore::default());
+    let bytes = data(100 * KIB);
+    s.store.hold_syncs();
+    let put = s.engine.put(&key("key"), None, body(&bytes)).await;
+    let before = (s.index.len(), s.get(&key("key")).await);
+    s.clock.pending(1).await;
+    s.clock.advance(HOUR);
+    s.store.sync_started(1).await; // the batch of the interval
+    s.store.release_syncs();
+    assert_eq!(put, Ok(()));
+    assert!(before == (0, Some(bytes.clone())), "before the sync");
+    s.engine.stop().await; // waits for the end of that batch
+    assert_eq!((s.index.len(), s.store.syncs()), (1, 1));
+    assert!(s.get(&key("key")).await == Some(bytes));
+}
+
+#[tokio::test]
+async fn the_newest_put_wins_over_an_older_index_entry() {
+    let old = setup();
+    old.put(&key("key"), b"older bytes").await;
+    let s = start_on(LAZY, old.store.clone(), old.index.clone(), None);
+    s.store.hold_syncs();
+    let put = s.engine.put(&key("key"), None, body(b"newer bytes")).await;
+    let got = s.get(&key("key")).await;
+    s.store.release_syncs();
+    assert_eq!(put, Ok(()));
+    assert_eq!(got.as_deref(), Some(&b"newer bytes"[..]));
+    s.engine.stop().await;
+    assert_eq!(
+        s.get(&key("key")).await.as_deref(),
+        Some(&b"newer bytes"[..])
+    );
+}
+
+/// The store opens again (a collection) while the body of a lazy put still comes. No later
+/// sync can make its blob durable, so the put is refused, as in immediate mode.
+#[tokio::test]
+async fn a_lazy_put_that_is_open_across_a_reopen_is_refused() {
+    let s = start(LAZY, MemStore::default());
+    let store = s.store.clone();
+    let (body, _) = lazy_body(4, move |made| {
+        if made == 64 * KIB as u64 {
+            store.reopen();
+        }
+    });
+    let put = s.engine.put(&key("key"), None, body).await;
+    assert!(matches!(put, Err(Error::Unavailable(_))), "{put:?}");
+    let stats = s.stats().await;
+    assert_eq!((stats.pending_puts, stats.puts), (0, 0));
+    assert_eq!(s.log.read().unwrap(), []);
+    assert_eq!(s.get(&key("key")).await, None);
+}
+
+/// A pending put whose blob a reopen dropped does not hide the older acknowledged entry of its
+/// key.
+#[tokio::test]
+async fn a_lost_pending_put_falls_back_to_the_older_index_entry() {
+    let old = setup();
+    old.put(&key("key"), b"older bytes").await;
+    let s = start_on(LAZY, old.store.clone(), old.index.clone(), None);
+    s.put(&key("key"), b"newer bytes").await;
+    s.store.reopen(); // a fault reopen: the newer blob has no sync
+    assert_eq!(s.stats().await.pending_puts, 1);
+    assert!(s.get(&key("key")).await == Some(b"older bytes".to_vec()));
+    let stats = s.stats().await;
+    assert_eq!((stats.hits, stats.errors), (1, 0));
+    s.engine.stop().await; // the last batch counts the lost put
+    assert_eq!(s.stats().await.lost_puts, 1);
+    assert!(s.get(&key("key")).await == Some(b"older bytes".to_vec()));
+}
+
+#[tokio::test]
+async fn a_lazy_peer_copy_is_a_hit_before_its_sync() {
+    let (a, b) = (setup(), start(LAZY, MemStore::default()));
+    b.connect("a", a.engine.clone());
+    let bytes = data(MIB + 7);
+    a.put(&key("key"), &bytes).await;
+    b.store.hold_syncs();
+    let got = b.get(&key("key")).await;
+    let entries = b.index.len();
+    b.store.release_syncs();
+    assert!(got == Some(bytes), "the copy");
+    assert_eq!((entries, b.stats().await.hits), (0, 1));
+}
+
+#[tokio::test]
+async fn a_bad_pending_blob_is_a_miss_and_the_get_changes_nothing() {
+    let s = start(LAZY, MemStore::default());
+    let root = Root([7; 33]);
+    s.store.set_next_root(root);
+    s.put(&key("key"), &data(100 * KIB)).await;
+    s.store.lose_chunk(&root, 0);
+    assert_eq!(s.engine.get(&key("key")).await.map(|hit| hit.len), None);
+    assert_eq!((s.stats().await.errors, s.index.len()), (1, 0));
+    assert_eq!(s.engine.get(&key("key")).await.map(|hit| hit.len), None);
+    assert_eq!((s.stats().await.errors, s.index.len()), (2, 0));
+    // The slot is still there: the last batch commits it.
+    s.engine.stop().await;
+    assert_eq!(s.entry(&key("key")).root, root);
+}
+
+/// Three lazy puts of other lengths. They have no sync yet.
+async fn three_lazy_puts(s: &Setup) -> [(EntryKey, Vec<u8>); 3] {
+    let puts =
+        [("a", 1000), ("b", 70_000), ("c", MIB + 1)].map(|(name, len)| (key(name), data(len)));
+    for (key, bytes) in &puts {
+        s.put(key, bytes).await;
+    }
+    assert_eq!((s.index.len(), s.store.syncs()), (0, 0));
+    puts
+}
+
+/// After a reopen, which drops each blob that has no sync, a new engine on the same store and
+/// index has each put.
+async fn check_durable(store: MemStore, index: Arc<MemIndex>, puts: &[(EntryKey, Vec<u8>)]) {
+    store.reopen();
+    let again = start_on(NO_LIMITS, store, index, None);
+    for (key, bytes) in puts {
+        assert!(again.get(key).await.as_ref() == Some(bytes), "{key:?}");
+    }
+}
+
+#[tokio::test]
+async fn engine_stop_syncs_every_lazy_put() {
+    let s = start(LAZY, MemStore::default());
+    let puts = three_lazy_puts(&s).await;
+    assert_eq!(s.log.read().unwrap().len(), 3);
+    s.engine.stop().await;
+    assert_eq!(s.log.read().unwrap(), []);
+    assert_eq!(s.clock.now(), Duration::ZERO);
+    check_durable(s.store.clone(), s.index.clone(), &puts).await;
+}
+
+/// The sccache server drops the engine when its runtime ends, and never stops it.
+#[tokio::test]
+async fn the_drop_of_the_engine_syncs_every_lazy_put() {
+    let s = start(LAZY, MemStore::default());
+    let puts = three_lazy_puts(&s).await;
+    let Setup {
+        engine,
+        store,
+        index,
+        ..
+    } = s;
+    tokio::task::spawn_blocking(move || drop(engine))
+        .await
+        .unwrap();
+    assert_eq!((index.len(), store.syncs()), (3, 1));
+    check_durable(store, index, &puts).await;
+}
+
+#[tokio::test]
+async fn a_collection_commits_the_pending_puts_first() {
+    let s = start_with(LAZY, MemStore::default(), Some(u64::MAX));
+    let names = ["a", "b", "c"];
+    for name in names {
+        s.put(&key(name), &one()).await;
+    }
+    assert_eq!(s.index.len(), 0);
+    // Other programs need the disk, so the cache is at its limit and a collection runs. Its
+    // reopen drops each blob that has no sync.
+    s.store.set_disk(100 * MB, 96 * MB);
+    s.clock.pending(3).await; // the interval of the batch, and the two waits of the evictor
+    s.clock.advance(CHECK_EVERY);
+    s.clock.pending(3).await; // the evictor waits again, so its check has ended
+    assert_eq!(s.store.collects(), 1);
+    let stats = s.stats().await;
+    assert_eq!((stats.evicted, stats.errors, stats.lost_puts), (0, 0, 0));
+    assert_eq!(s.index.len(), names.len() - stats.evicted as usize);
+    for name in names {
+        assert!(s.get(&key(name)).await == Some(one()), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_store_reopen_before_the_batch_makes_the_put_a_miss() {
+    let s = start(LAZY, MemStore::default());
+    s.put(&key("key"), b"bytes").await;
+    s.store.reopen();
+    s.engine.stop().await; // the last batch
+    assert_eq!(s.index.len(), 0);
+    assert_eq!(s.get(&key("key")).await, None);
+    assert_eq!(s.stats().await.lost_puts, 1);
+}
+
+fn record(name: &str, root: u8) -> (EntryKey, Root) {
+    (key(name), Root([root; 33]))
+}
+
+/// The puts of the last run that the start finds in the pending log and that have no index
+/// entry with their root are lost puts. The count does not need lazy mode.
+#[tokio::test]
+async fn the_start_counts_the_lost_puts_of_the_pending_log_and_clears_it() {
+    let index = Arc::new(MemIndex::default());
+    let entry = |root: u8| Entry {
+        root: Root([root; 33]),
+        len: 1,
+    };
+    let entries = [("a", 1), ("c", 2), ("d", 5)].map(|(name, root)| (key(name), entry(root)));
+    index.put_many(&entries).unwrap();
+    let log = Arc::new(MemPendingLog::default());
+    let records = [
+        record("a", 1), // the index has it
+        record("b", 3), // no entry
+        record("c", 4), // an older entry
+        record("d", 4),
+        record("d", 5), // the last record of a key wins
+    ];
+    for (key, root) in &records {
+        log.append(key, root).unwrap();
+    }
+    let s = start_after(NO_LIMITS, MemStore::default(), index, log, None);
+    let stats = s.stats().await;
+    assert_eq!(
+        (stats.lost_puts, stats.pending_puts, stats.errors),
+        (2, 0, 0)
+    );
+    assert_eq!(s.log.read().unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_lazy_client_put_is_in_the_log_until_its_batch_and_a_copy_never() {
+    let (a, b) = (setup(), start(LAZY, MemStore::default()));
+    b.connect("a", a.engine.clone());
+    a.put(&key("copied"), b"copied").await;
+    b.store.hold_syncs();
+    b.put(&key("own"), b"own").await;
+    let own = b.engine.get(&key("own")).await.map(|hit| hit.len);
+    let copied = b.get(&key("copied")).await;
+    let pending = b.stats().await.pending_puts;
+    let records = b.log.read().unwrap();
+    b.store.release_syncs();
+    assert_eq!((own, copied.as_deref()), (Some(3), Some(&b"copied"[..])));
+    assert_eq!(pending, 2);
+    let own_root = records.first().map(|(_, root)| *root);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].0, key("own"));
+    b.engine.stop().await; // the last batch
+    assert_eq!(b.entry(&key("own")).root, own_root.unwrap());
+    let stats = b.stats().await;
+    assert_eq!((stats.pending_puts, stats.lost_puts), (0, 0));
+    assert_eq!(b.log.read().unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_failed_append_is_an_error_and_the_put_is_still_acknowledged() {
+    let s = start(LAZY, MemStore::default());
+    s.log.fail_next_append();
+    let put = s.engine.put(&key("key"), None, body(b"bytes")).await;
+    assert_eq!(put, Ok(()));
+    let stats = s.stats().await;
+    assert_eq!((stats.puts, stats.errors, stats.pending_puts), (1, 1, 1));
+    assert_eq!(s.log.read().unwrap(), []);
+    assert_eq!(s.get(&key("key")).await.as_deref(), Some(&b"bytes"[..]));
+}
+
+#[tokio::test]
+async fn an_immediate_put_is_not_in_the_log() {
+    let s = setup();
+    s.put(&key("key"), b"bytes").await;
+    assert_eq!(s.log.read().unwrap(), []);
+}
+
+/// The last batch of the stop fails: the old engine counts the put, and the log keeps it, so
+/// the next start counts it too.
+#[tokio::test]
+async fn a_failed_last_batch_leaves_the_put_in_the_log_for_the_next_start() {
+    let s = start(LAZY, MemStore::default());
+    s.put(&key("key"), b"bytes").await;
+    s.store.fail_next_sync();
+    s.engine.stop().await;
+    assert_eq!(s.stats().await.lost_puts, 1);
+    assert_eq!(s.log.read().unwrap().len(), 1);
+    s.store.reopen();
+    let again = start_after(
+        NO_LIMITS,
+        s.store.clone(),
+        s.index.clone(),
+        s.log.clone(),
+        None,
+    );
+    assert_eq!(again.stats().await.lost_puts, 1);
+    assert_eq!(again.get(&key("key")).await, None);
+}
+
+/// A reopen drops a pending client put and a pending peer copy. Only the put is a lost put.
+#[tokio::test]
+async fn a_reopen_before_the_batch_counts_the_put_and_not_the_copy() {
+    let (a, b) = (setup(), start(LAZY, MemStore::default()));
+    b.connect("a", a.engine.clone());
+    a.put(&key("copied"), b"copied").await;
+    b.put(&key("own"), b"own").await;
+    assert!(b.get(&key("copied")).await.is_some());
+    assert_eq!(b.stats().await.pending_puts, 2);
+    b.store.reopen();
+    b.engine.stop().await; // the last batch
+    let stats = b.stats().await;
+    assert_eq!((stats.lost_puts, stats.pending_puts), (1, 0));
+    assert_eq!(b.log.read().unwrap(), []);
 }

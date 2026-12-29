@@ -25,6 +25,7 @@ pub const FAULT_MEMORY: Duration = Duration::from_secs(2);
 /// When a server runs but its owner socket does not come within the deadline of a request,
 /// each request is err at once for this time. The server can have failed to open the store
 /// (another process has it) or to bind the socket, and then each wait would cost the deadline.
+/// When the owner socket accepts a connection meanwhile, the memory ends (a slow open).
 pub const LATE_OWNER_MEMORY: Duration = Duration::from_secs(30);
 /// The time between two connects while the owner starts.
 const RETRY_STEP: Duration = Duration::from_millis(50);
@@ -74,8 +75,8 @@ pub struct OwnerBackend {
 struct State {
     /// Idle connections to the owner.
     pool: Vec<Client>,
-    /// The end of the fault memory, and its text.
-    fault: Option<(Duration, String)>,
+    /// The fault memory: its end, its text, and if it is that of a late owner socket.
+    fault: Option<(Duration, String, bool)>,
     /// For `info`: ok when the last connect reached the owner, else why not.
     owner: Result<(), String>,
 }
@@ -144,8 +145,13 @@ impl OwnerBackend {
     }
 
     async fn forward(&self, op: Op) -> Result<Reply, Fault> {
-        if let Some(text) = self.remembered() {
-            return Err(Fault(text));
+        if let Some((text, late)) = self.remembered() {
+            // The owner socket of a late server can come during the memory: a connect to it
+            // does not wait, so the memory still costs no deadline.
+            if !(late && self.owner_listens().await) {
+                return Err(Fault(text));
+            }
+            self.state.lock().unwrap().fault = None;
         }
         let sockets = self
             .sockets
@@ -165,10 +171,12 @@ impl OwnerBackend {
                              in {secs} s; see its log"
                         ),
                         LATE_OWNER_MEMORY,
+                        true,
                     ),
                     false => self.remember(
                         format!("the store owner did not answer in {secs} s"),
                         FAULT_MEMORY,
+                        false,
                     ),
                 })
             }
@@ -248,6 +256,7 @@ impl OwnerBackend {
             Err(text) if !self.server_answers(sockets).await => Err(self.remember(
                 format!("cannot start the store owner: {text}"),
                 FAULT_MEMORY,
+                false,
             )),
             _ => Ok(()),
         }
@@ -285,6 +294,17 @@ impl OwnerBackend {
         }
     }
 
+    /// True when the owner socket accepts a connection. A request uses it only after the checks
+    /// of [`Self::try_connect`].
+    async fn owner_listens(&self) -> bool {
+        let Ok(sockets) = self.sockets.as_ref() else {
+            return false;
+        };
+        tokio::net::UnixStream::connect(&sockets.owner)
+            .await
+            .is_ok()
+    }
+
     /// True when the sccache server of the store accepts a connection.
     async fn server_answers(&self, sockets: &Sockets) -> bool {
         tokio::net::UnixStream::connect(&sockets.server)
@@ -300,21 +320,21 @@ impl OwnerBackend {
         }
     }
 
-    /// The text of the fault memory, while it is on.
-    fn remembered(&self) -> Option<String> {
+    /// The text of the fault memory while it is on, and if it is that of a late owner socket.
+    fn remembered(&self) -> Option<(String, bool)> {
         let state = self.state.lock().unwrap();
-        let (end, text) = state.fault.as_ref()?;
-        (self.clock.now() < *end).then(|| text.clone())
+        let (end, text, late) = state.fault.as_ref()?;
+        (self.clock.now() < *end).then(|| (text.clone(), *late))
     }
 
-    /// Turn the fault memory on for `memory`. Only a new fault gets a log line, not each
-    /// request.
-    fn remember(&self, text: String, memory: Duration) -> Fault {
+    /// Turn the fault memory on for `memory`; `late` when it is that of a late owner socket.
+    /// Only a new fault gets a log line, not each request.
+    fn remember(&self, text: String, memory: Duration, late: bool) -> Fault {
         let now = self.clock.now();
         let new = {
             let mut state = self.state.lock().unwrap();
-            let new = !state.fault.as_ref().is_some_and(|(end, _)| now < *end);
-            state.fault = Some((now + memory, text.clone()));
+            let new = !state.fault.as_ref().is_some_and(|(end, ..)| now < *end);
+            state.fault = Some((now + memory, text.clone(), late));
             state.owner = Err(text.clone());
             new
         };
@@ -831,6 +851,24 @@ mod tests {
         })
     }
 
+    /// Wait in real time until a connect to the socket `path` is refused, as for a server that
+    /// ended. The listener of this process can be closed and still accept for a short time:
+    /// a child that another test forked has a copy of each descriptor of this process until
+    /// its exec, and on a busy machine an exec can take seconds. The virtual clock passes a
+    /// second in a few real milliseconds, so without this wait the request can do its one
+    /// server check in that time and see a server.
+    async fn server_ended(path: &Path) {
+        let start = std::time::Instant::now();
+        while tokio::net::UnixStream::connect(path).await.is_ok() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "{} still accepts 60 s after its listener was closed",
+                path.display()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// Advance the clock in retry steps until the request ends, at most `limit` in all.
     async fn run_until_done<T>(
         clock: &VirtualClock,
@@ -915,6 +953,7 @@ mod tests {
         t.starter.refuse.store(false, Ordering::SeqCst);
         sccache.abort();
         settle().await;
+        server_ended(&t.server).await;
         run_until_done(&t.clock, &request, Duration::from_secs(2)).await;
         assert!(request.is_finished(), "no new start");
         assert_eq!(request.await.unwrap(), Ok(None));
@@ -953,6 +992,34 @@ mod tests {
         t.clock.advance(Duration::from_millis(200));
         serve(&t.path, Arc::new(FakeOwner::default()));
         assert_eq!(t.backend.get(b"k").await, Ok(None), "tried again");
+    }
+
+    /// The owner socket of a late server comes during the long fault memory (a slow open of
+    /// the store): the next request uses it at once. Before, each request was err until the end
+    /// of the memory, 30 s of misses with a working owner (seen after an owner kill under load).
+    #[tokio::test]
+    async fn an_owner_that_comes_during_the_long_memory_is_used_at_once() {
+        let t = test(None);
+        serve_sccache(&t.server);
+        let b = t.backend.clone();
+        let request = tokio::spawn(async move { b.get(b"k").await });
+        run_until_done(
+            &t.clock,
+            &request,
+            GET_DEADLINE + Duration::from_millis(100),
+        )
+        .await;
+        let text = request.await.unwrap().unwrap_err().0;
+        assert!(
+            text.contains("has not opened the store owner socket"),
+            "{text}"
+        );
+        t.clock.advance(Duration::from_secs(1));
+        let answer = t.backend.get(b"k").now_or_never().expect("at once");
+        assert!(answer.is_err(), "no owner yet: the fault memory is on");
+        serve(&t.path, Arc::new(FakeOwner::default()));
+        assert_eq!(t.backend.get(b"k").await, Ok(None), "the owner at once");
+        assert_eq!(t.starter.calls(), 0);
     }
 
     /// The owner socket of a late server comes, and then the owner does not answer: that is a

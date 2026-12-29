@@ -5,7 +5,9 @@
 
 mod common;
 
-use common::cpp::{CppSandbox, Paused, lines, make, pid_on, poll, prefix_maps, slow_compiler};
+use common::cpp::{
+    CppSandbox, JOBS, Paused, held_compiler, lines, make, pid_on, poll, prefix_maps,
+};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -61,31 +63,54 @@ fn objects_are_right(cache: &CppSandbox, root: &Path) {
     }
 }
 
+/// Wait until each compile in `marker` (a PID per line) has ended. A compile that a killed
+/// server started goes on without it and writes its object, maybe after make ended.
+fn compiles_ended(marker: &Path) {
+    let text = std::fs::read_to_string(marker).unwrap();
+    let pids: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    let pids = pids.join(",");
+    poll(Duration::from_secs(60), "the compiles do not end", || {
+        let out = Command::new("ps")
+            .args(["-o", "pid=", "-p", &pids])
+            .output();
+        out.unwrap().stdout.iter().all(u8::is_ascii_whitespace)
+    });
+}
+
 #[test]
 fn a_server_killed_during_a_parallel_build_does_not_stop_it() {
     let cache = CppSandbox::new();
     let root = cache.path("proj");
     let marker = cache.path("compiles");
-    let slow = slow_compiler(&cache.path("slow"), &marker, 2);
-    parallel_project(&root, &slow);
+    // The compiles after the first batch wait while this file is there.
+    let hold = cache.path("hold");
+    std::fs::write(&hold, "").unwrap();
+    let held = held_compiler(&cache.path("held"), &marker, JOBS, &hold);
+    parallel_project(&root, &held);
+    // The build compiles with the held script: its probe answer is a file of its own.
+    cache.keep_probe_answer(&held.to_string_lossy());
     let socket = cache.store().join("daemon.sock");
     let stderr = make(&cache, &root, |child| {
-        // The first put shows a server that uses the store. Then wait for a compile that starts
-        // after it, and kill the server while that compile runs.
+        // The first put shows a server that uses the store. Kill it while it runs a held
+        // compile, and then let the compiles go on: the next ones start a new server.
         poll(Duration::from_secs(60), "no put", || {
             assert!(child.try_wait().unwrap().is_none(), "make ended first");
             cache.stats()["puts"].as_u64().is_some_and(|n| n >= 1)
         });
-        let before = lines(&marker);
-        poll(Duration::from_secs(30), "no new compile", || {
-            lines(&marker) > before
+        poll(Duration::from_secs(60), "no held compile", || {
+            lines(&marker) > JOBS
         });
         let pid = pid_on(&socket).expect("the server has the store socket");
         let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
         assert!(killed.unwrap().success());
+        std::fs::remove_file(&hold).unwrap();
     });
     // The client of the compile that the server ran lost its server and compiled locally.
     assert!(stderr.contains("compiling locally"), "{stderr}");
+    compiles_ended(&marker);
     objects_are_right(&cache, &root);
 
     // The next server uses the store again.
@@ -149,6 +174,8 @@ fn a_store_folder_that_others_can_open_does_not_stop_a_compile() {
 #[test]
 fn a_socket_folder_that_others_can_open_is_not_used() {
     let mut cache = CppSandbox::new();
+    // No server can start here.
+    cache.first_compile_starts_the_server();
     let folder = cache.path("sockets");
     std::fs::create_dir(&folder).unwrap();
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o777);
@@ -172,6 +199,8 @@ fn a_socket_folder_that_others_can_open_is_not_used() {
 #[test]
 fn a_socket_in_a_folder_that_others_can_open_gets_no_connect() {
     let mut cache = CppSandbox::new();
+    // No server can start here.
+    cache.first_compile_starts_the_server();
     let folder = cache.path("sockets");
     std::fs::create_dir(&folder).unwrap();
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o777);
@@ -189,6 +218,8 @@ fn a_socket_in_a_folder_that_others_can_open_gets_no_connect() {
 #[test]
 fn a_compile_runs_locally_when_no_server_can_start() {
     let mut cache = CppSandbox::new();
+    // No server can start here.
+    cache.first_compile_starts_the_server();
     // sccache makes a socket in the temp folder to wait for its server.
     cache.env("TMPDIR", "/no/such/folder");
     let stderr = compile_a(&cache);
@@ -216,6 +247,8 @@ fn a_full_store_does_not_stop_a_compile_and_stores_nothing() {
 /// check the object against its reference. Returns how long the compile took.
 fn timed_compile(cache: &CppSandbox, root: &Path, name: &str) -> Duration {
     let (source, object) = (format!("src/{name}.c"), format!("{name}.o"));
+    // Not in the time: the probe answer and the start of the server before the first compile.
+    cache.ready("cc", root, &[]);
     let start = Instant::now();
     cache.cc(root, "cc", &["-g", "-c", &source, "-o", &object]);
     let took = start.elapsed();
@@ -241,6 +274,8 @@ fn a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time() {
     // the sandbox, so that it ends first and teardown gets the lock.
     let held = std::fs::File::open(cache.store().join("daemon.lock")).unwrap();
     held.lock().unwrap();
+    // The time of a start on a busy machine is not the hold that the test measures.
+    cache.start_server();
     let took = timed_compile(&cache, &root, "b");
     // PATIENCE (5 s) in late_cache.rs, plus 10 s for a loaded machine.
     assert!(took < Duration::from_secs(15), "the compile took {took:?}");
@@ -260,12 +295,25 @@ fn a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time() {
     cache.wait_at_least("puts", puts + 1);
 }
 
+/// The group key of the two machines of one test. Two runs of these tests at once (two copies,
+/// or the tests of two worktrees) can dial the peer port of the other run. With one key for
+/// all, a machine of one run then got hits from a machine of the other (seen with three copies
+/// at once).
+fn group_key(ports: [u16; 2]) -> String {
+    let mut key = blake3::Hasher::new();
+    key.update(&std::process::id().to_le_bytes());
+    for port in ports {
+        key.update(&port.to_le_bytes());
+    }
+    key.finalize().to_hex().to_string()
+}
+
 /// A sandbox of one of two machines in one group, with its peer port `ports[own]`.
 fn machine(ports: [u16; 2], own: usize) -> CppSandbox {
     let mut cache = CppSandbox::new();
     let peers = ports.map(|port| format!("127.0.0.1:{port}")).join(",");
     cache
-        .env("SLICECACHE_GROUP_KEY", common::GROUP_KEY)
+        .env("SLICECACHE_GROUP_KEY", group_key(ports))
         .env("SLICECACHE_MDNS", "false")
         .env("SLICECACHE_PEERS", peers)
         .env("SLICECACHE_PEER_PORT", ports[own].to_string())
@@ -283,7 +331,7 @@ fn a_paused_peer_holds_a_compile_for_a_short_time() {
     timed_compile(&one, &one.path("proj"), "a");
     timed_compile(&one, &one.path("proj"), "b");
     one.wait_for("puts", 2);
-    assert!(two.sccache(&["--start-server"]).status.success());
+    two.start_server();
     two.wait_for("peers", 1);
     // Without the fault, two gets a hit from one: so a miss below comes from the pause.
     timed_compile(&two, &two.path("proj"), "b");

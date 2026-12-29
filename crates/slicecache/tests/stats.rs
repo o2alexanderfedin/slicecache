@@ -4,6 +4,7 @@ mod common;
 
 use common::{Client, Sandbox, xorshift};
 use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
 
 const MIB: usize = 1024 * 1024;
@@ -63,8 +64,13 @@ fn stats_count_hits_misses_puts_and_bytes() {
         "peers": 0,
         "entries": 2,
         "entry_bytes": 2 * MIB,
+        "lost_puts": 0,
+        "pending_puts": 0,
     });
     assert_eq!(Value::Object(stats.clone()), expected);
+    // The pending log is private, and empty when the puts are immediate.
+    let log = std::fs::metadata(sandbox.path("store/pending.log")).unwrap();
+    assert_eq!((log.permissions().mode() & 0o777, log.len()), (0o600, 0));
 }
 
 #[test]
@@ -88,6 +94,7 @@ fn the_text_has_the_same_numbers_as_the_json() {
         ("misses", "misses"),
         ("puts", "puts"),
         ("errors", "errors"),
+        ("lost puts", "lost_puts"),
         ("evicted entries", "evicted"),
         ("not stored (full)", "refused"),
         ("served from local store", "bytes_served_local"),
@@ -101,6 +108,7 @@ fn the_text_has_the_same_numbers_as_the_json() {
         ("entries", "entries"),
         ("entry bytes", "entry_bytes"),
         ("bytes on disk", "disk_bytes"),
+        ("pending puts", "pending_puts"),
     ];
     assert_eq!(lines.len(), 1 + expected.len(), "{text}");
     for (line, (label, field)) in lines[1..].iter().zip(expected) {
@@ -131,6 +139,8 @@ fn counters_start_at_zero_after_a_restart_and_the_store_totals_stay() {
         "refused",
         "bytes_served_local",
         "bytes_served_peers",
+        "lost_puts",
+        "pending_puts",
     ] {
         assert_eq!(after[counter], 0, "{counter}");
     }

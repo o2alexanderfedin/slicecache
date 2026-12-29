@@ -343,17 +343,22 @@ pub(crate) mod tests {
     fn a_slow_compiler_is_no_and_its_answer_is_not_kept() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("slow-cc");
-        write_program(
-            &program,
-            "#!/bin/sh\nsleep 5\necho 'clang version 18.0.0'\n",
+        // The compiler writes `done` after its sleep, so the probe must end before that file is
+        // there. A limit on the time of the test would also count the first exec of the new
+        // script, which macOS checks: at load 265 that took more than 3 s. The sleep is long, so
+        // that the compiler cannot end before a probe that gets no CPU for seconds looks at it.
+        let done = dir.path().join("done");
+        let script = format!(
+            "#!/bin/sh\nsleep 60\ntouch '{}'\necho 'clang version 18.0.0'\n",
+            done.display()
         );
+        write_program(&program, &script);
         let answers = dir.path().join("answers");
         let probed =
             ProbedCompilers::new(Some(answers.clone())).with_timeout(Duration::from_millis(200));
-        let started = Instant::now();
         let env = [(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
         assert!(!probed.takes_prefix_map(program.as_os_str(), &env, dir.path()));
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(!done.exists(), "the probe waited for the slow compiler");
         assert!(std::fs::read_dir(&answers).is_err(), "nothing kept");
     }
 
@@ -384,5 +389,30 @@ pub(crate) mod tests {
             .write_all(script.as_bytes())
             .unwrap();
         assert!(child.wait().unwrap().success());
+    }
+
+    /// Run the new `program` one time with `arg` and no variables, and wait for its end, so
+    /// that its next start is fast: macOS checks a new program file at its first exec, and on
+    /// a busy machine that took more than 30 s. The program may fail. On Linux, a file that a
+    /// test just wrote can be busy for a short time (see [`write_program`]): try again.
+    pub(crate) fn first_run(program: &Path, arg: &str) {
+        let limit = Instant::now() + Duration::from_secs(10);
+        loop {
+            let ran = Command::new(program)
+                .arg(arg)
+                .env_clear()
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            match ran {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    assert!(Instant::now() < limit, "{} stays busy", program.display());
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("{} does not start: {e}", program.display()),
+                Ok(_) => return,
+            }
+        }
     }
 }

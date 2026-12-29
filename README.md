@@ -89,6 +89,8 @@ sccache and ccache cannot do this without a cache server.
 
 For Rust, slicecache also caches the linked test programs. For C and C++, sccache and ccache skip the preprocessor on a hit, and slicecache does not yet ([#92](https://github.com/o2alexanderfedin/slicecache/issues/92)).
 
+**In a CI container** (Linux, 4 CPUs), a clean build of SliceFS took 48% less time with a warm cache: 458 s against 878 s, all 318 compile steps from the cache ([details](docs/measurements/ci-container.md)).
+
 All rows, disk use and setups: [Rust](docs/measurements/matrix/rust.md), [C and C++](docs/measurements/matrix/c-cpp.md).
 
 ## How it works
@@ -118,9 +120,10 @@ Planned:
 - [Setup and settings](docs/setup.md): what setup changes, all settings, sharing without the config file, the store, the local daemon
 - [C and C++ builds](docs/cpp.md) and [what to change in a C/C++ project to share between folders](docs/cpp-relocatable-paths.md)
 - [Share disk space between worktrees](docs/share-target.md)
+- [Durability](docs/durability.md): when a stored entry is on the disk, what a crash can lose, and the sync mode (`SLICECACHE_DURABILITY`; default `lazy`)
 - [Why slicecache](docs/why.md): the reasons for the main design choices
 - [Development](docs/development.md): build from source, design rules
-- Measurements: [Rust and C/C++ across cache setups](docs/measurements/matrix/), [C/C++ through CMake](docs/measurements/cmake-front.md), [Rust through sccache](docs/measurements/sccache-front.md) and [across folders](docs/measurements/share-across-folders.md)
+- Measurements: [Rust and C/C++ across cache setups](docs/measurements/matrix/), [C/C++ through CMake](docs/measurements/cmake-front.md), [Rust through sccache](docs/measurements/sccache-front.md), [a clean build in a CI container](docs/measurements/ci-container.md) and [across folders](docs/measurements/share-across-folders.md)
 
 ## License
 

@@ -1,6 +1,7 @@
 //! The exchange of entries with peers: get one after a local miss, and give one to a peer.
 
-use crate::engine::{Engine, add, blocking, reach};
+use crate::commit::Origin;
+use crate::engine::{Engine, Tally, add, blocking, fault, reach};
 use crate::room::{Held, Room};
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -50,10 +51,19 @@ enum Fault {
 }
 
 impl Engine {
-    /// Copy the entry from a peer into the store, and read it there.
-    pub(crate) async fn get_from_peers(&self, key: &EntryKey) -> Option<Hit> {
-        let copied = self.within(COPY_WAIT, self.copy_from_any(key));
-        match copied.await {
+    /// Copy the entry from a peer into the store, and read it there. The time of the copy,
+    /// with its commit, is the peer stage of `tally`.
+    pub(crate) async fn get_from_peers(
+        &self,
+        key: &EntryKey,
+        tally: &mut Option<Tally>,
+    ) -> Option<Hit> {
+        let start = tally.as_ref().map(|tally| tally.clock.now());
+        let copied = self.within(COPY_WAIT, self.copy_from_any(key)).await;
+        if let (Some(tally), Some(start)) = (tally.as_mut(), start) {
+            tally.stages.peer += tally.since(start);
+        }
+        match copied {
             Ok(true) => (),
             Ok(false) => return None,
             Err(Error::Full) => {
@@ -63,15 +73,19 @@ impl Engine {
             Err(e) => {
                 tracing::warn!("an entry of a peer is a miss because of a fault: {e}");
                 add(&self.counters.errors, 1);
+                fault(tally);
                 return None;
             }
         }
-        let found = self.find(key, true).await;
-        found.unwrap_or_else(|e| {
-            tracing::warn!("an entry of a peer cannot be read here: {e}");
-            add(&self.counters.errors, 1);
-            None
-        })
+        match self.find(key, true, tally).await {
+            Ok(hit) => hit,
+            Err(e) => {
+                tracing::warn!("an entry of a peer cannot be read here: {e}");
+                add(&self.counters.errors, 1);
+                fault(tally);
+                None
+            }
+        }
     }
 
     /// False when no peer gave the entry.
@@ -100,7 +114,7 @@ impl Engine {
             slow.disarm();
             match copied {
                 Ok((blob, space)) => {
-                    self.commit_blob(key, blob, space).await?;
+                    self.commit_blob(key, blob, space, Origin::Copy).await?;
                     return Ok(true);
                 }
                 Err(Fault::Peer(e)) => self.rest(peer, &e),

@@ -30,10 +30,13 @@ pub const GROUP_KEY: &str = "000102030405060708090a0b0c0d0e0f1011121314151617181
 
 /// A port that is free for TCP and UDP. No two calls get the same one, because tests run at the
 /// same time. It is below the ports that the system gives to others (32768 and up on Linux).
+/// Test processes that start together have near process IDs, so the IDs are spread: with
+/// `id + n`, the second port of one process is the first of the next.
 pub fn free_port() -> u16 {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     loop {
-        let offset = std::process::id() + NEXT.fetch_add(1, Ordering::Relaxed);
+        let spread = std::process::id().wrapping_mul(1009);
+        let offset = spread.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
         let port = 20_000 + (offset % 12_000) as u16;
         let address = ("127.0.0.1", port);
         if TcpListener::bind(address).is_ok() && UdpSocket::bind(address).is_ok() {
@@ -79,7 +82,9 @@ impl Sandbox {
         Client {
             sandbox: self.0.path().to_path_buf(),
             flags: Vec::new(),
-            env: Vec::new(),
+            // The default mode of durability is lazy. Most tests want each put synced before its
+            // answer. A test that wants lazy puts sets lazy itself: a later entry wins.
+            env: vec![("SLICECACHE_DURABILITY", Some("immediate".into()))],
         }
     }
 

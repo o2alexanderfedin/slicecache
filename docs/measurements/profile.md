@@ -1,0 +1,201 @@
+# Profile: where slicecache spends time
+
+This report shows where slicecache spends time on a cache hit, a cache miss and a cold build. All builds run on one Mac. The method part below was written before any timed build ran. The result sections at the end were written after the builds of plans 11-06 and 11-07.
+
+## What this measures
+
+- **MEAS-01.** For each build: the CPU of the server itself, the CPU of the client, the CPU of the compiler, and the wall time. Each hit and each miss is split into stages: key, lookup, read, write, sync and peer.
+- **MEAS-02.** The abseil cold-build gap of the matrix: slicecache 1,790 s CPU against 1,492 s for stock sccache, and 563 s against 370 s wall ([c-cpp.md](matrix/c-cpp.md)). This report shows if the gap repeats or is noise, and names its most likely cause.
+- **MEAS-03.** The clang2rust warm hit (about 1.23 s of server time for one entry of about 16 MiB), split into read, check, decode and write.
+- **MEAS-04.** The Rust warm hit on SliceFS, split into dep-info runs, input hashing and store time.
+
+This report does not change the speed of slicecache. The `fsync` cost on Linux is Phase 12.
+
+## The four CPU numbers
+
+| Number | Source |
+|---|---|
+| Compiler CPU | The CPU of the server with its children (`/usr/bin/time -p` around the server, user plus sys), minus the server's own CPU. The children of the server are the preprocessor runs, the compiler runs and the probe runs. |
+| Server own CPU | `ps -o cputime= -p <server pid>` just before the server stops. This value has no children. |
+| Client CPU | The sum of the `user` and `sys` lines of all calls in the files that [client-time.sh](../../scripts/measure/client-time.sh) writes in `CLIENT_TIMES_DIR`. There is one file for each process id, and a file holds more than one call when a process id is used again (`client_files` and `client_calls` in the profile). |
+| Build other | The CPU of the build command (`/usr/bin/time -p` around `cmake --build` or `cargo build`), minus the client CPU. |
+| Wall | The `real` line of the build command. |
+
+`client-time.sh` runs one client call under `/usr/bin/time -p` and appends the times to `CLIENT_TIMES_DIR/c.<pid>`. Both arms of a pair use it, so both arms pay the same extra cost:
+
+- In CMake, the compiler launcher is `client-time.sh;<sccache>`.
+- In Cargo, `RUSTC_WRAPPER` is `client-time.sh`, with `CLIENT_TIME_PROG=<sccache>`.
+
+The client CPU is below the resolution of `/usr/bin/time -p`. It prints `user` and `sys` with 2 decimals (10 ms), and one call of the cache client uses a few milliseconds, so most calls show 0.00. The profile gives this step as `client_resolution_s` (0.01). The client CPU of a build can be off by up to 2 steps per call (8.8 s for 439 calls), and that CPU goes into "build other". So the client column of this report is not a measured difference between the arms.
+
+## Stage records
+
+- When `SLICECACHE_TIMINGS=<file>` is set, the daemon writes one JSON line for each get and each put. The fields are `v`, `op`, `outcome`, `ns`, `key`, `bytes`, `at_us`, `lookup_us`, `read_us`, `body_us`, `peer_us`, `write_us`, `sync_us` and `total_us`. When the writer queue is full, the daemon drops the record and counts it. The file then gets a line `{"v":1,"op":"dropped","count":N}`.
+- The sccache server opens its store in the background. A get that comes before the store is open is a miss: its line has `outcome` `miss`, `bytes` 0 and all stage times 0, and `total_us` is its wait for the open. A put that the server refuses because the store is not open has `outcome` `error` and `bytes` 0. Thus each get and each put has one line, also on a busy machine that opens the store late, and the miss lines agree with the misses of the stats.
+- The sccache server of the fork writes debug lines for the stages that the daemon does not see: `Extracted outputs in`, `dep-info run took`, `file-names run took`, `hashing <n> externs took` and `hashing <n> source files took`. The log filter is `sccache::compiler=debug,sccache::server=debug`. We do not use full `SCCACHE_LOG=trace`, because debug lines cost less and give the same stages for MEAS-04.
+- The records and the log lines are joined by the sccache key.
+- The Rust stages run at the same time (`try_join!`). Thus their sum can be more than the time of the hash key.
+- Check (BLAKE3) and decode (zstd) inside a store read are not timed stages. They are shares of one `sample` profile of the server.
+
+## When a row is valid
+
+The function `load_rule` in [lib.sh](../../scripts/measure/lib.sh) is the one rule.
+
+- A build uses at most 4 jobs, or at most 8 jobs at nice 15.
+- Each row records the 1-minute load before and after its build, and their mean.
+- The arms of a pair run in turn. When the mean loads of the two arms differ by more than `LOAD_PAIR_MAX` = 8, the pair is kept: each row gets the flag in `pair_flags`, and the report shows the loads next to the times (owner's decision of 2026-12-27; before it, such a row was not valid).
+- A row with no other arm (a warm set) shows its load. It is not marked not valid because of its load.
+- The record check of `profile-build` passes, and the build has no cache errors.
+
+## The gate
+
+The function `measure_gate MINUTES` in [lib.sh](../../scripts/measure/lib.sh) runs just before each timed build of `cmake-front.sh` and `rust-matrix.sh`, in all modes and arms, and `profile.sh` runs it before each of its steps. MINUTES is the expected duration of the build (`EXPECT_MIN`, default 60). The fill builds are timed builds of these scripts, so they call it too. No script builds the release binaries or stock sccache, so these builds do not call it.
+
+- The gate refuses when another measurement runs. It does not count its own run: the top-most measurement script of its own process chain and all children of that script.
+- The gate refuses when the interval from now to now + MINUTES overlaps 00:00 to 06:00 local time (`MEASURE_QUIET_HOURS`). The clang2rust night run uses the Mac at that time.
+- When the 1-minute load is above `LOAD_START` = 24, the gate waits in steps of 60 s, at most `GATE_WAIT_MIN` = 30 minutes. Then the build starts at any load, and the row records the load. The load never makes the gate refuse.
+- `MEASURE_NO_LOAD_WAIT=1` skips this wait. The owner decided on 2026-12-27 that the Mac is almost always busy, so each build starts at once at any load; `profile.sh` sets it by default. The quiet hours and the check for other measurements stay.
+- After each gated build, the script checks the clock again (`measure_overrun`). When the build ran into the quiet hours, because its expected minutes were too few, the script writes the reason to `gate-overrun.txt` in its work folder and starts no further build, and `profile.sh` stops.
+- When the gate refuses, the driver stops. It writes the reason and the UTC time to `gate-refused.txt` in its work folder, and it tells which steps ran. It runs no further step and does not retry. The owner decides on a new run.
+- No build is repeated.
+
+## Build budget
+
+- The abseil cold check is one pair: slicecache, then stock sccache 0.21.0, at the same commit of abseil and one after the other. A `sample` profile of each server runs in the same time window of its build.
+- The stock binary: an offline build (`cargo build --release --locked --offline`) of the crates.io package `sccache-0.21.0.crate` from the local cargo cache, with its own `Cargo.lock` and release profile, and strip off. The package names commit `3d067ceb` ("prepare 0.21.0") in its `.cargo_vcs_info.json`, and its `src` is the same as the `src` of that commit in the fork. Tag v0.21.0 is not in the fork clone, so the tag itself was not compared. `--version` prints `sccache 0.21.0`.
+- One warm clang2rust hit set.
+- One warm SliceFS Rust build.
+- One tiny smoke run (a tiny CMake project and a two-crate Cargo workspace). It counts in the budget.
+- The fill builds that the warm sets need run only after the owner chooses them.
+
+## Decision rule for the abseil pair (MEAS-02)
+
+This rule was written before the pair ran.
+
+- G = (CPU of slicecache − CPU of stock sccache) / CPU of stock sccache. G for the wall time is calculated in the same way.
+- When both rows are valid:
+  - G of +10% or more means "the gap repeats".
+  - G from −5% to +5% means "the gap was noise".
+  - Any other G means "one pair cannot tell".
+- When a row is not valid, or one arm did not run, the verdict is "one pair cannot tell".
+- When the mean loads of the arms differ by more than 8 (`pair_flags`), the verdict uses the same G limits, and the report shows the flag and both loads next to it (owner's decision of 2026-12-27).
+- "One pair cannot tell" is an accepted result. No extra build runs.
+- In each case the report names the most likely cause from the profile. First it names the part with the largest share of the CPU difference: build other, client, server own or compiler. Then it names the stage sums and the `sample` regions that explain that part.
+
+## Privacy of clang2rust
+
+The public text holds only totals, ratios, times and the labels c1 to c4. The per-request records, the logs and the samples of clang2rust stay in the private folder of the work folder.
+
+## The pair runs instrumented
+
+- Both arms use the same sccache log filter, the same client wrapper and the same `sample` window.
+- Only the slicecache arm writes stage records.
+- The stock binary keeps the release profile of sccache 0.21.0 (`lto = true`, `codegen-units = 1`). Its symbols stay in the binary for `sample` (strip is off; strip does not change the machine code).
+- The slicecache binary uses the release profile of this workspace (the Cargo defaults).
+- This difference of profiles is one possible cause of a gap in the server's own CPU.
+
+## Results: abseil cold pair
+
+One pair ran on 2026-12-27 from 21:44 to 22:10 UTC (slicecache, then stock sccache 0.21.0; abseil `0421b82`; 4 jobs at nice 15; in each arm 439 compiles, 2 hits and 437 misses; rows in [profile/abseil.jsonl](profile/abseil.jsonl)).
+
+| Arm | Wall (s) | CPU (s) | Build other (s) | Client (s) | Server own (s) | Compiler (s) | Load before / after | Mean load | Pair load difference | Valid |
+|---|---|---|---|---|---|---|---|---|---|---|
+| slicecache | 765.4 | 1,740.2 | 152.6 | 0.18 (below the resolution) | 14.2 | 1,573.3 | 156.8 / 165.4 | 161.1 | 23.7 (flag) | yes |
+| stock sccache 0.21.0 | 720.9 | 1,729.0 | 151.4 | 0.00 (below the resolution) | 53.4 | 1,524.1 | 201.1 / 168.6 | 184.8 | 23.7 (flag) | yes |
+
+- **Verdict: one pair cannot tell.** G for CPU is +0.7% (the band of "the gap was noise") and G for wall is +6.2% (between the bands); when the two G values are in different bands, this report gives "one pair cannot tell" (a reading fixed before the run), here with the load flag (mean loads 161.1 and 184.8, a difference of 23.7, more than 8).
+- The owner confirmed on 2026-12-27 that this verdict stays "one pair cannot tell" and that the load-flag rule (commit a941014) stays.
+- The CPU gap of the matrix (+20%) is not in this pair: of the +11.3 s that is left, the largest part is the compiler (+49.2 s, about 3% of the CPU of the child processes at different loads, which the profile cannot tie to slicecache code), and the server's own CPU goes the other way (−39.3 s).
+- The server's own CPU is lower with slicecache (14.2 s against 53.4 s), because 84% of the busy samples of stock sccache are in `key` (its preprocessor cache mode hashes the headers), so the release profile of stock sccache (`lto = true`, `codegen-units = 1`) does not make slicecache slower here.
+- For the wall time, the candidate is the cache write, which both servers complete before they send a result: summed over the 437 puts it takes 76.6 s with slicecache (71.8 s of it in `sync`, `File::sync_all` that waits in `fcntl`) against 0.5 s with stock sccache, and the `compile` stage sums are 2,598 s against 2,483 s (elapsed time over 4 parallel jobs, not CPU).
+- The sample split counts waits in `fcntl` as idle, not busy. In the slicecache sample, 2,245 samples wait in `fcntl` (the sync of the store and the commit of the redb index); before this rule they were 81% of the busy samples. The 514 busy samples that are left are: `other` 37.7%, `key` 27.8%, `sync` 20.0%, `store_write` 12.3% and `index` 2.1%. The shares of stock sccache do not change (2,928 busy samples, `key` 84%).
+- One pair on one Mac at loads of 157 to 201 (not a quiet machine) cannot separate these causes from the noise of the load.
+
+## Results: clang2rust warm hits
+
+One hit set ran on 2026-12-28 from 00:36 to 00:38 UTC (commit c1 of clang2rust, with the tests; 4 jobs at nice 15; rows in [profile/clang2rust.jsonl](profile/clang2rust.jsonl)).
+
+- **The set.** K = 64 outputs of the default build, taken at equal steps from the sorted list, with the owner's choice "sampled-fill". The fill built these 64 outputs into an empty store. In CMake with Ninja an object waits for the libraries that its target links, so the fill compiled 411 files (411 misses and 411 puts in 2 h, at load 148 to 262), not 64. The fill row is not a timed result. It keeps n = 64 and is not valid ("hits + misses != N - not_cached"), because the harness then set n to K.
+- **The gate time of the fill.** The gate got 20 minutes for the fill (the time of 64 compiles), but the fill ran 7,179 s (about 120 minutes) for 411 compiles. It ran from 14:36 to 16:36 local time, so it did not touch the quiet hours. The harness is fixed for later runs: `cmake-front.sh hits-fill` counts the cache compiles that `ninja -t commands` lists for the K outputs, uses that count as n of the row, and gives the gate the minutes scaled to that count.
+- **The hit set.** 64 hits and 0 misses. The row and its profile are valid. Wall 80.3 s, at load 303.6 before and 322.0 after (mean 312.8).
+- **Entry size.** The mean entry of the set is 16.6 MB, and the 90th percentile is 36.6 MB. The mean of the full build is 16.5 MB.
+- **Server time per hit.** 1.65 s (105.3 s for 64 hits): 1.45 s is in the children of the server, and 0.195 s is the CPU of the server itself. On a hit, the children are the preprocessor runs for the key. The matrix value is 1.23 s, from another run at 8 jobs.
+
+Table 1. Timed stages, mean per hit (elapsed time, from the stage records and the server log):
+
+| Stage | Source | Mean (ms) | 90th percentile (ms) |
+|---|---|---|---|
+| Key | `generate_hash_key`, with the preprocessor run | 2,715.8 | 3,928.0 |
+| Lookup | `lookup_us` | 0.02 | 0.03 |
+| Read pass 1 | `read_us`: the store reads all of the entry one time before the answer, so that a fault is a miss | 76.0 | 181.8 |
+| Read pass 2 | `body_us`: the store reads the entry again, one window at a time, while it sends the answer | 63.2 | 165.2 |
+| Unpack in sccache | `other`: the "Cache hit" time of sccache minus the get time of the daemon | not measured | not measured |
+| Output write | `extract`: sccache writes the object files of the hit | 13.5 | 32.1 |
+
+"Unpack in sccache" is not measured. The fork writes the "Cache hit in" time in whole milliseconds (cut), and the get time of the daemon is in microseconds. Their difference was 0 for most hits, and the earlier value (0.01 ms mean, 0.0 ms at the 90th percentile) came from the cut, not from the work. `profile-build` now leaves this stage out when the hit time has whole milliseconds, and counts these hits in `other_below_resolution` (64 here).
+
+Table 2. Sampled shares of the CPU of the server (one `sample` of the server, 15 s from 2 s after the start; 2,372 busy samples). These are shares of a sampling profile, not timed stages. A share times the read time gives only an estimate.
+
+| Part | Samples | Share of the store read region | Share of all busy samples |
+|---|---|---|---|
+| Store read region (all) | 1,756 | 100% | 74.0% |
+| Decode (zstd) | 684 | 39.0% | 28.8% |
+| Check (BLAKE3) | 356 | 20.3% | 15.0% |
+| IO (`read`, `pread`) | 203 | 11.6% | 8.6% |
+| Copy (`memcpy`, `memmove`) | 86 | 4.9% | 3.6% |
+| Other code in the store read (with 31 samples of allocation) | 427 | 24.3% | 18.0% |
+
+The other regions of the sample are `other` 10.4% (code outside the named regions, of which 80 samples are copies), `key` 10.0% (the key work inside the server), `extract` 5.5% (the output write) and `sync` 0.0% (1 sample). The split counts lock waits (`__psynch_mutexwait`) and waits in `fcntl` as idle: here 57 lock waits (in the store read) and 47 `fcntl` waits (in `other`, in `File::sync_all` under the shared folder of the store, not in a put). Before this rule they were 4% of the busy samples (2,476).
+
+Store write of the fill (411 puts, mean entry 24.9 MB, from the stage records of the fill row). This is the store side of a write, not the output write of a hit:
+
+| Per put | Mean (ms) | Median (ms) | 90th percentile (ms) |
+|---|---|---|---|
+| Store write (`write_us`) | 128.8 | 164.3 | 210.6 |
+| Sync (`sync_us`) | 799.8 | 182.8 | 1,851.9 |
+
+- The largest part of the server time of a hit is the preprocessor run for the key: 1.45 s of the 1.65 s per hit is the CPU of its child processes.
+- The server itself uses 0.195 s of CPU per hit, and 74% of its busy samples are in the store read.
+- In the store read, decode (zstd) is the largest part (39%), then check (BLAKE3, 20%), and then IO (12%); copies are small (5%).
+- The store reads each entry two times (read pass 1 and 2), 139 ms per hit together (elapsed, at load 313), and the output write takes 14 ms.
+- So a faster read path can save at most about 0.15 s of the 1.65 s; the key is the large part.
+
+## Results: Rust warm build of SliceFS
+
+One warm build ran on 2026-12-28 from 01:00 to 01:02 UTC (SliceFS `v2.8.2`, commit `94e990e0`; `cargo build --locked --workspace --all-targets`, no tests; Rust 1.100.1; 4 jobs at nice 15; rows in [profile/slicefs.jsonl](profile/slicefs.jsonl)). The fill was one cold build just before it (00:39 to 00:59 UTC, 494 misses, wall 1,231 s, at load 358.6 before and 198.2 after). The cold row is kept as a cold profile.
+
+- **Hits.** 494 hits and 0 misses (25 calls not cacheable). The row and its profile are valid. Wall 123.3 s, at load 198.7 before and 270.6 after (mean 234.7). The server log also has 2 compile probes of build scripts (`proc-macro2` and `thiserror`, which test a compiler feature) that failed; sccache counts them as failed compiles, not as misses, and the store does not keep them.
+- **Fewer entries than the matrix.** The matrix warm row has 565 hits from 597 calls; here there are 494 hits from 526 calls, with almost the same entry bytes (3,842 MB against 3,845 MB). The 71 calls that are missing are most likely the C compiles of the `cc` crate: `cc` sends C compiles through `RUSTC_WRAPPER` only when the file name of the wrapper is `sccache` (`cc` 1.2.58, `VALID_WRAPPERS`), and in profile mode the wrapper is `client-time.sh`. So in this run the C files of the build scripts compiled with no cache, and the matrix mean per hit also holds 71 small C hits.
+- **Server time per hit.** 0.49 s (240.9 s for 494 hits): 0.27 s is in the children of the server, and 0.22 s is the CPU of the server itself. The matrix value is 0.33 s, at a load of about 30 and with the 71 C hits, so the two values are not the same measure.
+- **Compiler CPU of the warm build.** 132.1 s, the CPU of the children of the server. It holds the dep-info and file-names rustc runs of the hits, and also the rustc runs of the 25 calls that sccache does not cache (13 of them compile proc-macro crates) and of the 2 probes. The rows do not split this CPU by kind.
+- **Dep-info reused.** 0 of 494 hits.
+
+Mean per hit (elapsed time, from the server log and the stage records):
+
+| Stage | Source | n | Mean (ms) | 90th percentile (ms) |
+|---|---|---|---|---|
+| Dep-info run | rustc `--emit=dep-info` | 492 | 268.4 | 461.4 |
+| File-names run | rustc `--print file-names` | 489 | 91.6 | 126.5 |
+| Extern hashing | the hashes of the extern crates | 483 | 34.3 | 88.1 |
+| Source hashing | the hashes of the source files | 492 | 0.7 | 1.0 |
+| `generate_hash_key` in total | the key | 492 | 273.1 | 464.0 |
+| Lookup | `lookup_us` | 482 | 0.03 | 0.03 |
+| Read, both passes | `read_us` + `body_us` of each record | 494 | 60.1 | 141.4 |
+| Unpack in sccache | `other` | 0 | not measured | not measured |
+| Output write | `extract`: sccache writes the outputs of the hit | 493 | 8.6 | 15.7 |
+
+"Unpack in sccache" is not measured, for the same cause as in the clang2rust table: the hit time has whole milliseconds. The earlier value (3.2 ms mean, 4.2 ms at the 90th percentile, 482 hits) had a cut of up to 1 ms in each hit.
+
+The sampled shares of the server itself (one `sample`, 30 s from 10 s after the start; shares of a sampling profile, not timed stages) are: store read 38.3%, `key` 31.7%, `other` 21.2%, `extract` 8.7% and `index` 0.1% of 2,101 busy samples. The split counts 863 lock waits (`__psynch_mutexwait`) and 77 samples in `fcntl` (76 of them in `File::sync_all`) as idle; before this rule they were busy samples, almost all in `other` (then 45% of 3,041 busy samples). 281 samples in `other` and `key` start the rustc runs (`posix_spawn`).
+
+- The largest part of a Rust hit is the dep-info rustc run: 268 ms of the 273 ms of the key.
+- The Rust stages of the key run at the same time (`try_join!`), so the dep-info run, the file-names run and the extern hashing (268, 92 and 34 ms) do not add up to the key time; the key waits for the longest stage.
+- The store time is small next to the key: the two read passes take 60 ms per hit, and the output write takes 9 ms.
+- The children of the server (the rustc runs that it starts) use 0.27 s of the 0.49 s of server time per hit.
+- At this load (mean 234.7) the key takes 273 ms per hit, and the research value of about 80 ms in `generate_hash_key` comes from another run at another load, so this run does not show if the time of the key changed.
+
+## Known limit of these runs
+
+In profile mode the `cc` crate does not send C compiles through the wrapper, because the file name of the wrapper is `client-time.sh`, not `sccache`. This is the most likely cause of 494 hits in the SliceFS warm build against 565 in the matrix, and the time per hit in this report is not the same measure as the time per hit in the matrix.
+
+The harness is fixed for later runs: `rust-matrix.sh` now uses a link named `sccache` to `client-time.sh` (`RAW/bin/sccache`) as `RUSTC_WRAPPER`. The SliceFS build was not run again, so the numbers above keep this limit.

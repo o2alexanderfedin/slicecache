@@ -9,7 +9,9 @@ use slicecache_api::{
     BlobReader, BlobWriter, Cache, ChunkId, ChunkStore, Chunker, Collection, EntryKey, Namespace,
     Result, Root, Volume,
 };
-use slicecache_core::{AskAllPeers, Chunkers, Engine, Limits, MemIndex, MemTransport, Parts};
+use slicecache_core::{
+    AskAllPeers, Chunkers, Durability, Engine, Limits, MemIndex, MemPendingLog, MemTransport, Parts,
+};
 use slicecache_store_slicefs::{FastCdcChunker, SliceStore};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -30,6 +32,10 @@ impl ChunkStore for SlowToFail {
 
     fn sync(&self) -> Result<u64> {
         self.store.sync()
+    }
+
+    fn epoch(&self) -> u64 {
+        self.store.epoch()
     }
 
     fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>> {
@@ -88,10 +94,13 @@ async fn a_slow_get_does_not_remove_an_entry_that_was_stored_again() {
             transport,
             clock: opened.clock.clone(),
             eviction: None,
+            timings: None,
+            pending_log: Arc::new(MemPendingLog::default()),
         };
         let limits = Limits {
             max_entry_bytes: u64::MAX,
             commit_wait: Duration::ZERO,
+            durability: Durability::Immediate,
         };
         (Engine::start(parts, limits), store)
     };

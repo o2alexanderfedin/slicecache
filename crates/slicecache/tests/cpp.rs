@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::cpp::{CppSandbox, copy_tree, holds, prefix_maps, required, warm_up};
+use common::cpp::{
+    CppSandbox, connects, copy_tree, holds, prefix_maps, required, wait_for_listener, warm_up,
+};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -91,10 +93,6 @@ fn a_compile_never_reaches_another_sccache() {
     cache.wait_for("puts", 1);
     assert!(!other.exists());
     assert!(!cache.path("sccache-dir").exists());
-}
-
-fn connects(socket: &Path) -> bool {
-    std::os::unix::net::UnixStream::connect(socket).is_ok()
 }
 
 #[test]
@@ -195,6 +193,7 @@ fn ccache_stays_in_the_sandbox() {
 
 /// `sccache cc <args>` in `cwd`, with more variables for this compile only. It must pass.
 fn compile_with(cache: &CppSandbox, cwd: &Path, args: &[&str], env: &[(&str, &str)]) {
+    cache.ready("cc", cwd, env);
     let mut c = cache.command(env!("CARGO_BIN_EXE_sccache"), cwd);
     c.arg("cc").args(args).envs(env.iter().copied());
     let out = c.output().unwrap();
@@ -335,6 +334,25 @@ fn a_tree_without_git_uses_the_override() {
     names_none_of(&object, &one);
 }
 
+/// `project_root` of the config file, with `~/`, is the root of a tree with no `.git`, and the
+/// variable wins over it: the second clone hits only when both are used.
+#[test]
+fn the_project_root_of_the_config_file_is_read_and_the_variable_wins() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("home/one"), cache.path("home/two"));
+    out_of_tree_clone(&one, false);
+    out_of_tree_clone(&two, false);
+    let config = "project_root = \"~/one/proj\"\n";
+    std::fs::write(cache.path("config.toml"), config).unwrap();
+    build_out_of_tree(&cache, &one, &[]);
+    cache.wait_for("puts", 1);
+    let root = text(&two.join("proj"));
+    let object = build_out_of_tree(&cache, &two, &[("SLICECACHE_PROJECT_ROOT", &root)]);
+    cache.wait_for("hits", 1);
+    assert!(holds(&object, "./src/w.c"));
+    names_none_of(&object, &one);
+}
+
 /// A clone `<clone>/proj` (with `.git`) whose `src/u.c` includes a header of a dependency
 /// outside the project, `<clone>/dep/include/dep.h`. The header names its own path.
 fn clone_with_outside_dep(clone: &Path) {
@@ -382,6 +400,31 @@ fn an_extra_root_shares_a_dependency_at_another_path() {
     let object = build(&two, true);
     assert_eq!(cache.wait_for("hits", 1)["puts"], 3);
     // The header path is relative to the extra root (clang writes `include/dep.h`).
+    assert!(holds(&object, "include/dep.h"));
+    names_none_of(&object, &one);
+    names_none_of(&object, &two.join("dep"));
+}
+
+/// `extra_roots` of the config file, with `~/`, works as the variable: each machine (here each
+/// clone) lists its own path of the dependency, and the second clone hits.
+#[test]
+fn the_extra_roots_of_the_config_file_share_a_dependency_at_another_path() {
+    let cache = CppSandbox::new();
+    let (one, two) = (cache.path("home/one"), cache.path("home/other/two"));
+    clone_with_outside_dep(&one);
+    clone_with_outside_dep(&two);
+    let build = |clone: &Path, dep: &str| {
+        let config = format!("extra_roots = [\"~/{dep}\"]\n");
+        std::fs::write(cache.path("config.toml"), config).unwrap();
+        let include = format!("-I{}/include", text(&clone.join("dep")));
+        let args = ["-g", &include, "-c", "src/u.c", "-o", "u.o"];
+        compile_with(&cache, &clone.join("proj"), &args, &[]);
+        std::fs::read(clone.join("proj/u.o")).unwrap()
+    };
+    build(&one, "one/dep");
+    cache.wait_for("puts", 1);
+    let object = build(&two, "other/two/dep");
+    cache.wait_for("hits", 1);
     assert!(holds(&object, "include/dep.h"));
     names_none_of(&object, &one);
     names_none_of(&object, &two.join("dep"));
@@ -574,6 +617,7 @@ fn ninja_flow(cache: &CppSandbox, before: u64, env: &[(&str, &str)]) -> PathBuf 
             env!("CARGO_BIN_EXE_sccache"),
         );
         std::fs::write(build.join("build.ninja"), ninja).unwrap();
+        cache.ready("cc", &build, env);
         let mut c = cache.command("ninja", &build);
         let out = c.envs(env.iter().copied()).output().unwrap();
         assert!(
@@ -601,6 +645,7 @@ fn make_flow(cache: &CppSandbox, before: u64, env: &[(&str, &str)]) -> PathBuf {
     std::fs::write(one.join("Makefile"), makefile).unwrap();
     copy_tree(&one, &two);
     for clone in [&one, &two] {
+        cache.ready("cc", clone, env);
         let mut c = cache.command("make", clone);
         let out = c.envs(env.iter().copied()).output().unwrap();
         assert!(
@@ -665,9 +710,14 @@ fn direct_mode_stays_off() {
 /// checks. Under load (three copies of this test binary at once) it lost each put until a
 /// server that loses the socket stopped opening the store. The tests that fail every time are
 /// `a_server_that_loses_the_socket_never_opens_the_store` and the tests in `late_cache.rs`.
+///
+/// A client stops waiting for the start of its server after `server_startup_timeout_ms` (10
+/// s) and then compiles without the cache, by design. A busy machine can make the start longer
+/// (load 550: 12 to 19 s). So the test counts only the compiles that reached the server.
 #[test]
 fn a_parallel_build_from_a_cold_start_stores_each_entry() {
     const FILES: usize = 16;
+    const SLOW_START: &str = "compiling locally instead: Timed out waiting for server startup";
     let cache = CppSandbox::new();
     let root = cache.path("p");
     std::fs::create_dir_all(root.join(".git")).unwrap();
@@ -681,18 +731,89 @@ fn a_parallel_build_from_a_cold_start_stores_each_entry() {
             c.spawn().unwrap()
         })
         .collect();
+    let mut reached = 0;
     for compile in compiles {
         let out = compile.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        if !stderr.contains(SLOW_START) {
+            assert!(!stderr.contains("compiling locally instead"), "{stderr}");
+            reached += 1;
+        }
     }
-    cache.wait_for("puts", FILES as u64);
+    cache.wait_for("puts", reached);
     let shown = cache.show_stats();
     let errors = shown.lines().find(|l| l.starts_with("Cache write errors"));
     assert!(errors.unwrap().ends_with(" 0"), "{shown}");
+}
+
+/// The client of a compile waits `server_startup_timeout_ms` (10 s) for the start notice of the
+/// server that it starts, and on a busy machine the start can take longer. The server must then
+/// go on, so that the next compiles reach it. With 1 ms the client always stops waiting first.
+/// Before, the server ended when it could not send its notice: each compile started a server
+/// that ended, compiled without the cache, and no put came ('Compile requests 0', 'puts is not
+/// N' under load).
+#[test]
+fn a_server_whose_start_notice_is_late_serves_the_next_compiles() {
+    let cache = CppSandbox::new();
+    cache.first_compile_starts_the_server();
+    std::fs::write(
+        cache.path("sccache.conf"),
+        "server_startup_timeout_ms = 1\n",
+    )
+    .unwrap();
+    let root = cache.path("p");
+    std::fs::create_dir_all(&root).unwrap();
+    for name in ["a", "b"] {
+        let text = format!("int {name}(void) {{ return 1; }}\n");
+        std::fs::write(root.join(format!("{name}.c")), text).unwrap();
+    }
+    // Its client can give up before the server listens: then it compiles without the cache.
+    cache.cc(&root, "cc", &["-c", "a.c", "-o", "a.o"]);
+    let daemon = cache.store().join("daemon.sock");
+    wait_for_listener(&daemon, Duration::from_secs(120), "no server has the store");
+    cache.cc(&root, "cc", &["-c", "b.c", "-o", "b.o"]);
+    cache.wait_at_least("puts", 1);
+}
+
+/// Our `sccache` under another name wraps the program of that name that comes next on PATH.
+/// With no such program, it is sccache: else it would send a compile of itself to the server,
+/// and each probe of the server would run it again, with no end.
+#[test]
+fn sccache_under_another_name_with_no_such_program_is_sccache() {
+    let mut cache = CppSandbox::new();
+    // If it takes itself for a compiler, it must fail and not compile locally, which would
+    // start it again.
+    cache.env("SCCACHE_IGNORE_SERVER_IO_ERROR", "0");
+    let link = cache.path("bin/sccache1");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_sccache"), &link).unwrap();
+    warm_up(Path::new(env!("CARGO_BIN_EXE_sccache")));
+    let mut child = cache
+        .command(&link, &cache.path(""))
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(120) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("sccache1 --version runs after 120 s");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{stderr}");
+    assert!(stdout.starts_with("sccache "), "{stdout}");
+    assert!(!cache.server_socket().exists(), "a server started");
 }
 
 /// A server that cannot have the socket, because another server has it, must not open the

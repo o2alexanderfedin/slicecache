@@ -86,22 +86,50 @@ A flag wins over a variable, a variable wins over the config file, and the confi
 
 | Setting | Flag | Variable | Key in the file | Default |
 |---|---|---|---|---|
-| Config file | `--config FILE` | `SLICECACHE_CONFIG` | - | `$XDG_CONFIG_HOME/slicecache/config.toml`, or `~/.config/slicecache/config.toml` |
+| Config file | `--config FILE` | `SLICECACHE_CONFIG` | none, because it names the file | `$XDG_CONFIG_HOME/slicecache/config.toml`, or `~/.config/slicecache/config.toml` |
 | Store folder | `--store DIR` | `SLICECACHE_STORE` | `store` | macOS: `~/Library/Caches/slicecache`. Other systems: `$XDG_CACHE_HOME/slicecache`, or `~/.cache/slicecache` |
 | Socket | `--socket PATH` | `SLICECACHE_SOCKET` | `socket` | `daemon.sock` in the store folder |
 | Largest entry in bytes | `--max-entry-bytes N` | `SLICECACHE_MAX_ENTRY_BYTES` | `max_entry_bytes` | 1073741824 (1 GiB) |
 | Disk space of the cache in bytes; 0 is no limit (but the cache always keeps some disk space free, see below) | `--max-store-bytes N` | `SLICECACHE_MAX_STORE_BYTES` | `max_store_bytes` | auto: 25% of the space that the cache can have (what it uses and what is free on its disk), at least 10 GiB and at most 200 GiB |
-| Group key | none, because other users can see flags | `SLICECACHE_GROUP_KEY` | `group_key` | none: share nothing |
-| List of machines | `--peers HOST:PORT,...` | `SLICECACHE_PEERS` | `peers` | empty |
+| Group key: 64 hex characters, from `openssl rand -hex 32` | none, because other users can see the flags of a process | `SLICECACHE_GROUP_KEY` | `group_key` | none: share nothing |
+| List of machines | `--peers HOST:PORT,...` | `SLICECACHE_PEERS` | `peers` | none |
 | Port for other machines (UDP and TCP) | `--peer-port PORT` | `SLICECACHE_PEER_PORT` | `peer_port` | any free port |
 | Find machines in the local network | `--mdns BOOL` | `SLICECACHE_MDNS` | `mdns` | `true` |
+| Stage times, one JSON line per get and put (for measurement) | `--timings FILE` | `SLICECACHE_TIMINGS` | `timings` | none: off |
+| Sync mode: `lazy` answers a put before its disk sync, `immediate` after it ([durability](durability.md)) | `--durability MODE` | `SLICECACHE_DURABILITY` | `durability` | `lazy` |
+| Lazy mode: the longest time in milliseconds from the first put of a batch to its sync | `--sync-interval-ms MS` | `SLICECACHE_SYNC_INTERVAL_MS` | `sync_interval_ms` | 1000 |
+| Lazy mode: a batch syncs at once when this many puts wait for it | `--sync-max-pending N` | `SLICECACHE_SYNC_MAX_PENDING` | `sync_max_pending` | 256 |
+| C/C++: the project root of a compile, when it holds the source (for a tree with no `.git`, see [C and C++ builds](cpp.md#paths-in-objects-and-debug-info)). The key in the file applies to every project of the user | none, because sccache reads it at each compile, from the environment of the build or the config file | `SLICECACHE_PROJECT_ROOT` | `project_root` | the nearest folder with `.git` above the source, else the folder of the compile |
+| C/C++: more folders that each compile treats as the project root ([a dependency outside the project](cpp.md#a-dependency-outside-the-project)). The variable has `:` between them; the key in the file is a list | none, because sccache reads it at each compile, from the environment of the build or the config file | `SLICECACHE_EXTRA_ROOTS` | `extra_roots` | none |
+
+`slicecache --help` and the help of each subcommand show the same settings. The `slicecache` program and the `sccache` server read the same config file. The settings of the sccache server come from its environment and the config file when it starts; to use new values, stop it with `~/.local/share/slicecache/bin/sccache --stop-server`, and the next build starts it again. The two C/C++ roots are different: `sccache` reads them at each compile, so a new value applies at the next compile.
+
+A variable for a C/C++ root wins also when its value is empty. Thus `SLICECACHE_EXTRA_ROOTS=` switches off the `extra_roots` of the file for one build.
+
+The `sccache` of slicecache sets some settings of sccache. A value that you set wins:
+
+| Variable of sccache | Value that slicecache sets |
+|---|---|
+| `SCCACHE_BASEDIRS` | the folder of each compile, so that other folders share entries |
+| `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS` | all variables except `OUT_DIR`: their values stay in the key |
+| `SCCACHE_C_CUSTOM_CACHE_BUSTER` | C/C++ with no project root: your value, then the folders of the compile, so that other folders do not share the entry |
+| `SCCACHE_CACHE_LINKED` | `1`: cache test programs and other programs (sccache does this only on macOS) |
+| `SCCACHE_IGNORE_SERVER_IO_ERROR` | `1`: compile without the cache when there is no server |
+| `SCCACHE_IDLE_TIMEOUT` | `0` with a group key, and for a server that the ccache helper starts: the server does not end |
+
+It ignores `SCCACHE_SERVER_UDS` and `SCCACHE_SERVER_PORT`, because it has its own server.
+
+The timings file gets one line per request: the stage times in microseconds, the entry length and the hex key. It holds no file contents, and it grows with each request, so set it only for a measurement. See [the profile method](measurements/profile.md) for the fields.
 
 The config file is TOML. A path in it must be absolute, or start with `~/` for the home folder of the user. So one file can serve all users:
 
 ```toml
 store = "~/slicecache-store"
 max_entry_bytes = 500000000
+extra_roots = ["~/src/googletest"]
 ```
+
+A `project_root` in the file applies to every project of the user: each compile with its source in that folder gets it as the root, also when a `.git` is below it. Thus a `project_root` of `~/work` makes two clones in `~/work` different projects, and they do not share. Set it only for a folder that holds one project with no `.git`.
 
 `put`, `get` and `stats` need the same store or socket setting as the daemon, or they do not find it.
 
@@ -115,6 +143,7 @@ max_entry_bytes = 500000000
 - If the cache is already over the limit, for example after you set a lower one, it stays over it until the removal ends.
 - The cache also keeps disk space free for other programs: 10 GiB, or 10% of the disk if that is less. When less is free, the cache removes entries as it does over the limit, but a cache below 1 GiB stays as it is. This is always on, also with no limit.
 - Builds go on during a removal. An entry that a build stores at the moment when it begins can be lost, and is a miss the next time.
+- The sync mode is lazy by default on each system (`--durability immediate` keeps each put waiting for its sync). In lazy mode a get finds a new entry at once, and the entry is on the disk after the sync of its batch or after a graceful stop. A SIGKILL, a crash or a power loss can lose the last batch: those entries are misses, never wrong bytes. See [Durability](durability.md).
 - You can delete the store folder when the daemon does not run. You lose only the cache.
 - Do not copy the store folder to another machine. It has the key that identifies this machine (`peer.key`), and two machines with the same one do not connect.
 - Use a new folder for the store; the daemon makes it. It refuses a folder that other users can open, and a folder that has other files and is not a slicecache store.

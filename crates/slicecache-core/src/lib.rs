@@ -16,11 +16,12 @@ mod virtual_clock;
 
 pub use clock::SystemClock;
 pub use commit::GroupCommit;
-pub use engine::{Chunkers, Engine, Limits, Parts};
+pub use engine::{Chunkers, Durability, Engine, Limits, Parts};
 pub use evict::{BLIND_FOR, CHECK_EVERY, KEEP_FOR, LruLimit, SizeLimit};
 pub use fetch::{COPY_WAIT, FIND_WAIT, REST};
 pub use mem::{
-    FixedChunker, MemClient, MemDiscovery, MemFrontend, MemIndex, MemStore, MemTransport,
+    FixedChunker, MemClient, MemDiscovery, MemFrontend, MemIndex, MemPendingLog, MemStore,
+    MemTimings, MemTransport,
 };
 pub use peers::AskAllPeers;
 pub use virtual_clock::VirtualClock;
