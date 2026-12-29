@@ -183,8 +183,8 @@ fn direct_entries_stay_local() {
     let own = get_in(&sandbox, &a.client, "sccache-direct", "k1");
     assert!(own == Some(direct), "A does not have its own direct entry");
 
-    // The proofs of the group were sent and read before both daemons counted one peer, so
-    // after that only a request moves bytes.
+    // The proofs of the group also count as received bytes. Each daemon counts the other as a
+    // peer after a proof, and A's puts and get ran since then, so only a request moves bytes now.
     let before = number(&b.client, "bytes_received");
     let got = get_in(&sandbox, &b.client, "sccache-direct", "k1");
     assert!(got.is_none(), "B got the direct entry from A");
