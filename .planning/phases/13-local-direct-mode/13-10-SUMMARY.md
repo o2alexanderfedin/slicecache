@@ -120,7 +120,7 @@ The fork commits are on `origin/slicecache-linked`, pushed fast-forward from `3b
 - `cargo fmt --all --check`: clean. `cargo clippy --workspace --all-targets -- -D warnings`: exit 0 (the fork's 11 old warnings in cache.rs, storage.rs, rust.rs and lru_disk_cache, none in a changed line).
 - Suites (macOS, Apple clang; Linux, GCC 13.3 in `alexs-ci/rust:latest`): direct_verify 3, direct 2, direct_key 5 (Linux 4: one Clang-only case skips), direct_depfile 8, direct_rules 7, direct_text 6, direct_shadow 17, direct_probe 15, cpp 28, cpp_faults 9, stats 4, help 1, config 13, peers 5: all pass on both.
 - Full workspace `cargo test --workspace`: macOS 61 result lines, 768 passed, 0 failed, 1 ignored; Linux (`--no-fail-fast`) 61 result lines, 754 passed, 0 failed, 1 ignored. The ignored test is the old `#[ignore]` in slicecache-net-libp2p tests/node.rs. No test server of the runs was left.
-- **Linux container note.** The first Linux run started the container with `--entrypoint sleep` and no init. Then `cpp_faults::a_server_killed_during_a_parallel_build_does_not_stop_it` failed ("the compiles do not end after 60s"): the test kills the server with `kill -9`, its compiles become orphans of PID 1, and `sleep` as PID 1 does not reap them, so `ps -p` still listed them as zombies (`ZN sccache`, `ZN sleep` in the container). Root cause: the test environment, not the code. With `docker run --init` (PID 1 `docker-init`, as on a real system and a CI runner) the test passes, and the full Linux run above is that run.
+- **Linux container note.** The first Linux run started the container with `--entrypoint sleep` and no init. Then `cpp_faults::a_server_killed_during_a_parallel_build_does_not_stop_it` failed ("the compiles do not end after 60s"): the test kills the server with `kill -9`, its compiles become orphans of PID 1, and `sleep` as PID 1 does not reap them, so `ps -p` still listed them as zombies (`ZN sccache`, `ZN sleep` in the container). Root cause: the test environment, not the code. With `docker run --init` (PID 1 `docker-init`, which reaps orphans as the init of a real system does) the test passes, and the full Linux run above is that run.
 
 ## Deviations from Plan
 
@@ -134,6 +134,7 @@ The fork commits are on `origin/slicecache-linked`, pushed fast-forward from `3b
 **2. [Rule 2 - Correctness] A failed preprocessor for a found entry is a mismatch**
 - **Issue:** with verify on, a found entry whose preprocessor run fails (a `ProcessError`) records no outcome, and the wrong entry would stay.
 - **Fix:** `VerifyMismatch`, the removal and a warning. A spawn failure (no `ProcessError`) is not counted.
+- **For the owner (phase 16 waits for zero mismatches):** a preprocessor that fails for a reason other than the entry (for example a killed compiler process) also counts as a mismatch. This path returns no hash result, so it counts in `slicecache stats` only, not in `sccache --show-stats`; the same holds for a verified compile that ends with no cache result (compile failed, not cached). So the verify counts of `sccache --show-stats` can be lower than those of `slicecache stats`, which are the ones to read.
 - **Test:** fork `verify_counts_a_failed_preprocessor_as_a_mismatch`.
 
 **3. [Rule 2 - Correctness] A remove drops the pending entries of its key**
@@ -156,7 +157,7 @@ The fork commits are on `origin/slicecache-linked`, pushed fast-forward from `3b
 - **The test commits** hold the tests together with the code; the red runs above were made before the code.
 - **A tombstone that a full writer queue drops** is a warning only. The wrong entry stays until the next verify of it, which counts another mismatch, so the signal is not lost.
 - **The warning** is a `warn!` of the server; sccache writes logs only with `SCCACHE_LOG` set (docs/cpp.md says so).
-- **Acceptance grep `fn explain` in preprocessor_cache.rs gives 2, not 1:** the plan's own test name `explain_names_the_changed_input` starts with the same text. The method is defined once. The test keeps the plan's name.
+- **Acceptance grep `fn explain` in preprocessor_cache.rs gives 2, not 1:** the plan's own test name `explain_names_the_changed_input` starts with the same text. The method is defined once. The test keeps the plan's name; 13-01 moved its test for the same kind of grep, but here the test needs the private helpers of the preprocessor_cache test module, and a move would only serve the grep.
 - **Found, not fixed (out of scope):** the fork's `impl AddAssign for ServerStats` does not add `direct_cache_hits` and `direct_cache_misses` (upstream code). Added to deferred-items.md.
 
 ## Known Stubs

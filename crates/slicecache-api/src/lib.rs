@@ -486,7 +486,8 @@ pub struct Stats {
     pub direct_dropped: u64,
     /// Since the start: C/C++ compiles whose direct entry gave the result (sccache server
     /// only). Each compile with direct mode on counts in one of `direct_hits` and the four
-    /// `direct_misses_*`.
+    /// `direct_misses_*`; with verify mode on, a found entry counts in `verify_checks` instead
+    /// of `direct_hits`.
     #[serde(default)]
     pub direct_hits: u64,
     /// Since the start: C/C++ compiles that found no direct entry, or one that cannot be read.

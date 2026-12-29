@@ -196,7 +196,7 @@ A directive line is a line (lines joined over a backslash at the end) whose firs
 
 Some rules can also stop a compile after the preprocessor ran: then the compile writes no direct entry. For example, a header that changed during the compile (rule `too_new`), a path of the project left in the preprocessed text (rule `basedir_in_text`), a `-D` value with a path that goes into the key as written (rule `path_define`), or an assembler directive that reads a file (rule `incbin`): `.incbin` followed by anything but `(` (a blank, a tab or a quote), or `.include` with a file name, in the preprocessed text of an assembler file or in inline `asm`.
 
-To see why compiles do not use direct mode, run `slicecache stats`. Each compile with direct mode on counts one time in `direct hits` or in one of the `direct misses` lines: no entry, changed (a header changed), not allowed (a rule said no before the lookup), or fault. The lines `direct not allowed: <rule>` count each refusal by its rule. `slicecache stats --json` has the same numbers, with the rule counts in `direct_not_allowed`.
+To see why compiles do not use direct mode, run `slicecache stats`. Each compile with direct mode on counts one time in `direct hits` or in one of the `direct misses` lines: no entry, changed (a header changed), not allowed (a rule said no before the lookup), or fault. With [verify mode](#verify-mode) on, a compile that finds its entry counts in `direct verify checks` instead of `direct hits`. The lines `direct not allowed: <rule>` count each refusal by its rule. `slicecache stats --json` has the same numbers, with the rule counts in `direct_not_allowed`.
 
 ### What the direct key holds
 
