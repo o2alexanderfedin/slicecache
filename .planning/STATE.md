@@ -4,17 +4,17 @@ milestone: v1.2
 milestone_name: Speed
 current_phase: 13
 current_phase_name: Local Direct Mode
-status: executing
-stopped_at: Completed 13-09-PLAN.md
-last_updated: "2026-12-29T13:20:59.220Z"
+status: verifying
+stopped_at: Completed 13-10-PLAN.md
+last_updated: "2026-12-29T14:28:32.104Z"
 last_activity: 2026-12-28
 last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: 106c5854999a016fc81472d4f8a788fc38a99a6a
+state_head: ba2064f9bc7e2777e92926e0466b67f62c523868
 progress:
   total_phases: 7
   completed_phases: 2
   total_plans: 25
-  completed_plans: 24
+  completed_plans: 25
   percent: 29
 ---
 
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 
 Phase: 13 of 17 (Local Direct Mode)
 Plan: 11 of 11
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-28 — Phase 12 complete, transitioned to Phase 13
 
 Progress: [███░░░░░░░] 29%
@@ -99,6 +99,7 @@ Progress: [███░░░░░░░] 29%
 | Phase 13 P11 | 45 min | 2 tasks | 12 files |
 | Phase 13 P08 | 3h | 2 tasks | 10 files |
 | Phase 13 P09 | 6h | 2 tasks | 14 files |
+| Phase 13 P10 | 65min | 3 tasks | 22 files |
 
 ## Accumulated Context
 
@@ -190,6 +191,9 @@ From v1.0:
 - [Phase 13]: 13-09: an angle probe in a #define body is recorded only when no identifier of its name can be a macro (parameters, #define names, -D/-U names, -dM predefined macros); quoted, include_next, alias and pasted probe names are rule probe
 - [Phase 13]: 13-09: computed includes are read from -dI lines; their digest goes into the result key
 - [Phase 13]: 13-09: a header build (PCH) preprocesses with -dD so a macro edit changes the key (bug also in 0.6.0, GCC PCH normal mode)
+- [Phase 13]: Verify mode checks every found direct entry (D-02): the compile uses the key of the preprocessor output; verify_direct reaches the fork only with direct_mode on
+- [Phase 13]: A verify mismatch removes the direct entry with a one-byte tombstone on the ordered writer (the store has no delete), before the new entry; a remove also drops pending entries of its key
+- [Phase 13]: A failed preprocessor for a found entry counts as a verify mismatch; DirectCacheType::Verified { mismatch } is neither a direct hit nor a direct miss in sccache --show-stats
 
 ### Pending Todos
 
@@ -224,8 +228,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-29T13:20:58.790Z
-Stopped at: Completed 13-09-PLAN.md
+Last session: 2026-12-29T14:28:31.474Z
+Stopped at: Completed 13-10-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
