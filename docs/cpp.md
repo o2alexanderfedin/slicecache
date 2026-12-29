@@ -182,9 +182,18 @@ One check decides for each compile if it can use direct mode. When the check say
   - `-Xpreprocessor`, `-Wp,…`, `-MG`, `-H`, `-save-temps`, `-ivfsoverlay`, `--embed-dir`, `-iprefix`, `-iwithprefix…`, `-iwithsysroot`, `-gcc-toolchain`, framework folders (`-F`, `-iframework`), a header map (a `.hmap` file given to `-I`, `-iquote`, `-isystem` or `-idirafter`) and an argument file (`@file`).
 - **A precompiled header next to an `-include` file** (rule `pch`). For `-include cfg.h`, GCC and Clang can read `cfg.h.pch` or `cfg.h.gch` instead of `cfg.h`, and the preprocessed text does not name that file.
 - **A time macro in an argument** (rule `time_macro`), for example `-DSTAMP=__TIME__`. `__TIME__`, `__DATE__` and `__TIMESTAMP__` change with the clock, so a stored result cannot be right.
+- **`__has_include` or `__has_embed` in an argument**, for example `-DHAS_A=__has_include(<a.h>)` (rule `probe`, or `embed` for `__has_embed`). The scan of the source sees only the name of such a macro.
 - **Other compilers.** Direct mode is for GCC and Clang only.
 
-Some rules can also stop a compile after the preprocessor ran: then the compile writes no direct entry. For example, a header that changed during the compile (rule `too_new`), a path of the project left in the preprocessed text (rule `basedir_in_text`), or a `-D` value with a path that goes into the key as written (rule `path_define`).
+The text of the source and of each header (system headers too) is scanned for what the preprocessed text does not show. Each of these keeps the compile from direct mode:
+
+- **A time macro** (rule `time_macro`): `__TIME__`, `__DATE__` or `__TIMESTAMP__` anywhere in the file, also in a comment. There is no setting to allow them.
+- **`#embed` or `__has_embed`** on a directive line (rule `embed`). The preprocessed text holds the data as numbers and does not name the data file, so a direct hit would keep the old data after the file changes. Only a directive counts: a comment such as `/// handles #embed directives` keeps direct mode.
+- **A `__has_include` or `__has_include_next` whose name a macro makes** (rule `probe`), for example `#define HDR <opt.h>` and then `#if __has_include(HDR)`. A probe leaves no trace in the preprocessed text, so the answer cannot be checked on a hit. A probe with a literal name (`__has_include(<a.h>)`) keeps direct mode. `#define __has_include(x) 0`, `#ifdef __has_include` and `defined(__has_include)` are not probes.
+
+A directive line is a line (lines joined over a backslash at the end) whose first token is `#`, after blanks and comments. The rules for the source refuse before the lookup; the rules for a header refuse the entry after the preprocessor ran.
+
+Some rules can also stop a compile after the preprocessor ran: then the compile writes no direct entry. For example, a header that changed during the compile (rule `too_new`), a path of the project left in the preprocessed text (rule `basedir_in_text`), a `-D` value with a path that goes into the key as written (rule `path_define`), or an assembler directive that reads a file (rule `incbin`): `.incbin` followed by anything but `(` (a blank, a tab or a quote), or `.include` with a file name, in the preprocessed text of an assembler file or in inline `asm`.
 
 To see why compiles do not use direct mode, run `slicecache stats`. Each compile with direct mode on counts one time in `direct hits` or in one of the `direct misses` lines: no entry, changed (a header changed), not allowed (a rule said no before the lookup), or fault. The lines `direct not allowed: <rule>` count each refusal by its rule. `slicecache stats --json` has the same numbers, with the rule counts in `direct_not_allowed`.
 
