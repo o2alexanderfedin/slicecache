@@ -896,3 +896,87 @@ pub fn text_count(cache: &CppSandbox, label: &str) -> Option<u64> {
     let line = text.lines().map(str::trim).find(|l| l.starts_with(label));
     line.and_then(|l| l[label.len()..].trim().parse().ok())
 }
+
+/// The stat `name` of the store, 0 before the server has one.
+pub fn stat(cache: &CppSandbox, name: &str) -> u64 {
+    cache.stats()[name].as_u64().unwrap_or(0)
+}
+
+/// Write `text` to `root/name`, with its folders.
+pub fn write(root: &Path, name: &str, text: &str) {
+    let path = root.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A project at `root` with `.git` and the given files.
+pub fn project(root: &Path, files: &[(&str, &str)]) {
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    for (name, text) in files {
+        write(root, name, text);
+    }
+}
+
+/// Compile `args` with `compiler` in `cwd` twice; the second compile must be a direct hit.
+pub fn hit_twice(cache: &CppSandbox, cwd: &Path, compiler: &str, args: &[&str]) {
+    let (hits, puts) = (direct_hits(cache), stat(cache, "direct_puts"));
+    cache.cc(cwd, compiler, args);
+    cache.wait_at_least("direct_puts", puts + 1);
+    cache.cc(cwd, compiler, args);
+    assert_eq!(
+        direct_hits(cache),
+        hits + 1,
+        "{args:?}: the second compile is a direct hit"
+    );
+}
+
+/// The object of a plain compile in `cwd` (no cache) of `args` without its `-o <out>`, with the
+/// path maps of slicecache for the project `root`.
+pub fn plain_object(
+    cache: &CppSandbox,
+    cwd: &Path,
+    root: &Path,
+    compiler: &str,
+    args: &[&str],
+) -> Vec<u8> {
+    let mut c = cache.command(compiler, cwd);
+    c.args(&args[..args.len() - 2])
+        .args(prefix_maps(root))
+        .args(["-o", "ref.o"]);
+    let done = c.output().unwrap();
+    let stderr = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{compiler} {args:?}: {stderr}");
+    std::fs::read(cwd.join("ref.o")).unwrap()
+}
+
+/// The compile of `args` (which end with `-o <out>`) in `cwd` is not a direct hit, it counts as a
+/// changed miss, and its object equals a plain compile.
+pub fn is_a_right_miss(cache: &CppSandbox, cwd: &Path, root: &Path, compiler: &str, args: &[&str]) {
+    let (hits, changed) = (direct_hits(cache), stat(cache, "direct_misses_changed"));
+    cache.cc(cwd, compiler, args);
+    assert_eq!(
+        direct_hits(cache),
+        hits,
+        "{args:?}: a shadowed header must not give a direct hit"
+    );
+    cache.wait_at_least("direct_misses_changed", changed + 1);
+    let got = std::fs::read(cwd.join(args[args.len() - 1])).unwrap();
+    let wanted = plain_object(cache, cwd, root, compiler, args);
+    assert!(
+        got == wanted,
+        "{args:?}: the object differs from a plain compile"
+    );
+}
+
+/// A direct hit in `root`, then `shadow` makes a new header, then a right miss.
+pub fn shadow_case(
+    cache: &CppSandbox,
+    root: &Path,
+    compiler: &str,
+    args: &[&str],
+    shadow: impl FnOnce(),
+) {
+    hit_twice(cache, root, compiler, args);
+    shadow();
+    is_a_right_miss(cache, root, root, compiler, args);
+}
