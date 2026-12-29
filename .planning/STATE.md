@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 13
 current_phase_name: Local Direct Mode
 status: executing
-stopped_at: Completed 13-06-PLAN.md
-last_updated: "2026-12-29T08:11:21.617Z"
+stopped_at: Completed 13-07-PLAN.md
+last_updated: "2026-12-29T09:26:01.790Z"
 last_activity: 2026-12-28
 last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: 21e40089ed5d7c77b30fa0555227815bd12b2f9a
+state_head: 6edde497ecab85b8ce9f1e723085564e153dbaaf
 progress:
   total_phases: 7
   completed_phases: 2
   total_plans: 25
-  completed_plans: 20
+  completed_plans: 21
   percent: 29
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 13 of 17 (Local Direct Mode)
-Plan: 7 of 11
+Plan: 8 of 11
 Status: Ready to execute
 Last activity: 2026-12-28 — Phase 12 complete, transitioned to Phase 13
 
@@ -95,6 +95,7 @@ Progress: [███░░░░░░░] 29%
 | Phase 13 P04 | 60min | 2 tasks | 6 files |
 | Phase 13 P05 | 45min | 2 tasks | 12 files |
 | Phase 13 P06 | 75 min | 2 tasks | 20 files |
+| Phase 13 P07 | about 70 min | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -171,6 +172,9 @@ From v1.0:
 - [Phase 13]: 13-06: DirectOutcome has EntryRefused(rule) for a refusal after the preprocessor; NotAllowed(rule) is only the refusal before the lookup
 - [Phase 13]: 13-06: a compile refused before the lookup preprocesses as with direct mode off (-P), so its result key equals the direct-off key
 - [Phase 13]: 13-06: direct mode is for GCC and Clang and the languages C, C++, ObjC, ObjC++, assembler-with-cpp only; the allow list is a sorted const table where the longest match wins
+- [Phase 13]: 13-07: one scan of the whole text of each file (source and includes, system headers too) refuses direct mode for a time macro, #embed/__has_embed on a directive line, or a non-literal __has_include; the scan is kept with each remembered digest
+- [Phase 13]: 13-07: the date and timestamp digest adjustment is gone; all three time macros refuse (only ignore_time_macros, never set by slicecache, turns the time rule off)
+- [Phase 13]: 13-07: __has_include or __has_embed in an argument refuses direct mode; ccache's .incbin rule and a quote-or-backslash .include rule run on the preprocessed text
 
 ### Pending Todos
 
@@ -205,8 +209,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-29T08:11:21.047Z
-Stopped at: Completed 13-06-PLAN.md
+Last session: 2026-12-29T09:26:01.317Z
+Stopped at: Completed 13-07-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
