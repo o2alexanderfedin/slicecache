@@ -15,7 +15,7 @@ provides:
 affects: [13-04, 13-05, 13-06, 13-07, 13-08, 13-09, 13-10, 13-11, 17]
 
 actuals:
-  tokens: 6000
+  tokens: 2890
   tasks: 2
   commits: 3
 plan_head_before: 5f59a4040e252066a4229b23889b9e5663980ac2
@@ -34,7 +34,7 @@ key-files:
 
 key-decisions:
   - "The engine's Weak is in a OnceLock (set once) and not in a Mutex<Option<..>>: no lock is held across an await, and a second set is a warn line"
-  - "The two-daemon test compares B's bytes_received before and after the get, and not with 0: the group proofs (Hello) are counted as received bytes, so the count is above 0 after pair(). Both daemons count one peer only after all proofs are read, so the before value is stable"
+  - "The two-daemon test compares B's bytes_received before and after the get, and not with 0: the group proofs (Hello) are counted as received bytes, so the count is above 0 after pair(). The before value is read after pair() and after A's puts and get, so the handshake frames have landed"
   - "chunks() is not filtered by namespace: chunk ids are content hashes, and a peer learns them only from an offer, which is never given for sccache-direct"
 
 requirements-completed: [DIR-01]
@@ -69,7 +69,7 @@ coverage:
         ref: "crates/slicecache/src/daemon.rs#a_dropped_engine_offers_nothing"
         status: pass
 
-duration: 45min
+duration: 30min
 completed: 2026-12-29
 ---
 
@@ -130,9 +130,9 @@ See `key-decisions` above.
 **1. [Rule 1 - Bug in the plan's test] `bytes_received` is not 0 after `pair()`**
 - **Found during:** Task 1, first green run
 - **Issue:** The plan says B's `bytes_received` stays 0. With the wrapper, the test failed on that assertion: the counter of the libp2p node (`wire::Pipe::read`) counts every frame, also the Hello proofs of the group that each daemon reads before it counts the other as a peer.
-- **Fix:** The test reads `bytes_received` after `pair()` and before the get, and asserts that it is the same after the get. It also asserts `bytes_served_peers` is 0. Hello is sent only to a connection of a peer that is not yet a member, and `pair()` waits until both daemons count one peer, so all proofs were read before the first read. The positive control asserts the count goes above the before value.
+- **Fix:** The test reads `bytes_received` after `pair()` and before the get, and asserts that it is the same after the get. It also asserts `bytes_served_peers` is 0. `before` is read after `pair()` (both daemons count one peer, so a proof was read on each side) and after A's two puts and A's own get, so the handshake frames have landed. This is weaker than a proof that no Hello is still in flight: both daemons dial each other, and a Hello goes out on each new connection while the peer is not yet a member. The positive control asserts the count goes above the before value.
 - **Files modified:** crates/slicecache/tests/peers.rs
-- **Commit:** 499a116
+- **Commit:** 499a116 (the test comment was corrected in a later commit)
 
 **2. [Discretion] `OnceLock` in place of `Mutex<Option<Weak<..>>>`**
 - The plan gives a Mutex as an example. A `OnceLock` matches "set once" and holds no lock across an await.
