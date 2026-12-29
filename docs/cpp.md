@@ -245,6 +245,19 @@ Direct entries are shared across folders on one machine in the same way as norma
 
 This release changes the format of the stored C/C++ entries, so these entries are cold one time after the update.
 
+### Verify mode
+
+Verify mode checks each direct hit. It is for test builds before you trust direct mode: a later release turns direct mode on by default, and verify mode shows first if a direct entry can give a wrong result in your builds.
+
+To switch it on, set `verify_direct = true` in the config file, or `SLICECACHE_VERIFY_DIRECT=true` in the environment of the sccache server, together with direct mode (see [Settings](setup.md#settings)). Without direct mode it does nothing. As for direct mode, stop the running server so that the next build starts it with the new value.
+
+- Each compile that finds a direct entry runs the preprocessor, so verify mode gives no speed gain while it is on.
+- The compile always uses the result of the preprocessed text, never the result that the direct entry names. Thus the build is right also when the entry is wrong.
+- When the two results differ (a mismatch), the direct entry is removed, and the compile writes a new one. The sccache server logs a warning with the source file, the two keys and the likely reason (to keep it, set `SCCACHE_LOG=warn` and `SCCACHE_ERROR_LOG=<file>` in the environment of the server): a header that is new, not read or changed, a new file that shadows a header, or a header probe with another answer. "No input difference found" means an input that the direct entry does not model. A preprocessor that fails for a found entry is also a mismatch.
+- `slicecache stats` counts each check in `direct verify checks` and each mismatch in `direct verify mismatches` (`verify_checks` and `verify_mismatches` in `--json`). A check is not a direct hit. `sccache --show-stats` shows them as `Direct verify checks` and `Direct verify mismatches`.
+
+A mismatch count above zero means that direct mode can give a wrong object for some compile of your build. Please report it, with the warning from the log.
+
 ## Limits
 
 - **Compiler.** The map needs GCC 8, Clang 10 or Apple clang 13 or later. slicecache asks each compiler for its version one time (`--version`, and `-dumpversion` for GCC) and keeps the answer in `$XDG_STATE_HOME/slicecache/compilers`, or in `~/.local/state/slicecache/compilers` when `XDG_STATE_HOME` is not set. An older compiler, or one whose version is not known, gets no map: its compile works, but its key is per folder, as for other compilers.

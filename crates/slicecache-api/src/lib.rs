@@ -507,6 +507,14 @@ pub struct Stats {
     /// preprocessor (when a rule kept a compile from writing its direct entry).
     #[serde(default)]
     pub direct_not_allowed: BTreeMap<String, u64>,
+    /// Since the start: C/C++ compiles whose found direct entry verify mode checked against
+    /// the preprocessor (sccache server only). Such a compile is not a direct hit.
+    #[serde(default)]
+    pub verify_checks: u64,
+    /// Since the start: the verify checks whose direct entry gave another result than the
+    /// preprocessor; each such entry was removed, and the compile used the preprocessor's.
+    #[serde(default)]
+    pub verify_mismatches: u64,
 }
 
 /// The cache as a front end sees it.

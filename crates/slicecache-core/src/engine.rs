@@ -532,6 +532,8 @@ impl Cache for Engine {
             direct_misses_not_allowed: 0,
             direct_misses_fault: 0,
             direct_not_allowed: Default::default(),
+            verify_checks: 0,
+            verify_mismatches: 0,
         })
     }
 }

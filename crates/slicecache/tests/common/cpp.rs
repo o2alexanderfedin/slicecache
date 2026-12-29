@@ -758,11 +758,50 @@ pub fn preprocessor_runs(log: &Path, source: &str) -> usize {
 /// The direct-mode hits of the sccache server of `cache`: the sum of `direct_cache_hits` of
 /// `sccache --show-stats --stats-format=json`.
 pub fn direct_hits(cache: &CppSandbox) -> u64 {
+    sccache_count(cache, "direct_cache_hits")
+}
+
+/// The sum over the languages of the count `name` of
+/// `sccache --show-stats --stats-format=json` of the server of `cache`.
+pub fn sccache_count(cache: &CppSandbox, name: &str) -> u64 {
     let out = cache.sccache(&["--show-stats", "--stats-format=json"]);
     let stats: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let counts = &stats["stats"]["direct_cache_hits"]["counts"];
-    let counts = counts.as_object().expect("direct_cache_hits has counts");
+    let counts = &stats["stats"][name]["counts"];
+    let counts = counts
+        .as_object()
+        .unwrap_or_else(|| panic!("{name} has counts: {stats}"));
     counts.values().map(|n| n.as_u64().unwrap()).sum()
+}
+
+/// A [`CppSandbox`] with direct mode and verify mode on (`SLICECACHE_DIRECT_MODE=true`,
+/// `SLICECACHE_VERIFY_DIRECT=true`) for its server.
+pub fn verify_sandbox() -> CppSandbox {
+    let mut cache = direct_sandbox();
+    cache.env("SLICECACHE_VERIFY_DIRECT", "true");
+    cache
+}
+
+/// Write a marking compiler, the sh script `dir/<real>`, and return its path. While the file
+/// `marker` exists, a preprocessor run (`-E`) of `source` gives the output of `real` and then
+/// the line `int slicecache_verify_marker;`: the key of the output changes, but the headers do
+/// not. Every other run is a run of `real` of `PATH`: the compile, the compiler detection and
+/// the `-E -v` probe of the include folders. It has the name of the real compiler, as
+/// [`counting_compiler`]. `dir` must not be on `PATH`.
+pub fn marking_compiler(dir: &Path, real: &str, marker: &Path, source: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(real);
+    let marker = marker.display();
+    let script = format!(
+        "#!/bin/sh\ne=\ns=\nfor a in \"$@\"; do\n  case \"$a\" in\n    \
+         -E) e=1 ;;\n    {source}|*/{source}) s=1 ;;\n  esac\ndone\n\
+         if [ -n \"$e\" ] && [ -n \"$s\" ] && [ -e '{marker}' ]; then\n  \
+         {real} \"$@\" || exit $?\n  echo 'int slicecache_verify_marker;'\n  exit 0\nfi\n\
+         exec {real} \"$@\"\n"
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    warm_up(&path);
+    path
 }
 
 /// The object of a plain compile (no cache) in `cwd` with `compiler`, `args`, the path maps of

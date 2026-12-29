@@ -74,6 +74,8 @@ fn stats_count_hits_misses_puts_and_bytes() {
         "direct_misses_not_allowed": 0,
         "direct_misses_fault": 0,
         "direct_not_allowed": {},
+        "verify_checks": 0,
+        "verify_mismatches": 0,
     });
     assert_eq!(Value::Object(stats.clone()), expected);
     // The pending log is private, and empty when the puts are immediate.
@@ -110,6 +112,8 @@ fn the_text_has_the_same_numbers_as_the_json() {
         ("direct misses, changed", "direct_misses_changed"),
         ("direct misses, not allowed", "direct_misses_not_allowed"),
         ("direct misses, fault", "direct_misses_fault"),
+        ("direct verify checks", "verify_checks"),
+        ("direct verify mismatches", "verify_mismatches"),
         ("evicted entries", "evicted"),
         ("not stored (full)", "refused"),
         ("served from local store", "bytes_served_local"),

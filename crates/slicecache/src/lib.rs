@@ -170,6 +170,8 @@ fn stats_text(stats: &Stats) -> String {
             stats.direct_misses_not_allowed,
         ),
         line("direct misses, fault", stats.direct_misses_fault),
+        line("direct verify checks", stats.verify_checks),
+        line("direct verify mismatches", stats.verify_mismatches),
     ]
     .into_iter()
     .chain(rules)

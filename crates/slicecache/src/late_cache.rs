@@ -91,6 +91,8 @@ impl Cache for WithEarlyMisses {
         stats.direct_misses_changed += self.direct.misses_changed();
         stats.direct_misses_not_allowed += self.direct.misses_not_allowed();
         stats.direct_misses_fault += self.direct.misses_fault();
+        stats.verify_checks += self.direct.verify_checks();
+        stats.verify_mismatches += self.direct.verify_mismatches();
         for (rule, n) in self.direct.not_allowed() {
             *stats.direct_not_allowed.entry(rule).or_default() += n;
         }
