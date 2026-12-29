@@ -714,3 +714,421 @@ pub fn log_wait(log: &str, begins: impl Fn(&str) -> bool, end: &str) -> Duration
     let seconds = (until - since).rem_euclid(86_400.0);
     Duration::from_secs_f64(seconds)
 }
+
+/// A [`CppSandbox`] with direct mode on (`SLICECACHE_DIRECT_MODE=true`) for its server.
+pub fn direct_sandbox() -> CppSandbox {
+    let mut cache = CppSandbox::new();
+    cache.env("SLICECACHE_DIRECT_MODE", "true");
+    cache
+}
+
+/// Write a counting compiler, the sh script `dir/<real>`, and return its path. For a run with
+/// the argument `-E` (a preprocessor run), it adds its arguments as one line to `log`. Then it
+/// runs `real` of `PATH`. It has the name of the real compiler, because slicecache adds its path
+/// maps only for a compiler with the name of GCC or Clang. `dir` must not be on `PATH`.
+pub fn counting_compiler(dir: &Path, real: &str, log: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(real);
+    let log = log.display();
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"-E\" ]; then\n    \
+         echo \"$*\" >> '{log}'\n    break\n  fi\ndone\nexec {real} \"$@\"\n"
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    warm_up(&path);
+    path
+}
+
+/// The preprocessor runs in the log of a [`counting_compiler`] for `source`. The runs of the
+/// compiler detection and of the include-folder probes name other files, so they do not count.
+pub fn preprocessor_runs(log: &Path, source: &str) -> usize {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let tail = format!("/{source}");
+    let names = |line: &&str| {
+        let mut words = line.split(' ');
+        words.any(|word| word == source || word.ends_with(&tail))
+    };
+    text.lines()
+        .filter(|line| line.contains("-E"))
+        .filter(names)
+        .count()
+}
+
+/// The direct-mode hits of the sccache server of `cache`: the sum of `direct_cache_hits` of
+/// `sccache --show-stats --stats-format=json`.
+pub fn direct_hits(cache: &CppSandbox) -> u64 {
+    sccache_count(cache, "direct_cache_hits")
+}
+
+/// The sum over the languages of the count `name` of
+/// `sccache --show-stats --stats-format=json` of the server of `cache`.
+pub fn sccache_count(cache: &CppSandbox, name: &str) -> u64 {
+    let out = cache.sccache(&["--show-stats", "--stats-format=json"]);
+    let stats: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let counts = &stats["stats"][name]["counts"];
+    let counts = counts
+        .as_object()
+        .unwrap_or_else(|| panic!("{name} has counts: {stats}"));
+    counts.values().map(|n| n.as_u64().unwrap()).sum()
+}
+
+/// A [`CppSandbox`] with direct mode and verify mode on (`SLICECACHE_DIRECT_MODE=true`,
+/// `SLICECACHE_VERIFY_DIRECT=true`) for its server.
+pub fn verify_sandbox() -> CppSandbox {
+    let mut cache = direct_sandbox();
+    cache.env("SLICECACHE_VERIFY_DIRECT", "true");
+    cache
+}
+
+/// Write a marking compiler, the sh script `dir/<real>`, and return its path. While the file
+/// `marker` exists, a preprocessor run (`-E`) of `source` gives the output of `real` and then
+/// the line `int slicecache_verify_marker;`: the key of the output changes, but the headers do
+/// not. Every other run is a run of `real` of `PATH`: the compile, the compiler detection and
+/// the `-E -v` probe of the include folders. It has the name of the real compiler, as
+/// [`counting_compiler`]. `dir` must not be on `PATH`.
+pub fn marking_compiler(dir: &Path, real: &str, marker: &Path, source: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(real);
+    let marker = marker.display();
+    let script = format!(
+        "#!/bin/sh\ne=\ns=\nfor a in \"$@\"; do\n  case \"$a\" in\n    \
+         -E) e=1 ;;\n    {source}|*/{source}) s=1 ;;\n  esac\ndone\n\
+         if [ -n \"$e\" ] && [ -n \"$s\" ] && [ -e '{marker}' ]; then\n  \
+         {real} \"$@\" || exit $?\n  echo 'int slicecache_verify_marker;'\n  exit 0\nfi\n\
+         exec {real} \"$@\"\n"
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    warm_up(&path);
+    path
+}
+
+/// The run of an [`editing_compiler`] that edits the source.
+#[derive(Clone, Copy, Debug)]
+pub enum EditAt {
+    /// The preprocessor run (`-E`) of the source: after sccache made the direct key.
+    Preprocessor,
+    /// The compile (`-c` with no `-E`) of the source: after the preprocessor ran.
+    Compile,
+}
+
+/// Write an editing compiler, the sh script `dir/<real>`, and return its path. While the file
+/// `marker` exists, the run `at` of `source` removes `marker`, writes the text of `replacement`
+/// into the source and then runs `real` of `PATH`, which reads the new text. So the source
+/// changes in a known place of one compile, with no time window. Every other run is a run of
+/// `real`. It has the name of the real compiler, as [`counting_compiler`]. `dir` must not be on
+/// `PATH`.
+pub fn editing_compiler(
+    dir: &Path,
+    real: &str,
+    marker: &Path,
+    source: &str,
+    at: EditAt,
+    replacement: &Path,
+) -> PathBuf {
+    let action = format!("cat '{}' > \"$s\"", replacement.display());
+    hook_compiler(dir, real, marker, source, at, &action)
+}
+
+/// Write a hook compiler, the sh script `dir/<file name of real>`, and return its path. While
+/// the file `marker` exists, the run `at` of `source` removes `marker` and then runs the sh
+/// code `action` (`$s` is the source argument), for example `kill -9 $$` or `exit 1`; then it
+/// runs `real`: a compiler of `PATH`, or the path of another test compiler. Every other run is
+/// a run of `real`. It has the name of the real compiler, as [`counting_compiler`]. `dir` must
+/// not be on `PATH`.
+pub fn hook_compiler(
+    dir: &Path,
+    real: &str,
+    marker: &Path,
+    source: &str,
+    at: EditAt,
+    action: &str,
+) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(Path::new(real).file_name().unwrap());
+    let marker = marker.display();
+    let run = match at {
+        EditAt::Preprocessor => "[ -n \"$e\" ]",
+        EditAt::Compile => "[ -z \"$e\" ] && [ -n \"$c\" ]",
+    };
+    let script = format!(
+        "#!/bin/sh\ne=\nc=\ns=\nfor a in \"$@\"; do\n  case \"$a\" in\n    \
+         -E) e=1 ;;\n    -c) c=1 ;;\n    {source}|*/{source}) s=\"$a\" ;;\n  esac\ndone\n\
+         if [ -n \"$s\" ] && [ -e '{marker}' ] && {run}; then\n  \
+         rm -f '{marker}'\n  {action}\nfi\nexec {real} \"$@\"\n"
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    warm_up(&path);
+    path
+}
+
+/// The direct-mode counts of `slicecache stats` and of `sccache --show-stats` agree (review
+/// WR-02): both read the counters of the storage. A direct miss of sccache is any of the four
+/// `direct misses` of slicecache.
+pub fn assert_direct_stats_agree(cache: &CppSandbox) {
+    let stats = cache.stats();
+    let n = |name: &str| stats[name].as_u64().unwrap_or(0);
+    let misses = n("direct_misses_no_entry")
+        + n("direct_misses_changed")
+        + n("direct_misses_not_allowed")
+        + n("direct_misses_fault");
+    let pairs = [
+        ("direct_cache_hits", n("direct_hits")),
+        ("direct_cache_misses", misses),
+        ("direct_verify_checks", n("verify_checks")),
+        ("direct_verify_mismatches", n("verify_mismatches")),
+        ("direct_verify_failed", n("verify_failed")),
+    ];
+    for (name, slicecache) in pairs {
+        assert_eq!(
+            sccache_count(cache, name),
+            slicecache,
+            "{name} of sccache --show-stats differs from slicecache stats: {stats}"
+        );
+    }
+}
+
+/// The object of a plain compile (no cache) in `cwd` with `compiler`, `args`, the path maps of
+/// slicecache for the project root `cwd`, and `-o <out>`.
+pub fn reference_object(
+    cache: &CppSandbox,
+    cwd: &Path,
+    compiler: &str,
+    args: &[&str],
+    out: &str,
+) -> Vec<u8> {
+    let mut c = cache.command(compiler, cwd);
+    c.args(args).args(prefix_maps(cwd)).args(["-o", out]);
+    let done = c.output().unwrap();
+    let stderr = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{compiler} {args:?}: {stderr}");
+    std::fs::read(cwd.join(out)).unwrap()
+}
+
+/// A project at `root` with `.git`, the header `inc/cfg.h` (with a guard, so that a PCH of it
+/// and an `#include` of it can meet) and `src/ok.c`, the source of the positive control.
+pub fn tree(root: &Path) {
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("inc")).unwrap();
+    let header = "#ifndef CFG_H\n#define CFG_H\n#define CFG 3\n#endif\n";
+    std::fs::write(root.join("inc/cfg.h"), header).unwrap();
+    source(root, "src/ok.c", "int ok(void) { return CFG; }\n");
+}
+
+/// Write `name` in `root`: an `#include "cfg.h"` line and then `body`.
+pub fn source(root: &Path, name: &str, body: &str) {
+    std::fs::write(root.join(name), format!("#include \"cfg.h\"\n{body}")).unwrap();
+}
+
+/// True when `compiler` (as the sandbox runs it) is Clang. Some flags exist only in Clang
+/// (`-Xclang`, `-include-pch`, `-fcolor-diagnostics`) and others only in GCC
+/// (`-fpch-preprocess`), so a test of such a flag picks the form of the compiler.
+pub fn is_clang(cache: &CppSandbox, compiler: &str) -> bool {
+    let out = cache
+        .command(compiler, Path::new("/"))
+        .arg("--version")
+        .output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{compiler} --version: {out:?}");
+    String::from_utf8_lossy(&out.stdout).contains("clang")
+}
+
+/// The first of `stds` (for example `-std=c23`, then `-std=c2x`) with which a plain compile of
+/// `#embed` works, or `None` when the compiler has no `#embed` (GCC before 15).
+pub fn embed_std(cache: &CppSandbox, dir: &Path, stds: &[&'static str]) -> Option<&'static str> {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("one.bin"), "A").unwrap();
+    let body = "const unsigned char e[] = {\n#embed \"one.bin\"\n};\n";
+    std::fs::write(dir.join("embed.c"), body).unwrap();
+    stds.iter().copied().find(|std| {
+        let mut c = cache.command("cc", dir);
+        let out = c.args([std, "-c", "embed.c", "-o", "embed.o"]).output();
+        out.unwrap().status.success()
+    })
+}
+
+/// The count of the rule `rule` in `direct_not_allowed`; 0 when the rule has none yet.
+pub fn refused(cache: &CppSandbox, rule: &str) -> u64 {
+    cache.stats()["direct_not_allowed"][rule]
+        .as_u64()
+        .unwrap_or(0)
+}
+
+/// Compile `src/ok.c` twice; the second compile must be a direct hit. This shows that a later
+/// miss comes from the trigger, not from a direct mode that is off.
+pub fn positive_control(cache: &CppSandbox, root: &Path) {
+    let args = ["-Iinc", "-c", "src/ok.c", "-o", "ok.o"];
+    let hits = direct_hits(cache);
+    cache.cc(root, "cc", &args);
+    cache.wait_at_least("direct_puts", 1);
+    cache.cc(root, "cc", &args);
+    assert_eq!(
+        direct_hits(cache),
+        hits + 1,
+        "the second compile of ok.c is a direct hit"
+    );
+}
+
+/// Compile `args` with `compiler` in `root` twice (see `tests/direct_rules.rs`): no new direct hit, and the count of `rule`
+/// grows by 2 (one refusal per compile).
+///
+/// Between the two, the test waits until the first trigger compile stored its result or found
+/// it (either sends its direct entry to the writer), then compiles a new sibling source with no
+/// trigger and waits for its direct entry. One writer stores the direct entries in order, so a
+/// direct entry of the first trigger compile (a fault of the rule) would be stored by then, and
+/// the second trigger compile would find it.
+pub fn never_direct(cache: &CppSandbox, root: &Path, compiler: &str, args: &[&str], rule: &str) {
+    never_direct_after(cache, root, compiler, args, rule, || {});
+}
+
+/// [`never_direct`], with `change` run between the two trigger compiles (after the wait), so
+/// that the second compile has another input (a data file, a new header).
+pub fn never_direct_after(
+    cache: &CppSandbox,
+    root: &Path,
+    compiler: &str,
+    args: &[&str],
+    rule: &str,
+    change: impl FnOnce(),
+) {
+    let (hits, before) = (direct_hits(cache), refused(cache, rule));
+    let results = |stats: &Value| {
+        ["puts", "hits"]
+            .map(|n| stats[n].as_u64().unwrap())
+            .iter()
+            .sum::<u64>()
+    };
+    let stats = cache.stats();
+    let (puts, results_before) = (stats["direct_puts"].as_u64(), results(&stats));
+    cache.cc(root, compiler, args);
+    // Only against a test that never ends.
+    poll(
+        Duration::from_secs(600),
+        "the result of the trigger",
+        || results(&cache.stats()) > results_before,
+    );
+
+    let count = std::fs::read_dir(root.join("src")).unwrap().count();
+    let sibling = format!("src/sibling{count}.c");
+    source(
+        root,
+        &sibling,
+        &format!("int sibling{count}(void) {{ return CFG; }}\n"),
+    );
+    let object = format!("sibling{count}.o");
+    cache.cc(root, "cc", &["-Iinc", "-c", &sibling, "-o", &object]);
+    cache.wait_at_least("direct_puts", puts.unwrap() + 1);
+
+    change();
+    cache.cc(root, compiler, args);
+    assert_eq!(
+        direct_hits(cache),
+        hits,
+        "{args:?} must never be a direct hit"
+    );
+    assert_eq!(
+        refused(cache, rule),
+        before + 2,
+        "{args:?}: each compile counts under the rule {rule}: {}",
+        cache.stats()
+    );
+    let label = format!("direct not allowed: {rule}");
+    assert_eq!(text_count(cache, &label), Some(refused(cache, rule)));
+}
+
+/// The number on the line `label` of `slicecache stats`.
+pub fn text_count(cache: &CppSandbox, label: &str) -> Option<u64> {
+    let out = cache.sandbox.store("store").command(&["stats"]).output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let line = text.lines().map(str::trim).find(|l| l.starts_with(label));
+    line.and_then(|l| l[label.len()..].trim().parse().ok())
+}
+
+/// The stat `name` of the store, 0 before the server has one.
+pub fn stat(cache: &CppSandbox, name: &str) -> u64 {
+    cache.stats()[name].as_u64().unwrap_or(0)
+}
+
+/// Write `text` to `root/name`, with its folders.
+pub fn write(root: &Path, name: &str, text: &str) {
+    let path = root.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A project at `root` with `.git` and the given files.
+pub fn project(root: &Path, files: &[(&str, &str)]) {
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    for (name, text) in files {
+        write(root, name, text);
+    }
+}
+
+/// Compile `args` with `compiler` in `cwd` twice; the second compile must be a direct hit.
+pub fn hit_twice(cache: &CppSandbox, cwd: &Path, compiler: &str, args: &[&str]) {
+    let (hits, puts) = (direct_hits(cache), stat(cache, "direct_puts"));
+    cache.cc(cwd, compiler, args);
+    cache.wait_at_least("direct_puts", puts + 1);
+    cache.cc(cwd, compiler, args);
+    assert_eq!(
+        direct_hits(cache),
+        hits + 1,
+        "{args:?}: the second compile is a direct hit"
+    );
+}
+
+/// The object of a plain compile in `cwd` (no cache) of `args` without its `-o <out>`, with the
+/// path maps of slicecache for the project `root`.
+pub fn plain_object(
+    cache: &CppSandbox,
+    cwd: &Path,
+    root: &Path,
+    compiler: &str,
+    args: &[&str],
+) -> Vec<u8> {
+    let mut c = cache.command(compiler, cwd);
+    c.args(&args[..args.len() - 2])
+        .args(prefix_maps(root))
+        .args(["-o", "ref.o"]);
+    let done = c.output().unwrap();
+    let stderr = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{compiler} {args:?}: {stderr}");
+    std::fs::read(cwd.join("ref.o")).unwrap()
+}
+
+/// The compile of `args` (which end with `-o <out>`) in `cwd` is not a direct hit, it counts as a
+/// changed miss, and its object equals a plain compile.
+pub fn is_a_right_miss(cache: &CppSandbox, cwd: &Path, root: &Path, compiler: &str, args: &[&str]) {
+    let (hits, changed) = (direct_hits(cache), stat(cache, "direct_misses_changed"));
+    cache.cc(cwd, compiler, args);
+    assert_eq!(
+        direct_hits(cache),
+        hits,
+        "{args:?}: a shadowed header must not give a direct hit"
+    );
+    cache.wait_at_least("direct_misses_changed", changed + 1);
+    let got = std::fs::read(cwd.join(args[args.len() - 1])).unwrap();
+    let wanted = plain_object(cache, cwd, root, compiler, args);
+    assert!(
+        got == wanted,
+        "{args:?}: the object differs from a plain compile"
+    );
+}
+
+/// A direct hit in `root`, then `shadow` makes a new header, then a right miss.
+pub fn shadow_case(
+    cache: &CppSandbox,
+    root: &Path,
+    compiler: &str,
+    args: &[&str],
+    shadow: impl FnOnce(),
+) {
+    hit_twice(cache, root, compiler, args);
+    shadow();
+    is_a_right_miss(cache, root, root, compiler, args);
+}

@@ -16,10 +16,11 @@ use anyhow::Result;
 use sccache::cache::Storage;
 use sccache::config::Config as Settings;
 use sccache::server::Activity;
+use sccache::{FileDigests, MAX_FILE_DIGESTS, MAX_SEARCH_LISTS, SearchListMemo, SystemFileClock};
 use slicecache_api::{Cache, Frontend, Timings};
 use slicecache_core::SystemClock;
 use slicecache_crsh::CacheBackend;
-use slicecache_sccache::SccacheStorage;
+use slicecache_sccache::{DirectCounters, DirectMemos, DirectMode, SccacheStorage};
 use slicecache_store_slicefs::{StoreFolder, private_dir};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -195,7 +196,30 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
     });
     // The requests of ccache and of `slicecache` keep the server alive, as compiles do.
     let pulse: Pulse = Arc::new(move || activity.report());
-    let opens = move |early: &EarlyMisses| open(early, &pulse, clock.clone(), timings.clone());
+    // Off when the settings cannot be read: then the cache does not open either.
+    let on = config.as_ref().is_some_and(|config| config.direct_mode);
+    // Verify mode checks direct hits, so it does nothing without direct mode.
+    let direct = DirectMode {
+        on,
+        verify: on && config.as_ref().is_some_and(|config| config.verify_direct),
+    };
+    let counters = DirectCounters::default();
+    // One memo of file digests for the server, only in memory. Its clock is the wall clock
+    // (`SystemFileClock`), because it is compared with the mtime and ctime of files, which are
+    // wall times. The slicecache `Clock` is a time since the server started (an `Instant`, which
+    // may not advance while the machine sleeps), so it cannot be compared with file times.
+    let file_digests = Arc::new(FileDigests::new(
+        MAX_FILE_DIGESTS,
+        Arc::new(SystemFileClock),
+    ));
+    // One memo of the compilers' `-E -v` runs (their built-in include folders) for the server,
+    // only in memory and bounded.
+    let search_lists = Arc::new(SearchListMemo::new(MAX_SEARCH_LISTS));
+    let counted = counters.clone();
+    let opens = move |early: &EarlyMisses| {
+        let (clock, timings, counted) = (clock.clone(), timings.clone(), counted.clone());
+        open(early, &pulse, clock, timings, counted)
+    };
     let cache = Arc::new(LateCache::start(opens, records));
     let state = cache.clone();
     let store = config.map(|config| config.store.display().to_string());
@@ -209,6 +233,12 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
         Box::new(location),
         settings.basedirs.clone(),
         settings.fallback_cache.rw_mode.into(),
+        direct,
+        counters,
+        DirectMemos {
+            file_digests,
+            search_lists,
+        },
     ))
 }
 
@@ -217,11 +247,13 @@ fn open(
     pulse: &Pulse,
     clock: Arc<SystemClock>,
     timings: Option<Arc<dyn Timings>>,
+    direct: DirectCounters,
 ) -> Result<Counted> {
     let config = config::from_environment()?;
     let folder = StoreFolder::open(&config.store)?;
     let engine = daemon::engine(&folder, &config, clock, timings)?;
-    let counted = early_misses.add_to(engine);
+    // `slicecache stats` asks this cache, so the direct counts of the storage go into it.
+    let counted = early_misses.add_to(engine, direct);
     let engine = counted.cache();
     // Storage calls can run until the process ends, so only its end may give the lock back.
     std::mem::forget(folder);

@@ -8,6 +8,7 @@ use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -476,6 +477,56 @@ pub struct Stats {
     /// Now: acknowledged puts that wait for their sync.
     #[serde(default)]
     pub pending_puts: u64,
+    /// Since the start: C/C++ direct entries that the store took (sccache server only).
+    #[serde(default)]
+    pub direct_puts: u64,
+    /// Since the start: C/C++ direct entries that were never stored, because their result was
+    /// not stored, the writer had too many, the entry was longer than a get reads, or it did
+    /// not have exactly one result (sccache server only).
+    #[serde(default)]
+    pub direct_dropped: u64,
+    /// Since the start: removals of a wrong direct entry (verify mode) that the store did not
+    /// take (sccache server only). The server answers a get of such a key with no entry until
+    /// a new entry of the key is stored; after a restart the wrong entry can be found again.
+    #[serde(default)]
+    pub direct_remove_failed: u64,
+    /// Since the start: C/C++ compiles whose direct entry gave the result (sccache server
+    /// only). Each compile with direct mode on counts in one of `direct_hits` and the four
+    /// `direct_misses_*`; with verify mode on, a found entry counts in `verify_checks` instead
+    /// of `direct_hits`.
+    #[serde(default)]
+    pub direct_hits: u64,
+    /// Since the start: C/C++ compiles that found no direct entry, or one that cannot be read.
+    #[serde(default)]
+    pub direct_misses_no_entry: u64,
+    /// Since the start: C/C++ compiles whose direct entry names an include that changed.
+    #[serde(default)]
+    pub direct_misses_changed: u64,
+    /// Since the start: C/C++ compiles that a rule kept from direct mode before the lookup
+    /// (a flag, a time macro, ...); see `direct_not_allowed`.
+    #[serde(default)]
+    pub direct_misses_not_allowed: u64,
+    /// Since the start: C/C++ compiles whose direct get had a fault (a miss, never a failed
+    /// build).
+    #[serde(default)]
+    pub direct_misses_fault: u64,
+    /// Since the start: the refusals of direct mode per rule, before the lookup and after the
+    /// preprocessor (when a rule kept a compile from writing its direct entry).
+    #[serde(default)]
+    pub direct_not_allowed: BTreeMap<String, u64>,
+    /// Since the start: C/C++ compiles whose found direct entry verify mode checked against
+    /// the preprocessor (sccache server only). Such a compile is not a direct hit.
+    #[serde(default)]
+    pub verify_checks: u64,
+    /// Since the start: the verify checks whose direct entry gave another result than the
+    /// preprocessor, with no input changed during the compile (a real key difference); each
+    /// such entry was removed, and the compile used the preprocessor's.
+    #[serde(default)]
+    pub verify_mismatches: u64,
+    /// Since the start: the verify checks that gave no answer: the preprocessor failed (an
+    /// exit code, a signal, or it did not start), or an input changed during the compile.
+    #[serde(default)]
+    pub verify_failed: u64,
 }
 
 /// The cache as a front end sees it.

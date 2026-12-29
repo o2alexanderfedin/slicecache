@@ -47,7 +47,7 @@ Audit: [v1.1-MILESTONE-AUDIT.md](milestones/v1.1-MILESTONE-AUDIT.md) (passed: 24
 
 - [x] **Phase 11: Measurement and Profile** - A timing harness with stages; the abseil cold gap, the clang2rust large-entry hit and the Rust hit are explained (completed 2026-12-27)
 - [x] **Phase 12: Lazy Durability** - A put answers before the disk sync; a stop syncs first; a crash can lose an entry but never serve wrong bytes (completed 2026-12-28)
-- [ ] **Phase 13: Local Direct Mode** - A C/C++ hit skips the preprocessor on the same machine, behind a switch, with correctness tests and a verify mode
+- [x] **Phase 13: Local Direct Mode** - A C/C++ hit skips the preprocessor on the same machine, behind a switch, with correctness tests and a verify mode (completed 2026-12-29)
 - [ ] **Phase 14: Peer Fetch Path** - A peer hit reaches the compiler before the local sync; no double write or double check; a deadline and a breaker per peer
 - [ ] **Phase 15: Rust and Cold Build** - Fix the causes that the profile found for Rust hits and for cold builds, or show that they are noise
 - [ ] **Phase 16: Direct Mode by Default and Speed Matrix** - Verify shows zero mismatches, direct mode goes on by default, and the matrix proves the gains
@@ -114,10 +114,24 @@ Plans:
   1. With the direct-mode switch on, a second compile of an unchanged C/C++ file is a hit with no preprocessor run. The switch is off by default. A fault in the direct get or put is a miss and never fails the build
   2. A direct-mode entry made in one folder is a direct hit when the project is in another folder on the same machine. After the hit, the `.d` file names the headers of the current folder and the correct target, also with a changed `-MT`, and `ninja -n` and `make -q` report no work
   3. Tests show no wrong hit when a new header shadows an old one in the search path, when a file uses `#embed` or `__has_include`, when a PCH flag changes, and when `__TIME__` or `__DATE__` is used
-  4. With verify mode on, slicecache preprocesses a sample of direct hits, compares the result key, and reports and counts every mismatch
+  4. With verify mode on, slicecache preprocesses every direct hit (owner decision 2026-12-28), compares the result key, and reports and counts every mismatch
   5. The fork's file digest memo is an owned value that the composition root injects. No static holds it
 
-**Plans**: TBD
+**Plans**: 11/11 plans complete (waves 1-10; 13-11 runs in wave 7, before 13-08)
+
+Plans:
+- [x] 13-01-PLAN.md — Direct mode end to end behind `direct_mode`: storage methods, entry written after its result is stored, a fault is a miss, direct hit with no preprocessor run (tracer); pending map and ordered writer
+- [x] 13-02-PLAN.md — Cherry-pick `1287db4b`, `.d` target rewrite, implicit `-MF`, a lost `.d` is a miss; direct hits in another folder with `make -q` and `ninja -n` clean
+- [x] 13-03-PLAN.md — Direct entries stay local: the `sccache-direct` namespace is never asked of or offered to peers
+- [x] 13-04-PLAN.md — Direct key: one env list (with `DEVELOPER_DIR`, `SOURCE_DATE_EPOCH`), working folder, dependency flag names, no timestamps, `FORMAT_VERSION` 3 with a golden test
+- [x] 13-05-PLAN.md — The fork's file digest memo as an owned `FileDigests` with an injected clock, made at the composition root
+- [x] 13-06-PLAN.md — Direct outcome counters in `slicecache stats`; one decision function; PCH/module allow list, implicit PCH, time macros in arguments
+- [x] 13-07-PLAN.md — Text rules: time macros, `#embed`, `__has_embed`, `.incbin`, non-literal `__has_include` give no direct hit; system headers stay direct
+- [x] 13-08-PLAN.md — Shadow check: search list from the arguments, forced includes and the built-in folders, absent earlier candidates checked on each hit
+- [x] 13-09-PLAN.md — Literal `__has_include` and `__has_include_next` probes recorded and checked on each hit, system headers too
+- [x] 13-10-PLAN.md — Verify mode (`verify_direct`): every hit checked against the preprocessor, mismatch removes the entry, is logged and counted
+- [x] 13-11-PLAN.md — Built-in include folders from one `-E -v` run, in an owned `SearchListMemo` made at the composition root
+
 **Notes**: Upstream `1287db4b` is cherry-picked for the `.d` file. The direct entry is written only after its result is stored. PCH and module flags use an allow list. Research flag: a short experiment on `#embed` in `clang -E` output, the key environment list (`CPATH`, `SDKROOT`) and the PCH flags of the owner's projects comes before the design.
 
 ### Phase 14: Peer Fetch Path
@@ -159,7 +173,7 @@ Plans:
   4. Each new row passes the row rules of Phase 11, and no arm uses a ccache sloppiness option or any other setting that is not the default
 
 **Plans**: TBD
-**Notes**: Where it can, one measurement session serves the verify runs, DIR-08 and the matrix rows.
+**Notes**: Where it can, one measurement session serves the verify runs, DIR-08 and the matrix rows. With direct mode on, the C/C++ result keys differ from those with it off (the preprocessed text keeps its line markers and the `-dI` lines), so peers with the two settings share no C/C++ results (review 13 IN-01). The default switch must change every machine of a group at the same time, and its release notes must say so.
 
 ### Phase 17: Peer-Shared Manifests
 
@@ -184,7 +198,7 @@ Phases execute in numeric order: 11 → 12 → 13 → 14 → 15 → 16 → 17. P
 |-------|-----------|----------------|--------|-----------|
 | 11. Measurement and Profile | v1.2 | 7/7 | Complete    | 2026-12-27 |
 | 12. Lazy Durability | v1.2 | 7/7 | Complete    | 2026-12-28 |
-| 13. Local Direct Mode | v1.2 | 0/TBD | Not started | - |
+| 13. Local Direct Mode | v1.2 | 11/11 | Complete    | 2026-12-29 |
 | 14. Peer Fetch Path | v1.2 | 0/TBD | Not started | - |
 | 15. Rust and Cold Build | v1.2 | 0/TBD | Not started | - |
 | 16. Direct Mode by Default and Speed Matrix | v1.2 | 0/TBD | Not started | - |

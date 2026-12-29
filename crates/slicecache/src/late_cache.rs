@@ -6,6 +6,7 @@ use slicecache_api::{
     BodyStream, Cache, Clock, EntryKey, Error, Hit, Op, Outcome, StageRecord, Stages, Stats,
     Timings,
 };
+use slicecache_sccache::DirectCounters;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
@@ -38,17 +39,18 @@ enum State {
 pub struct EarlyMisses(Arc<AtomicU64>);
 
 impl EarlyMisses {
-    /// `cache`, with these misses in its stats. Only this makes a [`Counted`], which is what
-    /// the open of [`LateCache::start`] must give.
-    pub fn add_to(&self, cache: Arc<dyn Cache>) -> Counted {
+    /// `cache`, with these misses and the counts of `direct` in its stats. Only this makes a
+    /// [`Counted`], which is what the open of [`LateCache::start`] must give.
+    pub fn add_to(&self, cache: Arc<dyn Cache>, direct: DirectCounters) -> Counted {
         Counted(Arc::new(WithEarlyMisses {
             cache,
             early: self.clone(),
+            direct,
         }))
     }
 }
 
-/// A cache whose stats count the early misses.
+/// A cache whose stats count the early misses and the direct entries of the sccache storage.
 pub struct Counted(Arc<dyn Cache>);
 
 impl Counted {
@@ -61,6 +63,7 @@ impl Counted {
 struct WithEarlyMisses {
     cache: Arc<dyn Cache>,
     early: EarlyMisses,
+    direct: DirectCounters,
 }
 
 #[async_trait]
@@ -81,6 +84,20 @@ impl Cache for WithEarlyMisses {
     async fn stats(&self) -> slicecache_api::Result<Stats> {
         let mut stats = self.cache.stats().await?;
         stats.misses += self.early.0.load(Relaxed);
+        stats.direct_puts += self.direct.puts();
+        stats.direct_dropped += self.direct.dropped();
+        stats.direct_remove_failed += self.direct.remove_failed();
+        stats.direct_hits += self.direct.hits();
+        stats.direct_misses_no_entry += self.direct.misses_no_entry();
+        stats.direct_misses_changed += self.direct.misses_changed();
+        stats.direct_misses_not_allowed += self.direct.misses_not_allowed();
+        stats.direct_misses_fault += self.direct.misses_fault();
+        stats.verify_checks += self.direct.verify_checks();
+        stats.verify_mismatches += self.direct.verify_mismatches();
+        stats.verify_failed += self.direct.verify_failed();
+        for (rule, n) in self.direct.not_allowed() {
+            *stats.direct_not_allowed.entry(rule).or_default() += n;
+        }
         Ok(stats)
     }
 }
@@ -326,7 +343,7 @@ mod tests {
             if calls.fetch_add(1, Ordering::SeqCst) < at {
                 return Err(error());
             }
-            Ok(early.add_to(Arc::new(Stuck)))
+            Ok(early.add_to(Arc::new(Stuck), DirectCounters::default()))
         };
         LateCache::start(open, records)
     }
@@ -363,7 +380,7 @@ mod tests {
         let cache = LateCache::start(
             move |early| {
                 let _ = released.lock().unwrap().recv(); // the open runs until the test ends it
-                Ok(early.add_to(Arc::new(Takes)))
+                Ok(early.add_to(Arc::new(Takes), DirectCounters::default()))
             },
             None,
         );
@@ -393,7 +410,7 @@ mod tests {
         let cache = LateCache::start(
             move |early| {
                 let _ = released.lock().unwrap().recv(); // the open runs until the test ends it
-                Ok(early.add_to(Arc::new(Takes)))
+                Ok(early.add_to(Arc::new(Takes), DirectCounters::default()))
             },
             None,
         );
@@ -429,7 +446,7 @@ mod tests {
         let released = std::sync::Mutex::new(released);
         let open = move |early: &EarlyMisses| {
             let _ = released.lock().unwrap().recv(); // the open runs until the test ends it
-            Ok(early.add_to(Arc::new(Takes)))
+            Ok(early.add_to(Arc::new(Takes), DirectCounters::default()))
         };
         let cache = LateCache::start(open, Some(records));
         tokio::time::advance(PATIENCE + FIRST_RETRIES).await;
@@ -481,7 +498,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_request_to_the_open_cache_has_no_record_of_the_late_cache() {
         let (records, timings, _) = records();
-        let open = |early: &EarlyMisses| Ok(early.add_to(Arc::new(Takes)));
+        let open =
+            |early: &EarlyMisses| Ok(early.add_to(Arc::new(Takes), DirectCounters::default()));
         let cache = LateCache::start(open, Some(records));
         assert!(cache.get(&key()).await.is_none());
         let body = stream::empty().boxed();
@@ -496,7 +514,7 @@ mod tests {
         let cache = LateCache::start(
             move |early| {
                 let _ = released.lock().unwrap().recv(); // the open runs until the test ends it
-                Ok(early.add_to(Arc::new(Takes)))
+                Ok(early.add_to(Arc::new(Takes), DirectCounters::default()))
             },
             None,
         );
