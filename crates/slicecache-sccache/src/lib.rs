@@ -632,7 +632,7 @@ mod tests {
     fn direct_entry(result_key: &str) -> PreprocessorCacheEntry {
         let mut entry = PreprocessorCacheEntry::new();
         let files: [(String, std::path::PathBuf); 0] = [];
-        entry.add_result(result_key, files, &[], None);
+        entry.add_result(result_key, files, &[], &[], None);
         entry
     }
 

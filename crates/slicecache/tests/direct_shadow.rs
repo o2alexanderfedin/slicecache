@@ -81,7 +81,10 @@ fn is_a_right_miss(cache: &CppSandbox, cwd: &Path, root: &Path, compiler: &str, 
     cache.wait_at_least("direct_misses_changed", changed + 1);
     let got = std::fs::read(cwd.join(args[args.len() - 1])).unwrap();
     let wanted = plain_object(cache, cwd, root, compiler, args);
-    assert!(got == wanted, "{args:?}: the object differs from a plain compile");
+    assert!(
+        got == wanted,
+        "{args:?}: the object differs from a plain compile"
+    );
 }
 
 /// A direct hit in `root`, then `shadow` makes a new header, then a right miss.
@@ -104,7 +107,10 @@ const VAL_SOURCE: &str = "#include \"val.h\"\nint v(void) { return VAL; }\n";
 fn a_new_header_in_an_earlier_dir_is_a_miss() {
     let cache = direct_sandbox();
     let root = cache.path("earlier");
-    project(&root, &[("inc2/val.h", "#define VAL 11\n"), ("src/s.c", VAL_SOURCE)]);
+    project(
+        &root,
+        &[("inc2/val.h", "#define VAL 11\n"), ("src/s.c", VAL_SOURCE)],
+    );
     std::fs::create_dir_all(root.join("inc1")).unwrap();
     let args = ["-Iinc1", "-Iinc2", "-c", "src/s.c", "-o", "s.o"];
     shadow_case(&cache, &root, "cc", &args, || {
@@ -117,7 +123,10 @@ fn a_new_header_in_an_earlier_dir_is_a_miss() {
 fn a_new_header_beside_the_source_is_a_miss() {
     let cache = direct_sandbox();
     let root = cache.path("beside");
-    project(&root, &[("inc/val.h", "#define VAL 11\n"), ("src/s.c", VAL_SOURCE)]);
+    project(
+        &root,
+        &[("inc/val.h", "#define VAL 11\n"), ("src/s.c", VAL_SOURCE)],
+    );
     let args = ["-Iinc", "-c", "src/s.c", "-o", "s.o"];
     shadow_case(&cache, &root, "cc", &args, || {
         write(&root, "src/val.h", "#define VAL 22\n")
@@ -131,7 +140,10 @@ fn a_shadow_before_the_source_folder_dir_is_a_miss() {
     let cache = direct_sandbox();
     let root = cache.path("cmake");
     let source = "#include <val.h>\nint v(void) { return VAL; }\n";
-    project(&root, &[("src/val.h", "#define VAL 11\n"), ("src/s.c", source)]);
+    project(
+        &root,
+        &[("src/val.h", "#define VAL 11\n"), ("src/s.c", source)],
+    );
     std::fs::create_dir_all(root.join("inc1")).unwrap();
     let text = |name: &str| root.join(name).to_str().unwrap().to_owned();
     let (inc1, src, input) = (
@@ -139,7 +151,14 @@ fn a_shadow_before_the_source_folder_dir_is_a_miss() {
         format!("-I{}", text("src")),
         text("src/s.c"),
     );
-    let args = [inc1.as_str(), src.as_str(), "-c", input.as_str(), "-o", "s.o"];
+    let args = [
+        inc1.as_str(),
+        src.as_str(),
+        "-c",
+        input.as_str(),
+        "-o",
+        "s.o",
+    ];
     shadow_case(&cache, &root, "cc", &args, || {
         write(&root, "inc1/val.h", "#define VAL 33\n")
     });
@@ -151,7 +170,10 @@ fn a_shadow_in_a_parent_include_dir_is_a_miss() {
     let cache = direct_sandbox();
     let root = cache.path("nested");
     let source = "#include \"x.h\"\nint v(void) { return X; }\n";
-    project(&root, &[("inc/sub/x.h", "#define X 11\n"), ("src/s.c", source)]);
+    project(
+        &root,
+        &[("inc/sub/x.h", "#define X 11\n"), ("src/s.c", source)],
+    );
     let args = ["-Iinc", "-Iinc/sub", "-c", "src/s.c", "-o", "s.o"];
     shadow_case(&cache, &root, "cc", &args, || {
         write(&root, "inc/x.h", "#define X 44\n")
@@ -164,7 +186,10 @@ fn a_shadow_in_a_parent_include_dir_is_a_miss() {
 fn a_new_header_in_a_missing_include_dir_is_a_miss() {
     let cache = direct_sandbox();
     let root = cache.path("missing");
-    project(&root, &[("inc/val.h", "#define VAL 11\n"), ("src/s.c", VAL_SOURCE)]);
+    project(
+        &root,
+        &[("inc/val.h", "#define VAL 11\n"), ("src/s.c", VAL_SOURCE)],
+    );
     let args = ["-Imissing", "-Iinc", "-c", "src/s.c", "-o", "s.o"];
     shadow_case(&cache, &root, "cc", &args, || {
         write(&root, "missing/val.h", "#define VAL 55\n")
@@ -177,9 +202,14 @@ fn a_new_system_header_in_an_earlier_isystem_dir_is_a_miss() {
     let cache = direct_sandbox();
     let root = cache.path("isystem");
     let source = "#include <sys.h>\nint v(void) { return SYS; }\n";
-    project(&root, &[("sys2/sys.h", "#define SYS 11\n"), ("src/s.c", source)]);
+    project(
+        &root,
+        &[("sys2/sys.h", "#define SYS 11\n"), ("src/s.c", source)],
+    );
     std::fs::create_dir_all(root.join("sys1")).unwrap();
-    let args = ["-isystem", "sys1", "-isystem", "sys2", "-c", "src/s.c", "-o", "s.o"];
+    let args = [
+        "-isystem", "sys1", "-isystem", "sys2", "-c", "src/s.c", "-o", "s.o",
+    ];
     shadow_case(&cache, &root, "cc", &args, || {
         write(&root, "sys1/sys.h", "#define SYS 66\n")
     });
@@ -210,7 +240,10 @@ fn a_new_forced_include_in_the_working_folder_is_a_miss() {
     let cache = direct_sandbox();
     let root = cache.path("forced");
     let source = "int v(void) { return CFG; }\n";
-    project(&root, &[("inc/cfg.h", "#define CFG 11\n"), ("src/s.c", source)]);
+    project(
+        &root,
+        &[("inc/cfg.h", "#define CFG 11\n"), ("src/s.c", source)],
+    );
     let args = ["-include", "cfg.h", "-Iinc", "-c", "src/s.c", "-o", "s.o"];
     shadow_case(&cache, &root, "cc", &args, || {
         write(&root, "cfg.h", "#define CFG 77\n")
@@ -223,7 +256,10 @@ fn a_new_forced_include_in_the_working_folder_is_a_miss() {
 fn another_folder_with_a_shadowing_header_misses() {
     let cache = direct_sandbox();
     let (one, two) = (cache.path("fold/one"), cache.path("fold/two"));
-    project(&one, &[("inc2/val.h", "#define VAL 11\n"), ("src/s.c", VAL_SOURCE)]);
+    project(
+        &one,
+        &[("inc2/val.h", "#define VAL 11\n"), ("src/s.c", VAL_SOURCE)],
+    );
     std::fs::create_dir_all(one.join("inc1")).unwrap();
     let args = ["-Iinc1", "-Iinc2", "-c", "src/s.c", "-o", "s.o"];
     hit_twice(&cache, &one, "cc", &args);
@@ -285,8 +321,14 @@ fn system_headers_still_hit_with_the_shadow_check() {
     let cache = direct_sandbox();
     let root = cache.path("controls");
     let files = [
-        ("src/i.c", "#include <stdint.h>\nint i(void) { return INT8_MAX; }\n"),
-        ("src/o.c", "#include <stdio.h>\nint o(void) { return EOF; }\n"),
+        (
+            "src/i.c",
+            "#include <stdint.h>\nint i(void) { return INT8_MAX; }\n",
+        ),
+        (
+            "src/o.c",
+            "#include <stdio.h>\nint o(void) { return EOF; }\n",
+        ),
         (
             "src/v.cpp",
             "#include <vector>\nint v() { return (int)std::vector<int>(3).size(); }\n",
@@ -307,14 +349,21 @@ fn system_headers_still_hit_with_the_shadow_check() {
 fn direct_hits_in_another_folder_still_work() {
     let cache = direct_sandbox();
     let (one, two) = (cache.path("share/one"), cache.path("share/two"));
-    project(&one, &[("inc2/val.h", "#define VAL 11\n"), ("src/s.c", VAL_SOURCE)]);
+    project(
+        &one,
+        &[("inc2/val.h", "#define VAL 11\n"), ("src/s.c", VAL_SOURCE)],
+    );
     std::fs::create_dir_all(one.join("inc1")).unwrap();
     let args = ["-Iinc1", "-Iinc2", "-c", "src/s.c", "-o", "s.o"];
     hit_twice(&cache, &one, "cc", &args);
     copy_tree(&one, &two);
     let hits = direct_hits(&cache);
     cache.cc(&two, "cc", &args);
-    assert_eq!(direct_hits(&cache), hits + 1, "folder two gets a direct hit");
+    assert_eq!(
+        direct_hits(&cache),
+        hits + 1,
+        "folder two gets a direct hit"
+    );
     let got = std::fs::read(two.join("s.o")).unwrap();
     assert!(got == plain_object(&cache, &two, &two, "cc", &args));
 }
