@@ -117,7 +117,21 @@ Plans:
   4. With verify mode on, slicecache preprocesses a sample of direct hits, compares the result key, and reports and counts every mismatch
   5. The fork's file digest memo is an owned value that the composition root injects. No static holds it
 
-**Plans**: TBD
+**Plans**: 11 plans (waves 1-10; 13-11 runs in wave 7, before 13-08)
+
+Plans:
+- [ ] 13-01-PLAN.md — Direct mode end to end behind `direct_mode`: storage methods, entry written after its result is stored, a fault is a miss, direct hit with no preprocessor run (tracer); pending map and ordered writer
+- [ ] 13-02-PLAN.md — Cherry-pick `1287db4b`, `.d` target rewrite, implicit `-MF`, a lost `.d` is a miss; direct hits in another folder with `make -q` and `ninja -n` clean
+- [ ] 13-03-PLAN.md — Direct entries stay local: the `sccache-direct` namespace is never asked of or offered to peers
+- [ ] 13-04-PLAN.md — Direct key: one env list (with `DEVELOPER_DIR`, `SOURCE_DATE_EPOCH`), working folder, dependency flag names, no timestamps, `FORMAT_VERSION` 3 with a golden test
+- [ ] 13-05-PLAN.md — The fork's file digest memo as an owned `FileDigests` with an injected clock, made at the composition root
+- [ ] 13-06-PLAN.md — Direct outcome counters in `slicecache stats`; one decision function; PCH/module allow list, implicit PCH, time macros in arguments
+- [ ] 13-07-PLAN.md — Text rules: time macros, `#embed`, `__has_embed`, `.incbin`, non-literal `__has_include` give no direct hit; system headers stay direct
+- [ ] 13-08-PLAN.md — Shadow check: search list from the arguments, forced includes and the built-in folders, absent earlier candidates checked on each hit
+- [ ] 13-09-PLAN.md — Literal `__has_include` and `__has_include_next` probes recorded and checked on each hit, system headers too
+- [ ] 13-10-PLAN.md — Verify mode (`verify_direct`): every hit checked against the preprocessor, mismatch removes the entry, is logged and counted
+- [ ] 13-11-PLAN.md — Built-in include folders from one `-E -v` run, in an owned `SearchListMemo` made at the composition root
+
 **Notes**: Upstream `1287db4b` is cherry-picked for the `.d` file. The direct entry is written only after its result is stored. PCH and module flags use an allow list. Research flag: a short experiment on `#embed` in `clang -E` output, the key environment list (`CPATH`, `SDKROOT`) and the PCH flags of the owner's projects comes before the design.
 
 ### Phase 14: Peer Fetch Path
