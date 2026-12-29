@@ -114,7 +114,7 @@ Plans:
   1. With the direct-mode switch on, a second compile of an unchanged C/C++ file is a hit with no preprocessor run. The switch is off by default. A fault in the direct get or put is a miss and never fails the build
   2. A direct-mode entry made in one folder is a direct hit when the project is in another folder on the same machine. After the hit, the `.d` file names the headers of the current folder and the correct target, also with a changed `-MT`, and `ninja -n` and `make -q` report no work
   3. Tests show no wrong hit when a new header shadows an old one in the search path, when a file uses `#embed` or `__has_include`, when a PCH flag changes, and when `__TIME__` or `__DATE__` is used
-  4. With verify mode on, slicecache preprocesses a sample of direct hits, compares the result key, and reports and counts every mismatch
+  4. With verify mode on, slicecache preprocesses every direct hit (owner decision 2026-12-28), compares the result key, and reports and counts every mismatch
   5. The fork's file digest memo is an owned value that the composition root injects. No static holds it
 
 **Plans**: 11/11 plans executed (waves 1-10; 13-11 runs in wave 7, before 13-08)
