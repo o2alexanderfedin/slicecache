@@ -23,12 +23,12 @@
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use sccache::PreprocessorCacheEntry;
 use sccache::cache::{
     Cache as Lookup, CacheMode, CacheRead, CacheStorage, CacheWrite, PreprocessorCacheStorage,
 };
 use sccache::config::PreprocessorCacheModeConfig;
 use sccache::lru_disk_cache::ReadSeek;
+use sccache::{FileDigests, PreprocessorCacheEntry};
 use slicecache_api::{Cache, EntryKey, Error, Namespace, Result};
 use std::collections::VecDeque;
 use std::io::Cursor;
@@ -122,6 +122,9 @@ pub struct SccacheStorage {
     pending: Mutex<VecDeque<Pending>>,
     /// To the writer task of the direct entries.
     writer: mpsc::Sender<(String, Bytes)>,
+    /// The digests of the files that direct mode hashes; the composition root makes it, and
+    /// nothing persists it.
+    file_digests: Arc<FileDigests>,
 }
 
 impl SccacheStorage {
@@ -133,6 +136,7 @@ impl SccacheStorage {
         mode: CacheMode,
         direct: DirectMode,
         counters: DirectCounters,
+        file_digests: Arc<FileDigests>,
     ) -> Self {
         let (writer, queue) = mpsc::channel(WRITER_QUEUE);
         tokio::spawn(write_direct_entries(cache.clone(), queue, counters.clone()));
@@ -145,6 +149,7 @@ impl SccacheStorage {
             counters,
             pending: Mutex::default(),
             writer,
+            file_digests,
         }
     }
 
@@ -325,6 +330,10 @@ impl PreprocessorCacheStorage for SccacheStorage {
         }
     }
 
+    fn file_digests(&self) -> Option<&FileDigests> {
+        Some(&self.file_digests)
+    }
+
     /// An error here (the body cannot be read) goes to sccache, which makes it a miss.
     async fn get_preprocessor_cache_entry(
         &self,
@@ -368,6 +377,7 @@ impl PreprocessorCacheStorage for SccacheStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sccache::FileClock;
     use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
     use tokio::sync::{Semaphore, watch};
@@ -472,6 +482,14 @@ mod tests {
     }
 
     fn storage(fake: &Arc<Fake>) -> (SccacheStorage, DirectCounters) {
+        storage_with(fake, Arc::new(FileDigests::new(10, Arc::new(StoppedClock))))
+    }
+
+    /// As [`storage`], with the digest memo `file_digests`.
+    fn storage_with(
+        fake: &Arc<Fake>,
+        file_digests: Arc<FileDigests>,
+    ) -> (SccacheStorage, DirectCounters) {
         let counters = DirectCounters::default();
         let storage = SccacheStorage::new(
             fake.clone(),
@@ -480,8 +498,28 @@ mod tests {
             CacheMode::ReadWrite,
             DirectMode { on: true },
             counters.clone(),
+            file_digests,
         );
         (storage, counters)
+    }
+
+    /// A file clock that stays at the epoch: no file is old enough to be remembered.
+    struct StoppedClock;
+
+    impl FileClock for StoppedClock {
+        fn now(&self) -> std::time::SystemTime {
+            std::time::SystemTime::UNIX_EPOCH
+        }
+    }
+
+    /// The memo that the composition root makes is the one the fork gets.
+    #[tokio::test]
+    async fn the_storage_gives_the_injected_digest_memo() {
+        let fake = Fake::open();
+        let digests = Arc::new(FileDigests::new(10, Arc::new(StoppedClock)));
+        let (storage, _) = storage_with(&fake, digests.clone());
+        let given = storage.file_digests().expect("the storage gives its memo");
+        assert!(std::ptr::eq(given, Arc::as_ptr(&digests)));
     }
 
     /// A direct entry that names the result `result_key`.

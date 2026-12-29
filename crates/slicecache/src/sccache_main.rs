@@ -16,6 +16,7 @@ use anyhow::Result;
 use sccache::cache::Storage;
 use sccache::config::Config as Settings;
 use sccache::server::Activity;
+use sccache::{FileDigests, MAX_FILE_DIGESTS, SystemFileClock};
 use slicecache_api::{Cache, Frontend, Timings};
 use slicecache_core::SystemClock;
 use slicecache_crsh::CacheBackend;
@@ -200,6 +201,14 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
         on: config.as_ref().is_some_and(|config| config.direct_mode),
     };
     let counters = DirectCounters::default();
+    // One memo of file digests for the server, only in memory. Its clock is the wall clock
+    // (`SystemFileClock`), because it is compared with the mtime and ctime of files, which are
+    // wall times. The slicecache `Clock` is a time since the server started (an `Instant`, which
+    // may not advance while the machine sleeps), so it cannot be compared with file times.
+    let file_digests = Arc::new(FileDigests::new(
+        MAX_FILE_DIGESTS,
+        Arc::new(SystemFileClock),
+    ));
     let counted = counters.clone();
     let opens = move |early: &EarlyMisses| {
         let (clock, timings, counted) = (clock.clone(), timings.clone(), counted.clone());
@@ -220,6 +229,7 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
         settings.fallback_cache.rw_mode.into(),
         direct,
         counters,
+        file_digests,
     ))
 }
 
