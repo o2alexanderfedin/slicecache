@@ -12,11 +12,12 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, direct_hits, direct_sandbox, is_clang, never_direct, positive_control,
+    CppSandbox, direct_hits, direct_sandbox, is_clang, never_direct, poll, positive_control,
     reference_object, refused, source, text_count, tree,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// A PCH of `inc/cfg.h` at `inc/cfg.h.pch`, made with a plain compile (not through the cache).
 fn make_pch(cache: &CppSandbox, root: &Path) {
@@ -316,4 +317,63 @@ fn typical_build_flags_stay_direct() {
     }
     let stats: Value = cache.stats();
     assert_eq!(stats["direct_misses_not_allowed"], 0, "{stats}");
+}
+
+/// WR-05: with `DEPENDENCIES_OUTPUT` (or `SUNPRO_DEPENDENCIES`) set, the preprocessor writes
+/// a dependency file. A direct hit would skip the preprocessor and so the file, so such a
+/// compile does not use direct mode, and each compile writes the file. GCC reads these
+/// variables; Apple Clang does not, so there the test has nothing to check.
+#[test]
+fn a_dependency_file_of_the_environment_is_written_by_each_compile() {
+    let cache = direct_sandbox();
+    let root = cache.path("depenv");
+    tree(&root);
+    let probe = root.join("probe.d");
+    let mut plain = cache.command("cc", &root);
+    let plain = plain.env("DEPENDENCIES_OUTPUT", &probe);
+    let out = plain
+        .args(["-Iinc", "-E", "src/ok.c", "-o", "ok.i"])
+        .output();
+    assert!(out.unwrap().status.success());
+    if !probe.exists() {
+        eprintln!("cc does not read DEPENDENCIES_OUTPUT: nothing to check");
+        return;
+    }
+    positive_control(&cache, &root);
+    let args = ["-Iinc", "-c", "src/ok.c", "-o", "env.o"];
+    for name in ["DEPENDENCIES_OUTPUT", "SUNPRO_DEPENDENCIES"] {
+        let dep = root.join(format!("{name}.d"));
+        let value = match name {
+            "SUNPRO_DEPENDENCIES" => format!("{} env.o", dep.display()),
+            _ => dep.display().to_string(),
+        };
+        for compile in ["first", "second"] {
+            let results = || {
+                let stats = cache.stats();
+                ["puts", "hits"]
+                    .map(|n| stats[n].as_u64().unwrap())
+                    .iter()
+                    .sum::<u64>()
+            };
+            let before = results();
+            let _ = std::fs::remove_file(&dep);
+            let mut c = cache.command(env!("CARGO_BIN_EXE_sccache"), &root);
+            let out = c.env(name, &value).arg("cc").args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert!(
+                dep.exists(),
+                "{name}: the {compile} compile wrote no {dep:?}"
+            );
+            // The compile stored its result or found it: its direct entry is in the writer.
+            poll(Duration::from_secs(600), "the result", || {
+                results() > before
+            });
+        }
+    }
+    assert_eq!(refused(&cache, "dependency_env"), 4, "{}", cache.stats());
+    assert_eq!(
+        direct_hits(&cache),
+        1,
+        "only the positive control is a direct hit"
+    );
 }
