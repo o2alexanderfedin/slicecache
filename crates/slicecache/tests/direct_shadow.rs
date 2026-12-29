@@ -388,3 +388,31 @@ fn direct_hits_in_another_folder_still_work() {
     let got = std::fs::read(two.join("s.o")).unwrap();
     assert!(got == plain_object(&cache, &two, &two, "cc", &args));
 }
+
+/// WR-04: a folder of the compiler's search list that did not exist at the `-E -v` run (GCC
+/// and Clang leave it out of the list, as `/usr/local/include/x86_64-linux-gnu` on Debian).
+/// The test compiler puts the folder `later` first in the list of every run, as a built-in
+/// folder that the compile flags do not name. A header made there later is a miss.
+#[test]
+fn a_new_header_in_a_builtin_folder_that_was_missing_is_a_miss() {
+    use std::os::unix::fs::PermissionsExt;
+    let cache = direct_sandbox();
+    let root = cache.path("missing");
+    let source = "#include <val.h>\nint v(void) { return VAL; }\n";
+    project(
+        &root,
+        &[("inc/val.h", "#define VAL 11\n"), ("src/s.c", source)],
+    );
+    let later = cache.path("later");
+    let bin = cache.path("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let compiler = bin.join("cc");
+    let script = format!("#!/bin/sh\nexec cc -I'{}' \"$@\"\n", later.display());
+    std::fs::write(&compiler, script).unwrap();
+    std::fs::set_permissions(&compiler, PermissionsExt::from_mode(0o755)).unwrap();
+    common::cpp::warm_up(&compiler);
+    let args = ["-Iinc", "-c", "src/s.c", "-o", "s.o"];
+    shadow_case(&cache, &root, compiler.to_str().unwrap(), &args, || {
+        write(&later, "val.h", "#define VAL 99999\n")
+    });
+}
