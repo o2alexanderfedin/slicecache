@@ -804,6 +804,48 @@ pub fn marking_compiler(dir: &Path, real: &str, marker: &Path, source: &str) -> 
     path
 }
 
+/// The run of an [`editing_compiler`] that edits the source.
+#[derive(Clone, Copy, Debug)]
+pub enum EditAt {
+    /// The preprocessor run (`-E`) of the source: after sccache made the direct key.
+    Preprocessor,
+    /// The compile (`-c` with no `-E`) of the source: after the preprocessor ran.
+    Compile,
+}
+
+/// Write an editing compiler, the sh script `dir/<real>`, and return its path. While the file
+/// `marker` exists, the run `at` of `source` removes `marker`, writes the text of `replacement`
+/// into the source and then runs `real` of `PATH`, which reads the new text. So the source
+/// changes in a known place of one compile, with no time window. Every other run is a run of
+/// `real`. It has the name of the real compiler, as [`counting_compiler`]. `dir` must not be on
+/// `PATH`.
+pub fn editing_compiler(
+    dir: &Path,
+    real: &str,
+    marker: &Path,
+    source: &str,
+    at: EditAt,
+    replacement: &Path,
+) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(real);
+    let (marker, replacement) = (marker.display(), replacement.display());
+    let run = match at {
+        EditAt::Preprocessor => "[ -n \"$e\" ]",
+        EditAt::Compile => "[ -z \"$e\" ] && [ -n \"$c\" ]",
+    };
+    let script = format!(
+        "#!/bin/sh\ne=\nc=\ns=\nfor a in \"$@\"; do\n  case \"$a\" in\n    \
+         -E) e=1 ;;\n    -c) c=1 ;;\n    {source}|*/{source}) s=\"$a\" ;;\n  esac\ndone\n\
+         if [ -n \"$s\" ] && [ -e '{marker}' ] && {run}; then\n  \
+         rm -f '{marker}'\n  cat '{replacement}' > \"$s\"\nfi\nexec {real} \"$@\"\n"
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    warm_up(&path);
+    path
+}
+
 /// The object of a plain compile (no cache) in `cwd` with `compiler`, `args`, the path maps of
 /// slicecache for the project root `cwd`, and `-o <out>`.
 pub fn reference_object(

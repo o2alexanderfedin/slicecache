@@ -483,6 +483,14 @@ impl PreprocessorCacheStorage for SccacheStorage {
         }
     }
 
+    /// An input of the compile changed while it ran, so its result is not stored (review
+    /// CR-01): its pending entry goes. A stored entry of the key stays, because it can be right.
+    fn withdraw_preprocessor_cache_entry(&self, key: &str, result_key: &str) {
+        let withdrawn =
+            self.take_pending_where(|p| p.direct_key == key && p.result_key == result_key);
+        self.counters.drop_some(withdrawn.len());
+    }
+
     /// No store I/O: the entry waits in the pending map until its result is stored.
     async fn put_preprocessor_cache_entry(
         &self,
@@ -965,6 +973,39 @@ mod tests {
         let got = storage.get_preprocessor_cache_entry("d1").await.unwrap();
         assert!(got.is_none(), "the old pending entry must not come back");
         assert_eq!(counters.dropped(), 1);
+    }
+
+    /// CR-01: the entry of a compile whose input changed while it ran never reaches the store,
+    /// also when its result is stored later by another compile. A stored entry of the key and a
+    /// pending entry of the key for another result stay.
+    #[tokio::test]
+    async fn a_withdrawn_entry_is_never_written() {
+        let fake = Fake::open();
+        let (storage, counters) = storage(&fake);
+        let old = direct_entry("r0");
+        fake.insert(DIRECT_NAMESPACE, "d1", bytes_of(&old));
+        storage
+            .put_preprocessor_cache_entry("d1", direct_entry("r1"))
+            .await
+            .unwrap();
+        storage
+            .put_preprocessor_cache_entry("d1", direct_entry("r2"))
+            .await
+            .unwrap();
+        storage.withdraw_preprocessor_cache_entry("d1", "r1");
+        assert_eq!(counters.dropped(), 1);
+
+        storage.put("r1", result()).await.unwrap();
+        let got = storage.get_preprocessor_cache_entry("d1").await.unwrap();
+        assert!(got.is_some(), "the stored entry of the key stays");
+        storage.put("r2", result()).await.unwrap();
+        after_the_writer(&fake, &storage).await;
+        let direct: Vec<Bytes> = fake.direct_puts().into_iter().map(|p| p.2).collect();
+        assert_eq!(
+            direct,
+            [bytes_of(&direct_entry("r2")), bytes_of(&direct_entry("r9"))],
+            "only the entry for r2 and the d9 of the helper are written"
+        );
     }
 
     /// The fork gets verify mode only with direct mode on.
