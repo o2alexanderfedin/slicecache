@@ -476,6 +476,13 @@ pub struct Stats {
     /// Now: acknowledged puts that wait for their sync.
     #[serde(default)]
     pub pending_puts: u64,
+    /// Since the start: C/C++ direct entries that the store took (sccache server only).
+    #[serde(default)]
+    pub direct_puts: u64,
+    /// Since the start: C/C++ direct entries that were never stored, because their result was
+    /// not stored or the writer had too many (sccache server only).
+    #[serde(default)]
+    pub direct_dropped: u64,
 }
 
 /// The cache as a front end sees it.

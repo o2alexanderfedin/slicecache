@@ -157,6 +157,8 @@ fn stats_text(stats: &Stats) -> String {
         line("puts", stats.puts),
         line("errors", stats.errors),
         line("lost puts", stats.lost_puts),
+        line("direct puts", stats.direct_puts),
+        line("direct entries dropped", stats.direct_dropped),
         line("evicted entries", stats.evicted),
         line("not stored (full)", stats.refused),
         line("served from local store", stats.bytes_served_local),

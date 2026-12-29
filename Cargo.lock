@@ -3475,6 +3475,7 @@ dependencies = [
  "slicecache-api",
  "slicecache-core",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

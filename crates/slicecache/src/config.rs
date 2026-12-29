@@ -9,6 +9,7 @@ use slicecache_core::{Durability, SizeLimit};
 use slicecache_net_libp2p::GroupKey;
 use slicecache_store_slicefs::StoreFolder;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
@@ -64,6 +65,9 @@ pub struct Config {
     /// C/C++: the extra roots of the config file. `SLICECACHE_EXTRA_ROOTS` in the environment
     /// of a compile wins over them.
     pub extra_roots: Vec<PathBuf>,
+    /// C/C++: a hit can skip the preprocessor (direct mode). The sccache server reads it when it
+    /// starts.
+    pub direct_mode: bool,
 }
 
 /// The value of the setting `durability`.
@@ -178,7 +182,7 @@ pub struct ConfigArgs {
 /// They decide how the server shares, so a user who shares only through the environment gets a
 /// server that shares. A server that the helper starts also writes the stage times, and syncs
 /// as the settings of durability say.
-pub const SERVER_SETTINGS: [&str; 9] = [
+pub const SERVER_SETTINGS: [&str; 10] = [
     "SLICECACHE_GROUP_KEY",
     "SLICECACHE_PEERS",
     "SLICECACHE_PEER_PORT",
@@ -188,6 +192,7 @@ pub const SERVER_SETTINGS: [&str; 9] = [
     "SLICECACHE_DURABILITY",
     "SLICECACHE_SYNC_INTERVAL_MS",
     "SLICECACHE_SYNC_MAX_PENDING",
+    "SLICECACHE_DIRECT_MODE", // the server that the helper starts serves C/C++ compiles
 ];
 
 /// The settings that the helper does not give to that server: the store and the config come
@@ -223,7 +228,7 @@ struct NoFlag {
 const READ_AT_EACH_COMPILE: &str = "sccache reads it at each compile, from the environment of \
                                     the build or the config file";
 
-const NO_FLAG: [NoFlag; 3] = [
+const NO_FLAG: [NoFlag; 4] = [
     NoFlag {
         name: "SLICECACHE_GROUP_KEY",
         about: "The key of the group of machines that share the cache: 64 hex characters, from \
@@ -251,7 +256,19 @@ const NO_FLAG: [NoFlag; 3] = [
         key: "extra_roots",
         default: "none",
     },
+    NoFlag {
+        name: DIRECT_MODE,
+        about: "C/C++: a hit skips the preprocessor (direct mode); off by default. The value is \
+                true or false.",
+        no_flag: "the sccache server reads it when it starts, from its environment or the \
+                  config file",
+        key: "direct_mode",
+        default: "false",
+    },
 ];
+
+/// The variable of the setting `direct_mode`.
+const DIRECT_MODE: &str = "SLICECACHE_DIRECT_MODE";
 
 /// The settings that have no key in the config file, with the reason. Each one has a flag, and
 /// the help of that flag gives the reason (a test checks this).
@@ -326,6 +343,7 @@ struct FileConfig {
     timings: Option<PathBuf>,
     project_root: Option<PathBuf>,
     extra_roots: Option<Vec<PathBuf>>,
+    direct_mode: Option<bool>,
 }
 
 /// The settings of a program that has no flags of slicecache.
@@ -596,7 +614,20 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         durability,
         project_root: file.project_root,
         extra_roots: file.extra_roots.unwrap_or_default(),
+        direct_mode: switch(DIRECT_MODE, std::env::var_os(DIRECT_MODE), file.direct_mode)?,
     })
+}
+
+/// A setting that is on or off, with no flag: the variable `name` (its value `variable`) wins
+/// over the value of the file, and the default is off. The values are those of a flag such as
+/// `--mdns`: `true` and `false`. An empty variable is not set, as for a flag.
+fn switch(name: &str, variable: Option<OsString>, file: Option<bool>) -> Result<bool> {
+    match variable.as_ref().and_then(|value| value.to_str()) {
+        _ if variable.as_ref().is_none_or(|value| value.is_empty()) => Ok(file.unwrap_or(false)),
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        _ => bail!("the variable {name} must be true or false, not {variable:?}"),
+    }
 }
 
 fn check_peers(peers: Vec<String>) -> Result<Vec<String>> {
@@ -792,6 +823,36 @@ mod tests {
             max_pending: 3,
         };
         assert_eq!(durability(file, flags), lazy);
+    }
+
+    #[test]
+    fn config_direct_mode_is_off_with_no_setting_and_the_file_can_switch_it_on() {
+        let direct = |file: &str| config(file, |_| ()).unwrap().direct_mode;
+        assert!(!direct(""));
+        assert!(direct("direct_mode = true\n"));
+        assert!(!direct("direct_mode = false\n"));
+    }
+
+    #[test]
+    fn config_the_direct_mode_variable_wins_over_the_file() {
+        let variable = |value: &str| Some(OsString::from(value));
+        assert!(!switch(DIRECT_MODE, variable("false"), Some(true)).unwrap());
+        assert!(switch(DIRECT_MODE, variable("true"), Some(false)).unwrap());
+        assert!(switch(DIRECT_MODE, variable("true"), None).unwrap());
+        // An empty variable is not set.
+        assert!(switch(DIRECT_MODE, variable(""), Some(true)).unwrap());
+        assert!(!switch(DIRECT_MODE, None, None).unwrap());
+        let refused = switch(DIRECT_MODE, variable("yes"), None).unwrap_err();
+        assert!(refused.to_string().contains(DIRECT_MODE), "{refused}");
+    }
+
+    #[test]
+    fn config_a_direct_mode_that_is_not_a_bool_is_refused_and_the_error_names_the_file() {
+        let text = refusal("direct_mode = \"yes\"\n", |_| ());
+        assert!(
+            text.contains("the config file") && text.contains("config.toml"),
+            "{text}"
+        );
     }
 
     #[test]

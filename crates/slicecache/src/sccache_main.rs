@@ -19,7 +19,7 @@ use sccache::server::Activity;
 use slicecache_api::{Cache, Frontend, Timings};
 use slicecache_core::SystemClock;
 use slicecache_crsh::CacheBackend;
-use slicecache_sccache::SccacheStorage;
+use slicecache_sccache::{DirectCounters, DirectMode, SccacheStorage};
 use slicecache_store_slicefs::{StoreFolder, private_dir};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -195,7 +195,16 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
     });
     // The requests of ccache and of `slicecache` keep the server alive, as compiles do.
     let pulse: Pulse = Arc::new(move || activity.report());
-    let opens = move |early: &EarlyMisses| open(early, &pulse, clock.clone(), timings.clone());
+    // Off when the settings cannot be read: then the cache does not open either.
+    let direct = DirectMode {
+        on: config.as_ref().is_some_and(|config| config.direct_mode),
+    };
+    let counters = DirectCounters::default();
+    let counted = counters.clone();
+    let opens = move |early: &EarlyMisses| {
+        let (clock, timings, counted) = (clock.clone(), timings.clone(), counted.clone());
+        open(early, &pulse, clock, timings, counted)
+    };
     let cache = Arc::new(LateCache::start(opens, records));
     let state = cache.clone();
     let store = config.map(|config| config.store.display().to_string());
@@ -209,6 +218,8 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
         Box::new(location),
         settings.basedirs.clone(),
         settings.fallback_cache.rw_mode.into(),
+        direct,
+        counters,
     ))
 }
 
@@ -217,11 +228,13 @@ fn open(
     pulse: &Pulse,
     clock: Arc<SystemClock>,
     timings: Option<Arc<dyn Timings>>,
+    direct: DirectCounters,
 ) -> Result<Counted> {
     let config = config::from_environment()?;
     let folder = StoreFolder::open(&config.store)?;
     let engine = daemon::engine(&folder, &config, clock, timings)?;
-    let counted = early_misses.add_to(engine);
+    // `slicecache stats` asks this cache, so the direct counts of the storage go into it.
+    let counted = early_misses.add_to(engine, direct);
     let engine = counted.cache();
     // Storage calls can run until the process ends, so only its end may give the lock back.
     std::mem::forget(folder);

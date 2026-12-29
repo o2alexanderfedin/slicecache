@@ -489,6 +489,8 @@ async fn the_counters_tell_what_happened() {
         disk_bytes: 3 * MIB as u64 + 10, // nothing deletes its data yet
         lost_puts: 0,
         pending_puts: 0,
+        direct_puts: 0,
+        direct_dropped: 0,
     };
     assert_eq!(s.stats().await, expected);
 

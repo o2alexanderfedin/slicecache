@@ -160,6 +160,18 @@ When one of these differs, the machines get no hits from each other. They never 
 
 To share the cache, give the machines the same group key: see [Share the cache between machines](../README.md#share-the-cache-between-machines).
 
+## Direct mode
+
+In direct mode, a C/C++ hit skips the preprocessor, as in stock sccache and ccache. The cache keeps a second entry for each compile: the direct entry. Its key comes from the source file, the flags and the compiler. It names the headers that the compile read, with their hashes, and the result entry. When the source and these headers did not change, the compile gets the result entry with no preprocessor run.
+
+It is off by default. To switch it on, set `direct_mode = true` in the config file, or `SLICECACHE_DIRECT_MODE=true` in the environment of the sccache server (see [Settings](setup.md#settings)). A running server keeps its settings: stop it with `~/.local/share/slicecache/bin/sccache --stop-server`, and the next build starts it with the new value.
+
+- A direct entry is written only after the result entry that it names is stored. Thus a direct hit never names a result that is not in the cache. The write does not hold the compile.
+- A fault of a direct entry is a miss: the compile runs the preprocessor, as with direct mode off. It never fails the build.
+- When you switch it on, the C/C++ entries are cold one time: the preprocessed text then keeps its line markers, so the keys change.
+- A source with no `#include` gets no direct entry.
+- It works with the server-side storage only, not with the client-side mode of sccache.
+
 ## Limits
 
 - **Compiler.** The map needs GCC 8, Clang 10 or Apple clang 13 or later. slicecache asks each compiler for its version one time (`--version`, and `-dumpversion` for GCC) and keeps the answer in `$XDG_STATE_HOME/slicecache/compilers`, or in `~/.local/state/slicecache/compilers` when `XDG_STATE_HOME` is not set. An older compiler, or one whose version is not known, gets no map: its compile works, but its key is per folder, as for other compilers.
@@ -168,7 +180,7 @@ To share the cache, give the machines the same group key: see [Share the cache b
 - **Build folders.** A build folder keeps the launcher of its first configure, also after `slicecache setup --off`.
 - **A copied CMake cache.** A `CMakeCache.txt` that you copy to another machine keeps the full path of `sccache` on the first machine.
 - **The environment of setup.** Setup sees only the environment of the shell where it runs. It does not see the variables of another shell or of an IDE.
-- **The preprocessor.** Each hit still runs the preprocessor, because slicecache has no direct mode. Thus a hit is not free.
+- **The preprocessor.** With direct mode off (the default), each hit still runs the preprocessor. Thus a hit is not free. See [Direct mode](#direct-mode).
 - **Systems.** No MSVC, no Windows and no CUDA.
 - **A hung server.** A server that hangs (it does not end, and does not answer) holds its compiles. Stock sccache is the same: the client has no time limit for the answer of its server, because a long compile also takes a long time. To continue, stop the server process.
 - **The socket folder.** The socket of the sccache server is in `/tmp/slicecache-<uid>`. This must be a real folder (not a symbolic link) that you own, with no access for group and other users (mode 700). Else another user could listen on the socket and send back wrong objects. So when the folder is not like this, each compile runs without the cache, and stderr names the folder and the fix: `chmod 700 <folder>`, or, when another user owns the folder, that user or root must remove it. The ccache helper does the same check on this folder, where the socket of the store owner is: it does not use a socket in a bad folder, and ccache compiles without the remote cache.

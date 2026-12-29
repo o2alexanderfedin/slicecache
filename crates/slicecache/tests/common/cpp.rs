@@ -749,7 +749,10 @@ pub fn preprocessor_runs(log: &Path, source: &str) -> usize {
         let mut words = line.split(' ');
         words.any(|word| word == source || word.ends_with(&tail))
     };
-    text.lines().filter(|line| line.contains("-E")).filter(names).count()
+    text.lines()
+        .filter(|line| line.contains("-E"))
+        .filter(names)
+        .count()
 }
 
 /// The direct-mode hits of the sccache server of `cache`: the sum of `direct_cache_hits` of

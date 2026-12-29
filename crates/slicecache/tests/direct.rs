@@ -8,8 +8,7 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, counting_compiler, direct_hits, direct_sandbox, preprocessor_runs,
-    reference_object,
+    CppSandbox, counting_compiler, direct_hits, direct_sandbox, preprocessor_runs, reference_object,
 };
 use std::path::{Path, PathBuf};
 
@@ -47,10 +46,17 @@ fn a_second_compile_is_a_direct_hit_with_no_preprocessor_run() {
 
     cache.cc(&root, &compiler, &ARGS);
     assert_eq!(direct_hits(&cache), 1);
-    assert_eq!(preprocessor_runs(&log, SOURCE), 1, "compile 2 must not preprocess");
+    assert_eq!(
+        preprocessor_runs(&log, SOURCE),
+        1,
+        "compile 2 must not preprocess"
+    );
     let got = std::fs::read(root.join("tracer_a.o")).unwrap();
     let wanted = reference_object(&cache, &root, "cc", &ARGS[..3], "ref.o");
-    assert!(got == wanted, "the object of the direct hit differs from a plain compile");
+    assert!(
+        got == wanted,
+        "the object of the direct hit differs from a plain compile"
+    );
 }
 
 #[test]

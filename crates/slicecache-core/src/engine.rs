@@ -522,6 +522,9 @@ impl Cache for Engine {
             disk_bytes: totals.disk_bytes + chunk_bytes,
             lost_puts: self.commit.lost_puts(),
             pending_puts: self.commit.pending_len() as u64,
+            // Only the storage of the sccache server writes direct entries.
+            direct_puts: 0,
+            direct_dropped: 0,
         })
     }
 }
