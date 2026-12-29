@@ -97,17 +97,21 @@ All 12 findings are fixed on `feature/phase-13-local-direct-mode`. The fork comm
 | WR-06 | fixed | `0547409`, `bfbe8df` | none |
 | WR-07 | fixed | `01da9de`, `6112a42` | `fb7a1d89`, `ea355cae` |
 | IN-01 | fixed (docs and the phase 16 notes) | `0a43b8d` | none |
-| IN-02 | fixed | `8061063` | `189e224e` |
+| IN-02 | fixed | `8061063`, `a8ed6e3` | `189e224e`, `12e0392d` |
 | IN-03 | fixed | `a9d7af9` | none |
 | IN-04 | fixed (one result key; others dropped and counted) | `a9d7af9` | none |
 
-Checks after the last fix (all at slicecache `bfbe8df`, fork `ea355cae`), run in the main checkout of the worktree on macOS and in a Linux container (`alexs-ci/rust:latest`, GCC 13.3, `docker run --init`) on the same tree:
+Checks after the last fix (slicecache `a8ed6e3`, fork `12e0392d`). macOS ran in the worktree; Linux ran in a container (`alexs-ci/rust:latest`, GCC 13.3, `docker run --init`) on the same tree, mounted read-only:
 
-- `cargo fmt --all --check` and `cargo fmt --check` in the fork: clean.
-- `cargo clippy --workspace --all-targets -- -D warnings`: exit 0. The fork's own clippy warnings are on lines of earlier commits.
-- Fork: `cargo test --no-default-features --lib` 815 passed; `cargo check --no-default-features --benches` OK.
-- `cargo test --workspace --no-fail-fast` on macOS (Apple Clang): 780 passed, 0 failed, 1 ignored (`mdns_finds_the_peer`, needs multicast).
-- The same on Linux (GCC 13.3): 766 passed, 0 failed, 1 ignored (the same test). `a_dependency_file_of_the_environment_is_written_by_each_compile` checked the dependency file there (GCC reads `DEPENDENCIES_OUTPUT`).
+| Check | macOS (Apple Clang) | Linux (GCC 13.3) |
+|---|---|---|
+| `cargo fmt --all --check`, and `cargo fmt --check` in the fork | clean | not run (same files) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | exit 0 | exit 0 |
+| Fork `cargo test --no-default-features --lib` | 815 passed | 817 passed (in a writable copy: `test_responsefile_relative_path` writes into its working folder) |
+| Fork `cargo check --no-default-features --benches` | OK | OK |
+| `cargo test --workspace --no-fail-fast` | 780 passed, 0 failed, 1 ignored | 766 passed, 0 failed, 1 ignored |
+
+The ignored test is `mdns_finds_the_peer` (it needs multicast). On Linux, `a_dependency_file_of_the_environment_is_written_by_each_compile` checked the dependency file (GCC reads `DEPENDENCIES_OUTPUT`). The fork's own clippy warnings are on lines of earlier commits.
 
 ## Critical Issues
 
