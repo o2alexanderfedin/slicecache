@@ -1,15 +1,17 @@
 //! The stage records of the engine, on in-memory parts and the virtual clock.
 
 use bytes::Bytes;
+use futures_util::future::{Either, select};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{
-    BodyStream, Cache, EntryKey, Error, Namespace, Op, Outcome, PeerId, StageRecord,
+    BodyStream, Cache, Clock, EntryKey, Error, Namespace, Op, Outcome, PeerId, StageRecord,
 };
 use slicecache_core::{
-    AskAllPeers, CHECK_EVERY, Chunkers, Engine, FixedChunker, Limits, LruLimit, MemIndex, MemStore,
-    MemTimings, MemTransport, Parts, SizeLimit, VirtualClock,
+    AskAllPeers, CHECK_EVERY, Chunkers, Durability, Engine, FixedChunker, Limits, LruLimit,
+    MemIndex, MemPendingLog, MemStore, MemTimings, MemTransport, Parts, SizeLimit, VirtualClock,
 };
 use std::collections::HashMap;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,6 +31,7 @@ struct Setup {
 const NO_LIMITS: Limits = Limits {
     max_entry_bytes: u64::MAX,
     commit_wait: Duration::ZERO,
+    durability: Durability::Immediate,
 };
 
 fn setup() -> Setup {
@@ -36,6 +39,10 @@ fn setup() -> Setup {
 }
 
 fn start(eviction: Option<LruLimit>) -> Setup {
+    start_with(eviction, NO_LIMITS)
+}
+
+fn start_with(eviction: Option<LruLimit>, limits: Limits) -> Setup {
     let store = MemStore::default();
     let index = Arc::new(MemIndex::default());
     let clock = VirtualClock::new();
@@ -53,9 +60,10 @@ fn start(eviction: Option<LruLimit>) -> Setup {
         clock: clock.clone(),
         eviction: eviction.map(|policy| Arc::new(policy) as _),
         timings: Some(timings.clone()),
+        pending_log: Arc::new(MemPendingLog::default()),
     };
     Setup {
-        engine: Engine::start(parts, NO_LIMITS),
+        engine: Engine::start(parts, limits),
         store,
         index,
         clock,
@@ -329,4 +337,34 @@ async fn timings_a_put_that_is_dropped_before_its_end_gives_one_error_record() {
     let record = s.one(Op::Put);
     assert_eq!((record.op, record.outcome), (Op::Put, Outcome::Error));
     assert_eq!(record.bytes, 5);
+}
+
+#[tokio::test]
+async fn a_lazy_put_has_no_sync_stage() {
+    let lazy = Limits {
+        durability: Durability::Lazy {
+            interval: Duration::from_secs(3600),
+            max_pending: 1000,
+        },
+        ..NO_LIMITS
+    };
+    let s = start_with(None, lazy);
+    s.store.hold_syncs();
+    let engine = s.engine.clone();
+    let put = tokio::spawn(async move { engine.put(&key("k"), None, body(&data(64 * KIB))).await });
+    // In immediate mode a sync would start first, and the put would wait for it.
+    let synced = pin!(s.store.sync_started(1));
+    let first = select(put, synced).await;
+    s.store.release_syncs();
+    let Either::Left((put, _)) = first else {
+        panic!("a sync started before the lazy put answered");
+    };
+    assert_eq!(put.unwrap(), Ok(()));
+
+    let record = s.one(Op::Put);
+    assert_eq!((record.op, record.outcome), (Op::Put, Outcome::Stored));
+    assert_eq!(record.bytes, 64 * KIB as u64);
+    assert_eq!(record.stages.sync, Duration::ZERO);
+    assert_eq!(s.clock.now(), Duration::ZERO);
+    assert_sum(&record);
 }

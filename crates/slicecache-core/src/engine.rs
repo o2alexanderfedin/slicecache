@@ -1,4 +1,4 @@
-use crate::commit::GroupCommit;
+use crate::commit::{GroupCommit, Origin};
 use crate::evict::{Evictor, Uses};
 use crate::fetch::Resting;
 use crate::room::{Held, Room};
@@ -7,8 +7,8 @@ use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{
     ActionCache, Blob, BlobReader, BodyStream, Cache, ChunkStore, Chunker, Clock, Entry, EntryKey,
-    Error, EvictionPolicy, Hit, Namespace, Op, Outcome, PeerLookup, Result, StageRecord, Stages,
-    Stats, Timings, Transport,
+    Error, EvictionPolicy, Hit, Namespace, Op, Outcome, PeerLookup, PendingLog, Result,
+    StageRecord, Stages, Stats, Timings, Transport,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -49,13 +49,32 @@ pub struct Parts {
     pub eviction: Option<Arc<dyn EvictionPolicy>>,
     /// Takes the stage times of each request. `None`: no time is taken for it.
     pub timings: Option<Arc<dyn Timings>>,
+    /// The lazy client puts that wait for their sync, for the count of lost puts.
+    pub pending_log: Arc<dyn PendingLog>,
 }
 
 pub struct Limits {
     /// A put with more bytes is refused.
     pub max_entry_bytes: u64,
-    /// How long a put waits for other puts that can share its sync.
+    /// How long a put waits for other puts that can share its sync (immediate mode).
     pub commit_wait: Duration,
+    /// When a put is acknowledged: after its sync, or before it.
+    pub durability: Durability,
+}
+
+/// When a put is acknowledged. The mode is the same for all puts of an engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Durability {
+    /// After the sync of its data and the write of its index entry.
+    Immediate,
+    /// After its last byte is in the store, before the sync. A get finds the put before its
+    /// index entry is written. A batch syncs and writes the index entries when `interval` has
+    /// passed since its first put, or at once when `max_pending` puts wait. A SIGKILL can
+    /// lose the puts that have no sync yet; each of them is then a miss.
+    Lazy {
+        interval: Duration,
+        max_pending: usize,
+    },
 }
 
 /// The cache over the injected parts.
@@ -91,14 +110,21 @@ pub(crate) struct Counters {
 
 impl Engine {
     /// Call it inside a tokio runtime, and [`stop`](Self::stop) at the end.
+    ///
+    /// Before it serves, it reads the pending log, counts the lost puts of the last run, and
+    /// clears the log. This blocks, like the open of the store.
     pub fn start(parts: Parts, limits: Limits) -> Arc<Engine> {
+        let counters = Arc::new(Counters::default());
+        let lost = lost_at_start(&*parts.pending_log, &*parts.index, &counters);
         let commit = GroupCommit::start(
             parts.store.clone(),
             parts.index.clone(),
             parts.clock.clone(),
             limits.commit_wait,
+            limits.durability,
+            parts.pending_log.clone(),
         );
-        let counters = Arc::new(Counters::default());
+        commit.count_lost(lost);
         let mut loops = Vec::new();
         if let Some(every) = parts.store.maintain_every() {
             let (store, clock) = (parts.store.clone(), parts.clock.clone());
@@ -122,6 +148,7 @@ impl Engine {
                     room: room.clone(),
                     collected: Arc::default(),
                     writes: commit.index_writes(),
+                    lazy: commit.lazy(),
                     uses: uses.clone(),
                     stopping: Arc::new(AtomicBool::new(false)),
                     counters: counters.clone(),
@@ -154,8 +181,8 @@ impl Engine {
         self.commit.stop().await;
     }
 
-    /// Read an entry of the store. `Ok(None)` when the index does not have the key. `is_copy`:
-    /// this get has just copied it from a peer.
+    /// Read an entry of the store. `Ok(None)` when the index does not have the key and no
+    /// lazy put of it is pending. `is_copy`: this get has just copied it from a peer.
     ///
     /// The times of the stages `lookup` and `read` go into `tally`. On a hit, the body takes
     /// `tally`, so the record is sent when the body ends or is dropped.
@@ -170,12 +197,18 @@ impl Engine {
         let (key, uses) = (key.clone(), self.uses.clone());
         let now = self.parts.clock.now();
         let clock = tally.as_ref().map(|tally| tally.clock.clone());
+        // Before the index: the batch removes a slot only after its index entry is written.
+        let pending = self.commit.pending_entry(&key);
         let found = blocking(move || {
             let mut stages = Stages::default();
             let found = (|| {
                 let before = writes.ended();
                 let start = time(&clock);
-                let found = index.get(&key)?;
+                let is_pending = pending.is_some();
+                let found = match pending {
+                    Some(entry) => Some(entry),
+                    None => index.get(&key)?,
+                };
                 stages.lookup = since(&clock, start);
                 let Some(entry) = found else {
                     return Ok(None);
@@ -185,9 +218,22 @@ impl Engine {
                 }
                 let start = time(&clock);
                 let checked = open_checked(&*store, &entry);
+                let (entry, checked, is_pending) = match (checked, is_pending) {
+                    // A reopen dropped the pending blob before its sync, and the batch counts
+                    // it as lost. An older acknowledged entry of the key can still be a hit.
+                    (Err(Error::Missing), true) => match index.get(&key)? {
+                        Some(older) => {
+                            let checked = open_checked(&*store, &older);
+                            (older, checked, false)
+                        }
+                        None => (entry, Err(Error::Missing), true),
+                    },
+                    (checked, is_pending) => (entry, checked, is_pending),
+                };
                 stages.read = since(&clock, start);
-                if let Err(Error::Missing | Error::Damaged(_)) = checked {
-                    // Only this entry: a put may have stored a new one meanwhile.
+                if let (Err(Error::Missing | Error::Damaged(_)), false) = (&checked, is_pending) {
+                    // Only this entry: a put may have stored a new one meanwhile. A pending put
+                    // is only for the batch to remove.
                     writes.remove(&*index, &key, &entry, before)?;
                 }
                 checked.map(Some)
@@ -283,28 +329,114 @@ impl Engine {
         let ((blob, space), took) = blob.await?;
         write(tally, took);
         let start = time(&clock);
-        let committed = self.commit_blob(key, blob, space).await;
+        let committed = self.commit_blob(key, blob, space, Origin::Put).await;
         if let Some(tally) = tally {
             tally.stages.sync += since(&clock, start);
         }
         committed
     }
 
-    /// Make a finished blob the entry of `key`. It is durable after that.
+    /// Make a finished blob the entry of `key`. In immediate mode it is durable after that. In
+    /// lazy mode a get finds it after that, and a batch makes it durable later.
     pub(crate) async fn commit_blob(
         &self,
         key: &EntryKey,
         blob: Blob,
         mut space: Option<Held>,
+        origin: Origin,
     ) -> Result<()> {
         if let Some(uses) = &self.uses {
             uses.stored(key, self.parts.clock.now());
+        }
+        if let Durability::Lazy { .. } = self.limits.durability {
+            // The store was opened again (a collection) after the blob began: no later sync
+            // can make it durable, so it is refused before the ack, as in immediate mode. A
+            // reopen after this check is the short window that the next batch counts. Not on
+            // the runtime: a reopen holds the lock that `epoch` reads for the whole open.
+            let store = self.parts.store.clone();
+            if blob.epoch != blocking(move || Ok(store.epoch())).await? {
+                return Err(Error::Unavailable(
+                    "the store was opened again during the put".into(),
+                ));
+            }
+            // The slot keeps the space until its index entry is written.
+            let submitted = (self.commit)
+                .submit_lazy(key.clone(), blob, space, origin)
+                .await;
+            // After the slot and before the ack. A refused put has no record. A peer still has
+            // its copy, so a copy is no lost put.
+            if submitted.is_ok() && origin == Origin::Put {
+                self.log_pending(key, blob).await;
+            }
+            return submitted;
         }
         self.commit.submit(key.clone(), blob).await?;
         if let Some(space) = &mut space {
             space.is_stored = true;
         }
         Ok(())
+    }
+}
+
+impl Engine {
+    /// Append a lazy client put to the pending log. The log is for the count of lost puts only,
+    /// so a fault is counted and the put goes on.
+    async fn log_pending(&self, key: &EntryKey, blob: Blob) {
+        let (log, key) = (self.parts.pending_log.clone(), key.clone());
+        let appended = blocking(move || log.append(&key, &blob.root)).await;
+        if let Err(e) = appended {
+            tracing::warn!("a put is not in the pending log, so its loss is not counted: {e}");
+            add(&self.counters.errors, 1);
+        }
+    }
+}
+
+/// The acknowledged puts of the last run that are lost: each key of the pending log that has
+/// no index entry, or one with another root. Then the log is cleared. A fault is a warn line
+/// and an error, and the start goes on.
+fn lost_at_start(log: &dyn PendingLog, index: &dyn ActionCache, counters: &Counters) -> u64 {
+    let fault = |what: &str, e: Error| {
+        tracing::warn!("{what} the pending log failed, so lost puts may not be counted: {e}");
+        add(&counters.errors, 1);
+    };
+    let records = log.read().unwrap_or_else(|e| {
+        fault("the read of", e);
+        Vec::new()
+    });
+    let mut lost = 0;
+    for (key, root) in &records {
+        match index.get(key) {
+            Ok(Some(entry)) if entry.root == *root => (),
+            Ok(_) => lost += 1,
+            // Not known, so not counted: the count is a lower bound.
+            Err(e) => fault("a check of", e),
+        }
+    }
+    if let Err(e) = log.rewrite(&Vec::new) {
+        fault("the clear of", e);
+    }
+    if lost > 0 {
+        tracing::warn!("{lost} acknowledged puts were lost when the daemon ended without a stop");
+    }
+    lost
+}
+
+impl Drop for Engine {
+    /// The sccache server ends its runtime and never stops the engine, so the pending lazy
+    /// puts are committed here. It needs no runtime and blocks for one sync, at the end of the
+    /// process only. It does nothing while the thread panics, or when no put is pending.
+    fn drop(&mut self) {
+        let pending = self.commit.pending_len();
+        if pending == 0 || std::thread::panicking() {
+            return;
+        }
+        match self.commit.commit_now() {
+            Ok(()) => {
+                let committed = pending.saturating_sub(self.commit.pending_len());
+                tracing::info!("{committed} pending puts were committed at the end");
+            }
+            Err(e) => tracing::warn!("{pending} pending puts were not committed at the end: {e}"),
+        }
     }
 }
 
@@ -375,7 +507,7 @@ impl Cache for Engine {
             hits: counters.hits.load(Relaxed),
             misses: counters.misses.load(Relaxed),
             puts: counters.puts.load(Relaxed),
-            errors: counters.errors.load(Relaxed),
+            errors: counters.errors.load(Relaxed) + self.commit.log_faults(),
             evicted: counters.evicted.load(Relaxed),
             refused: counters.refused.load(Relaxed),
             bytes_served_local: counters.bytes_served_local.load(Relaxed),
@@ -388,6 +520,8 @@ impl Cache for Engine {
             entries: totals.entries,
             entry_bytes: totals.entry_bytes,
             disk_bytes: totals.disk_bytes + chunk_bytes,
+            lost_puts: self.commit.lost_puts(),
+            pending_puts: self.commit.pending_len() as u64,
         })
     }
 }

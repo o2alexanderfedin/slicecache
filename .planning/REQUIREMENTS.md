@@ -19,10 +19,10 @@
 
 ### Lazy durability (DUR)
 
-- [ ] **DUR-01**: A put answers the compiler before the disk sync. The sync runs later in a batch, and a read of the new entry works before the sync ends
-- [ ] **DUR-02**: A graceful daemon stop (or restart) syncs every acknowledged put first, so CORE-05 holds for a restart
-- [ ] **DUR-03**: After SIGKILL, an acknowledged put can be lost only as a whole index entry, which is then a miss. No wrong or partial bytes are ever served. The daemon counts such losses, and the docs state the rule (owner decision 2026-12-25: relax CORE-05 for the index under SIGKILL)
-- [ ] **DUR-04**: The sync mode is configurable. The default per OS is set from measured numbers (Linux `fsync` is measured before its default is set)
+- [x] **DUR-01**: A put answers the compiler before the disk sync. The sync runs later in a batch, and a read of the new entry works before the sync ends
+- [x] **DUR-02**: A graceful daemon stop (or restart) syncs every acknowledged put first, so CORE-05 holds for a restart
+- [x] **DUR-03**: After SIGKILL, an acknowledged put can be lost only as a whole index entry, which is then a miss. No wrong or partial bytes are ever served: a get gives the bytes of an acknowledged put of that key, or a miss. The daemon counts such losses, and the docs state the rule (owner decision 2026-12-25: relax CORE-05 for the index under SIGKILL)
+- [x] **DUR-04**: The sync mode is configurable. The default is `lazy` on every OS (owner decision 2026-12-27). The measured sync times (macOS `F_FULLFSYNC`, Linux `fsync`) are the reason, and the docs give them
 
 ### C/C++ direct mode (DIR)
 
@@ -80,10 +80,10 @@
 | MEAS-03 | Phase 11 | Complete |
 | MEAS-04 | Phase 11 | Complete |
 | MEAS-05 | Phase 16 | Pending |
-| DUR-01 | Phase 12 | Pending |
-| DUR-02 | Phase 12 | Pending |
-| DUR-03 | Phase 12 | Pending |
-| DUR-04 | Phase 12 | Pending |
+| DUR-01 | Phase 12 | Complete |
+| DUR-02 | Phase 12 | Complete |
+| DUR-03 | Phase 12 | Complete |
+| DUR-04 | Phase 12 | Complete |
 | DIR-01 | Phase 13 | Pending |
 | DIR-02 | Phase 16 | Pending |
 | DIR-03 | Phase 13 | Pending |

@@ -135,6 +135,10 @@ pub trait ChunkStore: Send + Sync {
     /// [`Error::Unavailable`].
     fn sync(&self) -> Result<u64>;
 
+    /// The epoch of the handle that writes now. A blob of another epoch is not covered by any
+    /// later [`sync`](Self::sync). It does not open the store again.
+    fn epoch(&self) -> u64;
+
     fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>>;
 
     /// The chunks of a blob, in the order of its bytes. A chunk can be there many times.
@@ -332,6 +336,24 @@ pub trait Timings: Send + Sync {
     fn record(&self, record: StageRecord);
 }
 
+/// The lazy client puts that wait for their sync. After a crash, the next start compares the
+/// records with the index and counts the puts that were lost.
+///
+/// The log is for that count only, and it is never synced. After a power loss it can miss
+/// records, so the count is then a lower bound.
+pub trait PendingLog: Send + Sync {
+    /// Add one record. A put calls it after its slot is in the pending map and before its ack.
+    fn append(&self, key: &EntryKey, root: &Root) -> Result<()>;
+
+    /// Replace all records with the snapshot that `pending` gives. `pending` runs while the
+    /// log holds its own lock. A put adds its slot before its record, so a rewrite at the same
+    /// time has the slot in its snapshot, or the record comes after the rewrite and is kept.
+    fn rewrite(&self, pending: &dyn Fn() -> Vec<(EntryKey, Root)>) -> Result<()>;
+
+    /// The last record of each key.
+    fn read(&self) -> Result<Vec<(EntryKey, Root)>>;
+}
+
 /// The name of a peer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PeerId(pub String);
@@ -419,8 +441,8 @@ pub struct Stats {
     pub misses: u64,
     /// Since the start: puts that were acknowledged.
     pub puts: u64,
-    /// Since the start: puts that a fault stopped, gets that a fault made a miss, and failed
-    /// maintenance runs.
+    /// Since the start: puts that a fault stopped, gets that a fault made a miss, failed
+    /// maintenance runs, and failed reads and writes of the pending log.
     pub errors: u64,
     /// Since the start: entries that were removed to keep the size limit.
     pub evicted: u64,
@@ -446,6 +468,14 @@ pub struct Stats {
     pub entry_bytes: u64,
     /// Now: the disk space of the chunks and the index.
     pub disk_bytes: u64,
+    /// Since the start: keys whose newest acknowledged lazy put was lost: found in the pending
+    /// log at the start, or dropped by a store reopen or a failed last sync. Two lost puts of
+    /// one key in the same batch, or in the log of one run, count one time.
+    #[serde(default)]
+    pub lost_puts: u64,
+    /// Now: acknowledged puts that wait for their sync.
+    #[serde(default)]
+    pub pending_puts: u64,
 }
 
 /// The cache as a front end sees it.
@@ -454,7 +484,9 @@ pub trait Cache: Send + Sync {
     /// `None` is a miss. There is no error, because each fault is a miss for the tool.
     async fn get(&self, key: &EntryKey) -> Option<Hit>;
 
-    /// Store an entry. `Ok` means that the entry is durable. `len` is the length of the body if
+    /// Store an entry. `Ok` means that a get of the key finds the entry now. With durability
+    /// immediate the entry is also durable. With lazy it is durable after the sync of its batch
+    /// or after a graceful stop (see docs/durability.md). `len` is the length of the body if
     /// the caller knows it: then a full cache refuses the entry before it writes a part of it.
     async fn put(&self, key: &EntryKey, len: Option<u64>, body: BodyStream) -> Result<()>;
 

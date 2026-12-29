@@ -5,7 +5,7 @@
 //! is garbage already would count, and when collections fail again and again the cache would
 //! become empty.
 
-use crate::commit::IndexWrites;
+use crate::commit::{IndexWrites, Lazy, commit_pending_locked};
 use crate::engine::{Counters, add, blocking};
 use crate::room::{Room, start_of_eviction};
 use futures_util::future::select;
@@ -146,6 +146,8 @@ pub(crate) struct Evictor {
     pub index: Arc<dyn ActionCache>,
     pub clock: Arc<dyn Clock>,
     pub writes: Arc<IndexWrites>,
+    /// The pending puts of lazy mode. `None` in immediate mode.
+    pub lazy: Option<Arc<Lazy>>,
     pub room: Arc<Room>,
     pub uses: Arc<Uses>,
     pub stopping: Arc<AtomicBool>,
@@ -273,6 +275,12 @@ impl Evictor {
     fn collect(&self, evict: Option<Usage>) -> Result<()> {
         *self.collected.lock().unwrap() = None;
         let (collection, kept, evicted, writes) = self.writes.between_puts(|| {
+            // The reopen of the collection drops the blobs that have no sync. Under the same
+            // lock, each pending put gets its sync and index entry first. When that fails, no
+            // collection runs, so that the next batch can still commit them.
+            if let Some(lazy) = &self.lazy {
+                commit_pending_locked(&*self.store, &*self.index, &self.writes, lazy)?;
+            }
             let collection = self.store.begin_collect()?;
             self.uses.save(&*self.index)?;
             let mut old = self.index.by_last_use()?;

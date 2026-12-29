@@ -1,5 +1,6 @@
 //! The exchange of entries with peers: get one after a local miss, and give one to a peer.
 
+use crate::commit::Origin;
 use crate::engine::{Engine, Tally, add, blocking, fault, reach};
 use crate::room::{Held, Room};
 use async_trait::async_trait;
@@ -113,7 +114,7 @@ impl Engine {
             slow.disarm();
             match copied {
                 Ok((blob, space)) => {
-                    self.commit_blob(key, blob, space).await?;
+                    self.commit_blob(key, blob, space, Origin::Copy).await?;
                     return Ok(true);
                 }
                 Err(Fault::Peer(e)) => self.rest(peer, &e),

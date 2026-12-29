@@ -82,7 +82,9 @@ impl Sandbox {
         Client {
             sandbox: self.0.path().to_path_buf(),
             flags: Vec::new(),
-            env: Vec::new(),
+            // The default mode of durability is lazy. Most tests want each put synced before its
+            // answer. A test that wants lazy puts sets lazy itself: a later entry wins.
+            env: vec![("SLICECACHE_DURABILITY", Some("immediate".into()))],
         }
     }
 

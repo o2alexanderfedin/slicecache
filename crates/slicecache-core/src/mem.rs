@@ -6,8 +6,8 @@ use bytes::{Bytes, BytesMut};
 use futures_util::future::BoxFuture;
 use slicecache_api::{
     ActionCache, Blob, BlobReader, BlobWriter, Cache, ChunkId, ChunkStore, Chunker, Collection,
-    Discovery, Entry, EntryKey, Error, Frontend, Offer, PeerId, PeerService, Result, Root,
-    StageRecord, Target, Timings, Totals, Traffic, Transport, Volume,
+    Discovery, Entry, EntryKey, Error, Frontend, Offer, PeerId, PeerService, PendingLog, Result,
+    Root, StageRecord, Target, Timings, Totals, Traffic, Transport, Volume,
 };
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -244,6 +244,10 @@ impl ChunkStore for MemStore {
             blob.durable |= blob.epoch == epoch && blob.number <= finished;
         }
         Ok(epoch)
+    }
+
+    fn epoch(&self) -> u64 {
+        self.state().epoch
     }
 
     fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>> {
@@ -489,7 +493,10 @@ impl Gate {
 
 /// An [`ActionCache`] in memory.
 #[derive(Default)]
-pub struct MemIndex(Mutex<IndexState>);
+pub struct MemIndex {
+    state: Mutex<IndexState>,
+    commits: Gate,
+}
 
 #[derive(Default)]
 struct IndexState {
@@ -503,7 +510,21 @@ struct IndexState {
 
 impl MemIndex {
     fn state(&self) -> MutexGuard<'_, IndexState> {
-        self.0.lock().unwrap()
+        self.state.lock().unwrap()
+    }
+
+    /// Each `put_many` waits at its start until [`release_commits`](Self::release_commits).
+    pub fn hold_commits(&self) {
+        self.commits.hold();
+    }
+
+    pub fn release_commits(&self) {
+        self.commits.release();
+    }
+
+    /// Wait until `n` calls of `put_many` have started since the index was made.
+    pub async fn commit_started(&self, n: usize) {
+        self.commits.started(n).await;
     }
 
     pub fn fail_next_commit(&self) {
@@ -536,6 +557,8 @@ impl ActionCache for MemIndex {
     }
 
     fn put_many(&self, entries: &[(EntryKey, Entry)]) -> Result<()> {
+        // Not under the lock: a get must not wait for a held commit.
+        self.commits.pass();
         let mut state = self.state();
         if std::mem::take(&mut state.fail_next_commit) {
             return Err(Error::Unavailable("a test made the commit fail".into()));
@@ -602,6 +625,52 @@ impl MemTimings {
 impl Timings for MemTimings {
     fn record(&self, record: StageRecord) {
         self.0.lock().unwrap().push(record);
+    }
+}
+
+/// A [`PendingLog`] in memory.
+#[derive(Default)]
+pub struct MemPendingLog {
+    records: Mutex<Vec<(EntryKey, Root)>>,
+    fail_next_append: AtomicBool,
+}
+
+impl MemPendingLog {
+    /// The next `append` fails and adds nothing.
+    pub fn fail_next_append(&self) {
+        self.fail_next_append.store(true, SeqCst);
+    }
+}
+
+impl PendingLog for MemPendingLog {
+    fn append(&self, key: &EntryKey, root: &Root) -> Result<()> {
+        if self.fail_next_append.swap(false, SeqCst) {
+            return Err(Error::Unavailable("a test made the append fail".into()));
+        }
+        self.records.lock().unwrap().push((key.clone(), *root));
+        Ok(())
+    }
+
+    fn rewrite(&self, pending: &dyn Fn() -> Vec<(EntryKey, Root)>) -> Result<()> {
+        let mut records = self.records.lock().unwrap();
+        *records = pending();
+        Ok(())
+    }
+
+    fn read(&self) -> Result<Vec<(EntryKey, Root)>> {
+        let records = self.records.lock().unwrap();
+        let mut last: Vec<(EntryKey, Root)> = Vec::new();
+        let mut at = HashMap::new();
+        for (key, root) in records.iter() {
+            match at.get(key) {
+                Some(&i) => last[i] = (key.clone(), *root),
+                None => {
+                    at.insert(key.clone(), last.len());
+                    last.push((key.clone(), *root));
+                }
+            }
+        }
+        Ok(last)
     }
 }
 
@@ -719,5 +788,50 @@ impl Frontend for MemFrontend {
         shutdown.await;
         self.0.send_replace(None);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slicecache_api::Namespace;
+
+    fn key(name: &str) -> EntryKey {
+        EntryKey::new(Namespace::parse("test").unwrap(), name.into()).unwrap()
+    }
+
+    #[test]
+    fn mem_pending_log_reads_what_was_appended() {
+        let log = MemPendingLog::default();
+        log.append(&key("a"), &Root([1; 33])).unwrap();
+        log.append(&key("b"), &Root([2; 33])).unwrap();
+        let expected = vec![(key("a"), Root([1; 33])), (key("b"), Root([2; 33]))];
+        assert_eq!(log.read().unwrap(), expected);
+    }
+
+    #[test]
+    fn mem_pending_log_gives_the_last_root_of_a_key() {
+        let log = MemPendingLog::default();
+        log.append(&key("a"), &Root([1; 33])).unwrap();
+        log.append(&key("a"), &Root([3; 33])).unwrap();
+        assert_eq!(log.read().unwrap(), vec![(key("a"), Root([3; 33]))]);
+    }
+
+    #[test]
+    fn mem_pending_log_rewrite_keeps_only_the_snapshot() {
+        let log = MemPendingLog::default();
+        log.append(&key("a"), &Root([1; 33])).unwrap();
+        log.append(&key("b"), &Root([2; 33])).unwrap();
+        log.rewrite(&|| vec![(key("b"), Root([2; 33]))]).unwrap();
+        assert_eq!(log.read().unwrap(), vec![(key("b"), Root([2; 33]))]);
+    }
+
+    #[test]
+    fn mem_pending_log_a_failed_append_adds_nothing() {
+        let log = MemPendingLog::default();
+        log.fail_next_append();
+        assert!(log.append(&key("a"), &Root([1; 33])).is_err());
+        log.append(&key("b"), &Root([2; 33])).unwrap();
+        assert_eq!(log.read().unwrap(), vec![(key("b"), Root([2; 33]))]);
     }
 }

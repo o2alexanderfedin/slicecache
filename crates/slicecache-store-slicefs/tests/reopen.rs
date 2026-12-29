@@ -6,7 +6,9 @@ use bytes::Bytes;
 use common::{Opened, Sandbox, change_a_byte, files, open, put, read, xorshift};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{BodyStream, Cache, ChunkStore, EntryKey, Error, Namespace, Result};
-use slicecache_core::{AskAllPeers, Chunkers, Engine, Limits, MemIndex, MemTransport, Parts};
+use slicecache_core::{
+    AskAllPeers, Chunkers, Durability, Engine, Limits, MemIndex, MemPendingLog, MemTransport, Parts,
+};
 use slicecache_store_slicefs::FastCdcChunker;
 use std::collections::HashMap;
 use std::fs::Permissions;
@@ -41,10 +43,12 @@ fn setup() -> Setup {
         clock: opened.clock.clone(),
         eviction: None,
         timings: None,
+        pending_log: Arc::new(MemPendingLog::default()),
     };
     let limits = Limits {
         max_entry_bytes: u64::MAX,
         commit_wait: Duration::ZERO,
+        durability: Durability::Immediate,
     };
     Setup {
         engine: Engine::start(parts, limits),

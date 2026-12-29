@@ -149,6 +149,48 @@ fn max_entry_bytes_from_the_file_is_used() {
     daemon.put("fits", &xorshift(1, 1000));
 }
 
+/// The number of lines in the timings file `path`; 0 when there is no file.
+fn timing_lines(path: &Path) -> usize {
+    std::fs::read_to_string(path).map_or(0, |text| text.lines().count())
+}
+
+#[test]
+fn timings_from_the_file_is_used_and_the_variable_and_the_flag_win() {
+    let sandbox = Sandbox::new();
+    let config = sandbox.path("config.toml");
+    // `~/` is the home folder of the user, as for the other paths of the file.
+    write_config(&config, "timings = \"~/file.jsonl\"");
+    std::fs::create_dir_all(sandbox.path("home")).unwrap();
+    let (file, env, flag) = (
+        sandbox.path("home/file.jsonl"),
+        sandbox.path("env.jsonl"),
+        sandbox.path("flag.jsonl"),
+    );
+    let client = sandbox.store("store").flag("--config", &config);
+    // One put per daemon: the daemon writes each line before it ends.
+    let put_once = |client: Client| {
+        let daemon = client.start();
+        daemon.put("key", b"bytes");
+        assert!(daemon.terminate().success());
+    };
+    put_once(client.clone());
+    assert_eq!(timing_lines(&file), 1);
+    let client = client.env("SLICECACHE_TIMINGS", &env);
+    put_once(client.clone());
+    assert_eq!((timing_lines(&file), timing_lines(&env)), (1, 1));
+    put_once(client.flag("--timings", &flag));
+    let counts = (timing_lines(&file), timing_lines(&env), timing_lines(&flag));
+    assert_eq!(counts, (1, 1, 1));
+}
+
+#[test]
+fn a_relative_timings_file_in_the_file_is_an_error() {
+    let (config, text) = refused_file("timings = \"t.jsonl\"");
+    for part in [config.to_str().unwrap(), "timings", "must be absolute"] {
+        assert!(text.contains(part), "{text}");
+    }
+}
+
 #[test]
 fn no_home_and_no_store_is_an_error() {
     let sandbox = Sandbox::new();

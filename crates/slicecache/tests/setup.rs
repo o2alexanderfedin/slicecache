@@ -96,6 +96,9 @@ impl Machine {
             // is far longer than a test, so the server does not end while a test needs its
             // numbers. Only sccache requests reset this time, not ccache or `stats` requests.
             .env("SCCACHE_IDLE_TIMEOUT", "1800")
+            // The default mode of durability is lazy. These tests count puts, so they use
+            // immediate; a test that wants lazy puts sets lazy itself, after this.
+            .env("SLICECACHE_DURABILITY", "immediate")
             .env(
                 "RUSTUP_HOME",
                 std::env::var_os("RUSTUP_HOME").map_or_else(rustup, PathBuf::from),

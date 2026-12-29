@@ -8,8 +8,8 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, JOBS, Paused, connects, get_wait, held_compiler, lines, log_time, make, pid_on,
-    poll, wait_for_listener, warm_up,
+    CppSandbox, GET_DEADLINE, JOBS, Paused, connects, get_wait, held_compiler, lines, log_wait,
+    make, pid_on, poll, wait_for_listener, warm_up,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -42,6 +42,12 @@ fn sandbox() -> Option<CppSandbox> {
     std::fs::create_dir(&run).unwrap();
     cache.env("XDG_RUNTIME_DIR", run);
     cache.use_ccache_helper(Path::new(HELPER));
+    // The default mode, lazy: a put does not wait for the sync of the store. In immediate mode a
+    // put waits for a flush of the disk; while other processes flush the same disk, that took up
+    // to 3.4 s (two flushes) in .planning/debug/timings-and-put-stall-under-load.md, and a
+    // first write could pass the 8 s of the helper. No test here needs a put that is durable
+    // before its ack.
+    cache.env("SLICECACHE_DURABILITY", "lazy");
     // A first start of a new program file can take longer than the 10 s of ccache on macOS.
     warm_up(Path::new(HELPER));
     warm_up(&Path::new(HELPER).with_file_name("sccache"));
@@ -178,23 +184,9 @@ fn put_logs(cache: &CppSandbox, before: usize) -> String {
 /// The two texts are the same in ccache 4.13 and 4.14.4: `Storing {} entry #{} {} ({} bytes){}`
 /// in `core/result.cpp` and `Remote storage put failed: {}` in `storage/remote/helper.cpp`.
 fn put_wait(log: &str, object: &str) -> Duration {
-    let lines: Vec<&str> = log.lines().collect();
-    let failed = lines
-        .iter()
-        .rposition(|l| l.contains("] Remote storage put failed"));
-    let failed = failed.unwrap_or_else(|| panic!("no failed put in the log:\n{log}"));
-    let (end, pid) = log_time(lines[failed]).expect(lines[failed]);
-    let stored = lines[..failed].iter().rev().find(|l| {
-        l.contains("] Storing ")
-            && l.contains(" entry #")
-            && l.ends_with(&format!(" from {object}"))
-    });
-    let stored = stored.unwrap_or_else(|| panic!("no stored {object} before the put:\n{log}"));
-    let (begin, same) = log_time(stored).expect(stored);
-    assert_eq!(pid, same, "{stored}\n{}", lines[failed]);
-    // Over midnight, the second time is the smaller one.
-    let seconds = (end - begin).rem_euclid(86_400.0);
-    Duration::from_secs_f64(seconds)
+    let from = format!(" from {object}");
+    let stores = |l: &str| l.contains("] Storing ") && l.contains(" entry #") && l.ends_with(&from);
+    log_wait(log, stores, "] Remote storage put failed")
 }
 
 /// Wait until the owner answers again, and then until the fault memory of the helper (2 s,
@@ -293,12 +285,13 @@ fn a_paused_owner_ends_a_get_before_the_data_timeout() {
     let paused = Paused::new(pid);
     let took = compile(&cache, &root, "cc", "b");
     let log = logs(&cache);
-    let wait = get_wait(&log);
-    eprintln!("a get with the owner paused: the get took {wait:?}, the compile {took:?}");
-    assert!(wait < DATA_TIMEOUT, "the get took {wait:?}\n{log}");
+    // The wait by the clock of ccache, not the whole compile: on a busy machine ccache itself
+    // is slow. ccache counts a timeout after 10 s.
+    let get = get_wait(&log);
+    eprintln!("a get with the owner paused: ccache waited {get:?}; the compile took {took:?}");
+    assert!(get >= GET_DEADLINE && get < DATA_TIMEOUT, "{get:?}\n{log}");
     assert_eq!(stat(&cache, "remote_storage_timeout"), timeouts, "{log}");
     assert!(stat(&cache, "remote_storage_error") > errors, "{log}");
-    // GET_DEADLINE in ccache_helper/owner.rs.
     assert!(log.contains("did not answer in 5 s"), "{log}");
 
     drop(paused);
@@ -541,12 +534,16 @@ fn an_owner_that_cannot_open_the_store_costs_a_compile_one_wait() {
     // The helper starts the owner: it runs, but serves no ccache frames.
     let took = compile(&cache, &root, "cc", "a");
     let log = logs(&cache);
-    let wait = get_wait(&log);
-    eprintln!("an owner with no store: the get took {wait:?}, the compile {took:?}");
+    let get = get_wait(&log);
+    eprintln!("an owner with no store: ccache waited {get:?}; the compile took {took:?}");
     assert!(stat(&cache, "remote_storage_error") >= 1, "{log}");
     assert_eq!(stat(&cache, "remote_storage_timeout"), 0, "{log}");
-    // GET_DEADLINE (5 s) in ccache_helper/owner.rs.
-    assert!(wait < DATA_TIMEOUT, "the get took {wait:?}\n{log}");
+    // One wait: the first get ends before the 10 s of ccache, and then ccache asks the helper
+    // no more in this compile.
+    assert!(get < DATA_TIMEOUT, "{get:?}\n{log}");
+    let failed = log.matches("] Remote storage get failed").count();
+    let failed = failed + log.matches("] Remote storage put failed").count();
+    assert_eq!(failed, 1, "{log}");
 }
 
 #[test]

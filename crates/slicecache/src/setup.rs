@@ -885,15 +885,15 @@ mod tests {
     #[test]
     fn warm_stops_waiting_for_a_slow_helper() {
         let folder = tempfile::tempdir().unwrap();
-        let helper = script(folder.path(), "helper", "exec /bin/sleep 30");
-        let start = std::time::Instant::now();
+        // The helper writes `done` after its sleep, so `warm` must end before that file is
+        // there. A limit on the time of the test would also count the first exec of the new
+        // script, which macOS checks: at load 600 the call took 13 s with a limit of 300 ms.
+        let done = folder.path().join("done");
+        let body = format!("sleep 60\ntouch '{}'", done.display());
+        let helper = script(folder.path(), "helper", &body);
         let warmed = warm(&helper, &[], Duration::from_millis(300));
         assert!(matches!(warmed, Warm::TimedOut), "{warmed:?}");
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(!done.exists(), "warm waited for the slow helper");
     }
 
     #[test]
@@ -904,8 +904,10 @@ mod tests {
         let not_a_program = folder.path().join("data");
         std::fs::write(&not_a_program, [0u8, 1, 2, 3]).unwrap();
         std::fs::set_permissions(&not_a_program, Permissions::from_mode(0o755)).unwrap();
-        // Linux refuses it; macOS gives it to `sh`, which ends with 126.
-        let warmed = warm(&not_a_program, &[], Duration::from_secs(5));
+        // Linux refuses it; macOS gives it to `sh`, which ends with 126. Both end at once after
+        // the start, so the limit only guards the test: at load 600 the first exec of the new
+        // file took more than 5 s.
+        let warmed = warm(&not_a_program, &[], Duration::from_secs(120));
         let refused = matches!(warmed, Warm::CannotStart(_))
             || matches!(warmed, Warm::Ended(s) if s.code() == Some(126));
         assert!(refused, "{warmed:?}");
@@ -924,9 +926,17 @@ mod tests {
         std::fs::set_permissions(&helper, Permissions::from_mode(0o755)).unwrap();
         let to = tempfile::tempdir().unwrap();
         let limit = Duration::from_secs(3);
-        let installed = install_from(from.path(), to.path(), HelperUse::Required, limit);
-        let fault = format!("{:#}", installed.expect_err("the helper cannot run"));
-        assert!(fault.contains("ccache cannot use the cache"), "{fault}");
+        let start = Instant::now();
+        match install_from(from.path(), to.path(), HelperUse::Required, limit) {
+            Err(fault) => {
+                let fault = format!("{fault:#}");
+                assert!(fault.contains("ccache cannot use the cache"), "{fault}");
+            }
+            // On a busy machine the first exec of the helper can also take more than its limit
+            // (at load 600 it did), and the check only warns. Then the check had all of its own
+            // time: the sccache took its limit, and the helper one more.
+            Ok(()) => assert!(start.elapsed() >= 2 * limit, "{:?}", start.elapsed()),
+        }
     }
 
     #[test]

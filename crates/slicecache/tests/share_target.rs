@@ -82,7 +82,8 @@ fn shared(out: Output) -> Option<String> {
     let stderr = String::from_utf8(out.stderr).unwrap();
     if stderr.contains("cannot share blocks") {
         assert_eq!(out.status.code(), Some(2), "{stderr}");
-        // CI sets the variable when the disk can share blocks, as APFS can.
+        // CI sets the variable when the disk can share blocks, as APFS can. Only for the tests,
+        // so `--help` does not show it.
         let clones = std::env::var_os("SLICECACHE_TEST_CLONES").is_some();
         assert!(!clones && !cfg!(target_os = "macos"), "{stderr}");
         return None;
