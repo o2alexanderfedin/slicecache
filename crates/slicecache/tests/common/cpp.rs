@@ -781,3 +781,118 @@ pub fn reference_object(
     assert!(done.status.success(), "{compiler} {args:?}: {stderr}");
     std::fs::read(cwd.join(out)).unwrap()
 }
+
+/// A project at `root` with `.git`, the header `inc/cfg.h` (with a guard, so that a PCH of it
+/// and an `#include` of it can meet) and `src/ok.c`, the source of the positive control.
+pub fn tree(root: &Path) {
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("inc")).unwrap();
+    let header = "#ifndef CFG_H\n#define CFG_H\n#define CFG 3\n#endif\n";
+    std::fs::write(root.join("inc/cfg.h"), header).unwrap();
+    source(root, "src/ok.c", "int ok(void) { return CFG; }\n");
+}
+
+/// Write `name` in `root`: an `#include "cfg.h"` line and then `body`.
+pub fn source(root: &Path, name: &str, body: &str) {
+    std::fs::write(root.join(name), format!("#include \"cfg.h\"\n{body}")).unwrap();
+}
+
+/// The count of the rule `rule` in `direct_not_allowed`; 0 when the rule has none yet.
+pub fn refused(cache: &CppSandbox, rule: &str) -> u64 {
+    cache.stats()["direct_not_allowed"][rule]
+        .as_u64()
+        .unwrap_or(0)
+}
+
+/// Compile `src/ok.c` twice; the second compile must be a direct hit. This shows that a later
+/// miss comes from the trigger, not from a direct mode that is off.
+pub fn positive_control(cache: &CppSandbox, root: &Path) {
+    let args = ["-Iinc", "-c", "src/ok.c", "-o", "ok.o"];
+    let hits = direct_hits(cache);
+    cache.cc(root, "cc", &args);
+    cache.wait_at_least("direct_puts", 1);
+    cache.cc(root, "cc", &args);
+    assert_eq!(
+        direct_hits(cache),
+        hits + 1,
+        "the second compile of ok.c is a direct hit"
+    );
+}
+
+/// Compile `args` with `compiler` in `root` twice (see `tests/direct_rules.rs`): no new direct hit, and the count of `rule`
+/// grows by 2 (one refusal per compile).
+///
+/// Between the two, the test waits until the first trigger compile stored its result or found
+/// it (either sends its direct entry to the writer), then compiles a new sibling source with no
+/// trigger and waits for its direct entry. One writer stores the direct entries in order, so a
+/// direct entry of the first trigger compile (a fault of the rule) would be stored by then, and
+/// the second trigger compile would find it.
+pub fn never_direct(cache: &CppSandbox, root: &Path, compiler: &str, args: &[&str], rule: &str) {
+    never_direct_after(cache, root, compiler, args, rule, || {});
+}
+
+/// [`never_direct`], with `change` run between the two trigger compiles (after the wait), so
+/// that the second compile has another input (a data file, a new header).
+pub fn never_direct_after(
+    cache: &CppSandbox,
+    root: &Path,
+    compiler: &str,
+    args: &[&str],
+    rule: &str,
+    change: impl FnOnce(),
+) {
+    let (hits, before) = (direct_hits(cache), refused(cache, rule));
+    let results = |stats: &Value| {
+        ["puts", "hits"]
+            .map(|n| stats[n].as_u64().unwrap())
+            .iter()
+            .sum::<u64>()
+    };
+    let stats = cache.stats();
+    let (puts, results_before) = (stats["direct_puts"].as_u64(), results(&stats));
+    cache.cc(root, compiler, args);
+    // Only against a test that never ends.
+    poll(
+        Duration::from_secs(600),
+        "the result of the trigger",
+        || results(&cache.stats()) > results_before,
+    );
+
+    let count = std::fs::read_dir(root.join("src")).unwrap().count();
+    let sibling = format!("src/sibling{count}.c");
+    source(
+        root,
+        &sibling,
+        &format!("int sibling{count}(void) {{ return CFG; }}\n"),
+    );
+    let object = format!("sibling{count}.o");
+    cache.cc(root, "cc", &["-Iinc", "-c", &sibling, "-o", &object]);
+    cache.wait_at_least("direct_puts", puts.unwrap() + 1);
+
+    change();
+    cache.cc(root, compiler, args);
+    assert_eq!(
+        direct_hits(cache),
+        hits,
+        "{args:?} must never be a direct hit"
+    );
+    assert_eq!(
+        refused(cache, rule),
+        before + 2,
+        "{args:?}: each compile counts under the rule {rule}: {}",
+        cache.stats()
+    );
+    let label = format!("direct not allowed: {rule}");
+    assert_eq!(text_count(cache, &label), Some(refused(cache, rule)));
+}
+
+/// The number on the line `label` of `slicecache stats`.
+pub fn text_count(cache: &CppSandbox, label: &str) -> Option<u64> {
+    let out = cache.sandbox.store("store").command(&["stats"]).output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let line = text.lines().map(str::trim).find(|l| l.starts_with(label));
+    line.and_then(|l| l[label.len()..].trim().parse().ok())
+}
