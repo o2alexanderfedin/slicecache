@@ -130,7 +130,7 @@ After the change: fork `compiler::search_list` 11 passed; `slicecache-sccache` l
 ### Process notes
 
 - **Files outside `files_modified`:** fork `src/lib.rs` (exports `search_list`, `SearchListMemo`, `MAX_SEARCH_LISTS`, so slicecache can name them), `src/compiler/gcc.rs` and `src/compiler/preprocessor_cache.rs` (two helpers made `pub(super)`), `src/cache/readonly.rs` and `src/cache/multilevel.rs` (the forwards).
-- **`include_args` signature:** it takes the three argument lists, not `&ParsedArguments`: `ParsedArguments` is in a private module, and a public function of an exported module that names it would trip `private_interfaces`. 13-08 calls `include_args(&p.preprocessor_args, &p.common_args, &p.arch_args)`.
+- **`include_args` signature:** it takes the three argument lists, not `&ParsedArguments`: the probe needs only those, and the unit test builds them without a whole `ParsedArguments`. 13-08 calls `include_args(&p.preprocessor_args, &p.common_args, &p.arch_args)`.
 - **Fork edits:** the new file and the replacements were written through scripts and files in the job's scratch folder, outside the repository.
 - **Requirements:** DIR-04 stays pending: plans 13-08 and 13-09 add more DIR-04 cases.
 - No test server was started by the unit tests; the integration tests of the workspace run stop theirs through `CppSandbox`.
