@@ -827,9 +827,27 @@ pub fn editing_compiler(
     at: EditAt,
     replacement: &Path,
 ) -> PathBuf {
+    let action = format!("cat '{}' > \"$s\"", replacement.display());
+    hook_compiler(dir, real, marker, source, at, &action)
+}
+
+/// Write a hook compiler, the sh script `dir/<file name of real>`, and return its path. While
+/// the file `marker` exists, the run `at` of `source` removes `marker` and then runs the sh
+/// code `action` (`$s` is the source argument), for example `kill -9 $$` or `exit 1`; then it
+/// runs `real`: a compiler of `PATH`, or the path of another test compiler. Every other run is
+/// a run of `real`. It has the name of the real compiler, as [`counting_compiler`]. `dir` must
+/// not be on `PATH`.
+pub fn hook_compiler(
+    dir: &Path,
+    real: &str,
+    marker: &Path,
+    source: &str,
+    at: EditAt,
+    action: &str,
+) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
-    let path = dir.join(real);
-    let (marker, replacement) = (marker.display(), replacement.display());
+    let path = dir.join(Path::new(real).file_name().unwrap());
+    let marker = marker.display();
     let run = match at {
         EditAt::Preprocessor => "[ -n \"$e\" ]",
         EditAt::Compile => "[ -z \"$e\" ] && [ -n \"$c\" ]",
@@ -838,12 +856,38 @@ pub fn editing_compiler(
         "#!/bin/sh\ne=\nc=\ns=\nfor a in \"$@\"; do\n  case \"$a\" in\n    \
          -E) e=1 ;;\n    -c) c=1 ;;\n    {source}|*/{source}) s=\"$a\" ;;\n  esac\ndone\n\
          if [ -n \"$s\" ] && [ -e '{marker}' ] && {run}; then\n  \
-         rm -f '{marker}'\n  cat '{replacement}' > \"$s\"\nfi\nexec {real} \"$@\"\n"
+         rm -f '{marker}'\n  {action}\nfi\nexec {real} \"$@\"\n"
     );
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
     warm_up(&path);
     path
+}
+
+/// The direct-mode counts of `slicecache stats` and of `sccache --show-stats` agree (review
+/// WR-02): both read the counters of the storage. A direct miss of sccache is any of the four
+/// `direct misses` of slicecache.
+pub fn assert_direct_stats_agree(cache: &CppSandbox) {
+    let stats = cache.stats();
+    let n = |name: &str| stats[name].as_u64().unwrap_or(0);
+    let misses = n("direct_misses_no_entry")
+        + n("direct_misses_changed")
+        + n("direct_misses_not_allowed")
+        + n("direct_misses_fault");
+    let pairs = [
+        ("direct_cache_hits", n("direct_hits")),
+        ("direct_cache_misses", misses),
+        ("direct_verify_checks", n("verify_checks")),
+        ("direct_verify_mismatches", n("verify_mismatches")),
+        ("direct_verify_failed", n("verify_failed")),
+    ];
+    for (name, slicecache) in pairs {
+        assert_eq!(
+            sccache_count(cache, name),
+            slicecache,
+            "{name} of sccache --show-stats differs from slicecache stats: {stats}"
+        );
+    }
 }
 
 /// The object of a plain compile (no cache) in `cwd` with `compiler`, `args`, the path maps of

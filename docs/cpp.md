@@ -200,6 +200,18 @@ A compile checks its inputs again after the compiler ran, as ccache does: the so
 
 To see why compiles do not use direct mode, run `slicecache stats`. Each compile with direct mode on counts one time in `direct hits` or in one of the `direct misses` lines: no entry, changed (a header changed), not allowed (a rule said no before the lookup), or fault. With [verify mode](#verify-mode) on, a compile that finds its entry counts in `direct verify checks` instead of `direct hits`. The lines `direct not allowed: <rule>` count each refusal by its rule. `slicecache stats --json` has the same numbers, with the rule counts in `direct_not_allowed`.
 
+`sccache --show-stats` shows the same counts, because the sccache server reads them from the counters that `slicecache stats` reads. Each compile counts once, when direct mode decides it, and not by how the compile ends (a hit, a compile, or a failed compile):
+
+| What direct mode did for the compile | `slicecache stats` | `sccache --show-stats` |
+|---|---|---|
+| The entry gave the result, and the preprocessor did not run (also when the result is gone and the compile runs) | `direct hits` | `Direct cache hits` |
+| No entry, a changed header, a rule said no before the lookup, or a fault | `direct misses, no entry`, `changed`, `not allowed`, `fault` | `Direct cache misses` (the sum of the four) |
+| Verify mode found the entry and checked it | `direct verify checks` | `Direct verify checks` |
+| The check found another result key | `direct verify mismatches` (also a check) | `Direct verify mismatches` |
+| The check gave no answer | `direct verify failed` (also a check) | `Direct verify failed` |
+
+`sccache` shows these counts under the language `C/C++`. `sccache --zero-stats` sets the counts of `sccache --show-stats` to zero; `slicecache stats` keeps counting from the start of the server.
+
 ### What the direct key holds
 
 A direct hit skips the preprocessor, so its key must hold each input that can change the object for the same source text and flags. Besides the compiler, the language, the flags, the source path and the source text, the key holds:
@@ -255,10 +267,11 @@ To switch it on, set `verify_direct = true` in the config file, or `SLICECACHE_V
 
 - Each compile that finds a direct entry runs the preprocessor, so verify mode gives no speed gain while it is on.
 - The compile always uses the result of the preprocessed text, never the result that the direct entry names. Thus the build is right also when the entry is wrong.
-- When the two results differ (a mismatch), the direct entry is removed, and the compile writes a new one. The sccache server logs a warning with the source file, the two keys and the likely reason (to keep it, set `SCCACHE_LOG=warn` and `SCCACHE_ERROR_LOG=<file>` in the environment of the server): a header that is new, not read or changed, a new file that shadows a header, or a header probe with another answer. "No input difference found" means an input that the direct entry does not model. A preprocessor that fails for a found entry is also a mismatch.
-- `slicecache stats` counts each check in `direct verify checks` and each mismatch in `direct verify mismatches` (`verify_checks` and `verify_mismatches` in `--json`). A check is not a direct hit. `sccache --show-stats` shows them as `Direct verify checks` and `Direct verify mismatches`.
+- When the two results differ (a mismatch), the direct entry is removed, and the compile writes a new one. The sccache server logs a warning with the source file, the two keys and the likely reason (to keep it, set `SCCACHE_LOG=warn` and `SCCACHE_ERROR_LOG=<file>` in the environment of the server): a header that is new, not read or changed, a new file that shadows a header, or a header probe with another answer. "No input difference found" means an input that the direct entry does not model. 
+- A check that gives no answer is a failed check, not a mismatch: the preprocessor fails for a found entry, or an input changed during the compile (see the check after the compile above). The server logs a warning for it too. A preprocessor that exits with an error code removes the entry, because the entry would give an object for a compile that fails (an input that the entry does not model). A preprocessor that a signal stops (a killed compiler, an out-of-memory kill, Ctrl-C) or that does not start, and an input that changed, say nothing about the entry: it stays.
+- `slicecache stats` counts each check in `direct verify checks`, each mismatch in `direct verify mismatches` and each failed check in `direct verify failed` (`verify_checks`, `verify_mismatches` and `verify_failed` in `--json`). A mismatch and a failed check are checks too. A check is not a direct hit. `sccache --show-stats` shows them as `Direct verify checks`, `Direct verify mismatches` and `Direct verify failed`.
 
-A mismatch count above zero means that direct mode can give a wrong object for some compile of your build. Please report it, with the warning from the log.
+A mismatch count above zero means that direct mode can give a wrong object for some compile of your build: please report it, with the warning from the log. A failed check is no such sign, but read its warnings in the log: a preprocessor that fails for a found entry, again and again, can show an input that direct mode does not model.
 
 ## Limits
 

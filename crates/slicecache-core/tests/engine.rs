@@ -499,6 +499,7 @@ async fn the_counters_tell_what_happened() {
         direct_not_allowed: Default::default(),
         verify_checks: 0,
         verify_mismatches: 0,
+        verify_failed: 0,
     };
     assert_eq!(s.stats().await, expected);
 

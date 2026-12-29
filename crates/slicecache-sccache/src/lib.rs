@@ -24,7 +24,7 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use sccache::cache::{
-    Cache as Lookup, CacheMode, CacheRead, CacheStorage, CacheWrite, DirectOutcome,
+    Cache as Lookup, CacheMode, CacheRead, CacheStorage, CacheWrite, DirectOutcome, DirectStats,
     PreprocessorCacheStorage,
 };
 use sccache::config::PreprocessorCacheModeConfig;
@@ -96,7 +96,11 @@ pub struct DirectMemos {
 /// refusal also adds 1 to the count of its rule. A rule can also refuse the entry of a compile
 /// after the preprocessor ran: that compile has its lookup outcome already, so the refusal adds
 /// only to the count of its rule. With verify mode on, a found entry is a verify check (and
-/// maybe a verify mismatch), not a hit.
+/// maybe a verify mismatch or a failed check), not a hit.
+///
+/// These counters are the one place where direct mode is counted: `slicecache stats` reads
+/// them, and the sccache server reads them through `direct_stats` for `--show-stats` (review
+/// WR-02).
 #[derive(Clone, Debug, Default)]
 pub struct DirectCounters(Arc<Counts>);
 
@@ -111,6 +115,7 @@ struct Counts {
     misses_fault: AtomicU64,
     verify_checks: AtomicU64,
     verify_mismatches: AtomicU64,
+    verify_failed: AtomicU64,
     /// The refusals per rule.
     not_allowed: Mutex<BTreeMap<&'static str, u64>>,
 }
@@ -157,9 +162,31 @@ impl DirectCounters {
         self.0.verify_checks.load(Relaxed)
     }
 
-    /// Checks of verify mode whose entry gave another result than the preprocessor.
+    /// Checks of verify mode whose entry gave another result than the preprocessor, with no
+    /// input changed during the compile: a real key difference.
     pub fn verify_mismatches(&self) -> u64 {
         self.0.verify_mismatches.load(Relaxed)
+    }
+
+    /// Checks of verify mode that gave no answer: the preprocessor failed (an exit code, a
+    /// signal, or it did not start), or an input changed during the compile.
+    pub fn verify_failed(&self) -> u64 {
+        self.0.verify_failed.load(Relaxed)
+    }
+
+    /// The counts as `sccache --show-stats` shows them: a direct miss is any of the four
+    /// misses, and a verify check is each found entry with verify mode on.
+    pub fn direct_stats(&self) -> DirectStats {
+        DirectStats {
+            hits: self.hits(),
+            misses: self.misses_no_entry()
+                + self.misses_changed()
+                + self.misses_not_allowed()
+                + self.misses_fault(),
+            verify_checks: self.verify_checks(),
+            verify_mismatches: self.verify_mismatches(),
+            verify_failed: self.verify_failed(),
+        }
     }
 
     /// The refusals per rule, before the lookup and after the preprocessor.
@@ -186,6 +213,10 @@ impl DirectCounters {
             DirectOutcome::VerifyOk => &self.0.verify_checks,
             DirectOutcome::VerifyMismatch => {
                 self.0.verify_mismatches.fetch_add(1, Relaxed);
+                &self.0.verify_checks
+            }
+            DirectOutcome::VerifyFailed => {
+                self.0.verify_failed.fetch_add(1, Relaxed);
                 &self.0.verify_checks
             }
         };
@@ -455,6 +486,10 @@ impl PreprocessorCacheStorage for SccacheStorage {
 
     fn record_direct(&self, outcome: DirectOutcome) {
         self.counters.record(outcome);
+    }
+
+    fn direct_stats(&self) -> Option<DirectStats> {
+        Some(self.counters.direct_stats())
     }
 
     /// An error here (the body cannot be read) goes to sccache, which makes it a miss.
@@ -1044,15 +1079,47 @@ mod tests {
             DirectOutcome::VerifyOk,
             DirectOutcome::VerifyOk,
             DirectOutcome::VerifyMismatch,
+            DirectOutcome::VerifyFailed,
         ] {
             storage.record_direct(outcome);
         }
         let got = [
             counters.verify_checks(),
             counters.verify_mismatches(),
+            counters.verify_failed(),
             counters.hits(),
         ];
-        assert_eq!(got, [3, 1, 0]);
+        assert_eq!(got, [4, 1, 1, 0]);
+    }
+
+    /// WR-02: sccache reads the counts of the storage, so both stats count in one place. Each
+    /// compile counts once: a hit, a miss (any of the four), or a verify check.
+    #[tokio::test]
+    async fn the_storage_gives_sccache_its_direct_counts() {
+        use sccache::direct_rules::{FLAG, TOO_NEW};
+        let fake = Fake::open();
+        let (storage, _) = storage(&fake);
+        for outcome in [
+            DirectOutcome::Hit,
+            DirectOutcome::NoEntry,
+            DirectOutcome::Changed,
+            DirectOutcome::Fault,
+            DirectOutcome::NotAllowed(FLAG),
+            DirectOutcome::EntryRefused(TOO_NEW),
+            DirectOutcome::VerifyOk,
+            DirectOutcome::VerifyMismatch,
+            DirectOutcome::VerifyFailed,
+        ] {
+            storage.record_direct(outcome);
+        }
+        let expected = DirectStats {
+            hits: 1,
+            misses: 4,
+            verify_checks: 3,
+            verify_mismatches: 1,
+            verify_failed: 1,
+        };
+        assert_eq!(storage.direct_stats(), Some(expected));
     }
 
     /// Each outcome that the fork gives to `record_direct` adds 1 to its counter. A refusal

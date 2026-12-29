@@ -8,8 +8,9 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, counting_compiler, direct_hits, marking_compiler, poll, preprocessor_runs,
-    reference_object, sccache_count, stat, text_count, verify_sandbox,
+    CppSandbox, EditAt, assert_direct_stats_agree, counting_compiler, direct_hits, hook_compiler,
+    marking_compiler, poll, preprocessor_runs, reference_object, sccache_count, stat, text_count,
+    verify_sandbox,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -171,5 +172,96 @@ fn verify_without_direct_mode_does_nothing() {
     assert_eq!(stats["direct_hits"], 0, "{stats}");
     assert_eq!(stats["verify_checks"], 0, "{stats}");
     assert_eq!(direct_hits(&cache), 0);
+    assert_eq!(sccache_count(&cache, "direct_verify_checks"), 0);
+}
+
+/// Run `compiler` with [`ARGS`] through the linked `sccache` in `root`, a compile that must fail.
+fn failing_compile(cache: &CppSandbox, root: &Path, compiler: &str) {
+    let mut c = cache.command(env!("CARGO_BIN_EXE_sccache"), root);
+    let out = c.arg(compiler).args(ARGS).output().unwrap();
+    assert!(!out.status.success(), "the compile must fail");
+}
+
+/// WR-01: a preprocessor killed by a signal for a found entry gives no key to compare. That is
+/// a failed check, not a mismatch, and the entry stays: the next compile checks it, and it is
+/// right. Both stats count the same.
+#[test]
+fn a_killed_preprocessor_is_a_failed_check_not_a_mismatch() {
+    let cache = verify_sandbox();
+    let root = tree(&cache);
+    let marker = cache.path("kill");
+    let compiler = hook_compiler(
+        &cache.path("bin"),
+        "cc",
+        &marker,
+        SOURCE,
+        EditAt::Preprocessor,
+        "kill -9 $$",
+    );
+    let compiler = compiler.to_str().unwrap();
+    cache.cc(&root, compiler, &ARGS);
+    cache.wait_for("direct_puts", 1);
+
+    std::fs::write(&marker, "").unwrap();
+    failing_compile(&cache, &root, compiler);
+    assert!(!marker.exists(), "the preprocessor was not killed");
+    let stats = cache.wait_for("verify_failed", 1);
+    assert_eq!(stats["verify_checks"], 1, "{stats}");
+    assert_eq!(
+        stats["verify_mismatches"], 0,
+        "a kill is no mismatch: {stats}"
+    );
+    assert_direct_stats_agree(&cache);
+
+    cache.cc(&root, compiler, &ARGS);
+    let stats = cache.wait_for("verify_checks", 2);
+    assert_eq!(stats["verify_mismatches"], 0, "the entry is right: {stats}");
+    assert_eq!(stats["verify_failed"], 1, "{stats}");
+    assert_eq!(stats["direct_puts"], 1, "the entry stayed: {stats}");
+    assert_direct_stats_agree(&cache);
+    object_is_right(&cache, &root, "the compile after the kill");
+}
+
+/// WR-02: a verified compile whose compile step fails ends with no cache result. Here the
+/// marking compiler gives a mismatch, so the compile runs, and the hook makes it fail. Both
+/// stats count its check and its mismatch, from the one place where the storage counts them.
+/// `sccache --zero-stats` starts the counts of sccache again; those of slicecache stay.
+#[test]
+fn a_verified_compile_that_fails_counts_the_same_in_both_stats() {
+    let cache = verify_sandbox();
+    let root = tree(&cache);
+    let mark = cache.path("mark");
+    let marking = marking_compiler(&cache.path("inner"), "cc", &mark, SOURCE);
+    let fail = cache.path("fail");
+    let compiler = hook_compiler(
+        &cache.path("bin"),
+        marking.to_str().unwrap(),
+        &fail,
+        SOURCE,
+        EditAt::Compile,
+        "exit 1",
+    );
+    let compiler = compiler.to_str().unwrap();
+    cache.cc(&root, compiler, &ARGS);
+    cache.wait_for("direct_puts", 1);
+    assert_direct_stats_agree(&cache);
+
+    std::fs::write(&mark, "").unwrap();
+    std::fs::write(&fail, "").unwrap();
+    failing_compile(&cache, &root, compiler);
+    assert!(!fail.exists(), "the compile did not fail by the hook");
+    std::fs::remove_file(&mark).unwrap();
+    let stats = cache.wait_for("verify_mismatches", 1);
+    assert_eq!(stats["verify_checks"], 1, "{stats}");
+    assert_direct_stats_agree(&cache);
+
+    let zeroed = cache.sccache(&["--zero-stats"]);
+    assert!(zeroed.status.success());
+    assert_eq!(sccache_count(&cache, "direct_verify_checks"), 0);
+    assert_eq!(sccache_count(&cache, "direct_cache_misses"), 0);
+    // The entry was removed, and the failed compile stored no new one: a miss.
+    cache.cc(&root, compiler, &ARGS);
+    cache.wait_for("direct_misses_no_entry", 2);
+    assert_eq!(sccache_count(&cache, "direct_cache_misses"), 1);
     assert_eq!(sccache_count(&cache, "direct_verify_checks"), 0);
 }

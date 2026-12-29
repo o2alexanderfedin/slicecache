@@ -513,9 +513,14 @@ pub struct Stats {
     #[serde(default)]
     pub verify_checks: u64,
     /// Since the start: the verify checks whose direct entry gave another result than the
-    /// preprocessor; each such entry was removed, and the compile used the preprocessor's.
+    /// preprocessor, with no input changed during the compile (a real key difference); each
+    /// such entry was removed, and the compile used the preprocessor's.
     #[serde(default)]
     pub verify_mismatches: u64,
+    /// Since the start: the verify checks that gave no answer: the preprocessor failed (an
+    /// exit code, a signal, or it did not start), or an input changed during the compile.
+    #[serde(default)]
+    pub verify_failed: u64,
 }
 
 /// The cache as a front end sees it.

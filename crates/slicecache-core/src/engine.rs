@@ -534,6 +534,7 @@ impl Cache for Engine {
             direct_not_allowed: Default::default(),
             verify_checks: 0,
             verify_mismatches: 0,
+            verify_failed: 0,
         })
     }
 }
