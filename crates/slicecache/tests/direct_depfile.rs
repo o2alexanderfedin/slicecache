@@ -384,8 +384,11 @@ fn an_implicit_depfile_is_written_on_a_direct_hit() {
 }
 
 /// A result stored by a compile with no dependency flags has no `.d`. A compile that wants
-/// one reaches it through the direct entry: that is a miss and a compile, never a failed
-/// build, and the next compile gets a `.d` from the cache.
+/// one has other dependency flags, so another direct key (plan 13-04), but the same normal
+/// key: the preprocessor writes its `.d`, the normal hit gives the object, and its direct entry
+/// names that result. The next such compile reaches the result through that direct entry:
+/// that is a miss and a compile, never a failed build, and the compile after it gets a `.d`
+/// from the cache.
 #[test]
 fn a_result_without_a_depfile_is_a_miss_not_a_failed_build() {
     let cache = direct_sandbox();
@@ -394,14 +397,25 @@ fn a_result_without_a_depfile_is_a_miss_not_a_failed_build() {
     cache.cc(&root, "cc", &["-Iinc", "-c", "src/m.c", "-o", "m.o"]);
     cache.wait_for("direct_puts", 1);
     let with_depfile = ["-Iinc", "-c", "src/m.c", "-o", "m.o", "-MD", "-MF", "m.d"];
-    let puts = cache.stats()["puts"].as_u64().unwrap();
     // `cc` asserts that each compile exits with 0.
     cache.cc(&root, "cc", &with_depfile);
     assert_eq!(target(&root.join("m.d")), "m.o");
+    cache.wait_for("direct_puts", 2);
+
+    std::fs::remove_file(root.join("m.d")).unwrap();
+    let puts = cache.stats()["puts"].as_u64().unwrap();
+    let before = direct_hits(&cache);
+    cache.cc(&root, "cc", &with_depfile);
+    assert_eq!(
+        direct_hits(&cache),
+        before,
+        "a result without a .d is no direct hit"
+    );
+    assert_eq!(target(&root.join("m.d")), "m.o");
     // The compile stores its result, now with the `.d`.
     cache.wait_at_least("puts", puts + 1);
+
     std::fs::remove_file(root.join("m.d")).unwrap();
-    let before = direct_hits(&cache);
     cache.cc(&root, "cc", &with_depfile);
     assert_eq!(direct_hits(&cache), before + 1, "a direct hit");
     assert_eq!(target(&root.join("m.d")), "m.o");
