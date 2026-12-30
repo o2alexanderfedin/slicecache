@@ -38,6 +38,7 @@ struct Shared {
     state: Mutex<StoreState>,
     syncs: Gate,
     reads: Gate,
+    chunk_reads: Gate,
     collections: Gate,
 }
 
@@ -148,6 +149,21 @@ impl MemStore {
     /// Wait until `n` reads have started since the store was made.
     pub async fn read_started(&self, n: usize) {
         self.0.reads.started(n).await;
+    }
+
+    /// For tests: each [`ChunkStore::read_chunk`] waits at its start until
+    /// [`release_chunk_reads`](Self::release_chunk_reads).
+    pub fn hold_chunk_reads(&self) {
+        self.0.chunk_reads.hold();
+    }
+
+    pub fn release_chunk_reads(&self) {
+        self.0.chunk_reads.release();
+    }
+
+    /// Wait until `n` calls of [`ChunkStore::read_chunk`] have started since the store was made.
+    pub async fn chunk_read_started(&self, n: usize) {
+        self.0.chunk_reads.started(n).await;
     }
 
     /// The number of syncs that have started.
@@ -306,6 +322,7 @@ impl ChunkStore for MemStore {
     }
 
     fn read_chunk(&self, id: &ChunkId) -> Result<Bytes> {
+        self.0.chunk_reads.pass();
         let mut state = self.state();
         let chunk = MemStore::good_chunk(&state, id).ok_or(Error::Missing)?;
         state.chunk_reads += 1;

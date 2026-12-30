@@ -213,16 +213,19 @@ async fn timings_a_get_that_a_peer_serves_has_its_copy_in_the_peer_stage() {
     b.transport
         .connect(PeerId("a".into()), a.engine.clone() as _);
     a.put(&key("k"), &data(3 * MIB)).await;
-    b.store.hold_syncs();
+    // The peer is slow to read the chunks of its entry. The get does not wait for its own sync.
+    a.store.hold_chunk_reads();
     let engine = b.engine.clone();
     let get = tokio::spawn(async move {
         let hit = engine.get(&key("k")).await.unwrap();
         read(hit.body).await
     });
-    b.store.sync_started(1).await; // the commit of the copy
+    a.store.chunk_read_started(1).await;
     b.clock.advance(20 * MS);
-    b.store.release_syncs();
+    a.store.release_chunk_reads();
     assert!(get.await.unwrap() == data(3 * MIB));
+    b.engine.settled().await; // the commit of the copy
+    assert_eq!(b.index.len(), 1);
 
     let record = b.get_record();
     assert_eq!((record.op, record.outcome), (Op::Get, Outcome::Peer));

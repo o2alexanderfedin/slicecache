@@ -455,7 +455,8 @@ pub struct Stats {
     /// Since the start: puts that were acknowledged.
     pub puts: u64,
     /// Since the start: puts that a fault stopped, gets that a fault made a miss, failed
-    /// maintenance runs, and failed reads and writes of the pending log.
+    /// maintenance runs, failed reads and writes of the pending log, and failed background
+    /// commits of copies from peers.
     pub errors: u64,
     /// Since the start: entries that were removed to keep the size limit.
     pub evicted: u64,

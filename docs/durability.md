@@ -115,6 +115,10 @@ You can delete `pending.log` when no daemon and no sccache server uses the store
 
 Other machines see a new entry only after its batch writes the index entry. A lazy put that waits for its sync is not offered to peers.
 
+A copy from a peer is served to the client before its sync, in both modes. Each chunk of the copy was checked by its hash when it came in, so the get reads only the first window of the copy before it sends the first byte. In immediate mode the copy is committed in the background. A crash right after the get can lose that copy: the next get of the key is then a miss here and copies the entry again (the peer still has it). A failed background commit writes a warning and adds 1 to `errors`.
+
+A client put does not change: in immediate mode it is acknowledged after its sync.
+
 ## Sync times
 
 The measured sync times of macOS and Linux, and the result of lazy mode on a build, are in [measurements/durability.md](measurements/durability.md).

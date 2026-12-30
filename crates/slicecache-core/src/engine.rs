@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 /// A put hands its bytes to the store each time it holds this many.
@@ -93,8 +94,27 @@ pub struct Engine {
     pub(crate) room: Option<Arc<Room>>,
     pub(crate) resting: Resting,
     pub(crate) counters: Arc<Counters>,
+    /// The number of copies from peers whose commit runs in the background (immediate mode).
+    background: Arc<watch::Sender<usize>>,
     /// The time of the clock at the start.
     started: Duration,
+}
+
+/// One commit that runs in the background, in the count of [`Engine::settled`]. The count goes
+/// down at its drop, also when the task is aborted.
+struct Running(Arc<watch::Sender<usize>>);
+
+impl Running {
+    fn new(count: &Arc<watch::Sender<usize>>) -> Running {
+        count.send_modify(|running| *running += 1);
+        Running(count.clone())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.send_modify(|running| *running -= 1);
+    }
 }
 
 /// See [`Stats`].
@@ -170,11 +190,14 @@ impl Engine {
             room,
             resting: Resting::default(),
             counters,
+            background: Arc::new(watch::Sender::new(0)),
         })
     }
 
     /// End the loops and wait until the queued puts are answered. Each later put is an error.
-    /// A collection that runs ends soon after.
+    /// A collection that runs ends soon after. The background commits of copies from peers
+    /// need no wait of their own: each one is in the queue before its task starts, so the stop
+    /// of the commit answers it too.
     pub async fn stop(&self) {
         let loops = std::mem::take(&mut *self.loops.lock().unwrap());
         for task in loops {
@@ -182,6 +205,14 @@ impl Engine {
             let _ = task.await; // it says only that the task was aborted
         }
         self.commit.stop().await;
+    }
+
+    /// For tests: wait until no commit of a copy from a peer runs in the background.
+    #[doc(hidden)]
+    pub async fn settled(&self) {
+        let mut count = self.background.subscribe();
+        let none = count.wait_for(|running| *running == 0).await;
+        none.expect("the engine has the sender");
     }
 
     /// Read an entry of the store. `Ok(None)` when the index does not have the key and no
@@ -396,8 +427,9 @@ impl Engine {
         committed
     }
 
-    /// Make a finished blob the entry of `key`. In immediate mode it is durable after that. In
-    /// lazy mode a get finds it after that, and a batch makes it durable later.
+    /// Make a finished blob the entry of `key`. In immediate mode a client put is durable after
+    /// that, and a copy from a peer is committed in the background. In lazy mode a get finds
+    /// the blob after that, and a batch makes it durable later.
     pub(crate) async fn commit_blob(
         &self,
         key: &EntryKey,
@@ -408,7 +440,8 @@ impl Engine {
         if let Some(uses) = &self.uses {
             uses.stored(key, self.parts.clock.now());
         }
-        if let Durability::Lazy { .. } = self.limits.durability {
+        let lazy = matches!(self.limits.durability, Durability::Lazy { .. });
+        if lazy || origin == Origin::Copy {
             // The store was opened again (a collection) after the blob began: no later sync
             // can make it durable, so it is refused before the ack, as in immediate mode. A
             // reopen after this check is the short window that the next batch counts. Not on
@@ -419,6 +452,8 @@ impl Engine {
                     "the store was opened again during the put".into(),
                 ));
             }
+        }
+        if lazy {
             // The slot keeps the space until its index entry is written.
             let submitted = (self.commit)
                 .submit_lazy(key.clone(), blob, space, origin)
@@ -430,10 +465,36 @@ impl Engine {
             }
             return submitted;
         }
-        self.commit.submit(key.clone(), blob).await?;
-        if let Some(space) = &mut space {
-            space.is_stored = true;
+        // The item is in the queue when `submit` returns, so a later `stop` also answers it.
+        let done = self.commit.submit(key.clone(), blob);
+        if origin == Origin::Put {
+            // Acknowledged means durable.
+            done.await?;
+            if let Some(space) = &mut space {
+                space.is_stored = true;
+            }
+            return Ok(());
         }
+        // A copy has no client acknowledgement: the get serves it now, and this task makes it
+        // durable and puts it in the index. A crash before that loses only the copy, which is
+        // a later miss (the peer still has it). A get of the same key before the end of this
+        // task copies again (each chunk is here: reads and links only); a pending map for
+        // these copies would hide a newer client put of the key from `find`.
+        let (counters, running) = (self.counters.clone(), Running::new(&self.background));
+        tokio::spawn(async move {
+            let _running = running;
+            match done.await {
+                Ok(()) => {
+                    if let Some(space) = &mut space {
+                        space.is_stored = true;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("a copy from a peer was served but not committed here: {e}");
+                    add(&counters.errors, 1);
+                }
+            }
+        });
         Ok(())
     }
 }

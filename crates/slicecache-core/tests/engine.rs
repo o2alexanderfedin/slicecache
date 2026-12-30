@@ -844,6 +844,7 @@ async fn an_entry_of_a_peer_comes_back_and_is_then_here_too() {
     assert!(b.get(&key("key")).await.unwrap() == bytes);
     assert_eq!(b.get(&key("empty")).await.unwrap(), b"");
     assert_eq!(b.get(&key("unknown")).await, None);
+    b.engine.settled().await; // the commits of the copies
     let stats = b.stats().await;
     assert_eq!((stats.hits, stats.misses, stats.errors), (2, 1, 0));
     assert_eq!((stats.entries, stats.peers), (2, 1));
@@ -872,6 +873,7 @@ async fn a_copy_is_served_without_a_full_read() {
         let stats = b.stats().await;
         assert_eq!((stats.hits, stats.misses, stats.errors), (1, 0, 0));
         assert_eq!(stats.bytes_served_peers, bytes.len() as u64);
+        b.engine.settled().await;
     }
 }
 
@@ -885,6 +887,9 @@ async fn a_copy_of_an_old_epoch_is_not_served() {
         a.put(&key("key"), &data(100 * KIB)).await;
         b.store.reopen_at_next_open();
         assert_eq!(b.engine.get(&key("key")).await.map(|hit| hit.len), None);
+        // A background commit of the copy may pass or fail with the reopen: it is not counted
+        // here.
+        b.engine.settled().await;
         let stats = b.stats().await;
         assert_eq!((stats.hits, stats.misses), (0, 1));
         assert_eq!(stats.bytes_served_peers, 0);
@@ -913,6 +918,9 @@ async fn a_damaged_entry_comes_again_from_a_peer() {
     }
     b.store.damage_chunk(&b.entry(&key("key")).root, 0);
     assert_eq!(b.get(&key("key")).await.unwrap(), b"bytes");
+    b.engine.settled().await; // the commit of the copy
+    assert_eq!(b.get(&key("key")).await.unwrap(), b"bytes");
+    assert_eq!(b.transport.finds(), 1, "the copy is here now");
 }
 
 /// The local and the fetched chunks of a copy.
@@ -1379,6 +1387,60 @@ async fn a_lazy_peer_copy_is_a_hit_before_its_sync() {
     b.store.release_syncs();
     assert!(got == Some(bytes), "the copy");
     assert_eq!((entries, b.stats().await.hits), (0, 1));
+}
+
+/// The answer of `call`, or `None` after 10 s of wall-clock time. It only turns a hang into a
+/// test failure: the tests wait on state, never for this time.
+#[allow(clippy::disallowed_methods)] // a guard, not a time of the engine
+async fn unless_hung<T>(call: impl Future<Output = T>) -> Option<T> {
+    tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .ok()
+}
+
+#[tokio::test]
+async fn an_immediate_peer_copy_is_a_hit_before_its_sync() {
+    let (a, b) = (setup(), setup());
+    b.connect("a", a.engine.clone());
+    let bytes = data(MIB + 7);
+    a.put(&key("key"), &bytes).await;
+    b.store.hold_syncs();
+    let got = unless_hung(b.get(&key("key"))).await;
+    let entries = b.index.len();
+    b.store.release_syncs();
+    assert!(got.expect("the get waits for the sync") == Some(bytes.clone()));
+    assert_eq!(entries, 0, "no index entry before the sync");
+
+    b.engine.settled().await;
+    assert_eq!((b.index.len(), b.store.syncs()), (1, 1));
+    let finds = b.transport.finds();
+    assert!(b.get(&key("key")).await.unwrap() == bytes);
+    assert_eq!(b.transport.finds(), finds, "a local hit");
+    let stats = b.stats().await;
+    assert_eq!((stats.hits, stats.errors), (2, 0));
+}
+
+/// The store opens again during the background commit of a copy: the get was a hit, and the
+/// commit fails, so it is an error and the copy gets no index entry.
+#[tokio::test]
+async fn a_failed_background_commit_is_counted() {
+    let (a, b) = (setup(), setup());
+    b.connect("a", a.engine.clone());
+    let bytes = data(100 * KIB);
+    a.put(&key("key"), &bytes).await;
+    b.store.hold_syncs();
+    let got = unless_hung(b.get(&key("key"))).await;
+    if got.is_none() {
+        b.store.release_syncs(); // so that the end of the runtime does not wait for the sync
+    }
+    assert!(got.expect("the get waits for the sync") == Some(bytes));
+    b.store.sync_started(1).await;
+    b.store.reopen();
+    b.store.release_syncs();
+    b.engine.settled().await;
+    let stats = b.stats().await;
+    assert_eq!((stats.hits, stats.errors, stats.entries), (1, 1, 0));
+    assert_eq!(b.index.len(), 0);
 }
 
 #[tokio::test]
