@@ -20,8 +20,9 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// begins with the first get that waits, and after it no get waits again. A get to a warm store
 /// that waits is a hit, and a build that starts the server has its first gets before the open
 /// (1.5 to 3.4 s on a quiet slicecache-a: 0 hits of 13 with no wait). The open can also take
-/// minutes (78 s after a kill on a busy disk); then the compiles lose this much time at most.
-/// A put never waits: sccache answers a compile only after its put. The stats do not wait
+/// over a minute (78 s after a kill on a busy disk); then the compiles lose this much time at
+/// most. Gets that come at the same time (a parallel build) wait in the same budget, so the
+/// limit is on the time of the build, not on the time of each get. A put never waits: sccache answers a compile only after its put. The stats do not wait
 /// either: the stop of the server waits for them.
 const GET_BUDGET: Duration = Duration::from_secs(3);
 const FIRST_RETRIES: Duration = Duration::from_millis(50);
