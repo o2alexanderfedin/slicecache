@@ -259,3 +259,43 @@ fn a_damaged_chunk_is_not_found_by_local_len() {
     let mut writer = opened.store.begin(chunker).unwrap();
     assert_eq!(writer.local_len(&ids[0]), Ok(None));
 }
+
+/// The two rules of a copy that goes on with another peer (plan 14-08): a writer that refused a
+/// wrong chunk takes the right one and makes a whole blob; and a chunk that a dropped writer
+/// took is in the store, so the writer of the next copy finds it with `local_len`.
+#[test]
+fn a_writer_goes_on_after_a_wrong_chunk_and_a_dropped_one_leaves_its_chunks() {
+    let there = Sandbox::new();
+    let bytes = xorshift(43, 100_000);
+    let from = open(&there);
+    let root = put(&*from.store, &bytes).unwrap().root;
+    let ids = from.store.chunks(&root).unwrap();
+    assert!(ids.len() > 2, "{} chunks", ids.len());
+    let chunks: Vec<_> = ids
+        .iter()
+        .map(|id| from.store.read_chunk(id).unwrap())
+        .collect();
+    let chunker = || Arc::new(FastCdcChunker::default());
+
+    let here = Sandbox::new();
+    let to = open(&here);
+    let mut writer = to.store.begin(chunker()).unwrap();
+    let mut wrong = chunks[0].to_vec();
+    wrong[0] ^= 1;
+    let refused = writer.push_chunk(&ids[0], &wrong);
+    assert!(matches!(refused, Err(Error::Damaged(_))), "{refused:?}");
+    for (id, chunk) in ids.iter().zip(&chunks) {
+        writer.push_chunk(id, chunk).unwrap();
+    }
+    let blob = writer.finish().unwrap();
+    assert!(read(&*to.store, &blob.root).unwrap() == bytes);
+
+    let here = Sandbox::new();
+    let to = open(&here);
+    let mut dropped = to.store.begin(chunker()).unwrap();
+    dropped.push_chunk(&ids[0], &chunks[0]).unwrap();
+    drop(dropped);
+    let mut next = to.store.begin(chunker()).unwrap();
+    assert_eq!(next.local_len(&ids[0]), Ok(Some(chunks[0].len() as u64)));
+    assert_eq!(next.local_len(&ids[1]), Ok(None));
+}
