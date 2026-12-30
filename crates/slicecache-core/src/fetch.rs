@@ -8,8 +8,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::future::{Either, select};
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use slicecache_api::{Blob, ChunkId, EntryKey, Error, Hit, Offer, PeerId, PeerService, Result};
-use std::collections::HashMap;
+use slicecache_api::{
+    Blob, BlobWriter, ChunkId, EntryKey, Error, Hit, Offer, PeerId, PeerService, Result,
+};
+use std::collections::{HashMap, VecDeque};
 use std::pin::pin;
 use std::time::Duration;
 
@@ -63,12 +65,31 @@ impl std::fmt::Display for PeerFault {
 /// A call that had no answer within its deadline.
 struct Late;
 
-/// Which push of a copy failed.
+/// How the push of a batch of chunks ended.
 enum Pushed {
-    /// The link of a chunk that is here.
+    /// Each chunk that is here or came is in the writer.
+    All,
+    /// The link of a chunk that is here failed.
     Known(Error),
-    /// The push of a fetched chunk.
+    /// The push of a fetched chunk failed.
     Fetched(Error),
+    /// The chunks are longer than the entry of the offer.
+    TooLong,
+}
+
+/// A copy of one offer. A copy that a peer stops goes on with the next peer that offered the
+/// same chunk list.
+struct Copying {
+    writer: Box<dyn BlobWriter>,
+    /// The length of each chunk that the writer can link: it is here, or this copy pushed it.
+    /// So a chunk that comes again in a later batch is not read again.
+    known: HashMap<ChunkId, u64>,
+    space: Option<Held>,
+    offer: Offer,
+    /// The index in the chunk list of the next chunk to push.
+    next: usize,
+    /// The bytes of the chunks before `next`.
+    len: u64,
 }
 
 impl Engine {
@@ -118,6 +139,12 @@ impl Engine {
     /// at the same time, each under its find deadline, so a peer that does not answer adds at
     /// most that deadline (never more than [`FIND_WAIT`]). The first peer that has the entry
     /// gives it; each fetch of chunks has the fetch deadline of the peer.
+    ///
+    /// The finds go on while a copy runs, and each offer is kept in the order it came. When the
+    /// peer of the copy fails, the copy goes on at once with the next offer: with the same
+    /// writer from the same chunk when the offer has the same chunk list, else with a new
+    /// writer (the chunks that the first writer took are in the store, so they are linked, not
+    /// fetched again). When no offer is kept, the get waits for the finds that still run.
     async fn copy_from_any(&self, key: &EntryKey) -> Result<Option<Blob>> {
         let mut peers = self.parts.peers.candidates(key).await;
         let now = self.parts.clock.now();
@@ -145,28 +172,50 @@ impl Engine {
             (found, self.parts.clock.now().saturating_sub(start), peer)
         };
         let mut asks: FuturesUnordered<_> = peers.into_iter().map(ask).collect();
+        // The offers that no copy has used yet, in the order they came.
+        let mut offers = VecDeque::new();
+        // The copy that the last peer did not end, for the next peer with the same offer.
+        let mut left: Option<Box<Copying>> = None;
         // True after a copy of this get failed because of a fault of its peer.
         let mut failed = false;
-        while let Some((found, took, peer)) = asks.next().await {
-            let found = found.map_err(|Late| PeerFault::Late);
-            let offer = match found.and_then(|found| found.map_err(PeerFault::Answer)) {
-                Ok(Some(offer)) => offer,
-                Ok(None) => {
-                    asked.ok(&peer, took);
-                    continue;
-                }
-                Err(why) => {
-                    asked.fault(&peer, why);
-                    continue;
-                }
+        loop {
+            let (peer, offer, took) = match offers.pop_front() {
+                Some(next) => next,
+                None => match asks.next().await {
+                    Some(found) => match asked.answer(found) {
+                        Some(next) => next,
+                        None => continue,
+                    },
+                    None => return Ok(None),
+                },
             };
             if failed {
                 self.parts.peer_counters.add_switch();
             }
+            let copy = match left.take() {
+                Some(copy) if copy.offer == offer => copy,
+                old => {
+                    // First its space goes back, so the new copy can take it.
+                    drop(old);
+                    self.begin_copy(key, offer).await?
+                }
+            };
             // A get that ends in the middle of the copy makes it a fault of the peer (`Asked`),
             // because then the peer was too slow.
             asked.copying = Some(peer.clone());
-            let copied = self.copy(&peer, key, offer).await;
+            let copied = {
+                let mut copying = pin!(self.copy(&peer, copy));
+                loop {
+                    if asks.is_empty() {
+                        break copying.await;
+                    }
+                    match select(copying.as_mut(), asks.next()).await {
+                        Either::Left((copied, _)) => break copied,
+                        Either::Right((Some(found), _)) => offers.extend(asked.answer(found)),
+                        Either::Right((None, _)) => (),
+                    }
+                }
+            };
             asked.copying = None;
             match copied {
                 Ok((blob, space)) => {
@@ -174,47 +223,63 @@ impl Engine {
                     self.commit_blob(key, blob, space, Origin::Copy).await?;
                     return Ok(Some(blob));
                 }
-                Err(Fault::Peer(why)) => {
+                Err((copy, Fault::Peer(why))) => {
                     failed |= !matches!(why, PeerFault::Answer(Error::Missing));
                     asked.fault(&peer, why);
+                    left = copy;
                 }
-                Err(Fault::Here(e)) => return Err(e),
+                Err((_, Fault::Here(e))) => return Err(e),
             }
         }
-        Ok(None)
     }
 
-    /// Write the blob of `offer` as a put does. Each chunk that is here already is read one time
-    /// (the store checks its hash on that read) and then linked by id: it is not hashed here and
-    /// not put again. Each fetched chunk is hashed one time, by the writer, before it is part of
-    /// the blob. A chunk that cannot be read here (missing or damaged) is fetched, so a broken
-    /// local chunk heals in the same get.
-    async fn copy(
-        &self,
-        peer: &PeerId,
-        key: &EntryKey,
-        offer: Offer,
-    ) -> std::result::Result<(Blob, Option<Held>), Fault> {
+    /// A new copy of `offer`: its space is taken and its writer is open.
+    async fn begin_copy(&self, key: &EntryKey, offer: Offer) -> Result<Box<Copying>> {
         let limit = self.limits.max_entry_bytes;
         if offer.len > limit {
-            return Err(Fault::Here(Error::TooLarge { limit }));
+            return Err(Error::TooLarge { limit });
         }
-        let wrong = |what: &str| Fault::Peer(PeerFault::Answer(Error::Damaged(what.into())));
         let store = self.parts.store.clone();
         let chunker = self.parts.chunkers.for_namespace(key.namespace());
         let mut space = self.room.as_ref().map(Room::for_put);
         let begin = blocking(move || {
             reach(&mut space, offer.len)?;
-            Ok((store.begin(chunker)?, space))
+            Ok((store.begin(chunker)?, space, offer))
         });
-        let (mut writer, space) = begin.await.map_err(Fault::Here)?;
+        let (writer, space, offer) = begin.await?;
+        Ok(Box::new(Copying {
+            writer,
+            known: HashMap::new(),
+            space,
+            offer,
+            next: 0,
+            len: 0,
+        }))
+    }
 
-        // The length of each chunk that the writer can link: it is here, or this copy pushed it.
-        // So a chunk that comes again in a later batch is not read again.
-        let mut known: HashMap<ChunkId, u64> = HashMap::new();
-        let mut len = 0;
-        for ids in offer.chunks.chunks(CHUNKS) {
-            let ids = ids.to_vec();
+    /// Write the rest of the blob of a copy with the chunks of `peer`, as a put does. Each chunk
+    /// that is here already is read one time (the store checks its hash on that read) and then
+    /// linked by id: it is not hashed here and not put again. Each fetched chunk is hashed one
+    /// time, by the writer, before it is part of the blob. A chunk that cannot be read here
+    /// (missing or damaged) is fetched, so a broken local chunk heals in the same get.
+    ///
+    /// On a fault of the peer the writer keeps each chunk that came before the fault, and the
+    /// copy comes back, so the next peer with the same offer goes on from there. The copy does
+    /// not come back when the offer itself is wrong, or on a local fault.
+    async fn copy(
+        &self,
+        peer: &PeerId,
+        mut copy: Box<Copying>,
+    ) -> std::result::Result<(Blob, Option<Held>), (Option<Box<Copying>>, Fault)> {
+        let here = |e| (None, Fault::Here(e));
+        let wrong = |what: &str| {
+            let why = PeerFault::Answer(Error::Damaged(what.into()));
+            (None, Fault::Peer(why))
+        };
+        while copy.next < copy.offer.chunks.len() {
+            let end = copy.offer.chunks.len().min(copy.next + CHUNKS);
+            let ids = copy.offer.chunks[copy.next..end].to_vec();
+            let (mut writer, mut known) = (copy.writer, copy.known);
             let looked = blocking(move || {
                 let mut missing = Vec::new();
                 for id in &ids {
@@ -228,67 +293,106 @@ impl Engine {
                 }
                 Ok((writer, known, ids, missing))
             });
-            let (looked_writer, looked_known, ids, mut missing) =
-                looked.await.map_err(Fault::Here)?;
-            (writer, known) = (looked_writer, looked_known);
+            let (writer, known, ids, mut missing) = looked.await.map_err(here)?;
 
+            // The chunks that came, and the fault of the peer that stopped the fetch.
             let mut fetched = HashMap::new();
+            let mut stopped = None;
             while !missing.is_empty() {
-                // A slow answer before the deadline is no fault; it makes the next deadline
-                // of the peer longer, up to FETCH_CEILING.
-                let start = self.parts.clock.now();
-                let deadline = self.health.fetch_deadline(peer, start);
-                let answer = self.parts.transport.fetch(peer, &missing);
-                let answer = self.within(deadline, answer).await;
-                let answer = answer.map_err(|Late| Fault::Peer(PeerFault::Late))?;
-                let answer = answer.map_err(|e| Fault::Peer(PeerFault::Answer(e)))?;
-                let now = self.parts.clock.now();
-                self.health.fetched(peer, now.saturating_sub(start), now);
+                let answer = match self.fetch(peer, &missing).await {
+                    Ok(answer) => answer,
+                    Err(why) => {
+                        stopped = Some(why);
+                        break;
+                    }
+                };
                 if answer.is_empty() || answer.len() > missing.len() {
-                    return Err(wrong("a peer sent another number of chunks"));
+                    let what = "a peer sent another number of chunks";
+                    stopped = Some(PeerFault::Answer(Error::Damaged(what.into())));
+                    break;
                 }
                 let ids = missing.drain(..answer.len());
                 fetched.extend(ids.zip(answer));
             }
-            let chunk_len = |id: &ChunkId| match known.get(id) {
-                Some(len) => *len,
-                None => fetched[id].len() as u64,
-            };
-            len += ids.iter().map(chunk_len).sum::<u64>();
-            if len > offer.len {
-                return Err(wrong("the chunks of a peer are longer than its entry"));
-            }
 
+            // Push the chunks in order, up to the first one that did not come.
+            let (limit, mut len) = (copy.offer.len, copy.len);
             let pushed = blocking(move || {
-                for id in &ids {
-                    if let Some(len) = known.get(id) {
-                        if let Err(e) = writer.push_known(id, *len) {
-                            return Ok(Err(Pushed::Known(e)));
+                let (mut writer, mut known) = (writer, known);
+                let mut n = 0;
+                let result = loop {
+                    let Some(id) = ids.get(n) else {
+                        break Pushed::All;
+                    };
+                    let chunk_len = if let Some(chunk_len) = known.get(id) {
+                        if let Err(e) = writer.push_known(id, *chunk_len) {
+                            break Pushed::Known(e);
                         }
-                        continue;
+                        *chunk_len
+                    } else if let Some(bytes) = fetched.get(id) {
+                        let bytes: &Bytes = bytes;
+                        if let Err(e) = writer.push_chunk(id, bytes) {
+                            break Pushed::Fetched(e);
+                        }
+                        known.insert(*id, bytes.len() as u64);
+                        bytes.len() as u64
+                    } else {
+                        break Pushed::All; // it did not come: the next peer sends it
+                    };
+                    n += 1;
+                    len += chunk_len;
+                    if len > limit {
+                        break Pushed::TooLong;
                     }
-                    let bytes: &Bytes = &fetched[id];
-                    if let Err(e) = writer.push_chunk(id, bytes) {
-                        return Ok(Err(Pushed::Fetched(e)));
-                    }
-                    known.insert(*id, bytes.len() as u64);
-                }
-                Ok(Ok((writer, known)))
+                };
+                Ok((writer, known, n, len, result))
             });
-            (writer, known) = pushed.await.map_err(Fault::Here)?.map_err(|e| match e {
+            let (writer, known, n, len, result) = pushed.await.map_err(here)?;
+            (copy.writer, copy.known) = (writer, known);
+            copy.next += n;
+            copy.len = len;
+            match result {
+                Pushed::All => (),
+                Pushed::TooLong => {
+                    return Err(wrong("the chunks of a peer are longer than its entry"));
+                }
                 Pushed::Fetched(e @ Error::Damaged(_)) => {
                     add(&self.counters.bad_chunks, 1);
-                    Fault::Peer(PeerFault::Answer(e))
+                    // The chunk and the rest of its batch come from the next peer.
+                    return Err((Some(copy), Fault::Peer(PeerFault::Answer(e))));
                 }
                 // A chunk here went away (a collection): no fault of the peer.
-                Pushed::Fetched(e) | Pushed::Known(e) => Fault::Here(e),
-            })?;
+                Pushed::Fetched(e) | Pushed::Known(e) => return Err(here(e)),
+            }
+            if let Some(why) = stopped {
+                return Err((Some(copy), Fault::Peer(why)));
+            }
         }
-        if len != offer.len {
+        if copy.len != copy.offer.len {
             return Err(wrong("the chunks of a peer are shorter than its entry"));
         }
+        let (writer, space) = (copy.writer, copy.space);
         let blob = blocking(move || writer.finish()).await;
-        Ok((blob.map_err(Fault::Here)?, space))
+        Ok((blob.map_err(here)?, space))
+    }
+
+    /// One fetch of chunks from `peer`, under its fetch deadline. A slow answer before the
+    /// deadline is no fault; it makes the next deadline of the peer longer, up to
+    /// [`FETCH_CEILING`].
+    async fn fetch(
+        &self,
+        peer: &PeerId,
+        ids: &[ChunkId],
+    ) -> std::result::Result<Vec<Bytes>, PeerFault> {
+        let start = self.parts.clock.now();
+        let deadline = self.health.fetch_deadline(peer, start);
+        let answer = self.parts.transport.fetch(peer, ids);
+        let answer = self.within(deadline, answer).await;
+        let answer = answer.map_err(|Late| PeerFault::Late)?;
+        let answer = answer.map_err(PeerFault::Answer)?;
+        let now = self.parts.clock.now();
+        self.health.fetched(peer, now.saturating_sub(start), now);
+        Ok(answer)
     }
 
     /// Count a fault of `peer`, and tell its health. After 3 faults in a row the peer is
@@ -341,6 +445,30 @@ struct Asked<'a> {
 }
 
 impl Asked<'_> {
+    /// The offer of a find answer, with the peer and the time of the find. An answer with no
+    /// offer is the result of the find.
+    fn answer(
+        &mut self,
+        (found, took, peer): (
+            std::result::Result<Result<Option<Offer>>, Late>,
+            Duration,
+            PeerId,
+        ),
+    ) -> Option<(PeerId, Offer, Duration)> {
+        let found = found.map_err(|Late| PeerFault::Late);
+        match found.and_then(|found| found.map_err(PeerFault::Answer)) {
+            Ok(Some(offer)) => Some((peer, offer, took)),
+            Ok(None) => {
+                self.ok(&peer, took);
+                None
+            }
+            Err(why) => {
+                self.fault(&peer, why);
+                None
+            }
+        }
+    }
+
     /// `peer` did its part: it said that it has nothing, or its copy ended well. Its find took
     /// `took`.
     fn ok(&mut self, peer: &PeerId, took: Duration) {

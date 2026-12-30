@@ -66,6 +66,9 @@ struct StoreState {
     chunk_reads: u64,
     hashes: u64,
     links: u64,
+    /// The chunks that writers took with `push_chunk`. As in SliceFS, they stay in the store
+    /// when their writer is dropped, until the store opens again. They have no disk space here.
+    loose: HashMap<ChunkId, Chunk>,
 }
 
 struct MemBlob {
@@ -94,6 +97,7 @@ impl MemStore {
         let mut state = self.state();
         state.epoch += 1;
         state.blobs.retain(|_, blob| blob.durable);
+        state.loose.clear();
     }
 
     /// For tests: the next [`ChunkStore::open`] first opens the store again, as
@@ -250,12 +254,11 @@ impl MemStore {
         self.state().links
     }
 
-    /// The first good chunk with this id in any blob.
+    /// The first good chunk with this id in any blob, or a chunk that a writer took.
     fn good_chunk(state: &StoreState, id: &ChunkId) -> Option<Chunk> {
         let mut chunks = state.blobs.values().flat_map(|blob| &blob.chunks);
-        chunks
-            .find(|chunk| chunk.fault.is_none() && chunk.id == *id)
-            .cloned()
+        let found = chunks.find(|chunk| chunk.fault.is_none() && chunk.id == *id);
+        found.or_else(|| state.loose.get(id)).cloned()
     }
 
     pub fn chunk_lens(&self, root: &Root) -> Vec<usize> {
@@ -305,6 +308,7 @@ impl ChunkStore for MemStore {
         if std::mem::take(&mut state.reopen_at_next_open) {
             state.epoch += 1;
             state.blobs.retain(|_, blob| blob.durable);
+            state.loose.clear();
         }
         let len = state.blobs.get(root).ok_or(Error::Missing)?.len;
         drop(state);
@@ -445,13 +449,18 @@ impl BlobWriter for Writer {
             return Err(Error::Damaged("a chunk with another hash".into()));
         }
         self.cut(true);
-        let bytes = Bytes::copy_from_slice(bytes);
-        self.store.state().accepted_bytes += bytes.len() as u64;
-        self.chunks.push(Chunk {
+        let chunk = Chunk {
             id: *id,
-            bytes,
+            bytes: Bytes::copy_from_slice(bytes),
             fault: None,
-        });
+        };
+        let mut state = self.store.state();
+        state.accepted_bytes += chunk.bytes.len() as u64;
+        if state.epoch == self.epoch {
+            state.loose.insert(*id, chunk.clone());
+        }
+        drop(state);
+        self.chunks.push(chunk);
         Ok(())
     }
 

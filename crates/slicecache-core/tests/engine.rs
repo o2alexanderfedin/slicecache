@@ -9,8 +9,8 @@ use slicecache_api::{
 };
 use slicecache_core::{
     AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Durability, Engine, FETCH_CEILING,
-    FIND_FLOOR, FIND_WAIT, FixedChunker, KEEP_FOR, Limits, LruLimit, MemFrontend, MemIndex,
-    MemPendingLog, MemStore, MemTransport, Parts, REST, SizeLimit, VirtualClock,
+    FETCH_FLOOR, FIND_FLOOR, FIND_WAIT, FixedChunker, KEEP_FOR, Limits, LruLimit, MemFrontend,
+    MemIndex, MemPendingLog, MemStore, MemTransport, Parts, REST, SizeLimit, VirtualClock,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -1096,32 +1096,6 @@ async fn a_peer_that_does_not_say_what_it_has_holds_up_three_gets_only() {
     assert_eq!(s.transport.finds(), 4);
 }
 
-/// The fetch of the peer has no answer, so its deadline [`FETCH_CEILING`] ends the copy before
-/// [`COPY_WAIT`] does; plan 14-08 gives `COPY_WAIT` a test of its own.
-#[tokio::test]
-async fn a_copy_that_takes_too_long_is_a_miss_and_gives_its_space_back() {
-    let s = start_with(NO_LIMITS, MemStore::default(), Some(5 * MB));
-    let offer = offer_of(&data(4 * MB as usize)).await;
-    let stalled = BadPeer::new(Some(offer), None);
-    s.connect("stalled", stalled.clone());
-    let (wanted, wait) = (key("key"), async {
-        stalled.asked.notified().await;
-        s.clock.advance(COPY_WAIT);
-    });
-    assert!(tokio::join!(s.get(&wanted), wait).0.is_none());
-    // One fault does not skip a peer (plan 14-07), so the next get asks it again and also
-    // waits for the deadline of its fetch.
-    let wait = async {
-        stalled.asked.notified().await;
-        s.clock.advance(COPY_WAIT);
-    };
-    assert!(tokio::join!(s.get(&wanted), wait).0.is_none());
-    assert_eq!(s.transport.finds(), 2);
-    let four = data(4 * MB as usize);
-    let put = s.engine.put(&key("own"), Some(4 * MB), body(&four)).await;
-    assert_eq!(put, Ok(()));
-}
-
 #[tokio::test]
 async fn a_fetch_with_no_answer_ends_at_its_deadline() {
     let s = setup();
@@ -1292,6 +1266,8 @@ enum Act {
     Delay(Duration),
     /// This error.
     Fail(Error),
+    /// The answer of its engine with the chunk at this index of the answer changed.
+    Wrong(usize),
 }
 
 /// A peer that serves the entries of a real engine, and does in each call what its script
@@ -1305,6 +1281,12 @@ struct ScriptedPeer {
     /// `fetches(vec![Act::Answer; n], Act::Freeze)` freezes from fetch call `n + 1`.
     fetches: Mutex<VecDeque<Act>>,
     then: Act,
+    /// Told when a call begins to freeze.
+    frozen: Notify,
+    /// Told when a call begins its delay.
+    delayed: Notify,
+    /// Told when a find has its answer.
+    offered: Notify,
 }
 
 impl ScriptedPeer {
@@ -1316,6 +1298,9 @@ impl ScriptedPeer {
             finds: Mutex::default(),
             fetches: Mutex::default(),
             then: Act::Answer,
+            frozen: Notify::new(),
+            delayed: Notify::new(),
+            offered: Notify::new(),
         }
     }
 
@@ -1331,10 +1316,15 @@ impl ScriptedPeer {
 
     async fn act(&self, act: Act) -> Result<(), Error> {
         match act {
-            Act::Answer => Ok(()),
-            Act::Freeze => std::future::pending().await,
+            Act::Answer | Act::Wrong(_) => Ok(()),
+            Act::Freeze => {
+                self.frozen.notify_one();
+                std::future::pending().await
+            }
             Act::Delay(d) => {
-                self.clock.sleep(d).await;
+                let delay = self.clock.sleep(d);
+                self.delayed.notify_one();
+                delay.await;
                 Ok(())
             }
             Act::Fail(e) => Err(e),
@@ -1347,13 +1337,22 @@ impl PeerService for ScriptedPeer {
     async fn offer(&self, key: &EntryKey) -> Result<Option<Offer>, Error> {
         let act = self.finds.lock().unwrap().pop_front();
         self.act(act.unwrap_or(Act::Answer)).await?;
-        self.peer.offer(key).await
+        let offer = self.peer.offer(key).await;
+        self.offered.notify_one();
+        offer
     }
 
     async fn chunks(&self, ids: &[ChunkId], max_bytes: usize) -> Result<Vec<Bytes>, Error> {
         let act = self.fetches.lock().unwrap().pop_front();
-        self.act(act.unwrap_or_else(|| self.then.clone())).await?;
-        self.peer.chunks(ids, max_bytes).await
+        let act = act.unwrap_or_else(|| self.then.clone());
+        self.act(act.clone()).await?;
+        let mut chunks = self.peer.chunks(ids, max_bytes).await?;
+        if let Act::Wrong(i) = act {
+            let mut wrong = chunks[i].to_vec();
+            wrong[0] ^= 1;
+            chunks[i] = wrong.into();
+        }
+        Ok(chunks)
     }
 }
 
@@ -1516,6 +1515,240 @@ async fn peer_health_after_the_skip_one_get_tests_the_peer() {
     assert_eq!(s.get(&key("key")).await, None);
     assert_eq!(s.transport.finds_of(&peer), 5, "the next test");
     assert_eq!(peer_counts(&s.stats().await), (4, 0, 2, 0));
+}
+
+/// 9 chunks of 8 KiB: 3 fetch calls of 3 chunks, as `MemTransport` asks for at most 20,000
+/// bytes in one call.
+const NINE: usize = 9 * 8192;
+
+/// The entry "key" of `a`: its bytes and its chunks.
+async fn entry_of(a: &Setup, bytes: &[u8]) -> Vec<ChunkId> {
+    a.put(&key("key"), bytes).await;
+    a.store.chunks(&a.entry(&key("key")).root).unwrap()
+}
+
+/// Connect two peers to `s`: `first` answers its find at once, and `then` 1 ms later on the
+/// clock of `s`, so the copy begins with `first`.
+fn two_peers(
+    s: &Setup,
+    first: ScriptedPeer,
+    then: ScriptedPeer,
+) -> (Arc<ScriptedPeer>, Arc<ScriptedPeer>) {
+    let (first, then) = (Arc::new(first), Arc::new(then.finds(vec![Act::Delay(MS)])));
+    s.connect("first", first.clone());
+    s.connect("then", then.clone());
+    (first, then)
+}
+
+/// A get of "key" in which the copy from `first` freezes and ends at the fetch deadline
+/// `deadline` of `first`, and not before. `then` offers the entry 1 ms after the start.
+async fn switch_get(
+    s: &Setup,
+    first: &ScriptedPeer,
+    then: &ScriptedPeer,
+    deadline: Duration,
+) -> Option<Vec<u8>> {
+    let wait = async {
+        let frozen = unless_hung(first.frozen.notified()).await;
+        frozen.expect("the copy from the first peer does not freeze");
+        s.clock.advance(MS);
+        let offered = unless_hung(then.offered.notified()).await;
+        offered.expect("the find of the second peer has no answer during the copy");
+        s.clock.advance(deadline - 2 * MS);
+        // The deadline of the fetch and that of the get.
+        let early = s.clock.pending(2).now_or_never().is_some();
+        assert!(early, "a deadline before {deadline:?}");
+        s.clock.advance(MS);
+    };
+    get_while(s, wait).await
+}
+
+/// A get of "key" from `s` while `wait` moves the clock. A get that does not end is a failure,
+/// not a hang.
+async fn get_while(s: &Setup, wait: impl Future<Output = ()>) -> Option<Vec<u8>> {
+    let wanted = key("key");
+    let got = unless_hung(async { tokio::join!(s.get(&wanted), wait).0 }).await;
+    got.expect("the get does not end")
+}
+
+/// B2: a peer that stops in a copy adds its fetch deadline only. Its first fetch took no time,
+/// so that deadline is the floor. Then the copy goes on at once with the other peer that
+/// offered the same chunk list: no new find, and the chunks of the first fetch stay in the
+/// writer (they are not fetched, read or linked again).
+#[tokio::test]
+async fn peer_health_a_stop_in_a_copy_goes_on_with_the_next_offer() {
+    let (s, a) = (setup(), setup());
+    let bytes = data(NINE);
+    let ids = entry_of(&a, &bytes).await;
+    let stops = ScriptedPeer::new(&a, &s.clock).fetches(vec![Act::Answer], Act::Freeze);
+    let (first, then) = two_peers(&s, stops, ScriptedPeer::new(&a, &s.clock));
+    let got = switch_get(&s, &first, &then, FETCH_FLOOR).await;
+    assert!(got.unwrap() == bytes);
+    assert_eq!(s.clock.now(), FETCH_FLOOR);
+    assert_eq!(s.transport.finds_of(&peer_id("then")), 1);
+    assert_eq!(s.transport.fetched_of(&peer_id("first")), ids[..3]);
+    assert_eq!(s.transport.fetched_of(&peer_id("then")), ids[3..]);
+    let kept = (s.store.chunk_reads(), s.store.links());
+    assert_eq!(
+        kept,
+        (0, 0),
+        "(reads, links) of the chunks of the first fetch"
+    );
+    assert_eq!(peer_counts(&s.stats().await), (1, 0, 0, 1));
+    s.engine.settled().await;
+}
+
+/// B2 when the peer stops in its first fetch: it has no fetch time yet, so its deadline is
+/// the ceiling.
+#[tokio::test]
+async fn peer_health_a_stop_on_the_first_batch_costs_the_ceiling() {
+    let (s, a) = (setup(), setup());
+    let bytes = data(NINE);
+    let ids = entry_of(&a, &bytes).await;
+    let stops = ScriptedPeer::new(&a, &s.clock).fetches(vec![], Act::Freeze);
+    let (first, then) = two_peers(&s, stops, ScriptedPeer::new(&a, &s.clock));
+    let got = switch_get(&s, &first, &then, FETCH_CEILING).await;
+    assert!(got.unwrap() == bytes);
+    assert_eq!(s.clock.now(), FETCH_CEILING);
+    assert_eq!(s.transport.finds_of(&peer_id("then")), 1);
+    assert_eq!(s.transport.fetched_of(&peer_id("then")), ids);
+    assert_eq!(peer_counts(&s.stats().await), (1, 0, 0, 1));
+    s.engine.settled().await;
+}
+
+/// B4: no get stays in the peer stage longer than COPY_WAIT, also when each fetch of a slow
+/// peer ends just inside its deadline. The copy gives its space back.
+#[tokio::test]
+async fn peer_health_a_slow_copy_ends_at_copy_wait() {
+    let (s, a) = (
+        start_with(NO_LIMITS, MemStore::default(), Some(5 * MB)),
+        setup(),
+    );
+    // Many more than 4 fetch calls.
+    a.put(&key("key"), &data(4 * MB as usize)).await;
+    let slow = ScriptedPeer::new(&a, &s.clock).fetches(vec![], Act::Delay(9 * SECOND));
+    let slow = Arc::new(slow);
+    s.connect("slow", slow.clone());
+    let wait = async {
+        // The deadline stays FETCH_CEILING (4 x 9 s is more), so no fetch is late. The clock
+        // also has the waits of the evictor, so the test waits for each fetch call.
+        for step in [9, 9, 9, 3] {
+            let called = unless_hung(slow.delayed.notified()).await;
+            called.expect("no fetch call");
+            s.clock.advance(step * SECOND);
+        }
+    };
+    assert_eq!(get_while(&s, wait).await, None);
+    assert_eq!(s.clock.now(), COPY_WAIT);
+    assert_eq!(s.transport.fetched_of(&peer_id("slow")).len(), 9);
+    // The copy that did not end is a fault of its peer, not a timeout.
+    assert_eq!(peer_counts(&s.stats().await), (0, 1, 0, 0));
+    let four = data(4 * MB as usize);
+    let put = s.engine.put(&key("own"), Some(4 * MB), body(&four)).await;
+    assert_eq!(put, Ok(()));
+}
+
+/// The second peer offers the entry while the first one still sends chunks. The offer is
+/// kept, so when the first peer freezes, the copy goes on with the second one, with no second
+/// find and no fault of its find.
+#[tokio::test]
+async fn an_offer_that_comes_during_a_copy_is_kept() {
+    let (s, a) = (setup(), setup());
+    let bytes = data(NINE);
+    let ids = entry_of(&a, &bytes).await;
+    let first =
+        Arc::new(ScriptedPeer::new(&a, &s.clock).fetches(vec![Act::Delay(SECOND)], Act::Freeze));
+    let half = SECOND / 2;
+    let then = Arc::new(ScriptedPeer::new(&a, &s.clock).finds(vec![Act::Delay(half)]));
+    s.connect("first", first.clone());
+    s.connect("then", then.clone());
+    let wait = async {
+        // The deadline of the get, of the find and the delay of the second peer, and the
+        // deadline and the delay of the first fetch.
+        unless_hung(s.clock.pending(5)).await.expect("no fetch");
+        s.clock.advance(half);
+        let offered = unless_hung(then.offered.notified()).await;
+        offered.expect("the find of the second peer has no answer during the copy");
+        s.clock.advance(half);
+        let frozen = unless_hung(first.frozen.notified()).await;
+        frozen.expect("the copy from the first peer does not freeze");
+        // The first fetch took 1 s, so the deadline of the second one is 4 s.
+        s.clock.advance(4 * SECOND);
+    };
+    assert!(get_while(&s, wait).await.unwrap() == bytes);
+    assert_eq!(s.clock.now(), 5 * SECOND);
+    assert_eq!(s.transport.finds_of(&peer_id("then")), 1);
+    assert_eq!(s.transport.fetched_of(&peer_id("then")), ids[3..]);
+    assert_eq!(peer_counts(&s.stats().await), (1, 0, 0, 1));
+    s.engine.settled().await;
+}
+
+/// The two peers have other bytes for the key, with the same first chunks. The first one
+/// fails after its first fetch, so the copy of the second offer has a new writer. The chunks
+/// of the first fetch are in the store, so they are read and linked, not fetched again.
+#[tokio::test]
+async fn an_offer_with_other_chunks_starts_a_new_writer() {
+    let (s, a, b) = (setup(), setup(), setup());
+    let first_bytes = data(NINE);
+    let mut other = first_bytes.clone();
+    other[NINE - 1] ^= 1;
+    let first_ids = entry_of(&a, &first_bytes).await;
+    let other_ids = entry_of(&b, &other).await;
+    assert_eq!(first_ids[..8], other_ids[..8]);
+    assert_ne!(first_ids[8], other_ids[8]);
+    let broken = Act::Fail(Error::Unavailable("broken".into()));
+    let first = Arc::new(ScriptedPeer::new(&a, &s.clock).fetches(vec![Act::Answer], broken));
+    let then = Arc::new(ScriptedPeer::new(&b, &s.clock).finds(vec![Act::Delay(MS)]));
+    s.connect("first", first.clone());
+    s.connect("then", then.clone());
+    let wait = async {
+        let offered = unless_hung(first.offered.notified()).await;
+        offered.expect("no offer of the first peer");
+        s.clock.advance(MS);
+    };
+    assert!(get_while(&s, wait).await.unwrap() == other);
+    assert_eq!(s.transport.fetched_of(&peer_id("first")), first_ids[..3]);
+    assert_eq!(s.transport.fetched_of(&peer_id("then")), other_ids[3..]);
+    let linked = (s.store.chunk_reads(), s.store.links());
+    assert_eq!(
+        linked,
+        (3, 3),
+        "(reads, links) of the chunks of the first fetch"
+    );
+    assert_eq!(peer_counts(&s.stats().await), (0, 1, 0, 1));
+    s.engine.settled().await;
+}
+
+/// A wrong chunk in the middle of the first fetch call, and in a second run of the last one.
+/// The writer keeps the chunks before it; the good peer sends the wrong one and the rest
+/// again, and nothing before it.
+#[tokio::test]
+async fn a_wrong_chunk_in_the_first_or_last_batch_is_counted_and_fetched_again() {
+    let a = setup();
+    let bytes = data(NINE);
+    let ids = entry_of(&a, &bytes).await;
+    // The fetch call with the wrong chunk, and the index of that chunk in the entry.
+    for (call, wrong) in [(0, 1), (2, 7)] {
+        let s = setup();
+        let mut acts = vec![Act::Answer; call];
+        acts.push(Act::Wrong(1));
+        let bad = ScriptedPeer::new(&a, &s.clock).fetches(acts, Act::Answer);
+        let (bad, _) = two_peers(&s, bad, ScriptedPeer::new(&a, &s.clock));
+        let wait = async {
+            let offered = unless_hung(bad.offered.notified()).await;
+            offered.expect("no offer of the first peer");
+            s.clock.advance(MS);
+        };
+        assert!(get_while(&s, wait).await.unwrap() == bytes);
+        let stats = s.stats().await;
+        assert_eq!(stats.bad_chunks, 1, "call {call}");
+        assert_eq!(peer_counts(&stats), (0, 1, 0, 1), "call {call}");
+        assert_eq!(s.transport.fetched_of(&peer_id("then")), ids[wrong..]);
+        // The chunks before the wrong one stayed in the writer.
+        let kept = (s.store.chunk_reads(), s.store.links());
+        assert_eq!(kept, (0, 0), "(reads, links) in call {call}");
+        s.engine.settled().await;
+    }
 }
 
 #[tokio::test]
