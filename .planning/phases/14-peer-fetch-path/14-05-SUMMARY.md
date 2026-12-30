@@ -97,7 +97,7 @@ coverage:
         status: pass
     human_judgment: false
 
-duration: 70min
+duration: 50min   # start time not recorded; first task commit 02:05 UTC, last commit 02:35 UTC
 completed: 2026-12-30
 status: complete
 ---
@@ -108,7 +108,7 @@ status: complete
 
 ## Performance
 
-- Duration: about 70 min
+- Duration: about 50 min (the start time was not recorded; the first task commit is at 02:05 UTC and the last commit at about 02:35 UTC on 2026-12-30)
 - Tasks: 3 of 3
 - Files modified: 8
 
@@ -125,7 +125,7 @@ status: complete
 
 ## SliceFS facts found (recorded as the plan asks)
 
-- **A read of a collected chunk gives `Missing`.** In `a_collected_chunk_is_fetched_not_linked`, `read_chunk` returns `Error::Missing` for each of the 21 chunks after the collection, and `local_len` returns `None`. The research had said this could be `Missing` or an I/O error.
+- **A read of a collected chunk gives `Missing`.** In `a_collected_chunk_is_fetched_not_linked`, `read_chunk` returned `Error::Missing` for each of the 21 chunks after the collection, and `local_len` returned `None`. The research had said this could be `Missing` or an I/O error. The test asserts only that the read is an error (the copy needs no more), and prints the error, so a later SliceFS version that gives another error does not break it.
 - **Timing of the gap (experiment, not committed).** A full collection of one small dead blob sleeps 4 times on the virtual clock. A link-only copy (link, then `finish`) made at sleep 0 or 1 is kept: the pin of the node put saves the pack. At sleep 2 or 3 the pin is `Missing` and the copy fails. So the read-and-put while a collection runs is needed for a hit there; without it the result is a miss, never other bytes.
 
 ## Task Commits
@@ -139,7 +139,9 @@ status: complete
 - Task 1: `cargo test -p slicecache-core --test contract` did not compile: `not all trait items implemented, missing: local_len, push_known`. The MemStore unit tests were written with the trait methods and passed after the MemStore code.
 - Task 2:
   - `a_linked_chunk_survives_a_collection_or_the_copy_fails`: red on the link-only code of Task 1. Message: "the link at sleep 2: Unavailable("a chunk went away during the copy")". Case (a) now makes the link at each sleep of the collection in turn, not only before the first round. A link before the first round was already green on link-only code (see the timing above).
-  - `a_lost_link_does_not_reopen_the_store`: Task 1 already had the `write_links` rule. So this test was checked for red by a temporary change that sent all writes through `Handle::write` again. It failed with `Err(Missing)` (the store opened again and the unsynced blob was gone). The code was then restored.
+  - `a_lost_link_does_not_reopen_the_store`: Task 1 already had the `write_links` rule, so this test was checked for red with two temporary changes. The code was restored after each.
+    - All writes went through `Handle::write` again. The test failed at its first assert with `Err(Missing)`.
+    - `write_links` kept the `Unavailable` mapping but made the handle stale. The test failed at "a new writer has the same epoch" (`left: 3`, `right: 2`): the store opened again. So the test guards the "no stale handle" rule (T-14-12).
   - `a_known_chunk_is_linked_not_put`, `a_collected_chunk_is_fetched_not_linked`, `a_damaged_chunk_is_not_found_by_local_len`: green at once on the Task 1 code. They test `local_len` and `push_known` of Task 1, not the collection rule.
 - Task 3:
   - `a_copy_reads_each_local_chunk_once_and_hashes_each_fetched_chunk_once`: red. `(reads, hashes, links)` was `(5, 8, 0)`; the expected value is `(5, 3, 5)`.
@@ -184,7 +186,7 @@ Otherwise the plan was executed as written.
 ## Issues Encountered
 
 - The first version of case (a) put an assert inside the loop that moves the clock. When it failed, the collection thread waited for the clock and the test did not end. I stopped the process and moved the assert out of the loop.
-- `cargo fmt --all -- --check` reports a diff in `crates/slicecache-net-libp2p/src/node.rs`. That file is from plan 14-02 and is not part of this plan, so I did not change it (out of scope).
+- Before the rebase, `cargo fmt --all -- --check` reported a diff in `crates/slicecache-net-libp2p/src/node.rs` (from plan 14-02, out of scope, not changed here). After the rebase onto 14-04 the check is clean.
 
 ## SliceFS follow-up
 
@@ -199,6 +201,6 @@ None.
 
 None. T-14-10 (a fetched chunk is hashed before the put; `bad_chunks` counts a wrong one), T-14-11 (a local chunk gets one checked read before the link) and T-14-12 (a lost link does not make the handle stale, and the chunk is put again during a collection) are mitigated and tested. No new endpoint, file access or schema.
 
-## Self-Check: PASSED (after the rebase onto 14-03 and 14-04; core and SliceFS tests were run again, all green)
+## Self-Check: PASSED (after the rebase onto 14-03 and 14-04; core and SliceFS tests, clippy and `cargo fmt --check` were run again, all green)
 
 - All 8 modified files exist. Commits e0427da, 491e98c and 6568938 are ancestors of HEAD.
