@@ -1513,6 +1513,27 @@ async fn peer_health_nothing_answers_do_not_hide_copies_that_fail() {
     assert_eq!(peer_counts(&s.stats().await), (3, 0, 1, 0));
 }
 
+/// A find with no answer in its deadline makes the next deadline longer, so a peer that became
+/// slower gets a deadline that it meets.
+#[tokio::test]
+async fn peer_health_a_timeout_makes_the_next_deadline_longer() {
+    let (s, a) = (setup(), setup());
+    let acts = vec![Act::Answer, Act::Freeze, Act::Freeze, Act::Freeze];
+    s.connect(
+        "peer",
+        Arc::new(ScriptedPeer::new(&a, &s.clock).finds(acts)),
+    );
+    // The answer took no time, so the deadline is the floor.
+    assert_eq!(s.get(&key("one")).await, None);
+    assert_eq!(frozen_get(&s, &key("two"), FIND_FLOOR).await, None);
+    // The average is 62.5 ms now: 4 times that is the floor again.
+    assert_eq!(frozen_get(&s, &key("three"), FIND_FLOOR).await, None);
+    // The average is 109.375 ms now.
+    let longer = Duration::from_micros(437_500);
+    assert_eq!(frozen_get(&s, &key("four"), longer).await, None);
+    assert_eq!(peer_counts(&s.stats().await), (3, 0, 0, 0));
+}
+
 /// B7: after the skip one get tests the peer; a fault there skips it again for twice as long.
 #[tokio::test]
 async fn peer_health_after_the_skip_one_get_tests_the_peer() {

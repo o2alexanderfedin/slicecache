@@ -47,8 +47,8 @@ enum Fault {
 
 /// What a peer did wrong.
 enum PeerFault {
-    /// It gave no answer within its deadline.
-    Late,
+    /// It gave no answer within its deadline, which is this time.
+    Late(Duration),
     /// It answered with an error, or with wrong data.
     Answer(Error),
 }
@@ -56,7 +56,7 @@ enum PeerFault {
 impl std::fmt::Display for PeerFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PeerFault::Late => f.write_str("no answer in time"),
+            PeerFault::Late(_) => f.write_str("no answer in time"),
             PeerFault::Answer(e) => e.fmt(f),
         }
     }
@@ -388,7 +388,7 @@ impl Engine {
         let deadline = self.health.fetch_deadline(peer, start);
         let answer = self.parts.transport.fetch(peer, ids);
         let answer = self.within(deadline, answer).await;
-        let answer = answer.map_err(|Late| PeerFault::Late)?;
+        let answer = answer.map_err(|Late| PeerFault::Late(deadline))?;
         let answer = answer.map_err(PeerFault::Answer)?;
         let now = self.parts.clock.now();
         self.health.fetched(peer, now.saturating_sub(start), now);
@@ -397,13 +397,15 @@ impl Engine {
 
     /// Count a fault of `peer`, and tell its health. After 3 faults in a row the peer is
     /// skipped. [`Error::Missing`] is no fault: the peer has just removed the entry, and is as
-    /// fast as before.
+    /// fast as before. A call with no answer in time makes the next deadline of the peer longer.
     fn charge(&self, peer: &PeerId, part: Part, why: PeerFault) {
         let late = Error::Unavailable("no answer in time".into());
+        let now = self.parts.clock.now();
         let error = match &why {
             PeerFault::Answer(Error::Missing) => return,
-            PeerFault::Late => {
+            PeerFault::Late(waited) => {
                 self.parts.peer_counters.add_timeout();
+                self.health.waited(peer, part, *waited, now);
                 &late
             }
             PeerFault::Answer(e) => {
@@ -411,7 +413,7 @@ impl Engine {
                 e
             }
         };
-        if self.health.fault(peer, part, error, self.parts.clock.now()) {
+        if self.health.fault(peer, part, error, now) {
             tracing::warn!("the peer {} is skipped for a while: {why}", peer.0);
         } else {
             tracing::debug!("a fault of the peer {}: {why}", peer.0);
@@ -456,7 +458,7 @@ impl Asked<'_> {
             PeerId,
         ),
     ) -> Option<(PeerId, Offer, Duration)> {
-        let found = found.map_err(|Late| PeerFault::Late);
+        let found = found.map_err(|Late| PeerFault::Late(took));
         match found.and_then(|found| found.map_err(PeerFault::Answer)) {
             Ok(Some(offer)) => Some((peer, offer, took)),
             Ok(None) => {

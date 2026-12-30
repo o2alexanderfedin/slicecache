@@ -3,7 +3,8 @@
 //! - Deadlines. Each find and each fetch of chunks has a deadline for its peer: 4 times the
 //!   average time of the recent answers of that peer, between a floor and a ceiling. A peer
 //!   with no recent answer gets the ceiling ([`FIND_WAIT`], [`FETCH_CEILING`]). A slow answer
-//!   that comes before its deadline is no fault, and it makes the next deadline longer.
+//!   that comes before its deadline is no fault, and it makes the next deadline longer. A call
+//!   with no answer in its deadline is a fault, and it makes the next deadline longer too.
 //! - Breaker. After [`FAULTS_TO_SKIP`] faults in a row of one part of a get ([`Part`]) a peer
 //!   is skipped: no get asks it for [`REST`]. Then one get tests it (a probe). A good probe
 //!   ends the skip; a fault in the probe skips the peer again for twice as long, up to
@@ -216,6 +217,23 @@ impl PeerHealth {
         })
     }
 
+    /// A call of `part` to `peer` had no answer after `waited`, its deadline. Its answer takes
+    /// at least that long, so `waited` is a sample of the time, and the next deadline is longer:
+    /// a peer that became slower gets a deadline that it meets, and does not wait for the end of
+    /// [`STALE`]. With no recent average the deadline was the ceiling already, and nothing
+    /// changes.
+    pub(crate) fn waited(&self, peer: &PeerId, part: Part, waited: Duration, now: Duration) {
+        self.with(peer, |health| {
+            let average = match part {
+                Part::Find => &mut health.find,
+                Part::Copy => &mut health.fetch,
+            };
+            if Average::recent(*average, now).is_some() {
+                Average::add(average, waited, now);
+            }
+        })
+    }
+
     /// `peer` did not answer in time, or answered with `why`, in `part` of a get. True when
     /// this fault starts a skip. [`Error::Missing`] is no fault. A fault in a probe starts the
     /// next, longer skip at once. A fault of a peer that is skipped (a get asked it before the
@@ -337,6 +355,74 @@ mod tests {
         // A new sample starts a new average.
         health.fetched(&p, 2 * SECOND, later);
         assert_eq!(health.fetch_deadline(&p, later), 8 * SECOND);
+    }
+
+    /// Fast answers of `p`, then answers that take `slow`: each call with no answer in its
+    /// deadline is a fault and makes the next deadline longer. The number of such calls before
+    /// one gets its answer.
+    fn calls_until_an_answer(
+        health: &PeerHealth,
+        p: &PeerId,
+        part: Part,
+        slow: Duration,
+        now: &mut Duration,
+    ) -> u32 {
+        let deadline = |now| match part {
+            Part::Find => health.find_deadline(p, now),
+            Part::Copy => health.fetch_deadline(p, now),
+        };
+        let mut late = 0;
+        while deadline(*now) < slow {
+            let waited = deadline(*now);
+            *now += waited;
+            health.waited(p, part, waited, *now);
+            health.fault(p, part, &broken(), *now);
+            late += 1;
+        }
+        late
+    }
+
+    #[test]
+    fn a_timeout_makes_the_next_deadline_longer() {
+        // A peer that answered in 20 ms and now answers in twice the floor is never skipped.
+        let (health, p) = (PeerHealth::default(), peer("a"));
+        let mut now = Duration::ZERO;
+        health.nothing(&p, 20 * MS, now);
+        assert_eq!(health.find_deadline(&p, now), FIND_FLOOR);
+        let late = calls_until_an_answer(&health, &p, Part::Find, 2 * FIND_FLOOR, &mut now);
+        assert_eq!(late, 2);
+        assert_eq!(health.admit(&p, now), Admit::Ask);
+        // The same for fetches.
+        health.fetched(&p, 50 * MS, now);
+        assert_eq!(health.fetch_deadline(&p, now), FETCH_FLOOR);
+        let slow = FETCH_FLOOR * 3 / 2;
+        let late = calls_until_an_answer(&health, &p, Part::Copy, slow, &mut now);
+        assert_eq!(late, 2);
+        assert_eq!(health.admit(&p, now), Admit::Ask);
+    }
+
+    #[test]
+    fn a_peer_that_became_slower_is_used_again_after_one_skip() {
+        let (health, p) = (PeerHealth::default(), peer("a"));
+        let mut now = Duration::ZERO;
+        health.nothing(&p, 20 * MS, now);
+        let slow = 800 * MS;
+        let late = calls_until_an_answer(&health, &p, Part::Find, slow, &mut now);
+        assert_eq!(late, FAULTS_TO_SKIP, "three faults skip the peer");
+        assert_eq!(health.admit(&p, now), Admit::Skip);
+        // The probe after the skip has a deadline that the answer meets.
+        let end = now + REST;
+        assert_eq!(health.admit(&p, end), Admit::Probe);
+        assert!(health.find_deadline(&p, end) >= slow);
+    }
+
+    #[test]
+    fn a_timeout_with_no_recent_answer_changes_no_estimate() {
+        // The deadline is the ceiling then. A later fast answer gives the floor at once.
+        let (health, p) = (PeerHealth::default(), peer("a"));
+        health.waited(&p, Part::Find, FIND_WAIT, FIND_WAIT);
+        health.nothing(&p, Duration::ZERO, FIND_WAIT);
+        assert_eq!(health.find_deadline(&p, FIND_WAIT), FIND_FLOOR);
     }
 
     #[test]
