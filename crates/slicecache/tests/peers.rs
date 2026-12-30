@@ -97,7 +97,9 @@ fn a_daemon_goes_on_when_its_peer_is_killed_and_finds_it_again() {
     for key in 0..20 {
         assert_eq!(b.get(&format!("unknown {key}")), None);
     }
-    // Only the first get waits for the dead peer, for a second.
+    // The connection to the killed peer closes, and the next ask cannot dial it and removes
+    // it. So at most the first gets wait for the dead peer, each for at most its find deadline
+    // (1 s at most); after 3 faults in a row it would be skipped too.
     assert!(
         start.elapsed() < Duration::from_secs(10),
         "{:?}",
