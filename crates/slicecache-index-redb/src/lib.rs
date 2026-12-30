@@ -51,11 +51,7 @@ impl RedbIndex {
         Self::with(path, open_file, repaired)
     }
 
-    fn with(
-        path: &Path,
-        open_file: Box<OpenFile>,
-        repaired: Arc<AtomicBool>,
-    ) -> Result<RedbIndex> {
+    fn with(path: &Path, open_file: Box<OpenFile>, repaired: Arc<AtomicBool>) -> Result<RedbIndex> {
         let index = RedbIndex {
             path: path.to_owned(),
             open_file,

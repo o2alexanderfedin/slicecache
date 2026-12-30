@@ -144,12 +144,19 @@ impl SliceStore {
             ..Options::default()
         };
         let chunks_dir = folder.chunks_dir();
+        let started = std::time::Instant::now();
         collect::clean_up_after_a_kill(&chunks_dir, &options, &clock)?;
+        let cleaned = started.elapsed();
         let first = Handle {
             store: open_slicefs(&chunks_dir, &options, &clock)?,
             epoch: 1,
             stale: Mutex::default(),
         };
+        tracing::debug!(
+            "the chunk store opened in {:?}: clean-up {cleaned:?}, open {:?}",
+            started.elapsed(),
+            started.elapsed() - cleaned
+        );
         Ok(SliceStore {
             chunks_dir,
             options,
