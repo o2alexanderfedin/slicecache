@@ -18,9 +18,9 @@ affects: [14-07, 14-08]
 actuals:
   tokens: 6300     # chars/4 over the realized diff (25,123 chars)
   tasks: 2
-  commits: 2
+  commits: 4      # git rev-list --count plan_head_before..plan_head_after: 2 task commits, the summary, a doc fix
 plan_head_before: e3bebe4fa02464f8b6caa048d9d6227cf2138fd2
-plan_head_after: 832116b4e7df331c1a4164ba07ce5e9bdb698ab0
+plan_head_after: bdeaafa96820dcf61693b2c523e0d8c5d831ca20
 
 tech-stack:
   added: []
@@ -122,6 +122,8 @@ status: complete
 
 1. **Task 1: serve a copy from its root after one window, with the epoch checked** - `a4f8901` (feat)
 2. **Task 2: immediate mode commits a copy in the background; tests wait with settled()** - `832116b` (feat)
+3. Summary - `fe15b83` (docs)
+4. Doc fix: the `get_from_peers` doc says that the peer stage does not wait for the sync of a copy, and the warn line of a failed background commit no longer says "served" (an old-epoch copy is a miss) - `bdeaafa` (docs)
 
 ## Test-first results (red)
 
@@ -166,7 +168,7 @@ status: complete
 
 - The required safety comment of 5a (the words "pending map or the index") went in with Task 1, because `serve_copy` came in Task 1. It is true from Task 2 on, when an immediate copy is served before its commit.
 - `a_damaged_entry_comes_again_from_a_peer` now also checks, after `settled()`, that the next get is a local hit with no new find.
-- The daemon tests (`crates/slicecache/tests`) run in immediate mode (the harness pins it). Their peer tests get each key one time and read no index entry right after the get, so they need no change.
+- The daemon tests (`crates/slicecache/tests`) run in immediate mode (the harness pins it). Checked: `peers.rs`, `sccache.rs` and `cpp_faults.rs` get each key one time on the second machine and read no index entry right after the get; `timings.rs`, `stats.rs` and `ccache.rs` have no get on a second machine. They need no change.
 
 ## Known Stubs
 
