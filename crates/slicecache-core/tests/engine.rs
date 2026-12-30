@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use slicecache_api::{
-    ActionCache, BodyStream, Cache, ChunkId, Clock, Entry, EntryKey, Error, Frontend, Namespace,
-    Offer, PeerCounters, PeerId, PeerService, PendingLog, Root, Stats,
+    ActionCache, BodyStream, Cache, ChunkId, ChunkStore, Clock, Entry, EntryKey, Error, Frontend,
+    Namespace, Offer, PeerCounters, PeerId, PeerService, PendingLog, Root, Stats,
 };
 use slicecache_core::{
     AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Durability, Engine, FETCH_CEILING,
@@ -14,7 +14,7 @@ use slicecache_core::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 use tokio::sync::Notify;
 
@@ -878,6 +878,106 @@ async fn a_damaged_entry_comes_again_from_a_peer() {
     }
     b.store.damage_chunk(&b.entry(&key("key")).root, 0);
     assert_eq!(b.get(&key("key")).await.unwrap(), b"bytes");
+}
+
+/// The local and the fetched chunks of a copy.
+const LOCAL: usize = 5;
+const FETCHED: usize = 3;
+
+/// Machine `a` has the first [`LOCAL`] chunks of the entry "key" of machine `b` in its entry
+/// "old"; the other [`FETCHED`] chunks are only on `b`. It gives the bytes of "key" and its
+/// chunks.
+async fn partly_here(a: &Setup, b: &Setup) -> (Vec<u8>, Vec<ChunkId>) {
+    let bytes = data((LOCAL + FETCHED) * 8192);
+    a.put(&key("old"), &bytes[..LOCAL * 8192]).await;
+    b.put(&key("key"), &bytes).await;
+    let ids = b.store.chunks(&b.entry(&key("key")).root).unwrap();
+    assert_eq!(ids.len(), LOCAL + FETCHED);
+    (bytes, ids)
+}
+
+/// The reads, the hashes and the links of chunks in a store.
+fn chunk_work(store: &MemStore) -> (u64, u64, u64) {
+    (store.chunk_reads(), store.hashes(), store.links())
+}
+
+#[tokio::test]
+async fn a_copy_reads_each_local_chunk_once_and_hashes_each_fetched_chunk_once() {
+    let (a, b) = (setup(), setup());
+    let (bytes, ids) = partly_here(&a, &b).await;
+    a.connect("b", b.engine.clone());
+    let before = chunk_work(&a.store);
+    assert!(a.get(&key("key")).await.unwrap() == bytes);
+    let after = chunk_work(&a.store);
+    let work = (after.0 - before.0, after.1 - before.1, after.2 - before.2);
+    let (local, fetched) = (LOCAL as u64, FETCHED as u64);
+    assert_eq!(work, (local, fetched, local), "(reads, hashes, links)");
+    assert_eq!(a.transport.fetched(), ids[LOCAL..]);
+}
+
+#[tokio::test]
+async fn a_damaged_local_chunk_is_fetched_in_the_same_get() {
+    let (a, b) = (setup(), setup());
+    let (bytes, ids) = partly_here(&a, &b).await;
+    a.connect("b", b.engine.clone());
+    a.store.damage_chunk(&a.entry(&key("old")).root, 1);
+    let before = chunk_work(&a.store);
+    assert!(a.get(&key("key")).await.unwrap() == bytes);
+    let after = chunk_work(&a.store);
+    let work = (after.0 - before.0, after.1 - before.1, after.2 - before.2);
+    let (local, fetched) = (LOCAL as u64 - 1, FETCHED as u64 + 1);
+    assert_eq!(work, (local, fetched, local), "(reads, hashes, links)");
+    let expected: Vec<ChunkId> = [&ids[1..2], &ids[LOCAL..]].concat();
+    assert_eq!(a.transport.fetched(), expected);
+    let stats = a.stats().await;
+    assert_eq!((stats.bad_chunks, stats.peer_faults), (0, 0));
+}
+
+/// A peer that opens the store of the other machine again, as a collection there does, when it
+/// is first asked for chunks.
+struct Collecting {
+    peer: Arc<Engine>,
+    there: MemStore,
+    done: AtomicBool,
+}
+
+#[async_trait]
+impl PeerService for Collecting {
+    async fn offer(&self, key: &EntryKey) -> Result<Option<Offer>, Error> {
+        self.peer.offer(key).await
+    }
+
+    async fn chunks(&self, ids: &[ChunkId], max_bytes: usize) -> Result<Vec<Bytes>, Error> {
+        if !self.done.swap(true, Relaxed) {
+            self.there.reopen();
+        }
+        self.peer.chunks(ids, max_bytes).await
+    }
+}
+
+#[tokio::test]
+async fn a_collection_during_a_copy_is_a_miss_and_no_fault_of_the_peer() {
+    let (a, b) = (setup(), setup());
+    let (bytes, _) = partly_here(&a, &b).await;
+    let collecting = Collecting {
+        peer: b.engine.clone(),
+        there: a.store.clone(),
+        done: AtomicBool::new(false),
+    };
+    a.connect("b", Arc::new(collecting));
+    assert_eq!(a.get(&key("key")).await, None);
+    let stats = a.stats().await;
+    let faults = (stats.peer_faults, stats.peer_timeouts, stats.bad_chunks);
+    assert_eq!(
+        faults,
+        (0, 0, 0),
+        "(peer faults, peer timeouts, bad chunks)"
+    );
+    assert_eq!(a.index.get(&key("key")).unwrap(), None);
+
+    let finds = a.transport.finds();
+    assert!(a.get(&key("key")).await.unwrap() == bytes);
+    assert_eq!(a.transport.finds(), finds + 1, "the peer is asked again");
 }
 
 /// A peer with one entry that does not do what it should.

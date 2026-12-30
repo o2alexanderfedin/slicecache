@@ -74,6 +74,14 @@ impl std::fmt::Display for PeerFault {
 /// A call that had no answer within its deadline.
 struct Late;
 
+/// Which push of a copy failed.
+enum Pushed {
+    /// The link of a chunk that is here.
+    Known(Error),
+    /// The push of a fetched chunk.
+    Fetched(Error),
+}
+
 impl Engine {
     /// Copy the entry from a peer into the store, and read it there. The time of the copy,
     /// with its commit, is the peer stage of `tally`.
@@ -165,8 +173,11 @@ impl Engine {
         Ok(false)
     }
 
-    /// Write the blob of `offer` as a put does. A chunk that is here already is put again too,
-    /// because only then a collection that runs keeps it.
+    /// Write the blob of `offer` as a put does. Each chunk that is here already is read one time
+    /// (the store checks its hash on that read) and then linked by id: it is not hashed here and
+    /// not put again. Each fetched chunk is hashed one time, by the writer, before it is part of
+    /// the blob. A chunk that cannot be read here (missing or damaged) is fetched, so a broken
+    /// local chunk heals in the same get.
     async fn copy(
         &self,
         peer: &PeerId,
@@ -187,37 +198,73 @@ impl Engine {
         });
         let (mut writer, space) = begin.await.map_err(Fault::Here)?;
 
+        // The length of each chunk that the writer can link: it is here, or this copy pushed it.
+        // So a chunk that comes again in a later batch is not read again.
+        let mut known: HashMap<ChunkId, u64> = HashMap::new();
         let mut len = 0;
         for ids in offer.chunks.chunks(CHUNKS) {
-            let (mut chunks, mut missing) = self.local_chunks(ids).await.map_err(Fault::Here)?;
+            let ids = ids.to_vec();
+            let looked = blocking(move || {
+                let mut missing = Vec::new();
+                for id in &ids {
+                    if known.contains_key(id) || missing.contains(id) {
+                        continue;
+                    }
+                    match writer.local_len(id)? {
+                        Some(len) => _ = known.insert(*id, len),
+                        None => missing.push(*id), // a damaged one too
+                    }
+                }
+                Ok((writer, known, ids, missing))
+            });
+            let (looked_writer, looked_known, ids, mut missing) =
+                looked.await.map_err(Fault::Here)?;
+            (writer, known) = (looked_writer, looked_known);
+
+            let mut fetched = HashMap::new();
             while !missing.is_empty() {
-                let fetched = self.parts.transport.fetch(peer, &missing);
-                let fetched = self.within(FETCH_CEILING, fetched).await;
-                let fetched = fetched.map_err(|Late| Fault::Peer(PeerFault::Late))?;
-                let fetched = fetched.map_err(|e| Fault::Peer(PeerFault::Answer(e)))?;
-                if fetched.is_empty() || fetched.len() > missing.len() {
+                let answer = self.parts.transport.fetch(peer, &missing);
+                let answer = self.within(FETCH_CEILING, answer).await;
+                let answer = answer.map_err(|Late| Fault::Peer(PeerFault::Late))?;
+                let answer = answer.map_err(|e| Fault::Peer(PeerFault::Answer(e)))?;
+                if answer.is_empty() || answer.len() > missing.len() {
                     return Err(wrong("a peer sent another number of chunks"));
                 }
-                let ids = missing.drain(..fetched.len());
-                chunks.extend(ids.zip(fetched));
+                let ids = missing.drain(..answer.len());
+                fetched.extend(ids.zip(answer));
             }
-            len += ids.iter().map(|id| chunks[id].len() as u64).sum::<u64>();
+            let chunk_len = |id: &ChunkId| match known.get(id) {
+                Some(len) => *len,
+                None => fetched[id].len() as u64,
+            };
+            len += ids.iter().map(chunk_len).sum::<u64>();
             if len > offer.len {
                 return Err(wrong("the chunks of a peer are longer than its entry"));
             }
-            let ids = ids.to_vec();
+
             let pushed = blocking(move || {
                 for id in &ids {
-                    writer.push_chunk(id, &chunks[id])?;
+                    if let Some(len) = known.get(id) {
+                        if let Err(e) = writer.push_known(id, *len) {
+                            return Ok(Err(Pushed::Known(e)));
+                        }
+                        continue;
+                    }
+                    let bytes: &Bytes = &fetched[id];
+                    if let Err(e) = writer.push_chunk(id, bytes) {
+                        return Ok(Err(Pushed::Fetched(e)));
+                    }
+                    known.insert(*id, bytes.len() as u64);
                 }
-                Ok(writer)
+                Ok(Ok((writer, known)))
             });
-            writer = pushed.await.map_err(|e| match e {
-                Error::Damaged(_) => {
+            (writer, known) = pushed.await.map_err(Fault::Here)?.map_err(|e| match e {
+                Pushed::Fetched(e @ Error::Damaged(_)) => {
                     add(&self.counters.bad_chunks, 1);
                     Fault::Peer(PeerFault::Answer(e))
                 }
-                e => Fault::Here(e),
+                // A chunk here went away (a collection): no fault of the peer.
+                Pushed::Fetched(e) | Pushed::Known(e) => Fault::Here(e),
             })?;
         }
         if len != offer.len {
@@ -225,28 +272,6 @@ impl Engine {
         }
         let blob = blocking(move || writer.finish()).await;
         Ok((blob.map_err(Fault::Here)?, space))
-    }
-
-    /// The chunks of `ids` that are here, and the ids of the others, each one time.
-    async fn local_chunks(
-        &self,
-        ids: &[ChunkId],
-    ) -> Result<(HashMap<ChunkId, Bytes>, Vec<ChunkId>)> {
-        let (store, ids) = (self.parts.store.clone(), ids.to_vec());
-        blocking(move || {
-            let (mut here, mut missing) = (HashMap::new(), Vec::new());
-            for id in ids {
-                if here.contains_key(&id) || missing.contains(&id) {
-                    continue;
-                }
-                match store.read_chunk(&id) {
-                    Ok(bytes) => _ = here.insert(id, bytes),
-                    Err(_) => missing.push(id), // a damaged one too
-                }
-            }
-            Ok((here, missing))
-        })
-        .await
     }
 
     /// Put a peer to rest after a fault, and count the fault.
