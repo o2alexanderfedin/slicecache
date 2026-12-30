@@ -25,3 +25,19 @@ fn entries_are_there_after_the_index_opens_again() {
     let index = RedbIndex::open(&path).unwrap();
     assert_eq!(index.get(&key), Ok(Some(entry)));
 }
+
+/// A collection that did not come to its end before a stop can have left data of removed entries.
+#[test]
+fn the_note_of_a_collection_is_there_after_the_index_opens_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index.redb");
+    let index = RedbIndex::open(&path).unwrap();
+    index.note_collection(true).unwrap();
+    drop(index);
+    let index = RedbIndex::open(&path).unwrap();
+    assert_eq!(index.collection_did_not_end(), Ok(true));
+    index.note_collection(false).unwrap();
+    drop(index);
+    let index = RedbIndex::open(&path).unwrap();
+    assert_eq!(index.collection_did_not_end(), Ok(false));
+}

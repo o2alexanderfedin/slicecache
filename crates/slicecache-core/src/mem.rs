@@ -637,6 +637,8 @@ struct IndexState {
     commits: usize,
     fail_next_commit: bool,
     fail_next_get: bool,
+    /// The note of [`ActionCache::note_collection`].
+    collection_did_not_end: bool,
 }
 
 impl MemIndex {
@@ -739,6 +741,15 @@ impl ActionCache for MemIndex {
             entry_bytes: state.entries.values().map(|entry| entry.len).sum(),
             disk_bytes: 0,
         })
+    }
+
+    fn note_collection(&self, begins: bool) -> Result<()> {
+        self.state().collection_did_not_end = begins;
+        Ok(())
+    }
+
+    fn collection_did_not_end(&self) -> Result<bool> {
+        Ok(self.state().collection_did_not_end)
     }
 }
 

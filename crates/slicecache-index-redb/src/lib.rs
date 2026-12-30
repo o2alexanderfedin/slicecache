@@ -23,6 +23,8 @@ const ENTRIES: TableDefinition<Key, Row> = TableDefinition::new("entries");
 const USES: TableDefinition<Key, u64> = TableDefinition::new("uses");
 /// One row: the number of the last use of all.
 const LAST_USE: TableDefinition<(), u64> = TableDefinition::new("last_use");
+/// One row: true when a collection began and did not come to its end.
+const COLLECTING: TableDefinition<(), bool> = TableDefinition::new("collecting");
 
 type RedbResult<T, E = redb::Error> = std::result::Result<T, E>;
 type OpenFile = dyn Fn() -> RedbResult<Database, DatabaseError> + Send + Sync;
@@ -101,6 +103,7 @@ fn open_table(open_file: &OpenFile) -> RedbResult<Database> {
     let tx = db.begin_write()?;
     tx.open_table(ENTRIES)?;
     tx.open_table(USES)?;
+    tx.open_table(COLLECTING)?;
     tx.commit()?;
     Ok(db)
 }
@@ -228,6 +231,21 @@ impl ActionCache for RedbIndex {
                 totals.entry_bytes += len;
             }
             Ok(totals)
+        })
+    }
+
+    fn note_collection(&self, begins: bool) -> Result<()> {
+        self.run(|db| {
+            let tx = db.begin_write()?;
+            tx.open_table(COLLECTING)?.insert((), begins)?;
+            Ok(tx.commit()?)
+        })
+    }
+
+    fn collection_did_not_end(&self) -> Result<bool> {
+        self.run(|db| {
+            let table = db.begin_read()?.open_table(COLLECTING)?;
+            Ok(table.get(())?.is_some_and(|row| row.value()))
         })
     }
 }

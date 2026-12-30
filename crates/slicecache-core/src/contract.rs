@@ -262,6 +262,13 @@ pub fn check_action_cache(index: &dyn ActionCache) {
     let removed = [(c.clone(), entry(1)), (d.clone(), entry(9))];
     index.remove_many(&removed).expect("a remove");
     assert_eq!(held(), [(d, entry(2)), (e, entry(4))], "only equal ones go");
+
+    let did_not_end = || index.collection_did_not_end().expect("the note");
+    assert!(!did_not_end(), "no note");
+    index.note_collection(true).expect("a note");
+    assert!(did_not_end(), "a collection began");
+    index.note_collection(false).expect("a note");
+    assert!(!did_not_end(), "the collection came to its end");
 }
 
 /// Notes the length of each window and the cut in it.

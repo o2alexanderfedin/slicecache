@@ -746,6 +746,40 @@ async fn over_a_lower_limit(shared: u64, limit: u64) -> Setup {
     start_on(NO_LIMITS, s.store.clone(), s.index.clone(), Some(limit))
 }
 
+/// The entries that went before the end of the next collection, which is collection `n` of the
+/// store.
+async fn evicted_in_collection(s: &Setup, n: usize) -> u64 {
+    s.store.hold_collections();
+    s.clock.pending(2).await;
+    s.clock.advance(CHECK_EVERY);
+    s.store.collections_looked(n).await;
+    let evicted = s.stats().await.evicted;
+    s.store.release_collections();
+    s.clock.pending(2).await;
+    evicted
+}
+
+/// A first collection that evicts nothing cannot bring the cache below the limit, and on a large
+/// store it takes long. Meanwhile each put is refused (#159).
+#[tokio::test]
+async fn a_cache_over_a_lower_limit_evicts_in_its_first_collection() {
+    let s = over_a_lower_limit(1, 6 * MB).await;
+    assert_eq!(evicted_in_collection(&s, 1).await, 6);
+    assert_eq!(s.store.collects(), 1);
+    assert_eq!(s.held(), ["6", "7", "8", "9"]);
+    let stats = s.stats().await;
+    assert_eq!(
+        (stats.disk_bytes, stats.refused, stats.errors),
+        (4 * MB, 0, 0)
+    );
+    s.try_put("new").await.unwrap();
+    // The collection came to its end, so after a restart with a lower limit it is the same.
+    s.engine.stop().await;
+    let s = start_on(NO_LIMITS, s.store.clone(), s.index.clone(), Some(2 * MB));
+    assert_eq!(evicted_in_collection(&s, 2).await, 4);
+    assert_eq!(s.held(), ["new"]);
+}
+
 /// The disk has space, so the copies may use it for the time of the collection. With no room,
 /// a collection of SliceFS copies a few packs in each round, and each round looks at the whole
 /// store (#159).
@@ -755,7 +789,7 @@ async fn the_copies_of_a_cache_over_a_lower_limit_get_the_space_of_the_disk() {
     s.store.set_disk(100 * MB, 50 * MB); // 40 MB are free, and 1 MB must stay free
     s.check_size().await;
     // 98% of the 49 MB that the disk gives the cache, less the 10 MB that it uses, and half of it.
-    assert_eq!(s.store.rooms(), [19_010_000, 19_010_000]);
+    assert_eq!(s.store.rooms(), [19_010_000]);
     assert_eq!(s.held(), ["6", "7", "8", "9"]);
     let stats = s.stats().await;
     assert_eq!(
@@ -772,19 +806,41 @@ async fn the_copies_of_a_cache_over_a_lower_limit_get_the_space_of_the_disk() {
 #[tokio::test]
 async fn after_a_restart_a_collection_comes_before_the_next_eviction() {
     let s = over_a_lower_limit(2, 2_500_000).await; // 10 MB of entries on 5 MB of disk
-    s.store.hold_collections();
-    s.clock.pending(2).await;
-    s.clock.advance(CHECK_EVERY);
-    s.store.collections_looked(1).await; // the one that evicts nothing
-    s.store.fail_next_collect(); // the one with the eviction
-    s.store.release_collections();
-    s.clock.pending(2).await;
+    s.store.fail_next_collect();
+    s.check_size().await;
     assert_eq!(s.held(), ["6", "7", "8", "9"]);
-    assert_eq!(s.stats().await.disk_bytes, 5 * MB);
+    let stats = s.stats().await;
+    assert_eq!((stats.disk_bytes, stats.errors), (5 * MB, 1));
     s.engine.stop().await;
     let s = start_on(NO_LIMITS, s.store.clone(), s.index.clone(), Some(2_500_000));
     s.check_size().await;
     assert_eq!(s.held(), ["6", "7", "8", "9"]);
+    assert_eq!(s.stats().await.disk_bytes, 2 * MB);
+    assert_eq!(s.store.collects(), 1);
+}
+
+/// The same with no restart.
+#[tokio::test]
+async fn over_a_lower_limit_collections_that_fail_again_and_again_do_not_empty_the_cache() {
+    let s = over_a_lower_limit(2, 2_500_000).await;
+    for _ in 0..5 {
+        s.store.fail_next_collect();
+        s.check_size().await;
+    }
+    assert_eq!((s.held().len(), s.stats().await.errors), (4, 5));
+    s.check_size().await;
+    assert_eq!(s.held(), ["6", "7", "8", "9"]);
+    assert_eq!(s.stats().await.disk_bytes, 2 * MB);
+}
+
+/// Entries that are smaller than the limit did not bring the cache over it: garbage did.
+#[tokio::test]
+async fn garbage_goes_before_any_entry_also_over_a_lower_limit() {
+    let s = limited(u64::MAX, &["a", "a", "a", "a", "a", "a", "a", "b"]).await;
+    s.engine.stop().await;
+    let s = start_on(NO_LIMITS, s.store.clone(), s.index.clone(), Some(4 * MB));
+    s.check_size().await;
+    assert_eq!(s.held(), ["a", "b"]);
     assert_eq!(s.stats().await.disk_bytes, 2 * MB);
 }
 

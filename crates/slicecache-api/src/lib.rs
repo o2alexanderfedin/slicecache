@@ -249,6 +249,14 @@ pub trait ActionCache: Send + Sync {
     fn by_last_use(&self) -> Result<Vec<(EntryKey, Entry)>>;
 
     fn totals(&self) -> Result<Totals>;
+
+    /// Note in one durable commit that a collection of the store begins (`true`) or came to its
+    /// end (`false`). The note stays across a restart.
+    fn note_collection(&self, begins: bool) -> Result<()>;
+
+    /// True when the last note is that a collection began. Then it did not come to its end, and
+    /// the entries that it removed can still have their data on the disk. False with no note.
+    fn collection_did_not_end(&self) -> Result<bool>;
 }
 
 /// What an index holds now.
