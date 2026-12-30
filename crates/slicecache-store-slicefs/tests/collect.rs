@@ -5,8 +5,9 @@ mod common;
 
 use common::{Opened, Sandbox, files, open, put, read, xorshift};
 use futures_util::FutureExt;
-use slicecache_api::{Blob, ChunkStore, Clock, Error, Result, Root};
+use slicecache_api::{Blob, BlobWriter, ChunkId, ChunkStore, Clock, Error, Result, Root};
 use slicecache_core::VirtualClock;
+use slicecache_store_slicefs::FastCdcChunker;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
@@ -350,4 +351,153 @@ fn a_collection_with_little_room_copies_in_small_parts() {
     for (blob, bytes) in &live {
         same(&opened, blob, bytes);
     }
+}
+
+/// Fewer chunks than a node of the manifest holds, so no node is put before the `finish`.
+const FEW_CHUNKS: usize = 200 * 1024;
+
+/// The chunks of a blob, each with its length.
+fn chunks_of(opened: &Opened, blob: &Blob) -> Vec<(ChunkId, u64)> {
+    let ids = opened.store.chunks(&blob.root).unwrap();
+    assert!(
+        ids.len() < 64,
+        "{} chunks: a node would be put early",
+        ids.len()
+    );
+    let len = |id: &ChunkId| opened.store.read_chunk(id).unwrap().len() as u64;
+    ids.iter().map(|id| (*id, len(id))).collect()
+}
+
+fn writer(opened: &Opened) -> Box<dyn BlobWriter> {
+    opened
+        .store
+        .begin(Arc::new(FastCdcChunker::default()))
+        .unwrap()
+}
+
+/// Link each chunk with `push_known`, after `local_len` found it.
+fn link(writer: &mut dyn BlobWriter, chunks: &[(ChunkId, u64)]) {
+    for (id, len) in chunks {
+        assert_eq!(writer.local_len(id), Ok(Some(*len)), "the chunk is here");
+        writer.push_known(id, *len).unwrap();
+    }
+}
+
+/// A new blob of the chunks, each linked after `local_len` found it.
+fn linked_copy(opened: &Opened, chunks: &[(ChunkId, u64)]) -> Result<Blob> {
+    let mut writer = writer(opened);
+    for (id, len) in chunks {
+        if writer.local_len(id)? != Some(*len) {
+            return Err(Error::Missing);
+        }
+        writer.push_known(id, *len)?;
+    }
+    writer.finish()
+}
+
+/// A blob of linked chunks is either whole, or the copy fails. It never reads other bytes.
+#[test]
+fn a_linked_chunk_survives_a_collection_or_the_copy_fails() {
+    // (a) The link runs while the collection runs, at each of its sleeps in turn. While a
+    // collection runs, the chunks are put again, so the copy is whole.
+    let a = xorshift(1, FEW_CHUNKS);
+    for sleep in 0.. {
+        let sandbox = Sandbox::new();
+        let (opened, [blob]) = filled(&sandbox, [&a]);
+        let chunks = chunks_of(&opened, &blob);
+        let collection = opened.store.begin_collect().unwrap();
+        let (mut copy, mut sleeps) = (None, 0);
+        std::thread::scope(|threads| {
+            let run = threads.spawn(|| collection.run(&[], ROOM, &not_stopped()));
+            while !run.is_finished() {
+                if opened.clock.pending(1).now_or_never().is_none() {
+                    std::thread::yield_now();
+                    continue;
+                }
+                // No assert here: the collection would wait for the clock for ever.
+                if sleeps == sleep {
+                    copy = Some(linked_copy(&opened, &chunks));
+                }
+                sleeps += 1;
+                opened.clock.advance(Duration::from_secs(1));
+            }
+            assert_eq!(run.join().unwrap(), Ok(vec![]));
+        });
+        let Some(copy) = copy else {
+            assert!(sleep > 0, "the collection sleeps");
+            break; // the collection ended before this sleep
+        };
+        let copy = copy.unwrap_or_else(|e| panic!("the link at sleep {sleep}: {e:?}"));
+        assert_eq!(opened.store.sync(), Ok(copy.epoch));
+        same(&opened, &copy, &a);
+        drop(opened);
+        same(&open(&sandbox), &copy, &a);
+    }
+
+    // (b) The link runs before the collection, and the node put after it removed the pack.
+    let sandbox = Sandbox::new();
+    let (opened, [blob]) = filled(&sandbox, [&a]);
+    let chunks = chunks_of(&opened, &blob);
+    let mut writer = writer(&opened);
+    link(&mut *writer, &chunks);
+    assert_eq!(collect(&opened, &[]), Ok(vec![]));
+    assert_eq!(read(&*opened.store, &blob.root), Err(Error::Missing));
+    let finished = writer.finish();
+    assert!(
+        matches!(finished, Err(Error::Unavailable(_))),
+        "{finished:?}"
+    );
+}
+
+#[test]
+fn a_collected_chunk_is_fetched_not_linked() {
+    let sandbox = Sandbox::new();
+    let (opened, [blob]) = filled(&sandbox, [&xorshift(2, FEW_CHUNKS)]);
+    let chunks = chunks_of(&opened, &blob);
+    assert_eq!(collect(&opened, &[]), Ok(vec![]));
+    let mut writer = writer(&opened);
+    for (id, _) in &chunks {
+        assert_eq!(writer.local_len(id), Ok(None));
+        let read = opened.store.read_chunk(id);
+        eprintln!("a read of a collected chunk: {:?}", read.as_ref().err());
+        assert_eq!(read.err(), Some(Error::Missing));
+    }
+}
+
+/// A link that a collection broke fails the copy, and only the copy: the store does not open
+/// again, so the puts of its epoch that are not synced stay.
+#[test]
+fn a_lost_link_does_not_reopen_the_store() {
+    let sandbox = Sandbox::new();
+    let (opened, [blob]) = filled(&sandbox, [&xorshift(3, FEW_CHUNKS)]);
+    let chunks = chunks_of(&opened, &blob);
+    let mut before = writer(&opened);
+    link(&mut *before, &chunks);
+    assert_eq!(collect(&opened, &[]), Ok(vec![]));
+    let epoch = opened.store.epoch();
+    let unsynced = xorshift(4, FEW_CHUNKS);
+    let kept = put(&*opened.store, &unsynced).unwrap();
+    assert_eq!(kept.epoch, epoch);
+
+    // A writer of the epoch before the collection.
+    let finished = before.finish();
+    assert!(
+        matches!(finished, Err(Error::Unavailable(_))),
+        "{finished:?}"
+    );
+    // A writer of the current epoch, whose links the collection removed.
+    let mut after = writer(&opened);
+    for (id, len) in &chunks {
+        after.push_known(id, *len).unwrap();
+    }
+    let finished = after.finish();
+    assert!(
+        matches!(finished, Err(Error::Unavailable(_))),
+        "{finished:?}"
+    );
+
+    assert_eq!(opened.store.epoch(), epoch, "the store did not open again");
+    let next = put(&*opened.store, b"next").unwrap();
+    assert_eq!(next.epoch, epoch, "a new writer has the same epoch");
+    same(&opened, &kept, &unsynced);
 }

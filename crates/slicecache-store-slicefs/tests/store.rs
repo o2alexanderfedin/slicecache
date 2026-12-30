@@ -241,3 +241,21 @@ fn a_changed_byte_in_the_pack_table_is_a_miss() {
         "{error:?}"
     );
 }
+
+#[test]
+fn a_damaged_chunk_is_not_found_by_local_len() {
+    let sandbox = Sandbox::new();
+    let bytes = xorshift(41, 3000); // one chunk
+    let opened = open(&sandbox);
+    let root = put(&*opened.store, &bytes).unwrap().root;
+    opened.store.sync().unwrap();
+    let ids = opened.store.chunks(&root).unwrap();
+    assert_eq!(ids.len(), 1);
+    drop(opened);
+    common::change_a_byte(&sandbox.store());
+
+    let opened = open(&sandbox);
+    let chunker = Arc::new(FastCdcChunker::default());
+    let mut writer = opened.store.begin(chunker).unwrap();
+    assert_eq!(writer.local_len(&ids[0]), Ok(None));
+}
