@@ -490,7 +490,7 @@ impl Engine {
                     }
                 }
                 Err(e) => {
-                    tracing::warn!("a copy from a peer was served but not committed here: {e}");
+                    tracing::warn!("a copy from a peer was not committed here: {e}");
                     add(&counters.errors, 1);
                 }
             }

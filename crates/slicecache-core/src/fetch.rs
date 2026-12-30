@@ -84,7 +84,8 @@ enum Pushed {
 
 impl Engine {
     /// Copy the entry from a peer into the store, and serve the blob of the copy. The time of
-    /// the copy, with its commit, is the peer stage of `tally`.
+    /// the copy and of the start of its commit is the peer stage of `tally` (the sync of the
+    /// copy is not waited for).
     pub(crate) async fn get_from_peers(
         &self,
         key: &EntryKey,
