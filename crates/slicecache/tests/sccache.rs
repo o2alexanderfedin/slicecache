@@ -593,13 +593,17 @@ fn lazy_puts_are_hits(project: &Project) {
 }
 
 /// The sccache server never stops its engine: it drops it and calls `exit`. The drop commits
-/// the puts.
+/// the puts. `--stop-server` returns only after that end, so a server that the next build
+/// starts at once has the store.
 #[test]
 fn lazy_puts_survive_the_end_of_the_server() {
     let project = lazy_project();
     lazy_build(&project);
     assert!(project.sccache("--stop-server").status.success());
-    common::wait_for_unlock(&project.sandbox.path("store/daemon.lock")).unwrap();
+    let lock = File::open(project.sandbox.path("store/daemon.lock")).unwrap();
+    lock.try_lock()
+        .expect("the stopped server gave back the store");
+    common::give_back(lock).unwrap();
     lazy_puts_are_hits(&project);
 }
 

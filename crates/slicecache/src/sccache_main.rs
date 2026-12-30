@@ -13,6 +13,7 @@ use crate::http::{HttpFrontend, PrivateSocket};
 use crate::keep_alive::{KeepAlive, Pulse};
 use crate::late_cache::{Counted, EarlyMisses, LateCache, Records};
 use anyhow::Result;
+use rustix::process::Pid;
 use sccache::cache::Storage;
 use sccache::config::Config as Settings;
 use sccache::server::Activity;
@@ -24,6 +25,7 @@ use slicecache_sccache::{DirectCounters, DirectMemos, DirectMode, SccacheStorage
 use slicecache_store_slicefs::{StoreFolder, private_dir};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 
 /// Settings of sccache that are on here, unless the user gives them another value.
@@ -32,9 +34,13 @@ const SWITCHED_ON: [&str; 2] = [
     "SCCACHE_CACHE_LINKED",           // cache test programs and other programs
 ];
 
-/// The socket of a server of an older release, which `--stop-server` stops with a run of this
-/// program that has this variable.
+/// The socket of the server that a run of this program with `--stop-server` stops. A run of
+/// `--stop-server` gives it to a second run of itself: for a server of an older release, and
+/// for the server of the store, so that the first run can wait for its end.
 const OLD_SERVER: &str = "SLICECACHE_OLD_SERVER_SOCKET";
+
+/// The longest time that `--stop-server` waits for the end of the server.
+const END_LIMIT: Duration = Duration::from_secs(300);
 
 pub fn sccache_main() {
     // Before the environment changes: a basedir of the user switches the C/C++ rule off, and
@@ -54,6 +60,7 @@ pub fn sccache_main() {
     let old_server = std::env::var_os(OLD_SERVER).map(PathBuf::from);
     if old_server.is_none() && std::env::args_os().skip(1).eq(["--stop-server"]) {
         stop_old_server();
+        stop_and_wait_for_the_end();
     }
     let socket = usable(old_server.unwrap_or_else(server_socket));
     let shares = config.is_some_and(|config| config.network.is_some());
@@ -178,6 +185,77 @@ fn stop_old_server() {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
+    }
+}
+
+/// Stop the server of the store, and return only when it has ended or has given back the store,
+/// at most [`END_LIMIT`]. At its end the server syncs the lazy puts that wait, and it keeps the
+/// lock of the store until then. On a busy disk this took minutes, and a server that a build
+/// started in that time had no store: all compiles of the build were misses, and none was
+/// stored. A second run of this program sends the stop, so sccache gives its output and its
+/// exit code as before. Returns without a stop when no server runs: then sccache says so.
+fn stop_and_wait_for_the_end() {
+    let Ok(config) = config::from_environment() else {
+        return;
+    };
+    let socket = config::sccache_socket(&config.store);
+    // Never connect to a socket in a folder that another user can use (see `usable`).
+    let private = socket.parent().is_some_and(|f| own_private_dir(f).is_ok());
+    let Some(pid) = private.then(|| listener(&socket)).flatten() else {
+        return;
+    };
+    let Ok(program) = std::env::current_exe() else {
+        return;
+    };
+    let stop = std::process::Command::new(program)
+        .arg("--stop-server")
+        .env(OLD_SERVER, &socket)
+        .status();
+    let Ok(status) = stop else {
+        return;
+    };
+    if status.success() {
+        wait_for_the_end(pid, &config.store);
+    }
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+/// The process that listens on `socket`. The kernel gives the peer of a connection.
+fn listener(socket: &Path) -> Option<Pid> {
+    // One thread: the caller has only one thread yet.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .ok()?;
+    let pid = runtime.block_on(async {
+        let stream = tokio::net::UnixStream::connect(socket).await.ok()?;
+        stream.peer_cred().ok()?.pid()
+    })?;
+    Pid::from_raw(pid)
+}
+
+/// Wait until the process `pid` has ended or no process has the store, at most [`END_LIMIT`].
+/// A server that never had the store ends soon, also when another daemon has the store.
+fn wait_for_the_end(pid: Pid, store: &Path) {
+    let start = Instant::now();
+    let mut told = false;
+    while rustix::process::test_kill_process(pid).is_ok() && StoreFolder::in_use(store) {
+        let waited = start.elapsed();
+        if waited >= END_LIMIT {
+            eprintln!(
+                "slicecache: the server did not end in {} s; the next server opens the store \
+                 when it is free",
+                END_LIMIT.as_secs()
+            );
+            return;
+        }
+        if !told && waited >= Duration::from_secs(1) {
+            eprintln!(
+                "slicecache: the server writes its last puts to the store; waiting for its end"
+            );
+            told = true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

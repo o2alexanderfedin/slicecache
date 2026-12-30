@@ -156,6 +156,11 @@ fn a_store_that_slicecache_daemon_has_does_not_stop_a_compile() {
     let _daemon = cache.sandbox.store("store").start();
     compile_a(&cache);
     has_no_store(&cache, "another slicecache daemon");
+    // The stop waits for the end of the server, not for the store of the daemon.
+    let start = Instant::now();
+    assert!(cache.sccache(&["--stop-server"]).status.success());
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(20), "the stop took {took:?}");
 }
 
 #[test]
