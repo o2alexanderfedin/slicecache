@@ -2,12 +2,14 @@
 
 mod common;
 
-use common::{Client, Daemon, GROUP_KEY, Sandbox, free_port, unused, xorshift};
+use common::{
+    Client, Daemon, GROUP_KEY, Sandbox, free_port, give_back, lock_port, unused, xorshift,
+};
 use serde_json::Value;
 use std::net::UdpSocket;
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 const MIB: usize = 1 << 20;
@@ -158,37 +160,33 @@ fn a_daemon_goes_on_when_its_peer_is_killed_and_finds_it_again() {
 /// copy, and a daemon that got the port then ran with no network.
 #[test]
 fn a_port_probe_leaves_no_copy_in_a_process_that_starts_at_the_same_time() {
-    const STARTS: u32 = 200;
-    let (stop, starts) = (
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicU32::new(0)),
-    );
+    let stop = Arc::new(AtomicBool::new(false));
     let threads: Vec<_> = (0..2)
         .map(|_| {
-            let (stop, starts) = (stop.clone(), starts.clone());
+            let stop = stop.clone();
             std::thread::spawn(move || {
                 while !stop.load(Relaxed) {
                     Command::new("true").status().unwrap();
-                    starts.fetch_add(1, Relaxed);
                 }
             })
         })
         .collect();
-    // Far from the ports that free_port gives to the other tests of this process.
-    let first = std::process::id().wrapping_mul(1009).wrapping_add(6_000);
+    // The check below binds each port, and a new process can keep a copy of that socket too.
+    // So these are ports that free_port never gives (it gives 20000 to 31999), below the ports
+    // that the system gives (32768 and up on Linux). The lock keeps another test process that
+    // runs this test at the same time from a port while it is checked here.
     let (mut free, mut held) = (0, Vec::new());
-    for n in 0..4_000 {
-        if starts.load(Relaxed) >= STARTS {
-            break;
-        }
-        let port = 20_000 + (first.wrapping_add(n) % 12_000) as u16;
-        if !unused(port) {
+    for port in 32_000..32_768 {
+        let Some(lock) = lock_port(port) else {
             continue;
+        };
+        if unused(port) {
+            free += 1;
+            if UdpSocket::bind(("0.0.0.0", port)).is_err() {
+                held.push(port);
+            }
         }
-        free += 1;
-        if UdpSocket::bind(("0.0.0.0", port)).is_err() {
-            held.push(port);
-        }
+        give_back(lock).unwrap();
     }
     stop.store(true, Relaxed);
     threads

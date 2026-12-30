@@ -48,12 +48,22 @@ pub fn free_port() -> u16 {
     panic!("no free port in 1000 tries");
 }
 
-/// Keep `port` for this process until it ends, with a lock on a file of the port. False when
-/// another process has it. Between the probe of a port and the bind of its daemon nothing holds
-/// the port, so without the lock two test processes at the same time (two cargo runs, or the
-/// tests of two worktrees) could give it to two daemons; the second one then has no network.
+/// Keep `port` for this process until it ends ([`lock_port`]). False when another process has
+/// it. Between the probe of a port and the bind of its daemon nothing holds the port, so without
+/// the lock two test processes at the same time (two cargo runs, or the tests of two worktrees)
+/// could give it to two daemons; the second one then has no network.
 fn claim(port: u16) -> bool {
     static CLAIMED: Mutex<Vec<File>> = Mutex::new(Vec::new());
+    let Some(lock) = lock_port(port) else {
+        return false;
+    };
+    CLAIMED.lock().unwrap().push(lock);
+    true
+}
+
+/// The lock of `port` for the test processes of this user, or `None` when another process has
+/// it. Give it back with [`give_back`].
+pub fn lock_port(port: u16) -> Option<File> {
     let user = rustix::process::getuid().as_raw();
     let dir = PathBuf::from(format!("/tmp/slicecache-test-ports-{user}"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -61,11 +71,8 @@ fn claim(port: u16) -> bool {
     let file = File::options().create(true).append(true).open(&path);
     let file = file.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     match file.try_lock() {
-        Ok(()) => {
-            CLAIMED.lock().unwrap().push(file);
-            true
-        }
-        Err(TryLockError::WouldBlock) => false,
+        Ok(()) => Some(file),
+        Err(TryLockError::WouldBlock) => None,
         Err(TryLockError::Error(e)) => panic!("lock {}: {e}", path.display()),
     }
 }
