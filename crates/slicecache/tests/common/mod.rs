@@ -5,11 +5,12 @@
 pub mod cpp;
 
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -32,18 +33,41 @@ pub const GROUP_KEY: &str = "000102030405060708090a0b0c0d0e0f1011121314151617181
 /// A port that is free for TCP and UDP. No two calls get the same one, because tests run at the
 /// same time. It is below the ports that the system gives to others (32768 and up on Linux).
 /// Test processes that start together have near process IDs, so the IDs are spread: with
-/// `id + n`, the second port of one process is the first of the next.
+/// `id + n`, the second port of one process is the first of the next. No other test process
+/// that runs at the same time gets the port either ([`claim`]).
 pub fn free_port() -> u16 {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     for _ in 0..1_000 {
         let spread = std::process::id().wrapping_mul(1009);
         let offset = spread.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
         let port = 20_000 + (offset % 12_000) as u16;
-        if unused(port) {
+        if claim(port) && unused(port) {
             return port;
         }
     }
     panic!("no free port in 1000 tries");
+}
+
+/// Keep `port` for this process until it ends, with a lock on a file of the port. False when
+/// another process has it. Between the probe of a port and the bind of its daemon nothing holds
+/// the port, so without the lock two test processes at the same time (two cargo runs, or the
+/// tests of two worktrees) could give it to two daemons; the second one then has no network.
+fn claim(port: u16) -> bool {
+    static CLAIMED: Mutex<Vec<File>> = Mutex::new(Vec::new());
+    let user = rustix::process::getuid().as_raw();
+    let dir = PathBuf::from(format!("/tmp/slicecache-test-ports-{user}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(port.to_string());
+    let file = File::options().create(true).append(true).open(&path);
+    let file = file.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    match file.try_lock() {
+        Ok(()) => {
+            CLAIMED.lock().unwrap().push(file);
+            true
+        }
+        Err(TryLockError::WouldBlock) => false,
+        Err(TryLockError::Error(e)) => panic!("lock {}: {e}", path.display()),
+    }
 }
 
 /// True when nothing answers on `port` of 127.0.0.1, for TCP and for UDP.
