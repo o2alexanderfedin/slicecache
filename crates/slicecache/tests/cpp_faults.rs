@@ -1,13 +1,15 @@
 //! Faults of slicecache on the C/C++ launcher path: a stopped, slow or full slicecache. Each test
 //! checks four things: the compile or the build exits with 0, each object is byte-equal to the
 //! object of a plain compile with the same flags, a sign shows that the fault fired, and, for a
-//! slow fault, the compile ends inside a time limit.
+//! slow fault, the compile (or the step of it that the fault can hold) ends inside a time limit.
 
 mod common;
 
 use common::cpp::{
-    CppSandbox, JOBS, Paused, held_compiler, lines, make, pid_on, poll, prefix_maps,
+    CppSandbox, JOBS, Paused, file_len, held_compiler, lines, make, pid_on, poll, prefix_maps,
+    records,
 };
+use slicecache_core::FIND_WAIT;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -430,11 +432,29 @@ fn machine(ports: [u16; 2], own: usize) -> CppSandbox {
         .env("SLICECACHE_PEER_PORT", ports[own].to_string())
         // With a key, a server has no idle timeout, and a failed test would leave one for ever.
         .env("SCCACHE_IDLE_TIMEOUT", "60");
+    // The stage times of each request, and a server log with the time of each step of a
+    // compile (the get, the compile, the cache write), for the message of a failed test.
+    let (timings, log) = (cache.path(TIMINGS), cache.path(SERVER_LOG));
+    cache
+        .env("SLICECACHE_TIMINGS", timings)
+        .env("SCCACHE_LOG", "info,sccache=debug")
+        .env("SCCACHE_LOG_MILLIS", "1")
+        .env("SCCACHE_ERROR_LOG", log);
     one_file(&cache.path("proj"), "a.c", A);
     std::fs::write(cache.path("proj/src/b.c"), "int b(void) { return 2; }\n").unwrap();
     cache
 }
 
+/// The file of the stage times of a [`machine`] (`SLICECACHE_TIMINGS`).
+const TIMINGS: &str = "timings.jsonl";
+
+/// The log of the sccache server of a [`machine`].
+const SERVER_LOG: &str = "server.log";
+
+/// Only the get of a compile can wait for a paused peer: for at most the find deadline of that
+/// peer (`FIND_WAIT`). So the test measures the get, not the whole compile. The rest of the
+/// compile is local work, and in this sandbox the put waits for its sync (immediate mode): at
+/// load 99 to 130 the get took 0.28 to 0.39 s, and the sync of the put 0.8 to 3.6 s.
 #[test]
 fn a_paused_peer_holds_a_compile_for_a_short_time() {
     let ports = [common::free_port(), common::free_port()];
@@ -455,10 +475,33 @@ fn a_paused_peer_holds_a_compile_for_a_short_time() {
     let _paused = Paused::new(pid);
     // The count must not change while one is paused.
     let received = two.stats()["bytes_received"].clone();
+    let (timings, log) = (two.path(TIMINGS), two.path(SERVER_LOG));
+    let logged = file_len(&log);
     let took = timed_compile(&two, &two.path("proj"), "a");
-    // FIND_WAIT (1 s) in fetch.rs, plus 9 s for a loaded machine.
-    assert!(took < Duration::from_secs(10), "the compile took {took:?}");
     let stats = two.wait_for("misses", 1);
     let got = (&stats["hits"], &stats["bytes_received"]);
     assert_eq!(got, (&1.into(), &received), "{stats}");
+    // The record of the one miss. The server writes the records in the background.
+    let misses = || {
+        let gets = records(&timings, "get").into_iter();
+        gets.filter(|get| get["outcome"] == "miss")
+            .collect::<Vec<_>>()
+    };
+    poll(Duration::from_secs(60), "the miss has no record", || {
+        !misses().is_empty()
+    });
+    let [get] = &misses()[..] else {
+        panic!("not one miss: {:?}", misses());
+    };
+    let held = Duration::from_micros(get["total_us"].as_u64().unwrap());
+    let compile_log = || {
+        let text = std::fs::read(&log).unwrap_or_default();
+        String::from_utf8_lossy(text.get(logged..).unwrap_or_default()).into_owned()
+    };
+    // FIND_WAIT, plus 4 s for a loaded machine: the rest of the get is one lookup in the index.
+    assert!(
+        held < FIND_WAIT + Duration::from_secs(4),
+        "the get took {held:?} (the whole compile {took:?}): {get}\n{}",
+        compile_log()
+    );
 }

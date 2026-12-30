@@ -664,6 +664,21 @@ pub fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+/// The stage records of `op` in `timings`, the file of `SLICECACHE_TIMINGS`. The file may not
+/// exist yet, and its last line may be one that is still written: it is left out.
+pub fn records(timings: &Path, op: &str) -> Vec<Value> {
+    let text = std::fs::read_to_string(timings).unwrap_or_default();
+    let lines = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    lines.filter(|record| record["op"] == op).collect()
+}
+
+/// The length of the file at `path`, 0 when there is none.
+pub fn file_len(path: &Path) -> usize {
+    std::fs::metadata(path).map_or(0, |meta| meta.len() as usize)
+}
+
 /// GET_DEADLINE in ccache_helper/owner.rs: the helper answers a get with an error when the
 /// owner does not answer in this time.
 pub const GET_DEADLINE: Duration = Duration::from_secs(5);
