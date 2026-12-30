@@ -170,9 +170,10 @@ fn a_store_that_slicecache_daemon_has_does_not_stop_a_compile() {
     assert!(!stderr.contains("did not end"), "{stderr}");
 }
 
-/// A server of the store of a sandbox that the test plays: it holds the lock of the store and
-/// closes each connection with no reply. The first connection only finds the server; the
-/// second one sends the stop, and the end of the server comes `end_after` that.
+/// A server of the store of a sandbox that the test plays: it holds the lock of the store. The
+/// first connection only finds the server, and stays open; the second one sends the stop, which
+/// the server closes with no reply, and the end of the server comes `end_after` that. Later
+/// connections are closed with no reply too.
 struct FakeServer {
     socket: std::path::PathBuf,
     done: Arc<AtomicBool>,
@@ -206,12 +207,16 @@ impl FakeServer {
             let done = done.clone();
             std::thread::spawn(move || {
                 let (mut connections, mut stop_at, mut lock) = (0, None, Some(lock));
-                let (mut first, mut released) = (None, None);
+                let (mut first, mut released, mut kept) = (None, None, None);
                 while !done.load(SeqCst) {
-                    if listener.accept().is_ok() {
+                    if let Ok((stream, _)) = listener.accept() {
                         connections += 1;
                         if connections == 1 {
                             first = Some(Instant::now());
+                            // The stop run reads the process of the server from this one. A
+                            // real server keeps a connection until its request comes; after a
+                            // close the kernel no longer gives the process (macOS: ENOTCONN).
+                            kept = Some(stream);
                         }
                         if connections == 2 {
                             stop_at = Some(Instant::now());
@@ -225,6 +230,7 @@ impl FakeServer {
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
+                drop(kept);
                 Times { first, released }
             })
         };

@@ -21,6 +21,9 @@ struct Project {
     folder: String,
     /// The first cargo run found a server: see [`Project::serve`].
     served: AtomicBool,
+    /// What the last build wrote, for the message of a failed count: a compile that did not
+    /// reach the server says so there ("compiling locally instead").
+    last_build: std::sync::Mutex<String>,
 }
 
 /// The server ends with the test. Else it could write into the sandbox while that is removed.
@@ -69,6 +72,11 @@ impl Project {
             // The default mode of durability is lazy. The tests use immediate; a test that
             // wants lazy puts sets lazy itself: a later entry wins.
             ("SLICECACHE_DURABILITY", "immediate".into()),
+            // Each start of a server and each warning, for the message of a failed count. It
+            // switches the client-side mode of sccache off.
+            ("SCCACHE_LOG", "warn,slicecache=info".into()),
+            ("SCCACHE_ERROR_LOG", text(&sandbox.path(SERVER_LOG))),
+            ("SCCACHE_LOG_MILLIS", "1".into()),
             // Only libraries, so the counts are the same on each system.
             ("SCCACHE_CACHE_LINKED", "0".into()),
         ];
@@ -78,6 +86,7 @@ impl Project {
             env,
             folder,
             served: AtomicBool::new(false),
+            last_build: std::sync::Mutex::default(),
         }
     }
 
@@ -183,6 +192,7 @@ impl Project {
         }
         let out = self.command(env!("CARGO")).arg("build").output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
+        *self.last_build.lock().unwrap() = stderr.to_string();
         assert!(out.status.success(), "{stderr}");
         let app = Command::new(target.join("debug/app")).output().unwrap();
         assert_eq!(app.stdout, b"abab");
@@ -218,29 +228,30 @@ impl Project {
             Err(std::fs::TryLockError::WouldBlock) => Ok(true),
             Err(std::fs::TryLockError::Error(e)) => Err(e),
         });
+        let tail = |text: &str| {
+            let lines: Vec<_> = text.lines().collect();
+            lines[lines.len().saturating_sub(40)..].join("\n")
+        };
+        let log = std::fs::read_to_string(self.sandbox.path(SERVER_LOG)).unwrap_or_default();
         panic!(
             "{name} is not {wanted} after {:?}; the last stats that the store gave: {last}; \
-             a server holds the store: {held:?}\n{}",
+             a server holds the store: {held:?}\n{}\nthe last build wrote:\n{}\n\
+             the log of the servers:\n{}",
             start.elapsed(),
-            self.show_stats()
+            self.show_stats(),
+            tail(&self.last_build.lock().unwrap()),
+            tail(&log),
         );
     }
 
-    /// Start a server, after the end of the one before it, and wait until its store is open:
-    /// only then does `slicecache stats` answer. A get before that is a miss (late_cache.rs),
-    /// and on a loaded machine the open took 8 s, longer than the 5 s that a get waits for it.
     /// Before the first cargo run of the test: start the server, and wait until it has opened
-    /// the store or says why it has none. A build that starts the server itself counts badly:
-    /// its client compiles without the cache when the start takes more than 10 s (a loaded
-    /// machine), and a compile before the open of the store is a miss whose put is lost
-    /// (late_cache.rs).
+    /// the store or says why it has none. No compile waits for the open (late_cache.rs): a
+    /// compile before it is a miss whose put is lost, so a build that starts the server itself
+    /// counts less than the test wants. It does not wait for a process that has the store: some
+    /// tests hold it with a daemon on purpose.
     fn serve(&self) {
         if self.served.swap(true, Ordering::SeqCst) {
             return;
-        }
-        let lock = self.sandbox.path("store/daemon.lock");
-        if lock.exists() {
-            common::wait_for_unlock(&lock).unwrap();
         }
         let started = self.sccache("--start-server");
         let text = String::from_utf8_lossy(&started.stderr);
@@ -260,6 +271,9 @@ impl Project {
         eprintln!("the store did not open in 120 s: {}", self.show_stats());
     }
 
+    /// Start a server, after the end of the one before it, and wait until its store is open:
+    /// only then does `slicecache stats` answer. A get before that is a miss (late_cache.rs),
+    /// and on a loaded machine the open took 8 s.
     fn start_server(&self) {
         self.served.store(true, Ordering::SeqCst);
         let lock = self.sandbox.path("store/daemon.lock");
@@ -620,21 +634,18 @@ fn entries_survive_the_end_of_the_server() {
 
 /// A project whose puts are lazy, and whose sync interval and limit never start a batch in a
 /// test: only the drain at the end of the server can commit them. The warnings of the server go
-/// to [`SERVER_LOG`] in the sandbox.
+/// to [`SERVER_LOG`] in the sandbox, as in each project.
 fn lazy_project() -> Project {
     let mut project = Project::new();
-    let log = text(&project.sandbox.path(SERVER_LOG));
     project.env.extend([
         ("SLICECACHE_DURABILITY", "lazy".into()),
         ("SLICECACHE_SYNC_INTERVAL_MS", "3600000".into()),
         ("SLICECACHE_SYNC_MAX_PENDING", "100000".into()),
-        ("SCCACHE_LOG", "warn".into()),
-        ("SCCACHE_ERROR_LOG", log),
     ]);
     project
 }
 
-/// The log of the sccache server of a [`lazy_project`].
+/// The log of the sccache servers of a [`Project`].
 const SERVER_LOG: &str = "server.log";
 
 /// The words of the server log when the end of the server dropped puts (`end_the_process` in
@@ -1009,6 +1020,8 @@ fn damaged_data_does_not_stop_a_build() {
 #[test]
 fn the_client_side_mode_of_sccache_works_and_its_entries_stay_apart() {
     let mut project = Project::new();
+    // sccache switches the client-side mode off while SCCACHE_LOG is set (config.rs).
+    project.env.retain(|(name, _)| *name != "SCCACHE_LOG");
     project.start_server(); // a put before the open of the store is lost
     project.clean_build();
     project.stats("puts", 2);
@@ -1049,6 +1062,7 @@ mod linked {
             let mut c = self.command(env!("CARGO"));
             let out = c.args(["test", "--workspace"]).env("RUST_BACKTRACE", "1");
             let out = out.output().unwrap();
+            *self.last_build.lock().unwrap() = String::from_utf8_lossy(&out.stderr).into();
             let all = [out.stdout, out.stderr].concat();
             (out.status.success(), String::from_utf8(all).unwrap())
         }
