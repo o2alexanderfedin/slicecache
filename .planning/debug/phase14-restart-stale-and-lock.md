@@ -1,5 +1,5 @@
 ---
-status: verifying
+status: resolved
 trigger: "Phase 14 two-machine check (14-08 Task 3). Bug 1: after `sccache --stop-server` and an immediate build, the new server says 'another slicecache daemon uses the store folder' and 'slicecache did not start, so nothing is cached'; every compile is a miss and nothing is stored. Bug 2: after a kill -9 of a's server, b's breaker and 'gone', and a's restart, a build of a new N on a and then on b (5 s later) misses all 14 on b with no peer timeouts or faults; b's finds to a are answered with 'nothing'."
 created: 2026-12-30T06:30:00Z
 updated: 2026-12-30T15:55:00Z

@@ -181,6 +181,8 @@ Also add a test that stops a server whose `ShuttingDown` reply has the v0.6.0 la
 
 ### IN-02: `slicecache setup` can now block for up to 30 minutes with no output
 
+**Status:** fixed later: the stop waits at most 4.5 s, and setup shows its output (commits fe4ae8c, e11d700).
+
 **File:** `crates/slicecache/src/setup.rs:624-631`
 **Issue:** `stop_server` runs `--stop-server` with null stdio and no timeout. The new wait (`END_LIMIT` = 30 min) and its "waiting for its end" message go to `/dev/null`, so setup looks frozen on a loaded disk.
 **Fix:** Inherit stderr in `stop_server`, or print a line before the call.

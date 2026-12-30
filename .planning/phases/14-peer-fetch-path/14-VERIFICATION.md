@@ -70,7 +70,16 @@ covered_files:
   - docs/setup.md
 covered_digest: "v4:sha256:98c3e08b647104d3edf14da6aa82152991253b204cb5e46df15b28c6ec7be9ed"
 behavior_unverified: 1
-overrides_applied: 0
+overrides_applied: 2
+overrides:
+  - must_have: "crates/slicecache-net-libp2p/Cargo.toml provides libp2p feature ping"
+    reason: "libp2p-ping 0.48 is a direct dependency instead of the libp2p 'ping' feature; the feature adds four lock-only packages (libp2p-metrics?/ping). Same libp2p-ping 0.48.0 as libp2p 0.57 uses; ping close rule tested"
+    accepted_by: "orchestrator under /gsd-autonomous (recommended option; owner did not object)"
+    accepted_at: "2026-12-30"
+  - must_have: "14-02: A request that fails because its connection closed is sent again one time before the caller gets an error"
+    reason: "Code present (node.rs Waiting::Call { again }); the ordering argument from libp2p-swarm 0.48 in 14-02-SUMMARY is accepted, since a loopback test cannot make a request race a close reliably"
+    accepted_by: "orchestrator under /gsd-autonomous (recommended option; owner did not object)"
+    accepted_at: "2026-12-30"
 behavior_unverified_items:
   - truth: "14-02: A request that fails because its connection closed is sent again one time before the caller gets an error"
     test: "Make a find or fetch race a connection close (for example, close the connection from the other side while a request is in flight), or review the ordering argument in 14-02-SUMMARY 'No test shows the retry' against libp2p-swarm 0.48 and add a test if a way is found"
