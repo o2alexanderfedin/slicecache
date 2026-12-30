@@ -16,6 +16,8 @@ use libp2p::request_response::{
     self as rr, Message, OutboundFailure, OutboundRequestId, ProtocolSupport, ResponseChannel,
 };
 use libp2p::swarm::dial_opts::DialOpts;
+use libp2p::core::ConnectedPoint;
+use libp2p::multiaddr::Protocol;
 use libp2p::swarm::{ConnectionId, DialError, NetworkBehaviour, SwarmEvent};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, connection_limits, noise, tcp, yamux};
 use libp2p_ping as ping;
@@ -23,7 +25,7 @@ use slicecache_api::{
     self as api, ChunkId, Clock, Discovery, EntryKey, Error, Offer, PeerService, Result, Target,
     Transport,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -58,6 +60,9 @@ const MAX_CONNECTIONS_OF_A_PEER: u32 = 4;
 
 /// Calls of peers that use the store at the same time. The own builds need it too.
 const MAX_SERVED: usize = 8;
+
+/// The addresses of a member that are kept to dial it again, newest first.
+const MAX_DIAL_BACK: usize = 4;
 
 /// The time between two pings on a connection.
 const PING_INTERVAL: Duration = Duration::from_secs(15);
@@ -181,6 +186,8 @@ impl Node {
             known: HashMap::new(),
             unproven: HashMap::new(),
             strangers: HashMap::new(),
+            dial_back: HashMap::new(),
+            dormant: HashSet::new(),
         };
         let task = tokio::spawn(task.run(called, answered, targets));
         Ok(Node {
@@ -207,7 +214,7 @@ impl Node {
         self.addresses.clone()
     }
 
-    /// The peers that can be asked.
+    /// The peers that can be asked: connected, or dialed again on the next ask.
     pub fn members(&self) -> watch::Receiver<Vec<api::PeerId>> {
         self.members.clone()
     }
@@ -277,6 +284,7 @@ fn wrong_answer() -> Error {
 
 #[async_trait]
 impl Transport for Node {
+    /// The peers that can be asked: connected, or dialed again on the next ask.
     fn connected(&self) -> Vec<api::PeerId> {
         self.members.borrow().clone()
     }
@@ -308,7 +316,11 @@ impl Transport for Node {
 /// Who waits for the answer to a request.
 enum Waiting {
     Hello,
-    Call(oneshot::Sender<Result<Vec<u8>>>),
+    Call {
+        answer: oneshot::Sender<Result<Vec<u8>>>,
+        /// The request, to send it again one time if its connection closes. None after that.
+        again: Option<Vec<u8>>,
+    },
 }
 
 struct Unproven {
@@ -340,6 +352,12 @@ struct Task {
     unproven: HashMap<PeerId, Unproven>,
     /// Not in the group, and the time when they may be dialed again.
     strangers: HashMap<PeerId, Duration>,
+    /// Where a peer can be dialed, newest first: from targets, from outbound connections, and
+    /// from the remote address of inbound ones (both transports dial from the listen port).
+    /// Only for members and for peers that are connected.
+    dial_back: HashMap<PeerId, VecDeque<Multiaddr>>,
+    /// Members with no connection. The next ask dials them; a failed dial removes them.
+    dormant: HashSet<PeerId>,
 }
 
 impl Task {
@@ -360,13 +378,32 @@ impl Task {
     }
 
     fn on_call(&mut self, call: Call) {
-        // Without a connection libp2p would dial.
-        if !self.swarm.is_connected(&call.peer) {
+        let again = Some(call.request.clone());
+        self.ask(call.peer, call.request, call.answer, again);
+    }
+
+    /// Send on a connection of `peer`. A dormant member is dialed first, and the request goes on
+    /// the new connection. Other peers that are not connected get no dial.
+    fn ask(
+        &mut self,
+        peer: PeerId,
+        request: Vec<u8>,
+        answer: oneshot::Sender<Result<Vec<u8>>>,
+        again: Option<Vec<u8>>,
+    ) {
+        let addresses = if self.swarm.is_connected(&peer) {
+            Vec::new()
+        } else if self.dormant.contains(&peer) {
+            let book = self.dial_back.get(&peer).into_iter().flatten();
+            book.cloned().collect()
+        } else {
             let gone = Error::Unavailable("the peer is not connected".into());
-            let _ = call.answer.send(Err(gone)); // the get can be over
+            let _ = answer.send(Err(gone)); // the get can be over
             return;
-        }
-        self.send(&call.peer, call.request, Waiting::Call(call.answer));
+        };
+        let messages = &mut self.swarm.behaviour_mut().messages;
+        let id = messages.send_request_with_addresses(&peer, request, addresses);
+        self.waiting.insert(id, Waiting::Call { answer, again });
     }
 
     fn send(&mut self, peer: &PeerId, request: Vec<u8>, waiting: Waiting) {
@@ -402,10 +439,20 @@ impl Task {
         }
     }
 
-    /// All addresses at the same time; the first one that works stays.
+    /// All addresses at the same time; the first one that works stays. A dormant member is not
+    /// dialed: a round must not undo a close that the other side made. The next ask dials it.
     fn dial_peer(&mut self, peer: PeerId, addresses: Vec<Multiaddr>) {
+        if self.is_member(&peer) {
+            for address in addresses.iter().rev() {
+                self.remember(peer, address.clone());
+            }
+        }
         let me = *self.swarm.local_peer_id();
-        if peer == me || self.swarm.is_connected(&peer) || self.strangers.contains_key(&peer) {
+        if peer == me
+            || self.swarm.is_connected(&peer)
+            || self.strangers.contains_key(&peer)
+            || self.dormant.contains(&peer)
+        {
             return;
         }
         let dial = DialOpts::peer_id(peer).addresses(addresses).build();
@@ -420,7 +467,10 @@ impl Task {
         let runs = |address| self.dials.values().any(|(now, _)| now == address);
         let done = |address| {
             self.known.get(address).is_some_and(|peer| {
-                *peer == me || self.swarm.is_connected(peer) || self.strangers.contains_key(peer)
+                *peer == me
+                    || self.swarm.is_connected(peer)
+                    || self.strangers.contains_key(peer)
+                    || self.dormant.contains(peer)
             })
         };
         if addresses
@@ -450,7 +500,31 @@ impl Task {
         tracing::info!("{peer} is not in our group: {why}");
         self.strangers
             .insert(peer, self.clock.now() + STRANGER_REST);
+        // It must not stay as a dormant member that the next ask dials.
+        self.forget(&peer);
         self.close(&peer);
+    }
+
+    /// Not a member any more, and not dialed again.
+    fn forget(&mut self, peer: &PeerId) {
+        self.dormant.remove(peer);
+        self.dial_back.remove(peer);
+        if self.is_member(peer) {
+            let gone = peer.to_string();
+            self.members
+                .send_modify(|members| members.retain(|member| member.0 != gone));
+        }
+    }
+
+    /// Keep `address` to dial `peer` again.
+    fn remember(&mut self, peer: PeerId, mut address: Multiaddr) {
+        if let Some(Protocol::P2p(_)) = address.iter().last() {
+            address.pop();
+        }
+        let book = self.dial_back.entry(peer).or_default();
+        book.retain(|known| *known != address);
+        book.push_front(address);
+        book.truncate(MAX_DIAL_BACK);
     }
 
     fn is_member(&self, peer: &PeerId) -> bool {
@@ -487,6 +561,12 @@ impl Task {
                     self.swarm.close_connection(connection_id);
                     return;
                 }
+                let address = match endpoint {
+                    ConnectedPoint::Dialer { address, .. } => address,
+                    ConnectedPoint::Listener { send_back_addr, .. } => send_back_addr,
+                };
+                self.remember(peer_id, address);
+                self.dormant.remove(&peer_id);
                 if new {
                     let until = self.clock.now() + PROVE_WAIT;
                     self.unproven.insert(peer_id, Unproven { until, inbound });
@@ -502,17 +582,20 @@ impl Task {
                 num_established,
                 ..
             } => {
+                if num_established == 0 {
+                    self.unproven.remove(&peer_id);
+                    if !self.is_member(&peer_id) {
+                        self.dial_back.remove(&peer_id);
+                    } else if self.dial_back.contains_key(&peer_id) {
+                        tracing::info!("the peer {peer_id} is not connected: the next ask dials it");
+                        self.dormant.insert(peer_id);
+                    } else {
+                        tracing::info!("the peer {peer_id} is gone");
+                        self.forget(&peer_id);
+                    }
+                }
+                // After the change of the members, so that a test that sees the count sees it too.
                 self.connections.send_modify(|count| *count -= 1);
-                if num_established > 0 {
-                    return;
-                }
-                self.unproven.remove(&peer_id);
-                if self.is_member(&peer_id) {
-                    tracing::info!("the peer {peer_id} is gone");
-                    let gone = peer_id.to_string();
-                    self.members
-                        .send_modify(|members| members.retain(|member| member.0 != gone));
-                }
             }
             SwarmEvent::OutgoingConnectionError {
                 connection_id,
@@ -551,7 +634,7 @@ impl Task {
                     response,
                 } => match self.waiting.remove(&request_id) {
                     Some(Waiting::Hello) => self.on_hello(peer, &response),
-                    Some(Waiting::Call(answer)) => _ = answer.send(Ok(response)),
+                    Some(Waiting::Call { answer, .. }) => _ = answer.send(Ok(response)),
                     None => (),
                 },
             },
@@ -561,17 +644,32 @@ impl Task {
                 error,
                 ..
             } => {
-                let waiting = self.waiting.remove(&request_id);
-                if let Some(Waiting::Call(answer)) = waiting {
-                    let text = format!("a request to a peer failed: {error}");
-                    let _ = answer.send(Err(Error::Unavailable(text))); // the get can be over
-                }
                 match error {
                     OutboundFailure::UnsupportedProtocols => {
                         self.stranger(peer, "it is another program, or another version");
                     }
                     OutboundFailure::Timeout => self.close(&peer),
+                    OutboundFailure::DialFailure
+                        if self.dormant.contains(&peer) && !self.swarm.is_connected(&peer) =>
+                    {
+                        tracing::info!("the peer {peer} is gone: it cannot be dialed again");
+                        self.forget(&peer);
+                    }
                     _ => (),
+                }
+                let Some(Waiting::Call { answer, again }) = self.waiting.remove(&request_id) else {
+                    return;
+                };
+                match (error, again) {
+                    // A close is no fault of the peer, for example a close by the other side.
+                    (OutboundFailure::ConnectionClosed, Some(request)) => {
+                        tracing::debug!("a request to {peer} is sent again: its connection closed");
+                        self.ask(peer, request, answer, None);
+                    }
+                    (error, _) => {
+                        let text = format!("a request to a peer failed: {error}");
+                        let _ = answer.send(Err(Error::Unavailable(text))); // the get can be over
+                    }
                 }
             }
             _ => (),

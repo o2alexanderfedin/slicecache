@@ -131,6 +131,13 @@ impl Machine {
         timeout(LONG, same).await.expect("in time").unwrap();
     }
 
+    /// Wait until this machine has `count` open connections.
+    async fn has_connections(&self, count: usize) {
+        let mut now = self.node.connections();
+        let same = now.wait_for(|now| *now == count);
+        timeout(LONG, same).await.expect("in time").unwrap();
+    }
+
     async fn find(&self, peer: &Machine, name: &str) -> Result<Option<Offer>> {
         self.node.find(&peer.id(), &key(name)).await
     }
@@ -378,6 +385,22 @@ async fn connections_stay_when_idle_and_do_not_get_more() {
     check_exchange(&a, &b).await;
 }
 
+/// A member whose connection closed stays a member until a dial to it fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_cannot_be_dialed_again_is_removed() {
+    let (a, b) = connected("quic").await;
+    let gone = a.id();
+    drop(a);
+    b.has_connections(0).await;
+    let members: Vec<_> = b.node.members().borrow().clone();
+    assert_eq!(members, std::slice::from_ref(&gone));
+    assert!(b.node.find(&gone, &key("here")).await.is_err());
+    b.has_members(&[]).await;
+}
+
+/// After the close, b keeps a as a member that it dials on the next ask, and its rounds do not
+/// dial a: a round must not undo a close that the other side made. So the first find after the
+/// restart dials a, and needs no wait for a round.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_peer_that_restarts_is_connected_again_and_has_the_same_id() {
     let folder = tempfile::tempdir().unwrap();
@@ -396,7 +419,7 @@ async fn a_peer_that_restarts_is_connected_again_and_has_the_same_id() {
     b.has_members(&[&a]).await;
     let id = a.id();
     drop(a);
-    b.has_members(&[]).await;
+    b.has_connections(0).await;
 
     // In one process, the old QUIC socket closes a bit later.
     while std::net::UdpSocket::bind(("0.0.0.0", port)).is_err() {
@@ -404,8 +427,11 @@ async fn a_peer_that_restarts_is_connected_again_and_has_the_same_id() {
     }
     let a = machine_of(identity(&file).unwrap(), OURS, port);
     assert_eq!(a.id(), id);
+    rounds(1).await;
+    assert_eq!(*b.node.connections().borrow(), 0);
     b.has_members(&[&a]).await;
     check_exchange(&a, &b).await;
+    assert_eq!(*b.node.connections().borrow(), 1);
 }
 
 #[test]
