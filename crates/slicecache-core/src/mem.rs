@@ -50,6 +50,7 @@ struct StoreState {
     accepted_bytes: u64,
     read_bytes: u64,
     fail_next_sync: bool,
+    reopen_at_next_open: bool,
     fail_reads: usize,
     maintain_every: Option<Duration>,
     maintains: usize,
@@ -92,6 +93,12 @@ impl MemStore {
         let mut state = self.state();
         state.epoch += 1;
         state.blobs.retain(|_, blob| blob.durable);
+    }
+
+    /// For tests: the next [`ChunkStore::open`] first opens the store again, as
+    /// [`reopen`](Self::reopen) does (a new epoch; blobs that are not durable are gone).
+    pub fn reopen_at_next_open(&self) {
+        self.state().reopen_at_next_open = true;
     }
 
     pub fn lose_chunk(&self, root: &Root, i: usize) {
@@ -278,7 +285,13 @@ impl ChunkStore for MemStore {
     }
 
     fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>> {
-        let len = self.state().blobs.get(root).ok_or(Error::Missing)?.len;
+        let mut state = self.state();
+        if std::mem::take(&mut state.reopen_at_next_open) {
+            state.epoch += 1;
+            state.blobs.retain(|_, blob| blob.durable);
+        }
+        let len = state.blobs.get(root).ok_or(Error::Missing)?.len;
+        drop(state);
         Ok(Box::new(Reader {
             store: self.clone(),
             root: *root,

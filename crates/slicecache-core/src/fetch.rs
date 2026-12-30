@@ -83,8 +83,8 @@ enum Pushed {
 }
 
 impl Engine {
-    /// Copy the entry from a peer into the store, and read it there. The time of the copy,
-    /// with its commit, is the peer stage of `tally`.
+    /// Copy the entry from a peer into the store, and serve the blob of the copy. The time of
+    /// the copy, with its commit, is the peer stage of `tally`.
     pub(crate) async fn get_from_peers(
         &self,
         key: &EntryKey,
@@ -97,9 +97,9 @@ impl Engine {
         if let (Some(tally), Some(start)) = (tally.as_mut(), start) {
             tally.stages.peer += tally.since(start);
         }
-        match copied {
-            Ok(true) => (),
-            Ok(false) => return None,
+        let blob = match copied {
+            Ok(Some(blob)) => blob,
+            Ok(None) => return None,
             Err(Error::Full) => {
                 add(&self.counters.refused, 1);
                 return None;
@@ -110,8 +110,8 @@ impl Engine {
                 fault(tally);
                 return None;
             }
-        }
-        match self.find(key, true, tally).await {
+        };
+        match self.serve_copy(blob, tally).await {
             Ok(hit) => hit,
             Err(e) => {
                 tracing::warn!("an entry of a peer cannot be read here: {e}");
@@ -122,8 +122,8 @@ impl Engine {
         }
     }
 
-    /// False when no peer gave the entry.
-    async fn copy_from_any(&self, key: &EntryKey) -> Result<bool> {
+    /// The committed blob of the copy. `None` when no peer gave the entry.
+    async fn copy_from_any(&self, key: &EntryKey) -> Result<Option<Blob>> {
         let mut peers = self.parts.peers.candidates(key).await;
         let now = self.parts.clock.now();
         peers.retain(|peer| {
@@ -161,7 +161,7 @@ impl Engine {
             match copied {
                 Ok((blob, space)) => {
                     self.commit_blob(key, blob, space, Origin::Copy).await?;
-                    return Ok(true);
+                    return Ok(Some(blob));
                 }
                 Err(Fault::Peer(why)) => {
                     failed |= !matches!(why, PeerFault::Answer(Error::Missing));
@@ -170,7 +170,7 @@ impl Engine {
                 Err(Fault::Here(e)) => return Err(e),
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// Write the blob of `offer` as a put does. Each chunk that is here already is read one time

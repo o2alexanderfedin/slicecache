@@ -856,6 +856,41 @@ async fn an_entry_of_a_peer_comes_back_and_is_then_here_too() {
     assert_eq!(b.stats().await.bytes_served_local, len);
 }
 
+/// A copy is served from the root that it wrote: each chunk was checked when it came in, so
+/// the get reads one window (1 MiB) before its first byte, not the whole entry.
+#[tokio::test]
+async fn a_copy_is_served_without_a_full_read() {
+    for limits in [NO_LIMITS, LAZY] {
+        let (a, b) = (setup(), start(limits, MemStore::default()));
+        b.connect("a", a.engine.clone());
+        let bytes = data(3 * MIB);
+        a.put(&key("key"), &bytes).await;
+        let hit = b.engine.get(&key("key")).await.unwrap();
+        let read_first = b.store.read_bytes();
+        assert!(read_first <= MIB as u64, "first read: {read_first}");
+        assert!(read(hit.body).await.unwrap() == bytes);
+        let stats = b.stats().await;
+        assert_eq!((stats.hits, stats.misses, stats.errors), (1, 0, 0));
+        assert_eq!(stats.bytes_served_peers, bytes.len() as u64);
+    }
+}
+
+/// The store opens again between the copy and the open of its root: the get is a miss, not a
+/// hit with a broken body.
+#[tokio::test]
+async fn a_copy_of_an_old_epoch_is_not_served() {
+    for limits in [NO_LIMITS, LAZY] {
+        let (a, b) = (setup(), start(limits, MemStore::default()));
+        b.connect("a", a.engine.clone());
+        a.put(&key("key"), &data(100 * KIB)).await;
+        b.store.reopen_at_next_open();
+        assert_eq!(b.engine.get(&key("key")).await.map(|hit| hit.len), None);
+        let stats = b.stats().await;
+        assert_eq!((stats.hits, stats.misses), (0, 1));
+        assert_eq!(stats.bytes_served_peers, 0);
+    }
+}
+
 #[tokio::test]
 async fn only_chunks_that_are_not_here_are_fetched_and_each_one_time() {
     let (a, b) = (setup(), setup());

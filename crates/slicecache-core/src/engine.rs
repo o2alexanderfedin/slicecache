@@ -185,14 +185,13 @@ impl Engine {
     }
 
     /// Read an entry of the store. `Ok(None)` when the index does not have the key and no
-    /// lazy put of it is pending. `is_copy`: this get has just copied it from a peer.
+    /// lazy put of it is pending.
     ///
     /// The times of the stages `lookup` and `read` go into `tally`. On a hit, the body takes
     /// `tally`, so the record is sent when the body ends or is dropped.
     pub(crate) async fn find(
         &self,
         key: &EntryKey,
-        is_copy: bool,
         tally: &mut Option<Tally>,
     ) -> Result<Option<Hit>> {
         let (store, index) = (self.parts.store.clone(), self.parts.index.clone());
@@ -250,27 +249,85 @@ impl Engine {
         let Some((reader, first)) = found? else {
             return Ok(None);
         };
+        Ok(Some(self.hit(reader, first, Outcome::Hit, tally)))
+    }
+
+    /// Serve the blob that this get has just copied from a peer, from its own root. It reads
+    /// one window before the first byte, not the whole blob as [`find`](Self::find) does,
+    /// because the copy has checked all of it: each local chunk by the verified read of the
+    /// store, each fetched chunk by its hash in the writer, and the length against the offer.
+    /// The served root is the one that this get copied, not the entry that the index has for
+    /// the key now. `Ok(None)` (a miss) when the store was opened again since the copy began:
+    /// the commit refuses such a blob, and its chunks may be gone.
+    ///
+    /// Why an immediate-mode copy may be served before it is in the pending map or the index:
+    /// - The epoch is the same before and after the open, so the reader has the same opening
+    ///   of the store as the writer had. The chunks that the body reads are those that the
+    ///   copy checked.
+    /// - A reopen or a collection that comes later keeps the packs of this opening while the
+    ///   reader holds them, or makes a read fail. Then the body breaks with an error, as for
+    ///   any hit with a damaged byte; it never gives other bytes.
+    /// - The root is enough to read the blob; the index entry is not necessary for that.
+    /// - The commit task only makes the copy durable and findable for later gets. A lost
+    ///   commit is a later miss here (the peer still has the entry), never a wrong hit.
+    pub(crate) async fn serve_copy(
+        &self,
+        blob: Blob,
+        tally: &mut Option<Tally>,
+    ) -> Result<Option<Hit>> {
+        let store = self.parts.store.clone();
+        let clock = tally.as_ref().map(|tally| tally.clock.clone());
+        let opened = timed(&clock, move || {
+            if store.epoch() != blob.epoch {
+                return Ok(None);
+            }
+            let opened = store.open(&blob.root);
+            // Before an error of the open: a reopen drops the blob, and that is a miss.
+            if store.epoch() != blob.epoch {
+                return Ok(None);
+            }
+            let mut reader = opened?;
+            if reader.len() != blob.len {
+                return Err(Error::Damaged("the copy has another length".into()));
+            }
+            let first = read_window(&mut *reader, 0)?;
+            Ok(Some((reader, first)))
+        });
+        let (opened, took) = opened.await?;
+        if let Some(tally) = tally {
+            tally.stages.read += took;
+        }
+        let Some((reader, first)) = opened else {
+            return Ok(None);
+        };
+        Ok(Some(self.hit(reader, first, Outcome::Peer, tally)))
+    }
+
+    /// The hit of a reader whose first window is read. `outcome` is [`Outcome::Hit`] for an
+    /// entry that was here, or [`Outcome::Peer`] for a copy of this get. The body takes `tally`.
+    fn hit(
+        &self,
+        reader: Box<dyn BlobReader>,
+        first: Bytes,
+        outcome: Outcome,
+        tally: &mut Option<Tally>,
+    ) -> Hit {
         let len = reader.len();
         let counters = self.counters.clone();
         let count = move |piece: &Bytes| {
-            let served = match is_copy {
-                true => &counters.bytes_served_peers,
-                false => &counters.bytes_served_local,
+            let served = match outcome {
+                Outcome::Peer => &counters.bytes_served_peers,
+                _ => &counters.bytes_served_local,
             };
             add(served, piece.len() as u64);
-        };
-        let outcome = match is_copy {
-            true => Outcome::Peer,
-            false => Outcome::Hit,
         };
         if let Some(tally) = tally {
             (tally.outcome, tally.bytes) = (outcome, len);
         }
-        let hit = Hit {
+        Hit {
             len,
             body: body(reader, first, tally.take()).inspect_ok(count).boxed(),
-        };
-        Ok(Some(hit))
+        }
     }
 
     /// `tally` takes the bytes received so far and the times of the stages `write` (in the
@@ -447,7 +504,7 @@ impl Drop for Engine {
 impl Cache for Engine {
     async fn get(&self, key: &EntryKey) -> Option<Hit> {
         let mut tally = self.tally(Op::Get, key);
-        match self.find(key, false, &mut tally).await {
+        match self.find(key, &mut tally).await {
             Ok(Some(hit)) => {
                 add(&self.counters.hits, 1);
                 return Some(hit);
