@@ -17,8 +17,8 @@ actuals:
   tokens: 7600     # chars/4 over the realized diff (30,319 chars)
   tasks: 3
   commits: 3
-plan_head_before: b6762007b333673b0c3ba2e1b6a40d8e1d174cb4
-plan_head_after: 1a6e81c1be6582ebfd208a567599ade8b6b35455
+plan_head_before: 1d7e546d6870374ea38fa02c3bf7ddd4994e6876
+plan_head_after: fe45a012792280b25a5ab397eec5cc6352d120c5
 
 tech-stack:
   added: []
@@ -112,9 +112,9 @@ status: complete
 
 ## Task Commits
 
-1. Task 1 (tracer): a fetch with no answer ends at FETCH_CEILING and counts a peer timeout: `b606ce5`
-2. Task 2: the composition root gives the PeerCounters handle to the engine through Parts: `a8f096f`
-3. Task 3: count peer faults, skipped peers and switches in slicecache stats: `1a6e81c`
+1. Task 1 (tracer): a fetch with no answer ends at FETCH_CEILING and counts a peer timeout: `56bc3cb`
+2. Task 2: the composition root gives the PeerCounters handle to the engine through Parts: `8cc979d`
+3. Task 3: count peer faults, skipped peers and switches in slicecache stats: `fe45a01`
 
 ## TDD red results (test first, each seen failing before the code)
 
@@ -149,7 +149,7 @@ The red commits were not made separately, because a test file that does not comp
 - Issue: the test of the plan could not find a late answer counted as a timeout and as a fault both.
 - Fix: `a_fetch_with_no_answer_ends_at_its_deadline` now also asserts `peer_faults == 0`. `each_kind_of_peer_fault_is_counted` compares all four counts as one tuple after each step. `a_peer_rests_when_the_client_stops_in_the_middle_of_its_copy` asserts `(peer_faults, peer_timeouts) == (1, 0)` (the drop guard is a fault, not a timeout). The `Missing` case uses two peers, so it also shows that no switch is counted.
 - Files modified: crates/slicecache-core/tests/engine.rs
-- Commit: 1a6e81c
+- Commit: fe45a01
 
 **2. `a_copy_that_takes_too_long_is_a_miss_and_gives_its_space_back`**: unchanged assertions. Its doc comment now says that `FETCH_CEILING` ends the copy before `COPY_WAIT`, and that 14-08 gives `COPY_WAIT` its own test (plan item 7).
 
@@ -172,6 +172,6 @@ None. No new network endpoint, file access or schema at a trust boundary. T-14-0
 - 14-03 can give `peer_counters` (already a variable in `sccache_main::storage`) to `SccacheStorage::new` and show the `--show-stats` lines.
 - 14-07 can replace `Resting` with `PeerHealth` and keep the counting points in `Engine::rest`, the candidate filter and the switch flag.
 
-## Self-Check: PASSED
+## Self-Check: PASSED (after the rebase onto 14-02, all plan tests and clippy were run again: same counts, all green)
 
-- All 12 modified files exist; commits b606ce5, a8f096f and 1a6e81c are ancestors of HEAD.
+- All 12 modified files exist; commits 56bc3cb, 8cc979d and fe45a01 are ancestors of HEAD.
