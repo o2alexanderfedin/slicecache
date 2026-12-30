@@ -41,6 +41,15 @@ findings:
   total: 13
   necessity: 0
 status: issues_found
+fixed_at: 2026-12-30
+fixed:
+  WR-01: 4d5cf38
+  WR-02: 939878c
+  WR-03: c7e8693
+  WR-04: 8256000
+  WR-05: 7c0ea20
+  IN-01: 9ed7fb0
+open: [IN-02, IN-03, IN-04, IN-05, IN-06, IN-07, IN-08]
 ---
 
 # Phase 14: Code Review Report
@@ -52,7 +61,7 @@ status: issues_found
 Test files:
 - Read in full: the diffs of `slicecache-store-slicefs/tests/{collect,store}.rs`, the fork commit 5c9481ef, and the new tests in `slicecache-net-libp2p/tests/node.rs` (skimmed: names, asserts, clock use).
 - Scanned only for reliability patterns (real-time sleeps, missing asserts): `slicecache-core/tests/engine.rs` and `timings.rs`, and the `slicecache` and other store test diffs.
-**Status:** issues_found
+**Status:** issues_found; the five warnings and IN-01 are fixed (see the frontmatter), IN-02 to IN-08 are open.
 
 ## Summary
 
@@ -83,6 +92,8 @@ So the guards are not provably impossible.
 
 ### WR-01: `--stop-server` does not wait when its stop run fails, and it fails on the upgrade from 0.6.0
 
+**Status:** fixed in 4d5cf38: the wait runs whenever the PID of the server was found, whatever the exit status of the stop run. Test: `cpp_faults.rs` `a_failed_stop_run_still_waits_for_the_end_of_the_server`.
+
 **File:** `crates/slicecache/src/sccache_main.rs:219` (with `third_party/sccache/src/server.rs:2072-2090`, fork commit 4ad50265)
 **Issue:**
 - The wait runs only `if status.success()`. The second run gets `Response::ShuttingDown(ServerInfo)` and decodes it with `bincode::deserialize` (`third_party/sccache/src/client.rs:67`). bincode is not self-describing, so `#[serde(default)]` has no effect.
@@ -103,6 +114,8 @@ Also add a test that stops a server whose `ShuttingDown` reply has the v0.6.0 la
 
 ### WR-02: A "nothing" find answer resets the breaker, so a peer whose fetches always fail is never skipped
 
+**Status:** fixed in 939878c: two fault counts. A find answer sets the count of find faults back; only a copy that ended well sets the count of copy faults back. A "nothing" answer does not end a skip that a copy fault began (the probe ends with no result). Tests: `health.rs` `a_nothing_answer_does_not_reset_the_copy_faults`, `a_nothing_answer_resets_the_find_faults_and_ends_their_skip`; `tests/engine.rs` `peer_health_nothing_answers_do_not_hide_copies_that_fail`.
+
 **File:** `crates/slicecache-core/src/health.rs:164-171`, `crates/slicecache-core/src/fetch.rs:461-463`
 **Issue:**
 - `Asked::answer` calls `ok` → `PeerHealth::found` for `Ok(None)`. `found` sets `faults = 0` and `trips = 0`.
@@ -116,6 +129,8 @@ Also add a test that stops a server whose `ShuttingDown` reply has the v0.6.0 la
 
 ### WR-03: A timeout never makes a deadline longer, so a peer that became slower is skipped for about 15 minutes
 
+**Status:** fixed in c7e8693: a call with no answer in its deadline adds the deadline as a sample to a recent average (no change when there is none: the deadline is the ceiling then). Tests: `health.rs` `a_timeout_makes_the_next_deadline_longer`, `a_peer_that_became_slower_is_used_again_after_one_skip`, `a_timeout_with_no_recent_answer_changes_no_estimate`; `tests/engine.rs` `peer_health_a_timeout_makes_the_next_deadline_longer`.
+
 **File:** `crates/slicecache-core/src/health.rs:87-97`, `crates/slicecache-core/src/fetch.rs:391`, `crates/slicecache-core/src/fetch.rs:458`
 **Issue:**
 - Averages are only sampled from answers that came within the deadline (`found`, `fetched`). A `Late` adds no sample.
@@ -127,6 +142,8 @@ Also add a test that stops a server whose `ShuttingDown` reply has the v0.6.0 la
 **Fix:** Let a timeout move the estimate up, for example `Average::add(&mut health.find, deadline * 2, now)` (capped at the ceiling) on `Late`. Give a probe the ceiling deadline (`FIND_WAIT` / `FETCH_CEILING`) so that one slow-but-alive answer ends the skip. Add a virtual-clock test: fast answers, then answers at 2x the floor, and check that the peer is used again within one skip.
 
 ### WR-04: A get cancelled for a local reason is charged to the peer of its copy, and can trip the breaker of a healthy peer
+
+**Status:** fixed in 8256000: only a get that ends while a fetch waits for the answer of the peer charges the peer (`FetchInFlight` in `fetch.rs`). Test: `tests/engine.rs` `a_get_that_ends_in_local_work_is_no_fault_of_the_peer`.
 
 **File:** `crates/slicecache-core/src/fetch.rs:205`, `crates/slicecache-core/src/fetch.rs:489-498`
 **Issue:**
@@ -142,6 +159,8 @@ Also add a test that stops a server whose `ShuttingDown` reply has the v0.6.0 la
 
 ### WR-05: The "connected" stat now counts members with no connection, and a dead peer stays "connected" with no time limit
 
+**Status:** fixed in 7c0ea20: `Transport::connected` gives only members with an open connection (the stats count); the new `Transport::askable` gives all members, which `AskAllPeers` asks. `docs/setup.md` updated (`docs/cpp.md` has no text about this count). Test: `slicecache-net-libp2p/tests/node.rs` `a_member_with_no_connection_is_not_connected`.
+
 **File:** `crates/slicecache-net-libp2p/src/node.rs:306`, `crates/slicecache-net-libp2p/src/node.rs:642-650`, `crates/slicecache-core/src/engine.rs:646`, `crates/slicecache/src/lib.rs:193`
 **Issue:**
 - `ConnectionClosed` with `num_established == 0` now keeps a member in `members` as dormant (it always has `dial_back`, `node.rs:617`). `Transport::connected()` returns `members`, and `Stats.peers` is shown as "connected" under "Peers".
@@ -153,6 +172,8 @@ Also add a test that stops a server whose `ShuttingDown` reply has the v0.6.0 la
 ## Info
 
 ### IN-01: The doc of `opened` says a peer that cannot be dialed again stays, but every inbound `send_back_addr` is remembered
+
+**Status:** fixed in 9ed7fb0: the comment now says that every open member has an address in normal use, so idle close and eviction can close it.
 
 **File:** `crates/slicecache-net-libp2p/src/node.rs:531`, `crates/slicecache-net-libp2p/src/node.rs:613-617`
 **Issue:** `remember` runs on every accepted connection. For an inbound connection it stores `send_back_addr`, which can be an ephemeral source port or an address behind NAT. So in normal operation `dial_back.contains_key` is true for every open member (the one exception is the race in the Summary), and idle close and eviction also close peers that this machine cannot dial. The owner accepted that cost; the comment says the opposite.
