@@ -2,7 +2,7 @@
 status: verifying
 trigger: "Phase 14 two-machine check (14-08 Task 3). Bug 1: after `sccache --stop-server` and an immediate build, the new server says 'another slicecache daemon uses the store folder' and 'slicecache did not start, so nothing is cached'; every compile is a miss and nothing is stored. Bug 2: after a kill -9 of a's server, b's breaker and 'gone', and a's restart, a build of a new N on a and then on b (5 s later) misses all 14 on b with no peer timeouts or faults; b's finds to a are answered with 'nothing'."
 created: 2026-12-30T06:30:00Z
-updated: 2026-12-30T13:00:00Z
+updated: 2026-12-30T13:55:00Z
 ---
 
 ## Current Focus
@@ -11,7 +11,7 @@ bug_class: Bohrbug with a load-dependent trigger (slow fsync on the OrbStack btr
 hypothesis: "confirmed - see reasoning_checkpoint and Resolution"
 test: "done: red-green tests, full workspace tests, two-machine steps 2-5 with the fix"
 expecting: "the user confirms on slicecache-a and slicecache-b"
-next_action: "rebase onto origin (ec0feb2), full gates, push; then the human check; item 2 (slow open) waits for an owner decision on the SliceFS clean-up and the index close at the cut"
+next_action: "owner decisions: (a) keep decision 1 although a build that starts the server on slicecache-a got 0 to 5 hits of 13 from a warm store, or let the first compiles wait for the open at a server start; (b) item 2: make the end close the index and end the SliceFS lease within the 2 s (on slicecache-a even a quiet end passes 2 s after its last commit), and a SliceFS API that tells a half-done collection, so the clean-up after a kill needs no second open. Also: ccache.rs a_second_compile_gets_a_remote_hit_through_the_helper failed once in the full run (remote_storage_error 2), passes alone 3 of 3: not yet investigated"
 
 reasoning_checkpoint:
   hypothesis: "Bug 2: PeerService::offer reads only the committed index, so a lazy put that waits for its batch (interval 1 s plus a sync of seconds on a busy disk) is Missing to peers; a build on b soon after a build on a misses each such entry with no fault. Bug 1: a stopped sccache server keeps the store lock until Engine::drop has committed its pending lazy puts (one sync, minutes on a busy disk); --stop-server returns before that, so the next server finds the store busy, goes Failed after PATIENCE and refuses the puts of the build"
@@ -172,14 +172,22 @@ started: "phase 14 two-machine check, 2026-12-29/30"
   checked: "coordinator decision 1: LateCache get, put and stats never wait for the open; a put before the open is not stored, returns Unavailable and counts in lost_puts (EarlyMisses has misses and lost_puts); OPEN_LIMIT is gone, no path used it any more"
   found: "late_cache no_request_waits_for_a_slow_open: red on the old LateCache ('the get waited for the open'), green now. cpp_faults a_compile_does_not_wait_for_a_slow_open_of_the_store (the pending log is a FIFO, so the open waits): red on the old LateCache ('the compile waited 60.1s'), green now (8 runs, 4.2 to 12 s)"
   implication: "a slow open costs misses and lost puts, not compile time"
-- timestamp: 2026-12-30T13:40:00Z
+- timestamp: 2026-12-30T13:05:00Z
   checked: "all slicecache tests with a temporary sleep of 1.5 s, then 5 s, in the open of the sccache server (not committed)"
   found: "1.5 s: 19 cpp, 5 cpp_faults, 8 direct_depfile, 6 direct_rules, 5 direct_verify, 3 sccache failed, all with 'puts is not N' or 'hits is not N': the tests counted on the old wait of a put for the open. After the fix of the test sandboxes (they start the server and wait for the open before a build that they count), 5 s: all pass but a_server_takes_the_store_soon_after_it_is_free, whose 3 s limit includes the open (expected with the sleep)"
   implication: "no test counts on a wait for the open any more"
-- timestamp: 2026-12-30T14:10:00Z
+- timestamp: 2026-12-30T13:25:00Z
   checked: "coordinator: sccache.rs lazy_puts_survive_the_idle_end_of_the_server ('hits is not 2 after 17.97 s') and lazy_puts_survive_the_end_of_the_server ('WouldBlock'). lazy-stress.sh: 3 copies of the two tests at once, 4 rounds, under 32 yes (load 150-209), then under 16 yes and 2 F_FULLFSYNC writers of 256 MiB (load 200-212)"
   found: "old code, CPU load only: 24 of 24 ok. Old code, CPU and IO load: 22 of 24 ok; the 2 failures are the idle test with 'hits is not 2' (stats: entries 2, misses 2, puts 2, pending 2; and hits 1, misses 1): the second build ran while the new server opened the store, so its gets were misses although the entries were there. New code (the test opens the store first), the same load (load 103-158): 24 of 24 ok, 2 runs with dropped puts that were counted as lost. WouldBlock did not come in 48 runs (no stop gave up its wait)"
   implication: "the idle test: the test assumed the open ends within the patience of a get. The end test: since e11d700, --stop-server ends with 0 after 'did not end in 4.5 s' while the server can still have the store (wait_for_the_end returns, and the code of the stop run is 0), so an assert that the lock is free after a successful stop is wrong at that limit. The test now waits for the store when the stop says so, and prints the stop stderr if the store is held without it"
+- timestamp: 2026-12-30T13:45:00Z
+  checked: "slicecache-a, release build of the final head (no request waits for the open, stop limit 4.5 s): stop-measure.sh (13 pending lazy puts, two dd conv=fsync writers, stop, then a build with a new define at once), 3 runs"
+  found: "stop 0.63 s, 4.51 s ('did not end in 4.5 s'; lock free 10.15 s after the stop), 1.32 s. Next build 3.53 s, 4.28 s, 3.70 s (before: 54.7 s and 62.8 s in runs 5001 and 5021). Misses 13 in each; lost puts 5, 13 (the store was busy: 'another slicecache daemon uses the store folder'), 13; cache write errors = lost puts. Opens after these ends: 4.2 s (repaired) and 1.6 s"
+  implication: "decision 1 holds on the machine: a slow open or a busy store costs misses and lost puts, not build time"
+- timestamp: 2026-12-30T13:50:00Z
+  checked: "slicecache-a, quiet-measure.sh: no dd load (VM load 9 from other work), a build stores 13 entries, --stop-server, then the same build after make clean starts a new server (4 runs)"
+  found: "cold build 3.97 s, 4.55 s, 4.07 s, 2.33 s; hits 0, 0, 0, 5 of 13; lost puts 9, 13, 12, 4. The open of the new server took 2.9 s, more than 3 s ('no daemon listens' 3 s after the build), 3.4 s (index repaired) and 1.5 s. The end of the server before it was cut at 2 s in 2 of the 4 runs ('took more than 2s' after '2 pending puts were committed at the end'); after such a cut end the next open was 19.8 s once (clean-up after a kill 12.4 s, of it the old collection 8.2 s; index 5.5 s repaired)"
+  implication: "the cost of decision 1: on this VM the open of the store (1.5 to 3.4 s when quiet) is longer than the gets of a small build, so a build that starts the server gets few or no hits of a warm store; before, its gets waited up to 5 s and hit. Also: even a quiet end of the server often passes 2 s after its last commit (the close of the index and the chunk store), so the next open needs the redb repair and the SliceFS clean-up after a kill. Owner decision needed (see Current Focus)"
 
 ## Resolution
 
