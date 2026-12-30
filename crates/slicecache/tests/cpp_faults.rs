@@ -425,6 +425,12 @@ fn a_slow_open_of_the_store_costs_the_compiles_at_most_the_budget_in_total() {
     }
     let took = start.elapsed();
     held.release().unwrap();
+    // The open is held for all the compiles, so a put that waited for it would hold its compile
+    // until the test ends the open.
+    assert!(
+        took < Duration::from_secs(30),
+        "the compiles took {took:?}: a put waited"
+    );
     let stats = cache.wait_for("lost_puts", 3);
     assert_eq!(
         (stats["misses"].as_u64(), stats["puts"].as_u64()),
