@@ -554,8 +554,9 @@ pub struct Stats {
     #[serde(default)]
     pub peer_timeouts: u64,
     /// Since the start: other faults of peers: an error answer, wrong chunks, a wrong number of
-    /// chunks, or a copy that its get dropped. An entry that the peer has just removed is no
-    /// fault.
+    /// chunks, or a copy that its get dropped while it waited for chunks of the peer. A get
+    /// that ends while its copy does local work is no fault. An entry that the peer has just
+    /// removed is no fault.
     #[serde(default)]
     pub peer_faults: u64,
     /// Since the start: peers that a get did not ask, because they failed too often.

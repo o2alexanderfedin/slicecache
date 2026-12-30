@@ -39,6 +39,7 @@ struct Shared {
     syncs: Gate,
     reads: Gate,
     chunk_reads: Gate,
+    local_lens: Gate,
     collections: Gate,
 }
 
@@ -168,6 +169,21 @@ impl MemStore {
     /// Wait until `n` calls of [`ChunkStore::read_chunk`] have started since the store was made.
     pub async fn chunk_read_started(&self, n: usize) {
         self.0.chunk_reads.started(n).await;
+    }
+
+    /// For tests: each [`BlobWriter::local_len`] waits at its start until
+    /// [`release_local_lens`](Self::release_local_lens).
+    pub fn hold_local_lens(&self) {
+        self.0.local_lens.hold();
+    }
+
+    pub fn release_local_lens(&self) {
+        self.0.local_lens.release();
+    }
+
+    /// Wait until `n` calls of [`BlobWriter::local_len`] have started since the store was made.
+    pub async fn local_len_started(&self, n: usize) {
+        self.0.local_lens.started(n).await;
     }
 
     /// The number of syncs that have started.
@@ -466,6 +482,7 @@ impl BlobWriter for Writer {
 
     /// A read in memory checks no hash: a chunk with a fault is not found.
     fn local_len(&mut self, id: &ChunkId) -> Result<Option<u64>> {
+        self.store.0.local_lens.pass();
         let mut state = self.store.state();
         let Some(chunk) = MemStore::good_chunk(&state, id) else {
             return Ok(None);

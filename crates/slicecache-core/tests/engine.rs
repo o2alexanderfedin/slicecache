@@ -1207,6 +1207,24 @@ async fn a_peer_rests_after_three_copies_that_the_client_stops() {
     assert_eq!(peer_counts(&stats), (0, 3, 1, 0));
 }
 
+/// A get that ends while the copy does local work (here a read of a local chunk on a slow disk)
+/// is no fault of the peer: the peer did not hold up the get.
+#[tokio::test]
+async fn a_get_that_ends_in_local_work_is_no_fault_of_the_peer() {
+    let (a, b) = (setup(), setup());
+    partly_here(&a, &b).await;
+    a.connect("b", b.engine.clone());
+    a.store.hold_local_lens();
+    let wanted = key("key");
+    let ended = tokio::select! {
+        _ = a.get(&wanted) => false,
+        started = unless_hung(a.store.local_len_started(1)) => started.is_some(),
+    };
+    a.store.release_local_lens();
+    assert!(ended, "the copy reads no local chunk");
+    assert_eq!(peer_counts(&a.stats().await), (0, 0, 0, 0));
+}
+
 #[tokio::test]
 async fn wrong_answers_are_not_stored_and_the_next_peer_is_tried() {
     let good = offer_of(b"bytes").await;

@@ -151,7 +151,6 @@ impl Engine {
         let mut asked = Asked {
             engine: self,
             probes: Vec::new(),
-            copying: None,
         };
         peers.retain(|peer| match self.health.admit(peer, now) {
             Admit::Ask => true,
@@ -200,9 +199,8 @@ impl Engine {
                     self.begin_copy(key, offer).await?
                 }
             };
-            // A get that ends in the middle of the copy makes it a fault of the peer (`Asked`),
-            // because then the peer was too slow.
-            asked.copying = Some(peer.clone());
+            // A get that ends while the copy waits for a fetch makes it a fault of the peer
+            // (`FetchInFlight`), because then the peer was too slow.
             let copied = {
                 let mut copying = pin!(self.copy(&peer, copy));
                 loop {
@@ -216,7 +214,6 @@ impl Engine {
                     }
                 }
             };
-            asked.copying = None;
             match copied {
                 Ok((blob, space)) => {
                     asked.ok(&peer, took);
@@ -386,8 +383,14 @@ impl Engine {
     ) -> std::result::Result<Vec<Bytes>, PeerFault> {
         let start = self.parts.clock.now();
         let deadline = self.health.fetch_deadline(peer, start);
+        let in_flight = FetchInFlight {
+            engine: self,
+            peer,
+            answered: false,
+        };
         let answer = self.parts.transport.fetch(peer, ids);
         let answer = self.within(deadline, answer).await;
+        in_flight.answered();
         let answer = answer.map_err(|Late| PeerFault::Late(deadline))?;
         let answer = answer.map_err(PeerFault::Answer)?;
         let now = self.parts.clock.now();
@@ -434,16 +437,38 @@ impl Engine {
     }
 }
 
+/// A fetch of chunks that waits for the answer of its peer. When the get ends before that
+/// answer (the client went away, or [`COPY_WAIT`] ended), the drop counts a fault of the peer,
+/// not a timeout: the peer held up the get. A get that ends while the copy does local work
+/// (reads of local chunks, pushes, the end of the blob) is no fault of the peer.
+struct FetchInFlight<'a> {
+    engine: &'a Engine,
+    peer: &'a PeerId,
+    answered: bool,
+}
+
+impl FetchInFlight<'_> {
+    fn answered(mut self) {
+        self.answered = true;
+    }
+}
+
+impl Drop for FetchInFlight<'_> {
+    fn drop(&mut self) {
+        if !self.answered {
+            let why = Error::Unavailable("a copy did not end".into());
+            self.engine
+                .charge(self.peer, Part::Copy, PeerFault::Answer(why));
+        }
+    }
+}
+
 /// The peers that one get asks. When the get ends, it ends each probe that it did not end
-/// with a success or a fault, so the next get can test that peer. A copy that the get stops in
-/// the middle (the client went away, or [`COPY_WAIT`] ended) is a fault of its peer, not a
-/// timeout.
+/// with a success or a fault, so the next get can test that peer.
 struct Asked<'a> {
     engine: &'a Engine,
     /// The peers that this get tests after their skip, and has not given a result for.
     probes: Vec<PeerId>,
-    /// The peer of the copy that runs.
-    copying: Option<PeerId>,
 }
 
 impl Asked<'_> {
@@ -493,10 +518,6 @@ impl Asked<'_> {
 
 impl Drop for Asked<'_> {
     fn drop(&mut self) {
-        if let Some(peer) = self.copying.take() {
-            let why = Error::Unavailable("a copy did not end".into());
-            self.fault(&peer, Part::Copy, PeerFault::Answer(why));
-        }
         for peer in self.probes.drain(..) {
             self.engine.health.probe_ended(&peer);
         }
