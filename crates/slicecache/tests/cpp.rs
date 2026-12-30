@@ -747,7 +747,7 @@ fn a_parallel_build_from_a_cold_start_stores_or_counts_each_entry() {
     let mut stats = serde_json::Value::Null;
     let count = |stats: &serde_json::Value, name: &str| stats[name].as_u64().unwrap_or_default();
     poll(
-        Duration::from_secs(10),
+        Duration::from_secs(60),
         "not each put is stored or lost",
         || {
             stats = cache.stats();

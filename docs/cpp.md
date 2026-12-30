@@ -324,5 +324,5 @@ With ccache, when the server stops, is slow or cannot use the store, the helper 
 
 - **Stopped.** When the server stops, the helper starts it again for the next request. When the helper stops, ccache starts a new one.
 - **No store.** A server that cannot use the store gives no answer to the helper. The helper then answers with an error in at most 5 seconds. When that server ran already before the request, the helper then answers each request with an error at once for the next 30 seconds.
-- **Slow.** The helper waits at most 5 seconds for an answer to a get, and 8 seconds for a put. Then it answers with an error. For the next 2 seconds, it answers each request with an error at once.
+- **Slow.** The helper waits at most 5 seconds for an answer to a get, and 8 seconds for a put, also while the server still opens the store. Then it answers with an error. For the next 2 seconds, it answers each request with an error at once.
 - **Full.** An entry that does not fit is not stored, and ccache counts no error. `slicecache stats` counts it as "not stored (full)". The next compile of the same file is a miss.
