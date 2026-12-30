@@ -541,7 +541,11 @@ impl Task {
     }
 
     /// A connection to the member `peer` is open. When this makes too many open member peers,
-    /// the least recently used idle one closes. A peer that this machine cannot dial again stays.
+    /// the least recently used idle one closes. A peer with no address to dial stays. Each open
+    /// member has an address in normal use: the remote address of an inbound connection is kept
+    /// too ([`Task::remember`]), and it can be a port where the peer does not listen, for
+    /// example behind NAT. So a peer that this machine cannot dial again can close too; it
+    /// comes back when it dials here.
     fn opened(&mut self, peer: PeerId) {
         let now = self.clock.now();
         self.lifetimes.opened(peer, now);
