@@ -201,6 +201,18 @@ pub trait BlobWriter: Send {
     /// this is [`Error::Damaged`], and nothing of them is stored.
     fn push_chunk(&mut self, id: &ChunkId, bytes: &[u8]) -> Result<()>;
 
+    /// The length of the chunk `id` when this store has a good copy of it. It reads the chunk
+    /// through the opening of this writer, and the read checks the hash. `None` when the chunk
+    /// is missing or damaged here: then fetch it and use [`push_chunk`](Self::push_chunk).
+    fn local_len(&mut self, id: &ChunkId) -> Result<Option<u64>>;
+
+    /// Append the chunk `id` of `len` bytes that [`local_len`](Self::local_len) found, or that
+    /// this writer took before. It is not hashed or written again. The bytes written before it
+    /// are cut first, as for [`push_chunk`](Self::push_chunk). When the store lost the chunk
+    /// since then (a collection), this is [`Error::Unavailable`], nothing is appended, and the
+    /// writer must be dropped.
+    fn push_known(&mut self, id: &ChunkId, len: u64) -> Result<()>;
+
     fn finish(self: Box<Self>) -> Result<Blob>;
 }
 

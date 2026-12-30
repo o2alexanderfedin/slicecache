@@ -61,6 +61,9 @@ struct StoreState {
     held_space: Option<u64>,
     fail_next_collect: bool,
     next_root: Option<Root>,
+    chunk_reads: u64,
+    hashes: u64,
+    links: u64,
 }
 
 struct MemBlob {
@@ -208,6 +211,30 @@ impl MemStore {
         self.state().maintains
     }
 
+    /// For tests: the reads of single chunks that found a good one (`read_chunk` and
+    /// `BlobWriter::local_len`).
+    pub fn chunk_reads(&self) -> u64 {
+        self.state().chunk_reads
+    }
+
+    /// For tests: the hashes of chunks of other stores (`BlobWriter::push_chunk`).
+    pub fn hashes(&self) -> u64 {
+        self.state().hashes
+    }
+
+    /// For tests: the chunks that were linked by id (`BlobWriter::push_known`).
+    pub fn links(&self) -> u64 {
+        self.state().links
+    }
+
+    /// The first good chunk with this id in any blob.
+    fn good_chunk(state: &StoreState, id: &ChunkId) -> Option<Chunk> {
+        let mut chunks = state.blobs.values().flat_map(|blob| &blob.chunks);
+        chunks
+            .find(|chunk| chunk.fault.is_none() && chunk.id == *id)
+            .cloned()
+    }
+
     pub fn chunk_lens(&self, root: &Root) -> Vec<usize> {
         let state = self.state();
         let chunks = state.blobs[root].chunks.iter();
@@ -266,10 +293,10 @@ impl ChunkStore for MemStore {
     }
 
     fn read_chunk(&self, id: &ChunkId) -> Result<Bytes> {
-        let state = self.state();
-        let mut chunks = state.blobs.values().flat_map(|blob| &blob.chunks);
-        let same = |chunk: &&Chunk| chunk.fault.is_none() && chunk.id == *id;
-        Ok(chunks.find(same).ok_or(Error::Missing)?.bytes.clone())
+        let mut state = self.state();
+        let chunk = MemStore::good_chunk(&state, id).ok_or(Error::Missing)?;
+        state.chunk_reads += 1;
+        Ok(chunk.bytes)
     }
 
     /// The sum of the lengths of all chunks.
@@ -383,6 +410,7 @@ impl BlobWriter for Writer {
     }
 
     fn push_chunk(&mut self, id: &ChunkId, bytes: &[u8]) -> Result<()> {
+        self.store.state().hashes += 1;
         if bytes.is_empty() || chunk_id(bytes) != *id {
             return Err(Error::Damaged("a chunk with another hash".into()));
         }
@@ -394,6 +422,36 @@ impl BlobWriter for Writer {
             bytes,
             fault: None,
         });
+        Ok(())
+    }
+
+    /// A read in memory checks no hash: a chunk with a fault is not found.
+    fn local_len(&mut self, id: &ChunkId) -> Result<Option<u64>> {
+        let mut state = self.store.state();
+        let Some(chunk) = MemStore::good_chunk(&state, id) else {
+            return Ok(None);
+        };
+        state.chunk_reads += 1;
+        Ok(Some(chunk.bytes.len() as u64))
+    }
+
+    /// A new epoch since the begin stands for a collection: the chunk may be gone.
+    fn push_known(&mut self, id: &ChunkId, len: u64) -> Result<()> {
+        let gone = || Error::Unavailable("a chunk went away during the copy".into());
+        self.cut(true);
+        let own = self.chunks.iter().find(|chunk| chunk.id == *id).cloned();
+        let chunk = {
+            let mut state = self.store.state();
+            if state.epoch != self.epoch {
+                return Err(gone());
+            }
+            let chunk = own.or_else(|| MemStore::good_chunk(&state, id));
+            let chunk = chunk.filter(|chunk| chunk.bytes.len() as u64 == len);
+            let chunk = chunk.ok_or_else(gone)?;
+            state.links += 1;
+            chunk
+        };
+        self.chunks.push(chunk);
         Ok(())
     }
 
@@ -798,6 +856,59 @@ mod tests {
 
     fn key(name: &str) -> EntryKey {
         EntryKey::new(Namespace::parse("test").unwrap(), name.into()).unwrap()
+    }
+
+    /// A synced blob of three chunks of 4 bytes, and its root.
+    fn three_chunks(store: &MemStore) -> Root {
+        let mut writer = store.begin(Arc::new(FixedChunker(4))).unwrap();
+        writer.write(b"aaaabbbbcccc").unwrap();
+        let blob = writer.finish().unwrap();
+        store.sync().unwrap();
+        blob.root
+    }
+
+    #[test]
+    fn local_len_reads_and_push_known_links_with_no_hash() {
+        let store = MemStore::default();
+        let root = three_chunks(&store);
+        let ids = store.chunks(&root).unwrap();
+        let mut writer = store.begin(Arc::new(FixedChunker(4))).unwrap();
+        let counts = || (store.chunk_reads(), store.hashes(), store.links());
+        assert_eq!(writer.local_len(&ids[0]), Ok(Some(4)));
+        assert_eq!(counts(), (1, 0, 0), "one read, no hash");
+        writer.push_known(&ids[0], 4).unwrap();
+        assert_eq!(counts(), (1, 0, 1), "one link");
+        writer.push_chunk(&ids[1], b"bbbb").unwrap();
+        assert_eq!(counts(), (1, 1, 1), "one hash");
+        let blob = writer.finish().unwrap();
+        assert_eq!(blob.len, 8);
+    }
+
+    #[test]
+    fn local_len_does_not_find_a_lost_or_damaged_chunk() {
+        let store = MemStore::default();
+        let root = three_chunks(&store);
+        let ids = store.chunks(&root).unwrap();
+        store.lose_chunk(&root, 0);
+        store.damage_chunk(&root, 1);
+        let mut writer = store.begin(Arc::new(FixedChunker(4))).unwrap();
+        assert_eq!(writer.local_len(&ids[0]), Ok(None));
+        assert_eq!(writer.local_len(&ids[1]), Ok(None));
+        assert_eq!(writer.local_len(&ids[2]), Ok(Some(4)));
+        assert_eq!(store.chunk_reads(), 1, "only a found chunk counts");
+    }
+
+    #[test]
+    fn push_known_after_a_new_epoch_is_unavailable() {
+        let store = MemStore::default();
+        let root = three_chunks(&store);
+        let ids = store.chunks(&root).unwrap();
+        let mut writer = store.begin(Arc::new(FixedChunker(4))).unwrap();
+        assert_eq!(writer.local_len(&ids[0]), Ok(Some(4)));
+        store.reopen();
+        let linked = writer.push_known(&ids[0], 4);
+        assert!(matches!(linked, Err(Error::Unavailable(_))), "{linked:?}");
+        assert_eq!(store.links(), 0);
     }
 
     #[test]

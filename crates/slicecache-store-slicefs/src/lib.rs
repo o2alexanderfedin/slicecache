@@ -78,6 +78,23 @@ impl Handle {
         })
     }
 
+    /// A call that writes for a writer that linked chunks by id. A node put pins each link, and
+    /// the pin of a chunk that a collection removed is `Missing`. That is no fault of this
+    /// handle: the handle does not get stale, so the unsynced puts of its epoch stay. Each other
+    /// error follows the rule of [`write`](Self::write).
+    fn write_links<T>(&self, call: impl FnOnce(&SliceFs) -> chunk_store::Result<T>) -> Result<T> {
+        call(&self.store).map_err(|e| match e {
+            chunk_store::Error::Missing(_) => {
+                Error::Unavailable("a chunk went away during the copy".into())
+            }
+            e => {
+                let e = error(e);
+                self.make_stale(&e);
+                e
+            }
+        })
+    }
+
     fn make_stale(&self, reason: &Error) {
         let mut stale = self.stale.lock().unwrap();
         stale.get_or_insert_with(|| reason.clone());
@@ -234,6 +251,7 @@ impl ChunkStore for SliceStore {
             chunker,
             uncut: Vec::new(),
             file: FileWriter::new(),
+            linked: false,
         }))
     }
 
@@ -379,6 +397,20 @@ struct Writer {
     uncut: Vec<u8>,
     /// The manifest of the chunks so far.
     file: FileWriter,
+    /// True after the first chunk that was linked by id.
+    linked: bool,
+}
+
+/// A write of the manifest of a writer through its handle: see [`Handle::write_links`].
+fn write<T>(
+    handle: &Handle,
+    linked: bool,
+    call: impl FnOnce(&SliceFs) -> chunk_store::Result<T>,
+) -> Result<T> {
+    match linked {
+        true => handle.write_links(call),
+        false => handle.write(call),
+    }
 }
 
 impl Writer {
@@ -392,7 +424,7 @@ impl Writer {
             let len = self.chunker.first_len(&self.uncut[start..end]);
             let chunk = &self.uncut[start..start + len];
             let file = &mut self.file;
-            self.handle.write(|store| {
+            write(&self.handle, self.linked, |store| {
                 let id = store.put(chunk)?;
                 file.push_chunk(store, id, len as u64)
             })?;
@@ -423,17 +455,41 @@ impl BlobWriter for Writer {
         }
         self.cut(true)?;
         let file = &mut self.file;
-        self.handle.write(|store| {
+        write(&self.handle, self.linked, |store| {
             let id = store.put(bytes)?;
             file.push_chunk(store, id, bytes.len() as u64)
+        })
+    }
+
+    /// One read through the handle of this writer: SliceFS checks the hash of what it reads.
+    /// Each error means "fetch it". The read does not go through [`Handle::write`], so a
+    /// failed read makes no handle stale.
+    fn local_len(&mut self, id: &ChunkId) -> Result<Option<u64>> {
+        let read = self.handle.store.read(&ObjectId(id.0));
+        Ok(read.ok().map(|bytes| bytes.len() as u64))
+    }
+
+    /// A link with `FileWriter::push_chunk`: no hash and no put. The node put that holds the
+    /// link pins the chunk, so a collection keeps it from then on.
+    fn push_known(&mut self, id: &ChunkId, len: u64) -> Result<()> {
+        self.cut(true)?;
+        self.linked = true;
+        let file = &mut self.file;
+        write(&self.handle, true, |store| {
+            file.push_chunk(store, ObjectId(id.0), len)
         })
     }
 
     fn finish(mut self: Box<Self>) -> Result<Blob> {
         self.cut(true)?;
         let len = self.file.len();
-        let Writer { handle, file, .. } = *self;
-        let root = handle.write(|store| file.finish(store))?;
+        let Writer {
+            handle,
+            file,
+            linked,
+            ..
+        } = *self;
+        let root = write(&handle, linked, |store| file.finish(store))?;
         Ok(Blob {
             root: Root(root.0),
             len,
