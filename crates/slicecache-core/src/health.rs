@@ -4,11 +4,14 @@
 //!   average time of the recent answers of that peer, between a floor and a ceiling. A peer
 //!   with no recent answer gets the ceiling ([`FIND_WAIT`], [`FETCH_CEILING`]). A slow answer
 //!   that comes before its deadline is no fault, and it makes the next deadline longer.
-//! - Breaker. After [`FAULTS_TO_SKIP`] faults in a row a peer is skipped: no get asks it for
-//!   [`REST`]. Then one get tests it (a probe). A good probe ends the skip; a fault in the
-//!   probe skips the peer again for twice as long, up to [`REST_CAP`]. A success of the peer
-//!   in a get sets the count back to 0. [`Error::Missing`] is never a fault: the peer has just
-//!   removed the entry, and is as fast as before.
+//! - Breaker. After [`FAULTS_TO_SKIP`] faults in a row of one part of a get ([`Part`]) a peer
+//!   is skipped: no get asks it for [`REST`]. Then one get tests it (a probe). A good probe
+//!   ends the skip; a fault in the probe skips the peer again for twice as long, up to
+//!   [`REST_CAP`]. A success of the peer sets the count back to 0: a find answer sets the
+//!   count of find faults back, and only a copy that ended well sets the count of copy faults
+//!   back. Most finds of a build get "nothing", so a peer whose copies fail is skipped also
+//!   when such answers come between the copies. [`Error::Missing`] is never a fault: the peer
+//!   has just removed the entry, and is as fast as before.
 //!
 //! So a frozen peer costs a get at most its deadline, at most 3 times in a row, and then
 //! nothing until its skip ends. The part has no clock: each call gets the time of the
@@ -41,6 +44,15 @@ pub(crate) const MULTIPLIER: u32 = 4;
 /// closed, so the next ask can need a new dial. This crate cannot use the net crate, so a
 /// change of one value must change the other.
 pub(crate) const STALE: Duration = Duration::from_secs(15 * 60);
+
+/// The part of a get in which a peer did well or failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// The find: does the peer have the entry?
+    Find,
+    /// The copy of the entry: the fetches of its chunks.
+    Copy,
+}
 
 /// What a get does with a peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,8 +113,12 @@ impl Average {
 struct Health {
     find: Option<Average>,
     fetch: Option<Average>,
-    /// The faults since the last success.
-    faults: u32,
+    /// The find faults since the last find answer.
+    find_faults: u32,
+    /// The copy faults since the last copy that ended well.
+    copy_faults: u32,
+    /// A copy fault began the skip, or came in it. Then only a copy that ends well ends it.
+    copy_skip: bool,
     /// The skips since the last success; 0 when the peer is not skipped.
     trips: u32,
     /// The end of the skip.
@@ -112,12 +128,15 @@ struct Health {
 }
 
 impl Health {
-    /// Skip the peer, for longer after each trip with no success between.
-    fn trip(&mut self, now: Duration) {
+    /// Skip the peer because of a fault in `part`, for longer after each trip with no success
+    /// between.
+    fn trip(&mut self, part: Part, now: Duration) {
         self.trips += 1;
         let doublings = (self.trips - 1).min(16);
         self.skip_until = now + (REST * (1 << doublings)).min(REST_CAP);
-        self.faults = 0;
+        self.find_faults = 0;
+        self.copy_faults = 0;
+        self.copy_skip |= part == Part::Copy;
         self.probing = false;
     }
 }
@@ -159,45 +178,69 @@ impl PeerHealth {
         })
     }
 
-    /// `peer` did its part in a get: its find took `took`, and it said that it has nothing, or
-    /// the copy from it ended well. This sets its fault count back to 0 and ends a skip.
+    /// The copy from `peer` ended well, and its find took `took`. This sets both fault counts
+    /// back to 0 and ends a skip.
     pub(crate) fn found(&self, peer: &PeerId, took: Duration, now: Duration) {
         self.with(peer, |health| {
             Average::add(&mut health.find, took, now);
-            health.faults = 0;
+            health.find_faults = 0;
+            health.copy_faults = 0;
             health.trips = 0;
+            health.copy_skip = false;
             health.probing = false;
         })
     }
 
     /// One fetch of chunks from `peer` took `took`. This is only a sample of the time: a peer
     /// that sends the first batch of each copy and then stops must still be skipped, so only
-    /// [`found`](Self::found) sets the fault count back.
+    /// [`found`](Self::found) sets the count of copy faults back.
     pub(crate) fn fetched(&self, peer: &PeerId, took: Duration, now: Duration) {
         self.with(peer, |health| Average::add(&mut health.fetch, took, now))
     }
 
-    /// `peer` did not answer in time, or answered with `why`. True when this fault starts a
-    /// skip. [`Error::Missing`] is no fault. A fault in a probe starts the next, longer skip at
-    /// once. A fault of a peer that is skipped (a get asked it before the skip began) changes
-    /// nothing, so many gets at the same time do not make the skip longer.
-    pub(crate) fn fault(&self, peer: &PeerId, why: &Error, now: Duration) -> bool {
+    /// `peer` said in `took` that it does not have the entry. That is a good find: it sets the
+    /// count of find faults back to 0. It tells nothing about copies, so the count of copy
+    /// faults stays, and a skip that a copy fault began goes on. True when the answer ends the
+    /// part of the peer in a probe; when false, the get must end its probe with
+    /// [`probe_ended`](Self::probe_ended).
+    pub(crate) fn nothing(&self, peer: &PeerId, took: Duration, now: Duration) -> bool {
+        self.with(peer, |health| {
+            Average::add(&mut health.find, took, now);
+            health.find_faults = 0;
+            if health.copy_skip {
+                return false;
+            }
+            health.trips = 0;
+            health.probing = false;
+            true
+        })
+    }
+
+    /// `peer` did not answer in time, or answered with `why`, in `part` of a get. True when
+    /// this fault starts a skip. [`Error::Missing`] is no fault. A fault in a probe starts the
+    /// next, longer skip at once. A fault of a peer that is skipped (a get asked it before the
+    /// skip began) changes nothing, so many gets at the same time do not make the skip longer.
+    pub(crate) fn fault(&self, peer: &PeerId, part: Part, why: &Error, now: Duration) -> bool {
         if matches!(why, Error::Missing) {
             return false;
         }
         self.with(peer, |health| {
             if health.probing {
-                health.trip(now);
+                health.trip(part, now);
                 return true;
             }
             if health.trips > 0 {
                 return false;
             }
-            health.faults += 1;
-            if health.faults < FAULTS_TO_SKIP {
+            let faults = match part {
+                Part::Find => &mut health.find_faults,
+                Part::Copy => &mut health.copy_faults,
+            };
+            *faults += 1;
+            if *faults < FAULTS_TO_SKIP {
                 return false;
             }
-            health.trip(now);
+            health.trip(part, now);
             true
         })
     }
@@ -227,9 +270,9 @@ mod tests {
 
     /// Three faults of `p` at `now`; the third one starts a skip.
     fn trip(health: &PeerHealth, p: &PeerId, now: Duration) {
-        assert!(!health.fault(p, &broken(), now));
-        assert!(!health.fault(p, &broken(), now));
-        assert!(health.fault(p, &broken(), now));
+        assert!(!health.fault(p, Part::Find, &broken(), now));
+        assert!(!health.fault(p, Part::Find, &broken(), now));
+        assert!(health.fault(p, Part::Find, &broken(), now));
     }
 
     #[test]
@@ -299,10 +342,10 @@ mod tests {
     #[test]
     fn three_faults_in_a_row_skip_the_peer_for_rest() {
         let (health, p, now) = (PeerHealth::default(), peer("a"), 5 * SECOND);
-        assert!(!health.fault(&p, &broken(), now));
-        assert!(!health.fault(&p, &broken(), now));
+        assert!(!health.fault(&p, Part::Find, &broken(), now));
+        assert!(!health.fault(&p, Part::Find, &broken(), now));
         assert_eq!(health.admit(&p, now), Admit::Ask);
-        assert!(health.fault(&p, &broken(), now));
+        assert!(health.fault(&p, Part::Find, &broken(), now));
         assert_eq!(health.admit(&p, now), Admit::Skip);
         assert_eq!(health.admit(&p, now + REST - MS), Admit::Skip);
         assert_eq!(health.admit(&p, now + REST), Admit::Probe);
@@ -318,11 +361,11 @@ mod tests {
     #[test]
     fn a_success_resets_the_count() {
         let (health, p, now) = (PeerHealth::default(), peer("a"), Duration::ZERO);
-        health.fault(&p, &broken(), now);
-        health.fault(&p, &broken(), now);
+        health.fault(&p, Part::Find, &broken(), now);
+        health.fault(&p, Part::Find, &broken(), now);
         health.found(&p, MS, now);
-        assert!(!health.fault(&p, &broken(), now));
-        assert!(!health.fault(&p, &broken(), now));
+        assert!(!health.fault(&p, Part::Find, &broken(), now));
+        assert!(!health.fault(&p, Part::Find, &broken(), now));
         assert_eq!(health.admit(&p, now), Admit::Ask);
     }
 
@@ -331,12 +374,49 @@ mod tests {
         // A peer that answers the first batch of each copy and then freezes must not stay in
         // use for ever.
         let (health, p, now) = (PeerHealth::default(), peer("a"), Duration::ZERO);
-        health.fault(&p, &broken(), now);
+        health.fault(&p, Part::Copy, &broken(), now);
         health.fetched(&p, MS, now);
-        health.fault(&p, &broken(), now);
+        health.fault(&p, Part::Copy, &broken(), now);
         health.fetched(&p, MS, now);
-        assert!(health.fault(&p, &broken(), now));
+        assert!(health.fault(&p, Part::Copy, &broken(), now));
         assert_eq!(health.admit(&p, now), Admit::Skip);
+    }
+
+    #[test]
+    fn a_nothing_answer_does_not_reset_the_copy_faults() {
+        // Most finds of a build get "nothing". A peer that answers them but whose copies fail
+        // must still be skipped.
+        let (health, p, now) = (PeerHealth::default(), peer("a"), Duration::ZERO);
+        assert!(!health.fault(&p, Part::Copy, &broken(), now));
+        health.nothing(&p, MS, now);
+        assert!(!health.fault(&p, Part::Copy, &broken(), now));
+        health.nothing(&p, MS, now);
+        assert!(health.fault(&p, Part::Copy, &broken(), now));
+        assert_eq!(health.admit(&p, now), Admit::Skip);
+        // A probe that gets "nothing" did not test a copy: the skip goes on, and the next get
+        // tests the peer.
+        assert_eq!(health.admit(&p, REST), Admit::Probe);
+        assert!(!health.nothing(&p, MS, REST));
+        health.probe_ended(&p);
+        assert_eq!(health.admit(&p, REST), Admit::Probe);
+        // A copy that ends well ends the skip.
+        health.found(&p, MS, REST);
+        assert_eq!(health.admit(&p, REST), Admit::Ask);
+    }
+
+    #[test]
+    fn a_nothing_answer_resets_the_find_faults_and_ends_their_skip() {
+        let (health, p, now) = (PeerHealth::default(), peer("a"), Duration::ZERO);
+        health.fault(&p, Part::Find, &broken(), now);
+        health.fault(&p, Part::Find, &broken(), now);
+        assert!(health.nothing(&p, MS, now));
+        assert!(!health.fault(&p, Part::Find, &broken(), now));
+        assert!(!health.fault(&p, Part::Find, &broken(), now));
+        assert_eq!(health.admit(&p, now), Admit::Ask);
+        assert!(health.fault(&p, Part::Find, &broken(), now));
+        assert_eq!(health.admit(&p, REST), Admit::Probe);
+        assert!(health.nothing(&p, MS, REST));
+        assert_eq!(health.admit(&p, REST), Admit::Ask);
     }
 
     #[test]
@@ -349,7 +429,7 @@ mod tests {
             assert_eq!(health.admit(&p, now + skip - MS), Admit::Skip, "skip {n}");
             now += skip;
             assert_eq!(health.admit(&p, now), Admit::Probe, "skip {n}");
-            assert!(health.fault(&p, &broken(), now), "skip {n}");
+            assert!(health.fault(&p, Part::Find, &broken(), now), "skip {n}");
         }
         assert_eq!(REST_CAP, Duration::from_secs(600));
     }
@@ -359,7 +439,7 @@ mod tests {
         let (health, p) = (PeerHealth::default(), peer("a"));
         trip(&health, &p, Duration::ZERO);
         assert_eq!(health.admit(&p, REST), Admit::Probe);
-        assert!(health.fault(&p, &broken(), REST));
+        assert!(health.fault(&p, Part::Find, &broken(), REST));
         let now = 3 * REST;
         assert_eq!(health.admit(&p, now), Admit::Probe);
         health.found(&p, MS, now);
@@ -387,10 +467,10 @@ mod tests {
         let (health, p) = (PeerHealth::default(), peer("a"));
         trip(&health, &p, Duration::ZERO);
         for _ in 0..5 {
-            assert!(!health.fault(&p, &broken(), SECOND));
+            assert!(!health.fault(&p, Part::Find, &broken(), SECOND));
         }
         assert_eq!(health.admit(&p, REST), Admit::Probe);
-        assert!(health.fault(&p, &broken(), REST));
+        assert!(health.fault(&p, Part::Find, &broken(), REST));
         assert_eq!(health.admit(&p, 3 * REST - MS), Admit::Skip);
         assert_eq!(health.admit(&p, 3 * REST), Admit::Probe);
     }
@@ -399,12 +479,12 @@ mod tests {
     fn missing_is_no_fault() {
         let (health, p, now) = (PeerHealth::default(), peer("a"), Duration::ZERO);
         for _ in 0..5 {
-            assert!(!health.fault(&p, &Error::Missing, now));
+            assert!(!health.fault(&p, Part::Find, &Error::Missing, now));
         }
         assert_eq!(health.admit(&p, now), Admit::Ask);
         trip(&health, &p, now);
         assert_eq!(health.admit(&p, REST), Admit::Probe);
-        assert!(!health.fault(&p, &Error::Missing, REST));
+        assert!(!health.fault(&p, Part::Find, &Error::Missing, REST));
         assert_eq!(health.admit(&p, REST), Admit::Skip, "the probe still runs");
     }
 }

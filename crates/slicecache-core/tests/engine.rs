@@ -1487,6 +1487,32 @@ async fn peer_health_a_success_resets_the_count() {
     s.engine.settled().await;
 }
 
+/// Most finds of a build get "nothing". A peer that answers them but whose fetches never
+/// answer is skipped after 3 such copies, also with "nothing" answers between them.
+#[tokio::test]
+async fn peer_health_nothing_answers_do_not_hide_copies_that_fail() {
+    let (s, a) = (setup(), setup());
+    a.put(&key("key"), b"bytes").await;
+    let frozen = Arc::new(ScriptedPeer::new(&a, &s.clock).fetches(vec![], Act::Freeze));
+    s.connect("peer", frozen.clone());
+    let peer = peer_id("peer");
+    for n in 1..=3 {
+        assert_eq!(s.get(&key("other")).await, None);
+        let wait = async {
+            let asked = unless_hung(frozen.frozen.notified()).await;
+            asked.expect("no fetch");
+            s.clock.pending(2).await; // the deadline of the fetch and that of the get
+            s.clock.advance(FETCH_CEILING);
+        };
+        assert_eq!(get_while(&s, wait).await, None);
+        assert_eq!(s.transport.finds_of(&peer), 2 * n);
+    }
+    let got = unless_hung(s.get(&key("key"))).await;
+    assert_eq!(got.expect("the get waits for a fetch of the peer"), None);
+    assert_eq!(s.transport.finds_of(&peer), 6);
+    assert_eq!(peer_counts(&s.stats().await), (3, 0, 1, 0));
+}
+
 /// B7: after the skip one get tests the peer; a fault there skips it again for twice as long.
 #[tokio::test]
 async fn peer_health_after_the_skip_one_get_tests_the_peer() {

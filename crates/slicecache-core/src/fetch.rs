@@ -2,7 +2,7 @@
 
 use crate::commit::Origin;
 use crate::engine::{Engine, Tally, add, blocking, fault, reach};
-use crate::health::Admit;
+use crate::health::{Admit, Part};
 use crate::room::{Held, Room};
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -225,7 +225,7 @@ impl Engine {
                 }
                 Err((copy, Fault::Peer(why))) => {
                     failed |= !matches!(why, PeerFault::Answer(Error::Missing));
-                    asked.fault(&peer, why);
+                    asked.fault(&peer, Part::Copy, why);
                     left = copy;
                 }
                 Err((_, Fault::Here(e))) => return Err(e),
@@ -398,7 +398,7 @@ impl Engine {
     /// Count a fault of `peer`, and tell its health. After 3 faults in a row the peer is
     /// skipped. [`Error::Missing`] is no fault: the peer has just removed the entry, and is as
     /// fast as before.
-    fn charge(&self, peer: &PeerId, why: PeerFault) {
+    fn charge(&self, peer: &PeerId, part: Part, why: PeerFault) {
         let late = Error::Unavailable("no answer in time".into());
         let error = match &why {
             PeerFault::Answer(Error::Missing) => return,
@@ -411,7 +411,7 @@ impl Engine {
                 e
             }
         };
-        if self.health.fault(peer, error, self.parts.clock.now()) {
+        if self.health.fault(peer, part, error, self.parts.clock.now()) {
             tracing::warn!("the peer {} is skipped for a while: {why}", peer.0);
         } else {
             tracing::debug!("a fault of the peer {}: {why}", peer.0);
@@ -446,7 +446,8 @@ struct Asked<'a> {
 
 impl Asked<'_> {
     /// The offer of a find answer, with the peer and the time of the find. An answer with no
-    /// offer is the result of the find.
+    /// offer is the result of the find. It is a good find, but it does not end a skip that copy
+    /// faults began: then the probe has no result yet.
     fn answer(
         &mut self,
         (found, took, peer): (
@@ -459,30 +460,32 @@ impl Asked<'_> {
         match found.and_then(|found| found.map_err(PeerFault::Answer)) {
             Ok(Some(offer)) => Some((peer, offer, took)),
             Ok(None) => {
-                self.ok(&peer, took);
+                let now = self.engine.parts.clock.now();
+                if self.engine.health.nothing(&peer, took, now) {
+                    self.probes.retain(|probe| *probe != peer);
+                }
                 None
             }
             Err(why) => {
-                self.fault(&peer, why);
+                self.fault(&peer, Part::Find, why);
                 None
             }
         }
     }
 
-    /// `peer` did its part: it said that it has nothing, or its copy ended well. Its find took
-    /// `took`.
+    /// The copy from `peer` ended well. Its find took `took`.
     fn ok(&mut self, peer: &PeerId, took: Duration) {
         self.probes.retain(|probe| probe != peer);
         let now = self.engine.parts.clock.now();
         self.engine.health.found(peer, took, now);
     }
 
-    fn fault(&mut self, peer: &PeerId, why: PeerFault) {
+    fn fault(&mut self, peer: &PeerId, part: Part, why: PeerFault) {
         // `Missing` is no result of the probe.
         if !matches!(why, PeerFault::Answer(Error::Missing)) {
             self.probes.retain(|probe| probe != peer);
         }
-        self.engine.charge(peer, why);
+        self.engine.charge(peer, part, why);
     }
 }
 
@@ -490,7 +493,7 @@ impl Drop for Asked<'_> {
     fn drop(&mut self) {
         if let Some(peer) = self.copying.take() {
             let why = Error::Unavailable("a copy did not end".into());
-            self.fault(&peer, PeerFault::Answer(why));
+            self.fault(&peer, Part::Copy, PeerFault::Answer(why));
         }
         for peer in self.probes.drain(..) {
             self.engine.health.probe_ended(&peer);
