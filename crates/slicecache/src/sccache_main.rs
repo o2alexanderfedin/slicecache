@@ -49,11 +49,12 @@ const OLD_SERVER: &str = "SLICECACHE_OLD_SERVER_SOCKET";
 /// sync of its data, so no entry points to data that is not on the disk.
 const END_OF_SERVER: Duration = Duration::from_secs(2);
 
-/// The longest time that `--stop-server` waits for the end of the server. The server ends at
-/// most [`END_OF_SERVER`] after its stop, but a process whose disk does not answer can live a
-/// little longer: a thread in a sync ends only when the sync returns. When the wait gives up,
+/// The longest time that `--stop-server` takes, from the start of the program: the stop must
+/// take 5 s at most, and the start of the program and its exit take a little time too. The
+/// server ends about [`END_OF_SERVER`] after its stop, but a process whose disk does not answer
+/// can live longer: a thread in a sync ends only when the sync returns. When the wait gives up,
 /// the next server takes the store as soon as it is free (late_cache.rs).
-const END_LIMIT: Duration = Duration::from_secs(5);
+const END_LIMIT: Duration = Duration::from_millis(4500);
 
 /// After this time the wait for the end of the server says that it waits.
 const TELL_AFTER: Duration = Duration::from_secs(1);
@@ -62,6 +63,7 @@ const TELL_AFTER: Duration = Duration::from_secs(1);
 const WAITING: &str = "slicecache: waiting for the old cache server to end";
 
 pub fn sccache_main() {
+    let start = Instant::now(); // the time limit of `--stop-server` counts from here
     // Before the environment changes: a basedir of the user switches the C/C++ rule off, and
     // sccache removes PWD from the environment of a compile.
     let user_basedirs = std::env::var_os("SCCACHE_BASEDIRS").is_some();
@@ -79,7 +81,7 @@ pub fn sccache_main() {
     let old_server = std::env::var_os(OLD_SERVER).map(PathBuf::from);
     if old_server.is_none() && std::env::args_os().skip(1).eq(["--stop-server"]) {
         stop_old_server();
-        stop_and_wait_for_the_end();
+        stop_and_wait_for_the_end(start);
     }
     let socket = usable(old_server.unwrap_or_else(server_socket));
     let shares = config.is_some_and(|config| config.network.is_some());
@@ -239,8 +241,7 @@ fn stop_old_server() {
 /// are misses, and are not stored. A second run of this program sends the stop, so sccache gives
 /// its output and its exit code as before. The wait comes also when that run fails. Returns
 /// without a stop when no server runs: then sccache says so.
-fn stop_and_wait_for_the_end() {
-    let start = Instant::now();
+fn stop_and_wait_for_the_end(start: Instant) {
     let Ok(config) = config::from_environment() else {
         return;
     };
@@ -256,14 +257,29 @@ fn stop_and_wait_for_the_end() {
     let stop = std::process::Command::new(program)
         .arg("--stop-server")
         .env(OLD_SERVER, &socket)
-        .status();
-    let Ok(status) = stop else {
+        .spawn();
+    let Ok(mut stop) = stop else {
         return;
+    };
+    // The run that sends the stop waits for the reply of the server, which a busy server can
+    // give late: it has the same time limit.
+    let code = loop {
+        match stop.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(1),
+            Ok(None) if start.elapsed() < END_LIMIT => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = stop.kill();
+                let _ = stop.wait();
+                break 1;
+            }
+        }
     };
     // Also after a failed run: the server can have the stop and go on to its end when its
     // reply cannot be read, for example the reply of a server of another release.
     wait_for_the_end(pid, &config.store, start);
-    std::process::exit(status.code().unwrap_or(1));
+    std::process::exit(code);
 }
 
 /// The process that listens on `socket`. The kernel gives the peer of a connection.
@@ -291,7 +307,7 @@ fn wait_for_the_end(pid: Pid, store: &Path, start: Instant) {
             eprintln!(
                 "slicecache: the old cache server did not end in {} s; the next server takes \
                  the store when it is free",
-                END_LIMIT.as_secs()
+                END_LIMIT.as_secs_f32()
             );
             return;
         }

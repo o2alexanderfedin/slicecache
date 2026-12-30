@@ -174,8 +174,17 @@ fn a_store_that_slicecache_daemon_has_does_not_stop_a_compile() {
 struct FakeServer {
     socket: std::path::PathBuf,
     done: Arc<AtomicBool>,
-    /// It gives the time at which the server gave back the store, if it did.
-    thread: std::thread::JoinHandle<Option<Instant>>,
+    /// It gives the times of the first connection and of the end, if they came.
+    thread: std::thread::JoinHandle<Times>,
+}
+
+/// What a [`FakeServer`] saw.
+struct Times {
+    /// The first connection: the stop run asks for the process on the socket just after its
+    /// start.
+    first: Option<Instant>,
+    /// The time at which the server gave back the store.
+    released: Option<Instant>,
 }
 
 impl FakeServer {
@@ -195,10 +204,13 @@ impl FakeServer {
             let done = done.clone();
             std::thread::spawn(move || {
                 let (mut connections, mut stop_at, mut lock) = (0, None, Some(lock));
-                let mut released = None;
+                let (mut first, mut released) = (None, None);
                 while !done.load(SeqCst) {
                     if listener.accept().is_ok() {
                         connections += 1;
+                        if connections == 1 {
+                            first = Some(Instant::now());
+                        }
                         if connections == 2 {
                             stop_at = Some(Instant::now());
                         }
@@ -211,7 +223,7 @@ impl FakeServer {
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                released
+                Times { first, released }
             })
         };
         FakeServer {
@@ -221,12 +233,12 @@ impl FakeServer {
         }
     }
 
-    /// End the server now. It gives the time at which it gave back the store, if it did.
-    fn end(self) -> Option<Instant> {
+    /// End the server now. It gives what it saw.
+    fn end(self) -> Times {
         self.done.store(true, SeqCst);
-        let released = self.thread.join().unwrap();
+        let times = self.thread.join().unwrap();
         std::fs::remove_file(&self.socket).unwrap();
-        released
+        times
     }
 }
 
@@ -239,7 +251,7 @@ fn a_failed_stop_run_still_waits_for_the_end_of_the_server() {
     let server = FakeServer::start(&cache, Duration::from_secs(2));
     let stopped = cache.sccache(&["--stop-server"]);
     let returned = Instant::now();
-    let released = server.end();
+    let released = server.end().released;
     let stderr = String::from_utf8_lossy(&stopped.stderr);
     assert!(!stopped.status.success(), "{stderr}");
     let released = released.expect("the stop returned before the end of the server");
@@ -251,24 +263,29 @@ fn a_failed_stop_run_still_waits_for_the_end_of_the_server() {
 }
 
 /// A server whose end takes longer, for example because its disk does not answer: the stop
-/// gives up after 5 s and says so. The next server takes the store when it is free.
+/// gives up 4.5 s after the start of the program, so the whole stop takes 5 s at most, and says
+/// so. The next server takes the store when it is free.
+///
+/// The time counts from the first connection of the stop run, a few milliseconds after its
+/// start: the start of a program in this test (nice 15) took 2.1 to 2.9 s at load 25, because
+/// other processes had the CPU. From a shell the start of this program took 0.02 to 0.04 s.
 #[test]
 fn the_stop_waits_at_most_5_s_for_the_end_of_the_server() {
     let cache = CppSandbox::new();
     let server = FakeServer::start(&cache, Duration::from_secs(20));
-    let start = Instant::now();
     let stopped = cache.sccache(&["--stop-server"]);
-    let took = start.elapsed();
-    let released = server.end();
+    let returned = Instant::now();
+    let times = server.end();
     let stderr = String::from_utf8_lossy(&stopped.stderr);
-    assert!(released.is_none(), "the stop waited 20 s: {stderr}");
-    assert!(took >= Duration::from_secs(5), "{took:?}: {stderr}");
-    assert!(took < Duration::from_secs(12), "{took:?}: {stderr}");
+    assert!(times.released.is_none(), "the stop waited 20 s: {stderr}");
+    let took = returned - times.first.expect("the stop run found the server");
+    assert!(took >= Duration::from_millis(4400), "{took:?}: {stderr}");
+    assert!(took <= Duration::from_secs(5), "{took:?}: {stderr}");
     assert!(
         stderr.contains("waiting for the old cache server to end"),
         "{stderr}"
     );
-    assert!(stderr.contains("did not end in 5 s"), "{stderr}");
+    assert!(stderr.contains("did not end in 4.5 s"), "{stderr}");
 }
 
 #[test]
