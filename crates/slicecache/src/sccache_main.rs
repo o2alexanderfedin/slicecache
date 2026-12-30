@@ -195,7 +195,8 @@ fn stop_old_server() {
 /// lock of the store until then. On a busy disk this took minutes, and a server that a build
 /// started in that time had no store: all compiles of the build were misses, and none was
 /// stored. A second run of this program sends the stop, so sccache gives its output and its
-/// exit code as before. Returns without a stop when no server runs: then sccache says so.
+/// exit code as before. The wait comes also when that run fails. Returns without a stop when no
+/// server runs: then sccache says so.
 fn stop_and_wait_for_the_end() {
     let Ok(config) = config::from_environment() else {
         return;
@@ -216,9 +217,9 @@ fn stop_and_wait_for_the_end() {
     let Ok(status) = stop else {
         return;
     };
-    if status.success() {
-        wait_for_the_end(pid, &config.store);
-    }
+    // Also after a failed run: the server can have the stop and go on to its end when its
+    // reply cannot be read, for example the reply of a server of another release.
+    wait_for_the_end(pid, &config.store);
     std::process::exit(status.code().unwrap_or(1));
 }
 

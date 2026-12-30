@@ -10,6 +10,8 @@ use common::cpp::{
 };
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 /// The number of C sources of the parallel build: 4 batches of `make -j4`.
@@ -161,6 +163,60 @@ fn a_store_that_slicecache_daemon_has_does_not_stop_a_compile() {
     assert!(cache.sccache(&["--stop-server"]).status.success());
     let took = start.elapsed();
     assert!(took < Duration::from_secs(20), "the stop took {took:?}");
+}
+
+/// The run that sends the stop can fail while the server goes on to its end, for example when
+/// the reply of a server of another release cannot be read. `--stop-server` must still wait
+/// until the server gives back the store. Here the test is the server: it holds the lock of the
+/// store and closes each connection with no reply.
+#[test]
+fn a_failed_stop_run_still_waits_for_the_end_of_the_server() {
+    use std::os::unix::fs::DirBuilderExt;
+    let cache = CppSandbox::new();
+    let socket = cache.server_socket();
+    for folder in [cache.store(), socket.parent().unwrap().to_owned()] {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700).create(folder).unwrap();
+    }
+    let lock = std::fs::File::create(cache.store().join("daemon.lock")).unwrap();
+    lock.lock().unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let server = {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            // The first connection only finds the server; the second one sends the stop.
+            let (mut connections, mut stop_at, mut lock) = (0, None, Some(lock));
+            let mut released = None;
+            while !done.load(SeqCst) {
+                if listener.accept().is_ok() {
+                    connections += 1;
+                    if connections == 2 {
+                        stop_at = Some(Instant::now());
+                    }
+                }
+                // The end of the server comes 2 s after the stop.
+                if stop_at.is_some_and(|at| at.elapsed() > Duration::from_secs(2))
+                    && let Some(lock) = lock.take()
+                {
+                    common::give_back(lock).unwrap();
+                    released = Some(Instant::now());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            released
+        })
+    };
+    let stopped = cache.sccache(&["--stop-server"]);
+    let returned = Instant::now();
+    done.store(true, SeqCst);
+    let released = server.join().unwrap();
+    std::fs::remove_file(&socket).unwrap();
+    let stderr = String::from_utf8_lossy(&stopped.stderr);
+    assert!(!stopped.status.success(), "{stderr}");
+    let released = released.expect("the stop returned before the end of the server");
+    assert!(returned >= released, "{stderr}");
 }
 
 #[test]
