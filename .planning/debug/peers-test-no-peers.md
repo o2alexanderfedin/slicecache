@@ -2,7 +2,7 @@
 status: awaiting_human_verify
 trigger: "cargo test --workspace --locked failed once in crates/slicecache/tests/peers.rs a_lazy_put_goes_to_the_peers_before_its_sync: daemon a showed peers: 0 after 61 s with zero bytes sent and received. It passed 16 times after that. Logs were not kept then (c92b8c5 keeps them now). Unproven hypothesis: free_port() probes 127.0.0.1 and gives the port back; the daemon binds 0.0.0.0 later, and another process can take the port in the gap; then the daemon logs 'this machine shares nothing with others'."
 created: 2026-12-30T09:37:00Z
-updated: 2026-12-30T10:45:00Z
+updated: 2026-12-30T11:40:00Z
 ---
 
 ## Current Focus
@@ -11,7 +11,7 @@ bug_class: "Bohrbug with a concurrency trigger (a child process that starts duri
 hypothesis: "confirmed - two causes of the signature; see reasoning_checkpoint"
 test: "done: regression test red/green, forced cross-process collision red/green, full workspace tests, clippy, fmt"
 expecting: "the owner confirms that the peers tests no longer wait 60 s for a peer"
-next_action: "owner: confirm in normal work; then archive the session. Separate: cpp_faults a_paused_peer_holds_a_compile_for_a_short_time (see verification, signal 4) needs its own session"
+next_action: "owner: confirm in normal work; then archive the session. Open, not in this session: cpp_faults a_paused_peer_holds_a_compile_for_a_short_time and sccache a_server_waits_for_the_store_of_one_that_ends under load (see verification, signal 4)"
 
 reasoning_checkpoint:
   hypothesis: "free_port() bound TCP+UDP 127.0.0.1:p to probe it; a process that another test thread started during the probe kept a copy of the UDP socket (until exec, or for its life when FD_CLOEXEC was not set yet); the daemon that got p failed its QUIC bind on 0.0.0.0:p with EADDRINUSE and ran with no network, so peers stayed 0 with no traffic. Second path: two test processes at the same time with overlapping pid*1009 windows give the same p to two daemons"
@@ -101,7 +101,7 @@ started: seen on feature/phase-14-peer-fetch-path
   implication: "the probe socket is the holder; a probe that binds no socket to p cannot leave one"
 
 - timestamp: 2026-12-30T10:13:00Z
-  checked: "scripts/collide.sh: two copies of the peers test binary, released at the same moment, with process IDs 333 apart (pid*1009 mod 12000 windows 3 ports apart); 3 rounds with the binary of fix 1 only (91a9ede), 3 rounds with fix 2 (849c2e7)"
+  checked: "scripts/collide.sh: two copies of the peers test binary, released at the same moment, with process IDs 333 apart (pid*1009 mod 12000 windows 3 ports apart); 3 rounds with the binary of fix 1 only (93ed461), 3 rounds with fix 2 (21001a4)"
   found: "fix 1 only: 3 of 3 rounds fail in both copies (4 tests each, a_lazy_put_goes_to_the_peers_before_its_sync among them at peers.rs:27 with bytes_received 0 and bytes_sent 0; daemon logs: 'shares nothing with others ... AddrInUse'). Fix 2: 3 of 3 rounds pass in both copies (7 of 7 tests)"
   implication: "the cross-process path is real and gives the same signature; the port lock closes it"
 
@@ -109,6 +109,21 @@ started: seen on feature/phase-14-peer-fetch-path
   checked: "the first form of the regression test bound UDP 0.0.0.0 on about 3000 ports of 20000-31999 with no port lock while it started processes"
   found: "such a check socket can leak in the same way and hold a port that another test process probes and gives to a daemon"
   implication: "the test now checks 32000-32767 (free_port never gives them; the system gives 32768 and up), with lock_port around the probe and the check. Old probe: 5 of 5 red (7-16 held of 767); new probe: 10 of 10 green, and 5 of 5 with two copies at once"
+
+- timestamp: 2026-12-30T11:05:00Z
+  checked: "mixed stress on the fixed ports (stress3: 2 rounds of peers x2 + cpp_faults + sccache; stress4: A/B base f5bfc7a vs final, 3 rounds; load 60-190 from other sessions)"
+  found: "a_daemon_goes_on_when_its_peer_is_killed_and_finds_it_again failed 3 of 7 final runs (0 of 3 base runs, not a significant split) at peers.rs:141 'Option::unwrap() on a None value': b missed 'one' after the kill of a. No other peers test failed; no 'shares nothing'"
+  implication: "a second, separate failure of the same test file; the daemon binary is the same in base and final"
+
+- timestamp: 2026-12-30T11:15:00Z
+  checked: "engine.rs commit_blob (Origin::Copy) and a temporary test that kills a right after b's first get of 'one'"
+  found: "since 832116b a copy from a peer is served at once and committed in the background in immediate mode; a get before the end of that commit asks the peers again. Kill right after the copy: b's next get misses 5 of 5 runs with no added load; stats at the kill: entries 0, errors 0; 2 s later entries 1, errors 0. Line 141 is from 0641121 (phase 04), older than 832116b"
+  implication: "the test expected the copy in b's store at once; under load the commit comes after the 20 gets of unknown keys. No commit fault (errors 0), so the test, not the product path, is wrong"
+
+- timestamp: 2026-12-30T11:35:00Z
+  checked: "the test waits for b's stat entries == 1 before the kill and gets 'one' right after the kill (96158e8); red without the wait, green with it; then stress5: 4 rounds of peers x2 + cpp_faults + sccache"
+  found: "without the wait 5 of 5 red; with it 5 of 5 green. stress5: peers 8 of 8 pass; cpp_faults 3 of 4 (a_paused_peer 'the compile took 12.56 s'); sccache 2 of 4 (a_server_waits_for_the_store_of_one_that_ends 'puts is not 2 after 16.5 s', misses 2, puts 0). Neither of these two tests calls a changed function (free_port, unused, claim, lock_port); a sccache binary of another job (target-stop) ran at the same time"
+  implication: "the peers failures are gone under the stress; the two other failures are load-bound and open"
 
 ## Resolution
 
@@ -118,8 +133,9 @@ verification: |
   signal 1 (repro gone): regression test a_port_probe_leaves_no_copy_in_a_process_that_starts_at_the_same_time: old probe red in 10 of 10 runs (both forms), new probe green in 20 of 20 runs plus 5 of 5 with two copies at once. Forced collision (collide.sh, pids 333 apart): fix 1 only 3/3 rounds red in both copies with the exact signature; fix 1+2 3/3 rounds green in both copies. Natural stress (24 runs before the fix) was 0 failures, so it cannot show the change; the directed pairs do.
   signal 2 (mechanism): fdleak + lsof name the child that holds UDP 127.0.0.1:p; a control with no spawner threads has 0 held ports.
   signal 3 (revert): the red runs are the reverted state (old probe in unused(); fix-1 binary without claim()).
-  signal 4 (regressions): cargo fmt --all --check clean; cargo clippy --workspace --all-targets --locked -D warnings clean; cargo test --workspace --locked --no-fail-fast run 2 (before the change of the regression test range): 851 passed, 0 failed. Run 1 stopped at one other failure that stays open: cpp_faults a_paused_peer_holds_a_compile_for_a_short_time 'the compile took 10.14 s' (budget 10 s: FIND_WAIT 1 s + 9 s) at a 15-minute load average of 108 from other sessions; it passed in run 2 and in two parallel rounds. The timed window does not hold the compiler probe (ready() keeps the probe answer before the timer); it holds the find to the paused peer (at most 1 s) and the local compile. The ports only name the two machines, so the port change is not in that path. No server log was kept, so the slow stage is not known.
+  signal 4 (regressions): cargo fmt --all --check clean; cargo clippy --workspace --all-targets --locked -D warnings clean; cargo test --workspace --locked --no-fail-fast run 2 (before the change of the regression test range): 851 passed, 0 failed; run 3 (port fixes final): 851 passed, 0 failed. stress5 (final): peers 8 of 8. After the rebase onto 518c489 (e11d700 changed the end of the sccache server): fmt and clippy clean; full run 855 passed, 2 failed, both in sccache.rs tests that e11d700 changed and that call no changed function (lazy_puts_survive_the_end_of_the_server 'WouldBlock' on the store lock, lazy_puts_survive_the_idle_end_of_the_server 'hits is not 2 after 17.97 s', load 48-79); the two tests passed 3 of 3 alone with this tree and 3 of 3 with 518c489, and the whole sccache binary passed 38 of 38 on a rerun at load 137-142. Run 1 stopped at one other failure that stays open: cpp_faults a_paused_peer_holds_a_compile_for_a_short_time 'the compile took 10.14 s' (budget 10 s: FIND_WAIT 1 s + 9 s) at a 15-minute load average of 108 from other sessions; it passed in run 2 and in two parallel rounds. The timed window does not hold the compiler probe (ready() keeps the probe answer before the timer); it holds the find to the paused peer (at most 1 s) and the local compile. The ports only name the two machines, so the port change is not in that path. No server log was kept, so the slow stage is not known.
   signal 5 (oracle): specified - the port that free_port gives must be bindable for UDP on 0.0.0.0 right after the probe, as the daemon binds it.
 oracle_type: specified
-guardrail_verdict: accepted (for the peers failure); the cpp_faults timing failure is a separate open item
+guardrail_verdict: accepted for the two peers failures; cpp_faults a_paused_peer_holds_a_compile_for_a_short_time, sccache a_server_waits_for_the_store_of_one_that_ends, and the two sccache lazy_puts_survive_the_* failures after e11d700 stay open (load-bound, not in the changed code)
+also_fixed: "a_daemon_goes_on_when_its_peer_is_killed_and_finds_it_again (found by the stress): it killed a before b had committed its copy of 'one' (background commit since 832116b), so b's next get asked the dead peer and missed. The test now waits for entries == 1 before the kill (96158e8)."
 files_changed: [crates/slicecache/tests/common/mod.rs, crates/slicecache/tests/peers.rs]
