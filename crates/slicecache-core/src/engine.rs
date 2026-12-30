@@ -97,8 +97,72 @@ pub struct Engine {
     pub(crate) counters: Arc<Counters>,
     /// The number of copies from peers whose commit runs in the background (immediate mode).
     background: Arc<watch::Sender<usize>>,
+    /// The blobs of those copies, so that a get finds them before their index entries.
+    copies: Arc<Copies>,
     /// The time of the clock at the start.
     started: Duration,
+}
+
+/// The copies from peers whose commit runs in the background (immediate mode), one per key: a
+/// newer copy of a key replaces the older one. A slot leaves only after the end of its commit,
+/// so after its index entry when the commit worked.
+#[derive(Default)]
+struct Copies(Mutex<CopySlots>);
+
+#[derive(Default)]
+struct CopySlots {
+    /// The blob of each key, and the number of its slot.
+    map: HashMap<EntryKey, (u64, Blob)>,
+    /// The number of the last slot.
+    last: u64,
+}
+
+impl Copies {
+    /// The lock guards no invariant across a panic: each call changes the map in one step.
+    fn slots(&self) -> std::sync::MutexGuard<'_, CopySlots> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The blob of the copy of `key` whose commit runs, if there is one.
+    fn get(&self, key: &EntryKey) -> Option<Blob> {
+        self.slots().map.get(key).map(|(_, blob)| *blob)
+    }
+
+    /// Keep `blob` as the copy of `key` until the drop of the returned slot.
+    fn hold(self: &Arc<Self>, key: &EntryKey, blob: Blob) -> CopySlot {
+        let mut slots = self.slots();
+        slots.last += 1;
+        let seq = slots.last;
+        slots.map.insert(key.clone(), (seq, blob));
+        CopySlot {
+            copies: self.clone(),
+            key: key.clone(),
+            seq,
+        }
+    }
+}
+
+/// The slot of one copy whose commit runs. Its drop removes the slot, unless a newer copy of
+/// the key replaced it: at the end of the commit, and also when the task is aborted.
+struct CopySlot {
+    copies: Arc<Copies>,
+    key: EntryKey,
+    seq: u64,
+}
+
+impl Drop for CopySlot {
+    fn drop(&mut self) {
+        let mut slots = self.copies.slots();
+        if slots
+            .map
+            .get(&self.key)
+            .is_some_and(|(seq, _)| *seq == self.seq)
+        {
+            slots.map.remove(&self.key);
+        }
+    }
 }
 
 /// One commit that runs in the background, in the count of [`Engine::settled`]. The count goes
@@ -192,6 +256,7 @@ impl Engine {
             health: PeerHealth::default(),
             counters,
             background: Arc::new(watch::Sender::new(0)),
+            copies: Arc::default(),
         })
     }
 
@@ -227,8 +292,8 @@ impl Engine {
         self.commit.pending_entry(key)
     }
 
-    /// Read an entry of the store. `Ok(None)` when the index does not have the key and no
-    /// lazy put of it is pending.
+    /// Read an entry of the store. `Ok(None)` when the index does not have the key, no lazy
+    /// put of it is pending, and no copy of it from a peer is being committed.
     ///
     /// The times of the stages `lookup` and `read` go into `tally`. On a hit, the body takes
     /// `tally`, so the record is sent when the body ends or is dropped.
@@ -242,8 +307,10 @@ impl Engine {
         let (key, uses) = (key.clone(), self.uses.clone());
         let now = self.parts.clock.now();
         let clock = tally.as_ref().map(|tally| tally.clock.clone());
-        // Before the index: the batch removes a slot only after its index entry is written.
+        // Before the index: the batch removes a slot only after its index entry is written, and
+        // so does the commit of a copy.
         let pending = self.commit.pending_entry(&key);
+        let copy = self.copies.get(&key);
         let found = blocking(move || {
             let mut stages = Stages::default();
             let found = (|| {
@@ -255,6 +322,18 @@ impl Engine {
                     None => index.get(&key)?,
                 };
                 stages.lookup = since(&clock, start);
+                // A copy only when the index has no entry. So it never hides a client put of
+                // the key that was acknowledged after the copy: that put is in the index.
+                if let (None, Some(copy)) = (&found, copy) {
+                    if let Some(uses) = uses {
+                        uses.hit(&key, now);
+                    }
+                    let start = time(&clock);
+                    let checked = open_copy(&*store, &copy);
+                    stages.read = since(&clock, start);
+                    // A fault of the copy has no index entry to remove.
+                    return checked.transpose();
+                }
                 let Some(entry) = found else {
                     return Ok(None);
                 };
@@ -311,8 +390,9 @@ impl Engine {
     ///   reader holds them, or makes a read fail. Then the body breaks with an error, as for
     ///   any hit with a damaged byte; it never gives other bytes.
     /// - The root is enough to read the blob; the index entry is not necessary for that.
-    /// - The commit task only makes the copy durable and findable for later gets. A lost
-    ///   commit is a later miss here (the peer still has the entry), never a wrong hit.
+    /// - The commit task only makes the copy durable and puts it in the index. Until it ends,
+    ///   later gets find the copy by its slot ([`find`](Self::find)), with the same epoch rule.
+    ///   A lost commit is a later miss here (the peer still has the entry), never a wrong hit.
     pub(crate) async fn serve_copy(
         &self,
         blob: Blob,
@@ -477,6 +557,12 @@ impl Engine {
             }
             return submitted;
         }
+        // A copy has no client acknowledgement: the get serves it now, and a task makes it
+        // durable and puts it in the index. Until the end of that task, its slot lets `find`
+        // read it when the index has no entry of the key (a client put of the key that was
+        // acknowledged meanwhile is in the index, so the copy does not hide it). A crash before
+        // the commit loses only the copy, which is a later miss (the peer still has it).
+        let slot = (origin == Origin::Copy).then(|| self.copies.hold(key, blob));
         // The item is in the queue when `submit` returns, so a later `stop` also answers it.
         let done = self.commit.submit(key.clone(), blob);
         if origin == Origin::Put {
@@ -487,14 +573,12 @@ impl Engine {
             }
             return Ok(());
         }
-        // A copy has no client acknowledgement: the get serves it now, and this task makes it
-        // durable and puts it in the index. A crash before that loses only the copy, which is
-        // a later miss (the peer still has it). A get of the same key before the end of this
-        // task copies again (each chunk is here: reads and links only); a pending map for
-        // these copies would hide a newer client put of the key from `find`.
         let (counters, running) = (self.counters.clone(), Running::new(&self.background));
         tokio::spawn(async move {
             let _running = running;
+            // It drops first: after the index write (`find` reads the slot before the index),
+            // and before the count of `settled`.
+            let _slot = slot;
             match done.await {
                 Ok(()) => {
                     if let Some(space) = &mut space {
@@ -823,6 +907,26 @@ fn open_checked(store: &dyn ChunkStore, entry: &Entry) -> Result<(Box<dyn BlobRe
         checked += read_window(&mut *reader, checked)?.len() as u64;
     }
     Ok((reader, first))
+}
+
+/// [`open_checked`] for the blob of a copy from a peer whose commit runs, with the epoch rule
+/// of [`Engine::serve_copy`]. `None` when the store was opened again since the copy: then the
+/// blob may be gone, and its failed commit counts that, so the get copies the entry again with
+/// no error of its own.
+fn open_copy(store: &dyn ChunkStore, blob: &Blob) -> Option<Result<(Box<dyn BlobReader>, Bytes)>> {
+    if store.epoch() != blob.epoch {
+        return None;
+    }
+    let entry = Entry {
+        root: blob.root,
+        len: blob.len,
+    };
+    let checked = open_checked(store, &entry);
+    // Also after an error of the read: a reopen drops the blob, and that is a miss.
+    if store.epoch() != blob.epoch {
+        return None;
+    }
+    Some(checked)
 }
 
 /// The first window, then the rest of the blob, one window at a time when it is asked for.

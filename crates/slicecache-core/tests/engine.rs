@@ -2048,6 +2048,90 @@ async fn a_failed_background_commit_is_counted() {
     assert_eq!(b.index.len(), 0);
 }
 
+/// A get of a key whose copy from a peer is still committed in the background reads that copy
+/// here, as it reads a lazy put that waits for its sync. It asks no peer: the peer may be gone.
+#[tokio::test]
+async fn a_copy_whose_commit_runs_is_a_local_hit() {
+    let (a, b) = (setup(), setup());
+    b.connect("a", a.engine.clone());
+    let bytes = data(MIB + 7);
+    a.put(&key("key"), &bytes).await;
+    b.store.hold_syncs();
+    let first = unless_hung(b.get(&key("key"))).await;
+    let finds = b.transport.finds();
+    let second = unless_hung(b.get(&key("key"))).await;
+    let (finds_after, entries) = (b.transport.finds(), b.index.len());
+    b.store.release_syncs();
+    assert!(first.expect("the get waits for the sync") == Some(bytes.clone()));
+    assert!(second.expect("the second get waits for the sync") == Some(bytes.clone()));
+    assert_eq!(entries, 0, "the commit of the copy has not ended");
+    assert_eq!(finds_after, finds, "the second get asked the peers again");
+
+    b.engine.settled().await;
+    let stats = b.stats().await;
+    assert_eq!((stats.hits, stats.errors, stats.entries), (2, 0, 1));
+    let local = bytes.len() as u64;
+    assert_eq!(
+        stats.bytes_served_local, local,
+        "the second get is a local hit"
+    );
+}
+
+/// The store opens again during the commit of a copy, so the blob of the copy may be gone. A
+/// get then does not read it: it copies the entry again, and the failed commit is the only
+/// error.
+#[tokio::test]
+async fn a_copy_whose_commit_runs_is_not_read_after_a_reopen() {
+    let (a, b) = (setup(), setup());
+    b.connect("a", a.engine.clone());
+    let bytes = data(100 * KIB);
+    a.put(&key("key"), &bytes).await;
+    b.store.hold_syncs();
+    let first = unless_hung(b.get(&key("key"))).await;
+    if first.is_none() {
+        b.store.release_syncs(); // so that the end of the runtime does not wait for the sync
+    }
+    assert!(first.expect("the get waits for the sync") == Some(bytes.clone()));
+    b.store.sync_started(1).await;
+    b.store.reopen();
+    let finds = b.transport.finds();
+    let second = unless_hung(b.get(&key("key"))).await;
+    let finds_after = b.transport.finds();
+    b.store.release_syncs();
+    assert!(second.expect("the second get waits for the sync") == Some(bytes));
+    assert_eq!(finds_after, finds + 1, "the second get copies again");
+
+    b.engine.settled().await;
+    let stats = b.stats().await;
+    assert_eq!((stats.hits, stats.errors, stats.entries), (2, 1, 1));
+}
+
+/// A client put of the key while the commit of a copy runs: after its ack, a get finds the
+/// put, not the copy.
+#[tokio::test]
+async fn a_put_during_the_commit_of_a_copy_is_found_after_its_ack() {
+    let (a, b) = (setup(), setup());
+    b.connect("a", a.engine.clone());
+    let (copied, put) = (data(100 * KIB), data(70_000));
+    a.put(&key("key"), &copied).await;
+    b.store.hold_syncs();
+    let first = unless_hung(b.get(&key("key"))).await;
+    if first.is_none() {
+        b.store.release_syncs(); // so that the end of the runtime does not wait for the sync
+    }
+    assert!(first.expect("the get waits for the sync") == Some(copied));
+    // The commit of the copy is in its sync, so the put gets a later sync.
+    b.store.sync_started(1).await;
+    let (engine, bytes) = (b.engine.clone(), put.clone());
+    let putting = tokio::spawn(async move { engine.put(&key("key"), None, body(&bytes)).await });
+    b.store.release_syncs();
+    assert_eq!(putting.await.unwrap(), Ok(()));
+    assert!(b.get(&key("key")).await.unwrap() == put);
+    b.engine.settled().await;
+    assert!(b.get(&key("key")).await.unwrap() == put);
+    assert_eq!(b.stats().await.errors, 0);
+}
+
 #[tokio::test]
 async fn a_bad_pending_blob_is_a_miss_and_the_get_changes_nothing() {
     let s = start(LAZY, MemStore::default());

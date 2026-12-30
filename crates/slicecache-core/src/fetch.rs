@@ -526,10 +526,11 @@ impl Drop for Asked<'_> {
 
 #[async_trait]
 impl PeerService for Engine {
-    /// The entry that a local get of `key` reads: a lazy put that waits for its sync too. The
-    /// sync of a batch can take seconds on a busy disk, and the peers must not miss the puts of
-    /// a build for that time. A peer checks each chunk by its hash, so a put that is lost later
-    /// cannot give it wrong bytes.
+    /// The entry of `key` in the index, or a lazy put of it that waits for its sync. The sync
+    /// of a batch can take seconds on a busy disk, and the peers must not miss the puts of a
+    /// build for that time. A peer checks each chunk by its hash, so a put that is lost later
+    /// cannot give it wrong bytes. A copy from a peer whose commit still runs (immediate mode)
+    /// is not offered; only a local get reads it.
     async fn offer(&self, key: &EntryKey) -> Result<Option<Offer>> {
         let (store, index) = (self.parts.store.clone(), self.parts.index.clone());
         let (key, uses) = (key.clone(), self.uses.clone());
