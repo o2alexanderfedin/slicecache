@@ -170,6 +170,18 @@ async fn peers_exchange_over_quic_and_over_tcp_in_both_directions() {
     }
 }
 
+/// Only b dials. a sends its requests on the connection that b made, so no second one is made.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_connection_carries_requests_both_ways() {
+    for part in ["quic", "tcp"] {
+        let (a, b) = connected(part).await;
+        check_exchange(&a, &b).await;
+        check_exchange(&b, &a).await;
+        assert_eq!(*a.node.connections().borrow(), 1, "{part}");
+        assert_eq!(*b.node.connections().borrow(), 1, "{part}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn tcp_is_used_when_quic_does_not_answer() {
     let (a, b) = (machine(OURS), machine(OURS));

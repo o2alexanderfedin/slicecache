@@ -1,6 +1,7 @@
 // The derived code of `Behaviour` has an arm for events of the limits, and there are none.
 #![allow(unreachable_code)]
 
+
 use crate::proof::GroupKey;
 use crate::wire::{
     Answer, CHUNK_BYTES, PROTOCOL, Pipe, Request, Traffic, decode_answer, decode_request,
@@ -17,6 +18,7 @@ use libp2p::request_response::{
 use libp2p::swarm::dial_opts::DialOpts;
 use libp2p::swarm::{ConnectionId, DialError, NetworkBehaviour, SwarmEvent};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, connection_limits, noise, tcp, yamux};
+use libp2p_ping as ping;
 use slicecache_api::{
     self as api, ChunkId, Clock, Discovery, EntryKey, Error, Offer, PeerService, Result, Target,
     Transport,
@@ -57,12 +59,30 @@ const MAX_CONNECTIONS_OF_A_PEER: u32 = 4;
 /// Calls of peers that use the store at the same time. The own builds need it too.
 const MAX_SERVED: usize = 8;
 
+/// The time between two pings on a connection.
+const PING_INTERVAL: Duration = Duration::from_secs(15);
+
+/// A ping with no answer in this time closes its connection. Well under [`REQUEST_TIMEOUT`].
+const PING_TIMEOUT: Duration = Duration::from_secs(10);
+
 type Service = Arc<Mutex<Option<Weak<dyn PeerService>>>>;
 
 #[derive(NetworkBehaviour)]
 struct Behaviour {
     limits: connection_limits::Behaviour,
     messages: rr::Behaviour<Pipe>,
+    /// Finds a dead connection with no request: QUIC has its own keep-alive, but TCP has none,
+    /// and yamux sends no ping on an idle connection. See [`ping_closes`].
+    ping: ping::Behaviour,
+}
+
+/// True when a ping result closes its connection: a timeout, or an I/O error of the ping
+/// stream. A peer that does not know the ping protocol (slicecache 0.6.0) keeps its connection.
+fn ping_closes(result: &std::result::Result<Duration, ping::Failure>) -> bool {
+    match result {
+        Ok(_) | Err(ping::Failure::Unsupported) => false,
+        Err(ping::Failure::Timeout | ping::Failure::Other { .. }) => true,
+    }
 }
 
 /// This machine in the network, and its [`Transport`]. Without a [`Node`] nothing listens.
@@ -74,6 +94,7 @@ pub struct Node {
     rounds: mpsc::Sender<Vec<Target>>,
     members: watch::Receiver<Vec<api::PeerId>>,
     addresses: watch::Receiver<Vec<Multiaddr>>,
+    connections: watch::Receiver<usize>,
     service: Service,
     traffic: Arc<Traffic>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -107,6 +128,11 @@ impl Node {
         let behaviour = Behaviour {
             limits: connection_limits::Behaviour::new(limits),
             messages: rr::Behaviour::with_codec(Pipe(traffic.clone()), protocols, config),
+            ping: ping::Behaviour::new(
+                ping::Config::new()
+                    .with_interval(PING_INTERVAL)
+                    .with_timeout(PING_TIMEOUT),
+            ),
         };
         let mut swarm = SwarmBuilder::with_existing_identity(identity)
             .with_tokio()
@@ -138,6 +164,7 @@ impl Node {
         let (answers, answered) = mpsc::unbounded_channel();
         let (members_tx, members) = watch::channel(Vec::new());
         let (addresses_tx, addresses) = watch::channel(Vec::new());
+        let (connections_tx, connections) = watch::channel(0);
         let service = Service::default();
         let task = Task {
             swarm,
@@ -145,6 +172,7 @@ impl Node {
             clock: clock.clone(),
             members: members_tx,
             addresses: addresses_tx,
+            connections: connections_tx,
             service: service.clone(),
             served: Arc::new(Semaphore::new(MAX_SERVED)),
             answers,
@@ -163,6 +191,7 @@ impl Node {
             rounds,
             members,
             addresses,
+            connections,
             service,
             traffic,
             tasks: Mutex::new(vec![task]),
@@ -181,6 +210,12 @@ impl Node {
     /// The peers that can be asked.
     pub fn members(&self) -> watch::Receiver<Vec<api::PeerId>> {
         self.members.clone()
+    }
+
+    /// The number of open connections, to all machines. For tests: they wait for a count.
+    #[doc(hidden)]
+    pub fn connections(&self) -> watch::Receiver<usize> {
+        self.connections.clone()
     }
 
     /// Answer the peers with `service`. Before this they get a miss.
@@ -291,6 +326,7 @@ struct Task {
     clock: Arc<dyn Clock>,
     members: watch::Sender<Vec<api::PeerId>>,
     addresses: watch::Sender<Vec<Multiaddr>>,
+    connections: watch::Sender<usize>,
     service: Service,
     served: Arc<Semaphore>,
     /// For finished answers. Only the swarm can send them.
@@ -437,6 +473,7 @@ impl Task {
                 num_established,
                 ..
             } => {
+                self.connections.send_modify(|count| *count += 1);
                 if let Some((address, _)) = self.dials.remove(&connection_id) {
                     self.known.insert(address, peer_id);
                 }
@@ -462,9 +499,13 @@ impl Task {
             }
             SwarmEvent::ConnectionClosed {
                 peer_id,
-                num_established: 0,
+                num_established,
                 ..
             } => {
+                self.connections.send_modify(|count| *count -= 1);
+                if num_established > 0 {
+                    return;
+                }
                 self.unproven.remove(&peer_id);
                 if self.is_member(&peer_id) {
                     tracing::info!("the peer {peer_id} is gone");
@@ -490,6 +531,11 @@ impl Task {
                 self.dial_any(next);
             }
             SwarmEvent::Behaviour(BehaviourEvent::Messages(event)) => self.on_message(event),
+            // A ping is no use of a peer.
+            SwarmEvent::Behaviour(BehaviourEvent::Ping(event)) if ping_closes(&event.result) => {
+                tracing::debug!("a connection to {} is dead: {:?}", event.peer, event.result);
+                self.swarm.close_connection(event.connection);
+            }
             _ => (),
         }
     }
@@ -608,4 +654,18 @@ async fn serve(service: &dyn PeerService, request: Request) -> Answer {
             Answer::Failed
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ping_timeout_or_error_closes_and_an_unknown_ping_does_not() {
+        assert!(!ping_closes(&Ok(Duration::from_millis(3))));
+        assert!(ping_closes(&Err(ping::Failure::Timeout)));
+        let error = Box::new(std::io::Error::other("the stream broke"));
+        assert!(ping_closes(&Err(ping::Failure::Other { error })));
+        assert!(!ping_closes(&Err(ping::Failure::Unsupported)));
+    }
 }
