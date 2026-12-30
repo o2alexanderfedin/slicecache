@@ -6,11 +6,12 @@ pub mod cpp;
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
-use std::net::{TcpListener, UdpSocket};
+use std::io::{BufRead, BufReader, ErrorKind};
+use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 use tempfile::TempDir;
 
 pub fn xorshift(seed: u64, len: usize) -> Vec<u8> {
@@ -34,15 +35,45 @@ pub const GROUP_KEY: &str = "000102030405060708090a0b0c0d0e0f1011121314151617181
 /// `id + n`, the second port of one process is the first of the next.
 pub fn free_port() -> u16 {
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    loop {
+    for _ in 0..1_000 {
         let spread = std::process::id().wrapping_mul(1009);
         let offset = spread.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
         let port = 20_000 + (offset % 12_000) as u16;
-        let address = ("127.0.0.1", port);
-        if TcpListener::bind(address).is_ok() && UdpSocket::bind(address).is_ok() {
+        if unused(port) {
             return port;
         }
     }
+    panic!("no free port in 1000 tries");
+}
+
+/// True when nothing answers on `port` of 127.0.0.1, for TCP and for UDP.
+///
+/// It binds no socket to `port`. Other test threads start processes at the same time, and a
+/// new process gets a copy of each socket of this one: until its exec, and for its whole life
+/// when the socket has no close-on-exec flag yet (on macOS that flag comes in a second call
+/// after the socket). A copy of a probe that was bound to the port held the port, and the
+/// daemon that got it ran with no network. The sockets here are on ports that the system
+/// gives, so a copy of one holds none of the ports of the tests.
+pub fn unused(port: u16) -> bool {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let wait = Duration::from_secs(1);
+    let refused = |e: std::io::Error| e.kind() == ErrorKind::ConnectionRefused;
+    // With no TCP listener on the port, the system refuses the connect.
+    if !TcpStream::connect_timeout(&address, wait).is_err_and(refused) {
+        return false;
+    }
+    // With no UDP socket on the port, the system answers the datagram with "port unreachable",
+    // and the next receive on the connected socket gets the refusal.
+    let Ok(socket) = UdpSocket::bind(("127.0.0.1", 0)) else {
+        return false;
+    };
+    let sent = socket
+        .connect(address)
+        .and_then(|()| socket.set_read_timeout(Some(wait)));
+    if sent.and_then(|()| socket.send(&[0])).is_err() {
+        return false;
+    }
+    socket.recv(&mut [0]).is_err_and(refused)
 }
 
 /// Wait until no process has the lock of the file `path`, then give the lock back at once
