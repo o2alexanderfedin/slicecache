@@ -7,7 +7,7 @@ use common::{Sandbox, files, open, xorshift};
 use futures_util::{StreamExt, stream};
 use slicecache_api::{
     BlobReader, BlobWriter, Cache, ChunkId, ChunkStore, Chunker, Collection, EntryKey, Namespace,
-    Result, Root, Volume,
+    PeerCounters, Result, Root, Volume,
 };
 use slicecache_core::{
     AskAllPeers, Chunkers, Durability, Engine, Limits, MemIndex, MemPendingLog, MemTransport, Parts,
@@ -96,6 +96,7 @@ async fn a_slow_get_does_not_remove_an_entry_that_was_stored_again() {
             eviction: None,
             timings: None,
             pending_log: Arc::new(MemPendingLog::default()),
+            peer_counters: PeerCounters::default(),
         };
         let limits = Limits {
             max_entry_bytes: u64::MAX,

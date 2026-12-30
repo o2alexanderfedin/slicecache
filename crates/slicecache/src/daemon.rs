@@ -12,8 +12,8 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use rustix::process::{Resource, getrlimit, setrlimit};
 use slicecache_api::{
-    ChunkId, Clock, Discovery, EntryKey, Frontend, Offer, PeerId, PeerLookup, PeerService, Timings,
-    Transport,
+    ChunkId, Clock, Discovery, EntryKey, Frontend, Offer, PeerCounters, PeerId, PeerLookup,
+    PeerService, Timings, Transport,
 };
 use slicecache_core::{
     AskAllPeers, Chunkers, Engine, Limits, LruLimit, MemTransport, Parts, SystemClock,
@@ -93,12 +93,14 @@ pub fn raise_open_files() {
 }
 
 /// Make the engine on an open store folder. Call it inside a tokio runtime. `timings` takes
-/// the stage record of each request (see [`timings`]).
+/// the stage record of each request (see [`timings`]). The engine counts peer faults in
+/// `peer_counters`.
 pub fn engine(
     folder: &StoreFolder,
     config: &Config,
     clock: Arc<SystemClock>,
     timings: Option<Arc<dyn Timings>>,
+    peer_counters: PeerCounters,
 ) -> Result<Arc<Engine>> {
     let store = SliceStore::open(folder, clock.clone())
         .with_context(|| format!("open the store {}", folder.chunks_dir().display()))?;
@@ -143,6 +145,7 @@ pub fn engine(
         })),
         timings,
         pending_log: Arc::new(pending_log),
+        peer_counters,
     };
     let limits = Limits {
         max_entry_bytes: config.max_entry_bytes,
@@ -269,7 +272,9 @@ fn discoveries(node: &Node, network: &Network) -> Vec<Arc<dyn Discovery>> {
 async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
     let clock = Arc::new(SystemClock::default());
     let timings = config.timings.as_deref().and_then(timings);
-    let engine = engine(folder, config, clock.clone(), timings)?;
+    // One handle for the process; only the engine reads it here.
+    let peer_counters = PeerCounters::default();
+    let engine = engine(folder, config, clock.clone(), timings, peer_counters)?;
 
     let frontend = HttpFrontend::bind(&config.socket)?;
     let crsh_path = config::crsh_socket(&config.store);

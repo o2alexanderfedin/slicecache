@@ -17,7 +17,7 @@ use sccache::cache::Storage;
 use sccache::config::Config as Settings;
 use sccache::server::Activity;
 use sccache::{FileDigests, MAX_FILE_DIGESTS, MAX_SEARCH_LISTS, SearchListMemo, SystemFileClock};
-use slicecache_api::{Cache, Frontend, Timings};
+use slicecache_api::{Cache, Frontend, PeerCounters, Timings};
 use slicecache_core::SystemClock;
 use slicecache_crsh::CacheBackend;
 use slicecache_sccache::{DirectCounters, DirectMemos, DirectMode, SccacheStorage};
@@ -204,6 +204,8 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
         verify: on && config.as_ref().is_some_and(|config| config.verify_direct),
     };
     let counters = DirectCounters::default();
+    // One handle of the peer counts for the server: the engine adds to it.
+    let peer_counters = PeerCounters::default();
     // One memo of file digests for the server, only in memory. Its clock is the wall clock
     // (`SystemFileClock`), because it is compared with the mtime and ctime of files, which are
     // wall times. The slicecache `Clock` is a time since the server started (an `Instant`, which
@@ -215,10 +217,17 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
     // One memo of the compilers' `-E -v` runs (their built-in include folders) for the server,
     // only in memory and bounded.
     let search_lists = Arc::new(SearchListMemo::new(MAX_SEARCH_LISTS));
-    let counted = counters.clone();
+    let (counted, peers_counted) = (counters.clone(), peer_counters.clone());
     let opens = move |early: &EarlyMisses| {
         let (clock, timings, counted) = (clock.clone(), timings.clone(), counted.clone());
-        open(early, &pulse, clock, timings, counted)
+        open(
+            early,
+            &pulse,
+            clock,
+            timings,
+            counted,
+            peers_counted.clone(),
+        )
     };
     let cache = Arc::new(LateCache::start(opens, records));
     let state = cache.clone();
@@ -248,10 +257,11 @@ fn open(
     clock: Arc<SystemClock>,
     timings: Option<Arc<dyn Timings>>,
     direct: DirectCounters,
+    peer_counters: PeerCounters,
 ) -> Result<Counted> {
     let config = config::from_environment()?;
     let folder = StoreFolder::open(&config.store)?;
-    let engine = daemon::engine(&folder, &config, clock, timings)?;
+    let engine = daemon::engine(&folder, &config, clock, timings, peer_counters)?;
     // `slicecache stats` asks this cache, so the direct counts of the storage go into it.
     let counted = early_misses.add_to(engine, direct);
     let engine = counted.cache();

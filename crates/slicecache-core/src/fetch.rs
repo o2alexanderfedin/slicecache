@@ -240,7 +240,7 @@ impl Engine {
         match &why {
             // It has removed the entry in the meantime, and is as fast as before.
             PeerFault::Answer(Error::Missing) => return,
-            PeerFault::Late => self.peer_counters.add_timeout(),
+            PeerFault::Late => self.parts.peer_counters.add_timeout(),
             PeerFault::Answer(_) => (),
         }
         tracing::warn!("the peer {} is not asked for a while: {why}", peer.0);

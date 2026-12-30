@@ -4,7 +4,8 @@ use bytes::Bytes;
 use futures_util::future::{Either, select};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{
-    BodyStream, Cache, Clock, EntryKey, Error, Namespace, Op, Outcome, PeerId, StageRecord,
+    BodyStream, Cache, Clock, EntryKey, Error, Namespace, Op, Outcome, PeerCounters, PeerId,
+    StageRecord,
 };
 use slicecache_core::{
     AskAllPeers, CHECK_EVERY, Chunkers, Durability, Engine, FixedChunker, Limits, LruLimit,
@@ -61,6 +62,7 @@ fn start_with(eviction: Option<LruLimit>, limits: Limits) -> Setup {
         eviction: eviction.map(|policy| Arc::new(policy) as _),
         timings: Some(timings.clone()),
         pending_log: Arc::new(MemPendingLog::default()),
+        peer_counters: PeerCounters::default(),
     };
     Setup {
         engine: Engine::start(parts, limits),

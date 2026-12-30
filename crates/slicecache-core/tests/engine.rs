@@ -5,7 +5,7 @@ use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use slicecache_api::{
     ActionCache, BodyStream, Cache, ChunkId, Clock, Entry, EntryKey, Error, Frontend, Namespace,
-    Offer, PeerId, PeerService, PendingLog, Root, Stats,
+    Offer, PeerCounters, PeerId, PeerService, PendingLog, Root, Stats,
 };
 use slicecache_core::{
     AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Durability, Engine, FETCH_CEILING,
@@ -29,6 +29,8 @@ struct Setup {
     clock: Arc<VirtualClock>,
     transport: Arc<MemTransport>,
     log: Arc<MemPendingLog>,
+    /// A clone of the counters in the parts of the engine.
+    peer_counters: PeerCounters,
 }
 
 const NO_LIMITS: Limits = Limits {
@@ -82,6 +84,7 @@ fn start_after(
     let clock = VirtualClock::new();
     let transport = Arc::new(MemTransport::default());
     let go = Arc::new(FixedChunker(4096));
+    let peer_counters = PeerCounters::default();
     let parts = Parts {
         store: Arc::new(store.clone()),
         index: index.clone(),
@@ -95,6 +98,7 @@ fn start_after(
         eviction: max_bytes.map(|max_bytes| Arc::new(policy(max_bytes)) as _),
         timings: None,
         pending_log: log.clone(),
+        peer_counters: peer_counters.clone(),
     };
     Setup {
         engine: Engine::start(parts, limits),
@@ -103,6 +107,7 @@ fn start_after(
         clock,
         transport,
         log,
+        peer_counters,
     }
 }
 
@@ -972,6 +977,20 @@ async fn a_fetch_with_no_answer_ends_at_its_deadline() {
     assert!(tokio::join!(s.get(&wanted), wait).0.is_none());
     assert_eq!(s.clock.now(), FETCH_CEILING);
     assert_eq!(s.stats().await.peer_timeouts, 1);
+}
+
+#[tokio::test]
+async fn the_counters_of_the_parts_are_the_ones_counted() {
+    let s = setup();
+    let frozen = BadPeer::new(Some(offer_of(b"bytes").await), None);
+    s.connect("frozen", frozen.clone());
+    let (wanted, wait) = (key("key"), async {
+        frozen.asked.notified().await;
+        s.clock.pending(2).await;
+        s.clock.advance(FETCH_CEILING);
+    });
+    assert!(tokio::join!(s.get(&wanted), wait).0.is_none());
+    assert_eq!(s.peer_counters.timeouts(), 1);
 }
 
 #[tokio::test]

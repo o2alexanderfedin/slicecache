@@ -51,6 +51,9 @@ pub struct Parts {
     pub timings: Option<Arc<dyn Timings>>,
     /// The lazy client puts that wait for their sync, for the count of lost puts.
     pub pending_log: Arc<dyn PendingLog>,
+    /// Where the engine counts peer faults. The composition root keeps a clone for other
+    /// readers.
+    pub peer_counters: PeerCounters,
 }
 
 pub struct Limits {
@@ -90,8 +93,6 @@ pub struct Engine {
     pub(crate) room: Option<Arc<Room>>,
     pub(crate) resting: Resting,
     pub(crate) counters: Arc<Counters>,
-    /// The counts of peer faults.
-    pub(crate) peer_counters: PeerCounters,
     /// The time of the clock at the start.
     started: Duration,
 }
@@ -169,7 +170,6 @@ impl Engine {
             room,
             resting: Resting::default(),
             counters,
-            peer_counters: PeerCounters::default(),
         })
     }
 
@@ -539,7 +539,7 @@ impl Cache for Engine {
             verify_checks: 0,
             verify_mismatches: 0,
             verify_failed: 0,
-            peer_timeouts: self.peer_counters.timeouts(),
+            peer_timeouts: self.parts.peer_counters.timeouts(),
         })
     }
 }
