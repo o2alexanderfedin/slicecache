@@ -10,7 +10,8 @@ use redb::{
 use slicecache_api::{ActionCache, Entry, EntryKey, Error, Namespace, Result, Root, Totals};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, RwLock};
 
 /// Namespace and key.
 type Key<'a> = (&'a str, &'a [u8]);
@@ -33,22 +34,42 @@ pub struct RedbIndex {
     open_file: Box<OpenFile>,
     /// `None` after an error.
     db: RwLock<Option<Database>>,
+    /// True when an open repaired the file: it was not closed cleanly.
+    repaired: Arc<AtomicBool>,
 }
 
 impl RedbIndex {
     pub fn open(path: &Path) -> Result<RedbIndex> {
-        let file = path.to_owned();
-        Self::with(path, Box::new(move || Database::create(&file)))
+        let (file, repaired) = (path.to_owned(), Arc::new(AtomicBool::new(false)));
+        let noted = repaired.clone();
+        let open_file = Box::new(move || {
+            let noted = noted.clone();
+            Database::builder()
+                .set_repair_callback(move |_| noted.store(true, Relaxed))
+                .create(&file)
+        });
+        Self::with(path, open_file, repaired)
     }
 
-    fn with(path: &Path, open_file: Box<OpenFile>) -> Result<RedbIndex> {
+    fn with(
+        path: &Path,
+        open_file: Box<OpenFile>,
+        repaired: Arc<AtomicBool>,
+    ) -> Result<RedbIndex> {
         let index = RedbIndex {
             path: path.to_owned(),
             open_file,
             db: RwLock::new(None),
+            repaired,
         };
         index.open_again()?;
         Ok(index)
+    }
+
+    /// True when an open of the file had to repair it, because the last process that had it
+    /// did not close it (it ended without its drop).
+    pub fn repaired(&self) -> bool {
+        self.repaired.load(Relaxed)
     }
 
     fn open_again(&self) -> Result<()> {
@@ -322,7 +343,7 @@ mod tests {
             let mut builder = Database::builder();
             builder.set_cache_size(0).create_with_backend(backend)
         };
-        let index = RedbIndex::with(&path, Box::new(open_file)).unwrap();
+        let index = RedbIndex::with(&path, Box::new(open_file), Default::default()).unwrap();
         (index, faults, dir)
     }
 
@@ -341,6 +362,23 @@ mod tests {
 
     fn unavailable<T>(result: Result<T>) -> bool {
         matches!(result, Err(Error::Unavailable(_)))
+    }
+
+    /// A copy of the file while it is open is the file that a process leaves when it ends with
+    /// no drop of its index (a SIGKILL): its next open repairs it.
+    #[test]
+    fn an_open_says_when_it_repaired_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, left) = (dir.path().join("index.redb"), dir.path().join("left.redb"));
+        let index = RedbIndex::open(&path).unwrap();
+        put(&index, "a").unwrap();
+        std::fs::copy(&path, &left).unwrap();
+        drop(index);
+        let closed = RedbIndex::open(&path).unwrap();
+        assert!(!closed.repaired());
+        let not_closed = RedbIndex::open(&left).unwrap();
+        assert!(not_closed.repaired());
+        assert_eq!(not_closed.get(&key("a")), Ok(Some(ENTRY)));
     }
 
     #[test]

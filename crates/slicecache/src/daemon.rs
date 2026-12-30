@@ -95,6 +95,9 @@ pub fn raise_open_files() {
 /// Make the engine on an open store folder. Call it inside a tokio runtime. `timings` takes
 /// the stage record of each request (see [`timings`]). The engine counts peer faults in
 /// `peer_counters`.
+/// An open of the store that takes longer says so in the log, with the time of each part.
+const SLOW_OPEN: std::time::Duration = std::time::Duration::from_secs(1);
+
 pub fn engine(
     folder: &StoreFolder,
     config: &Config,
@@ -102,8 +105,10 @@ pub fn engine(
     timings: Option<Arc<dyn Timings>>,
     peer_counters: PeerCounters,
 ) -> Result<Arc<Engine>> {
+    let started = std::time::Instant::now();
     let store = SliceStore::open(folder, clock.clone())
         .with_context(|| format!("open the store {}", folder.chunks_dir().display()))?;
+    let store_took = started.elapsed();
     let index = RedbIndex::open(&folder.index_path()).with_context(|| {
         let path = folder.index_path();
         format!(
@@ -111,10 +116,23 @@ pub fn engine(
             path.display()
         )
     })?;
+    let index_took = started.elapsed() - store_took;
     let pending_log = FilePendingLog::open(&folder.pending_log_path()).with_context(|| {
         let path = folder.pending_log_path();
         format!("open the pending log {}", path.display())
     })?;
+    let took = started.elapsed();
+    let repaired = if index.repaired() {
+        ", repaired because it was not closed cleanly"
+    } else {
+        ""
+    };
+    let parts = format!("chunks {store_took:?}, index {index_took:?}{repaired}");
+    if index.repaired() || took > SLOW_OPEN {
+        tracing::info!("the store opened in {took:?} ({parts})");
+    } else {
+        tracing::debug!("the store opened in {took:?} ({parts})");
+    }
     let network = config.network.as_ref();
     let node = network.and_then(|network| match node(folder, network, clock.clone()) {
         Ok(node) => Some(Arc::new(node)),
