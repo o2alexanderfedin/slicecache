@@ -1,8 +1,8 @@
 ---
 phase: 14-peer-fetch-path
-reviewed: 2026-12-30T00:00:00Z
+reviewed: 2026-12-30T08:17:51Z
 depth: standard
-files_reviewed: 33
+files_reviewed: 30
 files_reviewed_list:
   - crates/slicecache-api/src/lib.rs
   - crates/slicecache-core/src/contract.rs
@@ -33,10 +33,7 @@ files_reviewed_list:
   - crates/slicecache/tests/peers.rs
   - crates/slicecache/tests/sccache.rs
   - crates/slicecache/tests/stats.rs
-  - third_party/sccache@4ad50265:src/server.rs
-  - third_party/sccache@4ad50265:src/cache/storage.rs
-  - third_party/sccache@4ad50265:src/cache/multilevel.rs
-  - third_party/sccache@4ad50265:src/cache/readonly.rs
+  - third_party/sccache
 findings:
   critical: 0
   warning: 5
@@ -48,9 +45,13 @@ status: issues_found
 
 # Phase 14: Code Review Report
 
-**Reviewed:** 2026-12-30
+**Reviewed:** 2026-12-30T08:17:51Z
 **Depth:** standard (per file, with cross-crate checks into SliceFS v2.9.2, libp2p-swarm 0.48 / request-response 0.30, tokio 1.54 and the sccache fork)
-**Files Reviewed:** 33 (fork commit 5c9481ef has only tests; it was read for test quality)
+**Files Reviewed:** 30 (`third_party/sccache` = fork commits 4ad50265, source, and 5c9481ef, tests only)
+
+Test files:
+- Read in full: the diffs of `slicecache-store-slicefs/tests/{collect,store}.rs`, the fork commit 5c9481ef, and the new tests in `slicecache-net-libp2p/tests/node.rs` (skimmed: names, asserts, clock use).
+- Scanned only for reliability patterns (real-time sleeps, missing asserts): `slicecache-core/tests/engine.rs` and `timings.rs`, and the `slicecache` and other store test diffs.
 **Status:** issues_found
 
 ## Summary
@@ -60,6 +61,7 @@ The diff `origin/develop...HEAD` (HEAD c0f6c74) was reviewed: the peer fetch pat
 These checks found no defect:
 - **SliceFS collection safety of `push_known`.** `begin_collect` sets `collecting` before it swaps the handle, under the `current` write lock (`slicecache-store-slicefs/src/lib.rs:338-347`). `put_node` pins every reference and returns `Missing` for a chunk that is gone (`storage-engine/src/writer.rs:1745-1774`). A writer with the old handle gets an old epoch, and `commit_blob` (now also for `Origin::Copy`) and `serve_copy` refuse it.
 - **Offer of a pending lazy put.** A reopen that dropped the blob falls back to the index. The peer checks every chunk by its hash.
+- **Heal of a damaged local chunk on the real store.** `serve_copy` no longer reads the whole blob, so this was checked. A scratch test against the SliceFS adapter (outside the repo, not committed) changed one byte of a synced chunk's pack and then ran `local_len` → `None`, `push_chunk` of the good bytes, `finish`, a full read, a sync, a reopen and a full read again: every read gave the good 3000 bytes. The put stores a new good copy, so the copy is whole. `tests/store.rs` `a_damaged_chunk_is_not_found_by_local_len` stops at `local_len` and does not show this.
 - **Probe release.** Every exit of `copy_from_any` after `admit` (success, `?`, cancel) ends each probe through `Asked::drop`. No stuck `probing` flag was found.
 - **Resend order.** libp2p-swarm delivers `SwarmEvent::ConnectionClosed` from `pending_swarm_events` before the behaviour's `OutboundFailure::ConnectionClosed`, so `dormant` is set before the resend.
 - **Parallel asks to a dormant member.** request-response ignores `DialPeerConditionFalse` (`libp2p-request-response-0.30.0/src/lib.rs:712`), so N parallel asks do not cause N failures.
@@ -71,7 +73,11 @@ The defects are in these areas:
 - A local cancel of a get is charged to the peer.
 - The "connected" stat now counts closed (dormant) members.
 
-The necessity reference was read. No necessity finding remains: the `dial_back.contains_key` guards in `node.rs` looked always true, but a `stranger()`/`on_hello` race can reach them, so they are not provably impossible.
+The necessity reference was read, and there is no necessity finding. The `dial_back.contains_key` guards in `node.rs` are true for every open member in normal operation. One narrow race can make them false:
+- `stranger()` (`node.rs:548`) calls `forget`, which removes `dial_back` and the member, before the connection has closed.
+- A Hello reply that is still in flight can then make the peer a member again (`on_hello`, `node.rs:738-750`) with no `dial_back` entry.
+
+So the guards are not provably impossible.
 
 ## Warnings
 
@@ -81,7 +87,8 @@ The necessity reference was read. No necessity finding remains: the `dial_back.c
 **Issue:**
 - The wait runs only `if status.success()`. The second run gets `Response::ShuttingDown(ServerInfo)` and decodes it with `bincode::deserialize` (`third_party/sccache/src/client.rs:67`). bincode is not self-describing, so `#[serde(default)]` has no effect.
 - Commit 4ad50265 inserts five fields (`peers_counted: bool` and four `u64`) in the middle of `ServerStats`, after `cache_timeouts`. The phase-13 `direct_*` fields are also not in v0.6.0 (fork `864067b9`, `ServerStats` at `src/server.rs:1954`).
-- So a new client that stops a running 0.6.0 server cannot decode the reply. A byte above 1 at the place of the new `bool` is `InvalidBoolEncoding`, or the reply ends early (EOF). `request_shutdown` then fails and the run exits with an error.
+- So the layout of the reply from a running 0.6.0 server no longer matches the new client. This break is already on `develop` (phase 13). Decoding goes out of step at the first `direct_*` field, before the new `bool`, and is expected to end in an error (`InvalidBoolEncoding`, a length that is too large, or EOF). This was not run. `request_shutdown` then fails, and the run exits with an error.
+- The phase-14 defect is that the new wait depends on that exit status.
 - The 0.6.0 server has already received `Shutdown`, and it goes on to sync its pending lazy puts while it holds the store lock. `stop_and_wait_for_the_end` sees the failed status, skips `wait_for_the_end` and returns.
 - This is the normal upgrade path: `slicecache setup` calls `stop_server` (`setup.rs:229`) with the new binary. Bug 1 of `.planning/debug/phase14-restart-stale-and-lock.md` then comes back on the first build after the upgrade: the new server is Failed after PATIENCE, every compile misses, and the puts are refused, for the minutes of the old server's final sync.
 
@@ -103,6 +110,7 @@ Also add a test that stops a server whose `ShuttingDown` reply has the v0.6.0 la
 - Each get that copies from it waits for the fetch deadline (`FETCH_CEILING` = 10 s when it never answered a fetch, because `fetched` is only called on success) before the copy fails over or misses.
 - The comment on `fetched` (`health.rs:173-175`) says this must not happen ("a peer that sends the first batch of each copy and then stops must still be skipped"), but the reset comes from the "nothing" path, which no test covers.
 - A probe that answers "nothing" also ends a skip at once, even when the skip was caused by fetch faults.
+- The doc of `found` says this reset is intended. This review disputes that decision because of the effect above, which the `fetched` comment rejects.
 
 **Fix:** Keep the find-time sample for "nothing", but do not reset `faults`/`trips` there. Reset only on a completed copy (`Asked::ok` after `copy` returns `Ok`), or keep separate find and fetch fault counts and trip on either one. Add a virtual-clock test that interleaves "nothing" answers with fetch timeouts and checks that the peer is skipped.
 
@@ -123,12 +131,12 @@ Also add a test that stops a server whose `ShuttingDown` reply has the v0.6.0 la
 **File:** `crates/slicecache-core/src/fetch.rs:205`, `crates/slicecache-core/src/fetch.rs:489-498`
 **Issue:**
 - `asked.copying` is `Some(peer)` for the whole of `copy()`. That covers the local blocking work too: `local_len` reads of up to 256 chunks, the pushes, and `writer.finish()`.
-- Any drop of the get future in that time calls `Asked::drop`, which charges `PeerFault::Answer(Unavailable("a copy did not end"))`. That is `peer_faults += 1` and `health.fault`. The future can be dropped in these cases:
-  - `COPY_WAIT` ends while the local disk is slow (the debug session shows minute-long stalls).
-  - The HTTP client goes away (hyper drops the handler future).
-  - `SCCACHE_CACHE_READ_TIMEOUT_SECS` is set lower than a healthy copy takes (`third_party/sccache/src/compiler/compiler.rs:688-690` wraps the storage get in `tokio::time::timeout`).
-  - Ctrl-C of a `-j N` build through an HTTP or helper front end cancels N copies from the same peer at once.
-- Three such cancels trip the breaker at once, and the peer is skipped for 30 s or more. The "other peer faults" stat then counts local events as peer faults.
+- Any drop of the get future in that time calls `Asked::drop`, which charges `PeerFault::Answer(Unavailable("a copy did not end"))`. That is `peer_faults += 1` and `health.fault`. Two cases are proven from the source:
+  - `COPY_WAIT` (`fetch.rs:105`) ends while the copy does local work on a slow disk (the debug session shows minute-long stalls).
+  - `SCCACHE_CACHE_READ_TIMEOUT_SECS` is set lower than a healthy copy takes. `third_party/sccache/src/compiler/compiler.rs:688-690` wraps the lookup, which calls `storage.get`, in `tokio::time::timeout`.
+- Other drops of the future by a front end (for example a client that goes away) have the same effect.
+- Three such cancels trip the breaker, and the peer is skipped for 30 s or more. The "other peer faults" stat then counts local events as peer faults.
+- The docs of `Asked` and `Stats::peer_faults` say a dropped copy is a fault. This review disputes that because of the local causes above.
 
 **Fix:** Charge the peer only when the get was waiting on that peer. Set a flag around the `self.fetch(...)` await in `copy`, or track it in `Copying`. Leave the copy uncharged when the cancel comes during local work or from outside `COPY_WAIT`. The probe must still be released through `probe_ended`. A cancel that happens while a fetch is in flight past the peer's fetch deadline is already a `Late` in `fetch`.
 
@@ -147,7 +155,7 @@ Also add a test that stops a server whose `ShuttingDown` reply has the v0.6.0 la
 ### IN-01: The doc of `opened` says a peer that cannot be dialed again stays, but every inbound `send_back_addr` is remembered
 
 **File:** `crates/slicecache-net-libp2p/src/node.rs:531`, `crates/slicecache-net-libp2p/src/node.rs:613-617`
-**Issue:** `remember` runs on every accepted connection. For an inbound connection it stores `send_back_addr`, which can be an ephemeral source port or an address behind NAT. So `dial_back.contains_key` is true for every open member, and idle close and eviction also close peers that this machine cannot dial. The owner accepted that cost; the comment says the opposite.
+**Issue:** `remember` runs on every accepted connection. For an inbound connection it stores `send_back_addr`, which can be an ephemeral source port or an address behind NAT. So in normal operation `dial_back.contains_key` is true for every open member (the one exception is the race in the Summary), and idle close and eviction also close peers that this machine cannot dial. The owner accepted that cost; the comment says the opposite.
 **Fix:** Correct the comment ("a peer with no address to dial stays"), or remember inbound addresses only when they were seen as listen addresses (targets).
 
 ### IN-02: `slicecache setup` can now block for up to 30 minutes with no output
@@ -159,14 +167,14 @@ Also add a test that stops a server whose `ShuttingDown` reply has the v0.6.0 la
 ### IN-03: `wait_for_the_end` can run to `END_LIMIT` on a zombie or a reused PID
 
 **File:** `crates/slicecache/src/sccache_main.rs:244`
-**Issue:** `kill(pid, 0)` succeeds for a zombie. In a container with no reaping PID 1 the server stays a zombie after its end. If a server that a running build started takes the store inside the 20 ms poll gap, both conditions stay true and the stop waits 30 min. A reused PID has the same shape.
-**Fix:** End the wait the first time the lock is seen free (remember it in the loop). On Linux you can also check `/proc/<pid>/stat` state `Z`.
+**Issue:** `kill(pid, 0)` succeeds for a zombie. In a container with no reaping PID 1, the server stays a zombie after its end. The free moment of the lock can fall between two 20 ms polls, when a server that a running build started takes the store. Then both conditions stay true, and the stop waits 30 min. A reused PID has the same shape.
+**Fix:** Treat a zombie as ended. On Linux, read the state in `/proc/<pid>/stat` (`Z`); on macOS, use `proc_pidinfo` or `sysctl(KERN_PROC_PID)` and check `p_stat == SZOMB`.
 
 ### IN-04: `StoreFolder::in_use` takes the store lock for a moment, so a starting server can fail one open
 
 **File:** `crates/slicecache-store-slicefs/src/folder.rs:91-107`
-**Issue:** The check locks and unlocks `daemon.lock` every 20 ms during the wait. A server that tries `try_lock` at that moment gets `WouldBlock`, says "another slicecache daemon uses the store folder", and retries only after PATIENCE / 10 s. The window is a few microseconds.
-**Fix:** On Linux, use `F_OFD_GETLK`/`fcntl(F_GETLK)` to test without taking the lock (only if the daemon's lock is the same kind), or accept the race and note it in the comment.
+**Issue:** While the old server holds the lock, `try_lock` gets `WouldBlock` and takes nothing. `in_use` takes the lock only on the iteration that ends the wait, for a few microseconds. A server that a running build starts and that calls `try_lock` in exactly that window gets `WouldBlock`, says "another slicecache daemon uses the store folder", and retries only after PATIENCE / 10 s.
+**Fix:** Accept the race and say so in the comment. Or end the wait on the PID alone once the server's end is seen, and keep `in_use` only for the case where the PID lookup failed.
 
 ### IN-05: A good find whose offer is not used records no success
 
