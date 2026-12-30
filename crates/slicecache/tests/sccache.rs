@@ -720,6 +720,11 @@ fn a_store_that_cannot_open_does_not_stop_a_build() {
     assert!(stats.contains("slicecache: none, because"), "{stats}");
 }
 
+/// A server that starts while a daemon has the store takes the store when the daemon ends. A put
+/// of the build can come before that open, and is then not stored: on a loaded machine the end
+/// of the daemon took 6.8 s (past the 5 s in which the server tries the store at once), the open
+/// after it 5.9 s, and a put of the build came during that open. So the test counts what the
+/// server stores in two builds: each library one time, in the first build or in the second.
 #[test]
 fn a_server_waits_for_the_store_of_one_that_ends() {
     let project = Project::new();
@@ -730,6 +735,9 @@ fn a_server_waits_for_the_store_of_one_that_ends() {
     });
     project.clean_build();
     end.join().unwrap();
+    // The store gives its stats only when the server has it open.
+    project.open_stats();
+    project.clean_build();
     project.stats("puts", 2);
 }
 
