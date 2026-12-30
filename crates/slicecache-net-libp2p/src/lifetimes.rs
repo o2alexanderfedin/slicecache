@@ -10,8 +10,6 @@
 //!
 //! A use is a find or a fetch, in each direction. A ping or a Hello is not a use: the caller does
 //! not call [`Lifetimes::used`] for them. The caller gives the time; there is no clock here.
-// The node uses this module in the next change.
-#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -68,9 +66,12 @@ impl<K: Copy + Eq + Hash> Lifetimes<K> {
         self.tidy(peer);
     }
 
-    /// A find or a fetch to or from `peer` at `now`.
+    /// A find or a fetch to or from `peer` at `now`. A peer with no connection and nothing in
+    /// flight is not kept, so this does nothing for it.
     pub fn used(&mut self, peer: K, now: Duration) {
-        self.peers.entry(peer).or_default().last_use = now;
+        if let Some(life) = self.peers.get_mut(&peer) {
+            life.last_use = now;
+        }
     }
 
     /// A request to or from `peer` starts.
@@ -103,7 +104,8 @@ impl<K: Copy + Eq + Hash> Lifetimes<K> {
             return None;
         }
         let idle = self.idle(now, MIN_IDLE_FOR_EVICTION);
-        idle.min_by_key(|(_, last_use)| *last_use).map(|(peer, _)| peer)
+        idle.min_by_key(|(_, last_use)| *last_use)
+            .map(|(peer, _)| peer)
     }
 
     fn idle(&self, now: Duration, idle_for: Duration) -> impl Iterator<Item = (K, Duration)> {

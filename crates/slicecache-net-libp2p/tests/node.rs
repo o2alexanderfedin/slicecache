@@ -1,4 +1,5 @@
-//! Nodes on loopback, with real connections and the real time.
+//! Nodes on loopback, with real connections. Most tests use the real time; the tests of the
+//! connection lifetime use a clock that only the test moves.
 #![allow(clippy::disallowed_methods)]
 
 use async_trait::async_trait;
@@ -10,27 +11,32 @@ use libp2p::request_response::{self as rr, ProtocolSupport};
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent, dummy};
 use libp2p::{Multiaddr, StreamProtocol, Swarm, SwarmBuilder, noise, tcp, yamux};
 use slicecache_api::{
-    ChunkId, Discovery, EntryKey, Error, Namespace, Offer, PeerId, PeerService, Result, Target,
-    Transport,
+    ChunkId, Clock, Discovery, EntryKey, Error, Namespace, Offer, PeerId, PeerService, Result,
+    Target, Transport,
 };
-use slicecache_core::{MemDiscovery, SystemClock};
-use slicecache_net_libp2p::{FixedList, GroupKey, Mdns, Node, ROUND, identity};
+use slicecache_core::{MemDiscovery, SystemClock, VirtualClock};
+use slicecache_net_libp2p::{FixedList, GroupKey, IDLE_CLOSE, Mdns, Node, ROUND, identity};
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 const OURS: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const OTHER: &str = "ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const LONG: Duration = Duration::from_secs(60);
 
-/// Has each key that starts with 'h', as one chunk with the bytes of the key.
+/// Has each key that starts with 'h', as one chunk with the bytes of the key. A key that starts
+/// with 'w' is there too, but its answer waits until the test calls `release`.
 #[derive(Default)]
 struct Shop {
     calls: AtomicUsize,
+    /// A find of a 'w' key has come.
+    arrived: Notify,
+    release: Notify,
 }
 
 #[async_trait]
@@ -45,6 +51,14 @@ impl PeerService for Shop {
             b'd' => return Err(Error::Damaged("a chunk".into())),
             b'f' => return Err(Error::Unavailable("a fault".into())),
             b's' => std::future::pending().await,
+            b'w' => {
+                self.arrived.notify_one();
+                self.release.notified().await;
+                Some(Offer {
+                    len: key.key().len() as u64,
+                    chunks: vec![ChunkId([7; 33])],
+                })
+            }
             _ => None,
         })
     }
@@ -78,8 +92,16 @@ fn machine(group: &str) -> Machine {
 }
 
 fn machine_of(identity: Keypair, group: &str, port: u16) -> Machine {
+    machine_with(identity, group, port, Arc::new(SystemClock::default()))
+}
+
+/// A machine whose time is `clock`.
+fn machine_on(clock: &Arc<VirtualClock>) -> Machine {
+    machine_with(Keypair::generate_ed25519(), OURS, 0, clock.clone())
+}
+
+fn machine_with(identity: Keypair, group: &str, port: u16, clock: Arc<dyn Clock>) -> Machine {
     let group = GroupKey::parse(group).unwrap();
-    let clock = Arc::new(SystemClock::default());
     let node = Node::start(identity, group, port, clock).unwrap();
     let shop = Arc::new(Shop::default());
     let weak: Weak<Shop> = Arc::downgrade(&shop);
@@ -462,4 +484,135 @@ async fn mdns_finds_the_peer() {
     a.has_members(&[&b]).await;
     b.has_members(&[&a]).await;
     check_exchange(&a, &b).await;
+}
+
+/// Move `clock` by `d` when the discovery loops of all `machines` sleep, so that each loop makes
+/// one round.
+async fn advance(clock: &VirtualClock, machines: usize, d: Duration) {
+    timeout(LONG, clock.pending(machines))
+        .await
+        .expect("the loops sleep");
+    clock.advance(d);
+}
+
+/// Wait until each node has done the round that the last `advance` started. The loop sends one
+/// more round only when the node took the one before it, and a node takes a round only after it
+/// has done the one before it. So two more rounds are necessary.
+async fn rounds_done(clock: &VirtualClock, machines: usize) {
+    advance(clock, machines, ROUND).await;
+    advance(clock, machines, ROUND).await;
+    timeout(LONG, clock.pending(machines))
+        .await
+        .expect("the loops sleep");
+}
+
+/// Two machines on `clock`, connected over QUIC: b dialed a.
+async fn connected_on(clock: &Arc<VirtualClock>) -> (Machine, Machine) {
+    let (a, b) = (machine_on(clock), machine_on(clock));
+    b.look_at(a.addresses("quic").await);
+    // The first round can be over before the look_at, and the next one waits for the clock.
+    advance(clock, 2, ROUND).await;
+    a.has_members(&[&b]).await;
+    b.has_members(&[&a]).await;
+    (a, b)
+}
+
+/// The close costs one dial at the next ask, and no miss.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_member_is_closed_and_dialed_again_on_use() {
+    let clock = VirtualClock::new();
+    let (a, b) = connected_on(&clock).await;
+    assert!(matches!(b.find(&a, "here").await, Ok(Some(_))));
+    advance(&clock, 2, IDLE_CLOSE + ROUND).await;
+    a.has_connections(0).await;
+    b.has_connections(0).await;
+    a.has_members(&[&b]).await;
+    b.has_members(&[&a]).await;
+    assert!(matches!(b.find(&a, "here").await, Ok(Some(_))));
+    assert_eq!(*b.node.connections().borrow(), 1);
+}
+
+/// A request that waits for its answer keeps its connection open in both directions: a close
+/// would make it fail and be sent again, so the shop would count two calls.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_request_keeps_an_idle_connection_open() {
+    let clock = VirtualClock::new();
+    let (a, b) = connected_on(&clock).await;
+    let mut counts = [a.node.connections(), b.node.connections()];
+    for count in &mut counts {
+        count.mark_unchanged();
+    }
+    let test = async {
+        timeout(LONG, a.shop.arrived.notified())
+            .await
+            .expect("the find comes");
+        advance(&clock, 2, IDLE_CLOSE + ROUND).await;
+        rounds_done(&clock, 2).await;
+        for count in &counts {
+            assert!(!count.has_changed().unwrap());
+            assert_eq!(*count.borrow(), 1);
+        }
+        a.shop.release.notify_one();
+    };
+    let (found, ()) = tokio::join!(b.find(&a, "wait"), test);
+    assert!(matches!(found, Ok(Some(_))), "{found:?}");
+    assert_eq!(a.shop.calls.load(SeqCst), 1);
+    for count in &counts {
+        assert!(!count.has_changed().unwrap());
+    }
+    // With nothing in flight, the same idle time closes it.
+    advance(&clock, 2, IDLE_CLOSE + ROUND).await;
+    a.has_connections(0).await;
+    b.has_connections(0).await;
+    a.has_members(&[&b]).await;
+    b.has_members(&[&a]).await;
+}
+
+/// More than the 60 s that a peer must be idle before it can be evicted, and less than
+/// `IDLE_CLOSE`.
+const EVICTION_IDLE: Duration = Duration::from_secs(IDLE_CLOSE.as_secs() / 2);
+
+/// a can keep one member open. When c connects, a closes b, the least recently used one, and b
+/// stays a member. When a waits for an answer of b, nothing is closed: the cap is soft.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_member_evicts_the_least_recently_used_idle_one() {
+    let clock = VirtualClock::new();
+    let (a, b) = connected_on(&clock).await;
+    a.node.set_open_peer_cap(1);
+    assert!(matches!(a.find(&b, "here").await, Ok(Some(_))));
+    advance(&clock, 2, EVICTION_IDLE).await;
+    let c = machine_on(&clock);
+    c.look_at(a.addresses("quic").await);
+    advance(&clock, 3, ROUND).await;
+    a.has_members(&[&b, &c]).await;
+    b.has_connections(0).await;
+    a.has_connections(1).await;
+    a.has_members(&[&b, &c]).await;
+    b.has_members(&[&a]).await;
+    assert!(matches!(a.find(&c, "here").await, Ok(Some(_))));
+
+    let clock = VirtualClock::new();
+    let (a, b) = connected_on(&clock).await;
+    a.node.set_open_peer_cap(1);
+    let mut count = b.node.connections();
+    count.mark_unchanged();
+    let c = machine_on(&clock);
+    let test = async {
+        timeout(LONG, b.shop.arrived.notified())
+            .await
+            .expect("the find comes");
+        // b is used only by the find that waits.
+        advance(&clock, 3, EVICTION_IDLE).await;
+        c.look_at(a.addresses("quic").await);
+        advance(&clock, 3, ROUND).await;
+        // a decides about an eviction before c is a member.
+        a.has_members(&[&b, &c]).await;
+        assert!(!count.has_changed().unwrap());
+        b.shop.release.notify_one();
+    };
+    let (found, ()) = tokio::join!(a.find(&b, "wait"), test);
+    assert!(matches!(found, Ok(Some(_))), "{found:?}");
+    assert_eq!(b.shop.calls.load(SeqCst), 1);
+    assert!(!count.has_changed().unwrap());
+    assert_eq!(*a.node.connections().borrow(), 2);
 }

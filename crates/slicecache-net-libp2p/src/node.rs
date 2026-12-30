@@ -1,7 +1,7 @@
 // The derived code of `Behaviour` has an arm for events of the limits, and there are none.
 #![allow(unreachable_code)]
 
-
+use crate::lifetimes::{Lifetimes, MAX_OPEN_PEERS};
 use crate::proof::GroupKey;
 use crate::wire::{
     Answer, CHUNK_BYTES, PROTOCOL, Pipe, Request, Traffic, decode_answer, decode_request,
@@ -11,13 +11,13 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
+use libp2p::core::ConnectedPoint;
 use libp2p::identity::Keypair;
+use libp2p::multiaddr::Protocol;
 use libp2p::request_response::{
     self as rr, Message, OutboundFailure, OutboundRequestId, ProtocolSupport, ResponseChannel,
 };
 use libp2p::swarm::dial_opts::DialOpts;
-use libp2p::core::ConnectedPoint;
-use libp2p::multiaddr::Protocol;
 use libp2p::swarm::{ConnectionId, DialError, NetworkBehaviour, SwarmEvent};
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, connection_limits, noise, tcp, yamux};
 use libp2p_ping as ping;
@@ -57,6 +57,10 @@ const MAX_STREAMS: usize = 256;
 
 /// Two machines can dial each other at the same time, and one can have restarted.
 const MAX_CONNECTIONS_OF_A_PEER: u32 = 4;
+
+/// Established connections, to all machines. A hard limit against abuse: the cap of open member
+/// peers of the lifetime rules is the working limit, and it is far below this one.
+const MAX_ESTABLISHED: u32 = 256;
 
 /// Calls of peers that use the store at the same time. The own builds need it too.
 const MAX_SERVED: usize = 8;
@@ -100,6 +104,7 @@ pub struct Node {
     members: watch::Receiver<Vec<api::PeerId>>,
     addresses: watch::Receiver<Vec<Multiaddr>>,
     connections: watch::Receiver<usize>,
+    open_peer_cap: watch::Sender<usize>,
     service: Service,
     traffic: Arc<Traffic>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -129,7 +134,8 @@ impl Node {
         let protocols = [(PROTOCOL, ProtocolSupport::Full)];
         let limits = connection_limits::ConnectionLimits::default()
             .with_max_pending_incoming(Some(MAX_PENDING))
-            .with_max_pending_outgoing(Some(MAX_PENDING));
+            .with_max_pending_outgoing(Some(MAX_PENDING))
+            .with_max_established(Some(MAX_ESTABLISHED));
         let behaviour = Behaviour {
             limits: connection_limits::Behaviour::new(limits),
             messages: rr::Behaviour::with_codec(Pipe(traffic.clone()), protocols, config),
@@ -150,7 +156,8 @@ impl Node {
             .with_quic()
             .with_behaviour(|_| behaviour)
             .map_err(|e| fault(&e))?
-            // A build can come after hours, and then the peers must be there at once.
+            // A build can come after hours, and then the peers must be there at once. Our own
+            // rules close an idle connection, on the injected clock (the module `lifetimes`).
             .with_swarm_config(|config| {
                 config.with_idle_connection_timeout(Duration::from_secs(u32::MAX.into()))
             })
@@ -170,6 +177,7 @@ impl Node {
         let (members_tx, members) = watch::channel(Vec::new());
         let (addresses_tx, addresses) = watch::channel(Vec::new());
         let (connections_tx, connections) = watch::channel(0);
+        let (open_peer_cap, _) = watch::channel(MAX_OPEN_PEERS);
         let service = Service::default();
         let task = Task {
             swarm,
@@ -188,6 +196,8 @@ impl Node {
             strangers: HashMap::new(),
             dial_back: HashMap::new(),
             dormant: HashSet::new(),
+            lifetimes: Lifetimes::default(),
+            open_peer_cap: open_peer_cap.subscribe(),
         };
         let task = tokio::spawn(task.run(called, answered, targets));
         Ok(Node {
@@ -199,6 +209,7 @@ impl Node {
             members,
             addresses,
             connections,
+            open_peer_cap,
             service,
             traffic,
             tasks: Mutex::new(vec![task]),
@@ -223,6 +234,13 @@ impl Node {
     #[doc(hidden)]
     pub fn connections(&self) -> watch::Receiver<usize> {
         self.connections.clone()
+    }
+
+    /// The number of open member peers above which the least recently used idle one closes. For
+    /// tests: it is not a setting, and nothing reads it from flags, env or TOML.
+    #[doc(hidden)]
+    pub fn set_open_peer_cap(&self, cap: usize) {
+        self.open_peer_cap.send_replace(cap);
     }
 
     /// Answer the peers with `service`. Before this they get a miss.
@@ -329,7 +347,8 @@ struct Unproven {
     inbound: bool,
 }
 
-type Reply = (ResponseChannel<Vec<u8>>, Vec<u8>);
+/// The peer that asked, and its answer.
+type Reply = (PeerId, ResponseChannel<Vec<u8>>, Vec<u8>);
 
 /// Owns the connections. It never waits for the store or for one peer.
 struct Task {
@@ -358,6 +377,9 @@ struct Task {
     dial_back: HashMap<PeerId, VecDeque<Multiaddr>>,
     /// Members with no connection. The next ask dials them; a failed dial removes them.
     dormant: HashSet<PeerId>,
+    /// When an open member is idle, and which one to close to make room.
+    lifetimes: Lifetimes<PeerId>,
+    open_peer_cap: watch::Receiver<usize>,
 }
 
 impl Task {
@@ -371,15 +393,20 @@ impl Task {
             tokio::select! {
                 event = self.swarm.select_next_some() => self.on_event(event),
                 Some(call) = called.recv() => self.on_call(call),
-                Some((channel, answer)) = answered.recv() => self.reply(channel, answer),
+                Some((peer, channel, answer)) = answered.recv() => {
+                    self.lifetimes.ended(peer);
+                    self.reply(channel, answer);
+                }
                 Some(targets) = targets.recv() => self.on_round(targets),
             }
         }
     }
 
+    /// Each call is a find or a fetch, so it is a use of the peer. A resend is not one more use.
     fn on_call(&mut self, call: Call) {
         let again = Some(call.request.clone());
         self.ask(call.peer, call.request, call.answer, again);
+        self.lifetimes.used(call.peer, self.clock.now());
     }
 
     /// Send on a connection of `peer`. A dormant member is dialed first, and the request goes on
@@ -404,6 +431,7 @@ impl Task {
         let messages = &mut self.swarm.behaviour_mut().messages;
         let id = messages.send_request_with_addresses(&peer, request, addresses);
         self.waiting.insert(id, Waiting::Call { answer, again });
+        self.lifetimes.started(peer);
     }
 
     fn send(&mut self, peer: &PeerId, request: Vec<u8>, waiting: Waiting) {
@@ -424,6 +452,13 @@ impl Task {
             .filter(|(_, unproven)| unproven.until <= now);
         for peer in late.map(|(peer, _)| *peer).collect::<Vec<_>>() {
             self.close(&peer);
+        }
+        // Either side may do it. The close makes the peer dormant, and the next ask dials it.
+        for peer in self.lifetimes.to_close_idle(now) {
+            if self.dial_back.contains_key(&peer) {
+                tracing::debug!("the connection to {peer} closes: nobody used it for a long time");
+                self.close(&peer);
+            }
         }
         for target in targets {
             let addresses = target.addresses.iter();
@@ -489,6 +524,20 @@ impl Task {
                 }
                 Err(e) => tracing::debug!("{address} is not dialed: {e}"),
             }
+        }
+    }
+
+    /// A connection to the member `peer` is open. When this makes too many open member peers,
+    /// the least recently used idle one closes. A peer that this machine cannot dial again stays.
+    fn opened(&mut self, peer: PeerId) {
+        let now = self.clock.now();
+        self.lifetimes.opened(peer, now);
+        self.lifetimes.cap = *self.open_peer_cap.borrow();
+        if let Some(old) = self.lifetimes.to_evict(now)
+            && self.dial_back.contains_key(&old)
+        {
+            tracing::debug!("the connection to {old} closes: it is the least recently used one");
+            self.close(&old);
         }
     }
 
@@ -567,6 +616,9 @@ impl Task {
                 };
                 self.remember(peer_id, address);
                 self.dormant.remove(&peer_id);
+                if member {
+                    self.opened(peer_id);
+                }
                 if new {
                     let until = self.clock.now() + PROVE_WAIT;
                     self.unproven.insert(peer_id, Unproven { until, inbound });
@@ -584,10 +636,13 @@ impl Task {
             } => {
                 if num_established == 0 {
                     self.unproven.remove(&peer_id);
+                    self.lifetimes.closed(peer_id);
                     if !self.is_member(&peer_id) {
                         self.dial_back.remove(&peer_id);
                     } else if self.dial_back.contains_key(&peer_id) {
-                        tracing::info!("the peer {peer_id} is not connected: the next ask dials it");
+                        tracing::info!(
+                            "the peer {peer_id} is not connected: the next ask dials it"
+                        );
                         self.dormant.insert(peer_id);
                     } else {
                         tracing::info!("the peer {peer_id} is gone");
@@ -634,7 +689,10 @@ impl Task {
                     response,
                 } => match self.waiting.remove(&request_id) {
                     Some(Waiting::Hello) => self.on_hello(peer, &response),
-                    Some(Waiting::Call { answer, .. }) => _ = answer.send(Ok(response)),
+                    Some(Waiting::Call { answer, .. }) => {
+                        self.lifetimes.ended(peer);
+                        _ = answer.send(Ok(response));
+                    }
                     None => (),
                 },
             },
@@ -660,6 +718,7 @@ impl Task {
                 let Some(Waiting::Call { answer, again }) = self.waiting.remove(&request_id) else {
                     return;
                 };
+                self.lifetimes.ended(peer);
                 match (error, again) {
                     // A close is no fault of the peer, for example a close by the other side.
                     (OutboundFailure::ConnectionClosed, Some(request)) => {
@@ -684,6 +743,9 @@ impl Task {
                 self.strangers.remove(&peer);
                 if self.swarm.is_connected(&peer) && !self.is_member(&peer) {
                     tracing::info!("the peer {peer} is connected");
+                    // Before the change of the members, so that a test that sees the new member
+                    // sees the eviction that it caused.
+                    self.opened(peer);
                     let member = api::PeerId(peer.to_string());
                     self.members.send_modify(|members| members.push(member));
                 }
@@ -703,6 +765,9 @@ impl Task {
             let answer = encode_answer(&Answer::Hello(self.group.proof(&me, &peer)));
             return self.reply(channel, answer.expect("a short answer"));
         }
+        // A find or a fetch. It is in flight until its answer goes through `answers`.
+        self.lifetimes.started(peer);
+        self.lifetimes.used(peer, self.clock.now());
         let service = self.service.lock().unwrap().clone();
         let (served, answers) = (self.served.clone(), self.answers.clone());
         tokio::spawn(async move {
@@ -715,7 +780,7 @@ impl Task {
                 tracing::warn!("an entry cannot go to a peer: {e}");
                 encode_answer(&Answer::Missing)
             });
-            let _ = answers.send((channel, answer.expect("a short answer")));
+            let _ = answers.send((peer, channel, answer.expect("a short answer")));
         });
     }
 

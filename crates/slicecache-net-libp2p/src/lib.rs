@@ -14,5 +14,6 @@ mod wire;
 
 pub use discovery::{FixedList, Mdns};
 pub use identity::identity;
+pub use lifetimes::IDLE_CLOSE;
 pub use node::{Node, ROUND};
 pub use proof::GroupKey;
