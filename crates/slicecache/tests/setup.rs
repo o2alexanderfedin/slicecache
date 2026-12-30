@@ -171,8 +171,8 @@ impl Machine {
     }
 
     /// Wait for the numbers, because puts go on after a build. The server gives up a put at
-    /// the latest 120 s after its start (it waits 60 s for the open of the store, then 60 s
-    /// for the put), so a longer wait cannot change the answer.
+    /// the latest 60 s after it came (a put does not wait for the open of the store), so a
+    /// longer wait cannot change the answer.
     fn wait_until(
         &self,
         what: &str,
@@ -203,6 +203,19 @@ impl Machine {
         self.home().join(caches).join("slicecache")
     }
 
+    /// Start the server, and wait until it has opened the store: no compile waits for the
+    /// open (late_cache.rs), so a compile before it is a miss and its put is lost.
+    fn start_server(&self) {
+        let mut start = self.command(&self.program("sccache"));
+        let out = start.arg("--start-server").output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() || stderr.contains("Timed out"),
+            "{out:?}"
+        );
+        self.wait_until("the store is open", |_| true);
+    }
+
     /// The next compile must not meet a server that still holds the store.
     fn stop_server(&self) {
         let out = self
@@ -228,6 +241,7 @@ fn one_command_gives_all_projects_one_cache_and_one_command_stops_it() {
     let machine = Machine::new();
     machine.good_setup(&[], "");
     let on = machine.read(".cargo/config.toml");
+    machine.start_server();
     machine.build("one");
     machine.build("two");
     machine.wait_for("puts", 2);
@@ -629,6 +643,7 @@ fn cmake_uses_the_launcher_and_a_rebuild_gets_hits() {
     let ok = |out: Output| assert!(out.status.success(), "{out:?}");
 
     let line = source_line(&machine.good_setup(&[], ""));
+    machine.start_server(); // the compiles of the configure and the build count
     let configure = format!("{line} && cmake -S \"$1\" -B \"$1/build\" -G \"Unix Makefiles\"");
     let build = format!("{line} && cmake --build \"$1/build\" -j 2");
     ok(machine.sh(
@@ -650,9 +665,8 @@ fn cmake_uses_the_launcher_and_a_rebuild_gets_hits() {
     machine.stop_server();
     std::fs::remove_dir_all(proj.join("build")).unwrap();
     ok(machine.sh(&configure, &[&proj]));
-    // The store must be open before the build. On a loaded machine the open can take longer
-    // than the patience of a get, and such a get is a miss (PR #97 counts it). `stats` answers
-    // only after the open. The configure can have started the server, so the status of this
+    // The store must be open before the build: no get waits for the open, so a get before it
+    // is a miss (late_cache.rs). `stats` answers only after the open. The configure can have started the server, so the status of this
     // start does not count.
     let _ = machine
         .command(sccache.as_ref())
@@ -764,6 +778,7 @@ fn a_guarded_cmake_project_in_two_worktrees_uses_slicecache_and_shares_the_objec
     );
 
     let line = source_line(&machine.good_setup(&[], ""));
+    machine.start_server(); // the compiles of the configure and the build count
     let _ = std::fs::remove_file(&calls);
     let sccache = machine.program("sccache");
     let launcher = format!("CMAKE_CXX_COMPILER_LAUNCHER:STRING={}", sccache.display());

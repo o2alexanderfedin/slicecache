@@ -144,7 +144,8 @@ impl CppSandbox {
         }
     }
 
-    /// `--start-server`, then a wait of at most `wait` until the server listens.
+    /// `--start-server`, then a wait of at most `wait` until the server listens and has opened
+    /// the store, or says why it has none.
     fn start(&self, cwd: &Path, env: &[(&str, &str)], wait: Duration) -> Result<(), String> {
         let mut c = self.command(env!("CARGO_BIN_EXE_sccache"), cwd);
         let started = c.arg("--start-server").envs(env.iter().copied()).output();
@@ -164,11 +165,26 @@ impl CppSandbox {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        // No compile waits for the open of the store (late_cache.rs): a compile before it is a
+        // miss, and its put is lost. The tests count what their compiles store.
+        while self.stats().is_null() {
+            let shown = self.show_stats();
+            if shown.contains("slicecache: none, because") && !shown.contains("because it starts") {
+                break; // the open failed, or another process has the store
+            }
+            if start.elapsed() > wait {
+                return Err(format!(
+                    "{text}the store did not open after {wait:?}: {shown}"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         Ok(())
     }
 
     /// The first compile starts the server, as in a build with no server: [`Self::serve`] does
-    /// nothing.
+    /// nothing. Its compiles can end before the server has opened the store: then each one is a
+    /// miss, and its put is lost.
     pub fn first_compile_starts_the_server(&self) {
         self.served.store(true, Ordering::Relaxed);
     }

@@ -225,7 +225,9 @@ impl Project {
     /// and on a loaded machine the open took 8 s, longer than the 5 s that a get waits for it.
     fn start_server(&self) {
         let lock = self.sandbox.path("store/daemon.lock");
-        common::wait_for_unlock(&lock).unwrap();
+        if lock.exists() {
+            common::wait_for_unlock(&lock).unwrap();
+        }
         let started = self.sccache("--start-server");
         let text = String::from_utf8_lossy(&started.stderr);
         // The server goes on after its client stopped waiting, and a busy machine can make
@@ -599,8 +601,10 @@ const SERVER_LOG: &str = "server.log";
 /// sccache_main.rs).
 const DROPPED: &str = "pending puts were not synced";
 
-/// Build, and check that the two puts are acknowledged and none is committed yet.
+/// Build, and check that the two puts are acknowledged and none is committed yet. The server
+/// opens the store first: a put before the open is lost (late_cache.rs).
 fn lazy_build(project: &Project) {
+    project.start_server();
     project.clean_build();
     let stats = project.stats("puts", 2);
     assert_eq!(stats["entries"], 0, "{stats}");
@@ -609,11 +613,13 @@ fn lazy_build(project: &Project) {
 
 /// After the end of the server: no put waits in the log, and a new server has all of them. The
 /// end has a time limit, and a loaded machine can make its sync slower: then the server says
-/// that it dropped puts, and each one must be a miss that the next start counts as lost.
+/// that it dropped puts, and each one must be a miss that the next start counts as lost. The
+/// new server opens the store before the build: a get before the open is a miss.
 fn lazy_puts_are_hits(project: &Project) {
     let server_log = std::fs::read_to_string(project.sandbox.path(SERVER_LOG));
     if server_log.unwrap_or_default().contains(DROPPED) {
         eprintln!("the end of the server dropped puts; each one must be counted as lost");
+        project.start_server();
         project.clean_build();
         let stats = project.counted_stats(2);
         let (hits, lost) = (stats["hits"].as_u64(), stats["lost_puts"].as_u64());
@@ -622,6 +628,7 @@ fn lazy_puts_are_hits(project: &Project) {
     }
     let log = std::fs::read(project.sandbox.path("store/pending.log")).unwrap();
     assert!(log.is_empty(), "{}", String::from_utf8_lossy(&log));
+    project.start_server();
     project.clean_build();
     let stats = project.stats("hits", 2);
     assert_eq!(stats["puts"], 0, "{stats}");
@@ -630,17 +637,27 @@ fn lazy_puts_are_hits(project: &Project) {
 }
 
 /// The sccache server never stops its engine: it drops it and calls `exit`. The drop commits
-/// the puts. `--stop-server` returns only after that end, so a server that the next build
-/// starts at once has the store.
+/// the puts. `--stop-server` returns after that end, so a server that the next build starts at
+/// once has the store. But it waits at most 4.5 s (`END_LIMIT` in sccache_main.rs) and then
+/// says so: on a loaded machine the end can take longer, and the next server then takes the
+/// store when it is free.
 #[test]
 fn lazy_puts_survive_the_end_of_the_server() {
     let project = lazy_project();
     lazy_build(&project);
-    assert!(project.sccache("--stop-server").status.success());
-    let lock = File::open(project.sandbox.path("store/daemon.lock")).unwrap();
-    lock.try_lock()
-        .expect("the stopped server gave back the store");
-    common::give_back(lock).unwrap();
+    let stopped = project.sccache("--stop-server");
+    let stderr = String::from_utf8_lossy(&stopped.stderr);
+    assert!(stopped.status.success(), "{stderr}");
+    let lock = project.sandbox.path("store/daemon.lock");
+    if stderr.contains("did not end") {
+        eprintln!("the stop gave up its wait: {stderr}");
+        common::wait_for_unlock(&lock).unwrap();
+    } else {
+        let lock = File::open(lock).unwrap();
+        let free = lock.try_lock();
+        free.unwrap_or_else(|e| panic!("the stopped server has the store: {e:?}: {stderr}"));
+        common::give_back(lock).unwrap();
+    }
     lazy_puts_are_hits(&project);
 }
 
@@ -664,7 +681,9 @@ fn the_end_of_the_server_has_a_time_limit() {
     let stderr = String::from_utf8_lossy(&stopped.stderr);
     assert!(stopped.status.success(), "{stderr}");
     assert!(!stderr.contains("did not end"), "{took:?}: {stderr}");
-    // Each put is a hit, or a miss that the next start counts as lost.
+    // Each put is a hit, or a miss that the next start counts as lost. A get before the open
+    // of the store is a miss, so the server opens it first.
+    project.start_server();
     project.clean_build();
     let stats = project.counted_stats(2);
     let (hits, lost) = (stats["hits"].as_u64(), stats["lost_puts"].as_u64());
@@ -950,6 +969,7 @@ fn damaged_data_does_not_stop_a_build() {
 #[test]
 fn the_client_side_mode_of_sccache_works_and_its_entries_stay_apart() {
     let mut project = Project::new();
+    project.start_server(); // a put before the open of the store is lost
     project.clean_build();
     project.stats("puts", 2);
     project.env.push(("SCCACHE_CLIENT_SIDE", "1".into()));

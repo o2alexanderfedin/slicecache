@@ -6,8 +6,8 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, JOBS, Paused, file_len, held_compiler, lines, make, pid_on, poll, prefix_maps,
-    records,
+    CppSandbox, JOBS, Paused, connects, file_len, held_compiler, lines, make, pid_on, poll,
+    prefix_maps, records,
 };
 use slicecache_core::FIND_WAIT;
 use std::path::Path;
@@ -117,8 +117,10 @@ fn a_server_killed_during_a_parallel_build_does_not_stop_it() {
     compiles_ended(&marker);
     objects_are_right(&cache, &root);
 
-    // The next server uses the store again.
-    let hits = cache.wait_at_least("puts", 1)["hits"].as_u64().unwrap();
+    // The next server uses the store again. No compile waits for its open (late_cache.rs), so
+    // the compiles of the build that end before it are misses and their puts are lost; the
+    // first server stored at least one entry, which the next build must hit.
+    let hits = cache.wait_at_least("hits", 0)["hits"].as_u64().unwrap();
     let clean = cache.command("make", &root).arg("clean").status();
     assert!(clean.unwrap().success());
     make(&cache, &root, |_| {});
@@ -288,6 +290,60 @@ fn the_stop_waits_at_most_5_s_for_the_end_of_the_server() {
     assert!(stderr.contains("did not end in 4.5 s"), "{stderr}");
 }
 
+/// The store can take seconds to open, for example after a kill on a busy disk (8 to 26 s were
+/// measured on slicecache-a). sccache answers a compile only after its put, so neither the get
+/// nor the put of a compile may wait for the open: the compile is a miss, its put is not stored,
+/// and both are counted when the store has opened.
+///
+/// Here the open waits on its pending log, which is a named pipe: the server opens it to write,
+/// and that waits until the test opens it to read. Before, the get waited 5 s for the open and
+/// the put up to 60 s.
+#[test]
+fn a_compile_does_not_wait_for_a_slow_open_of_the_store() {
+    use rustix::fs::{Mode, OFlags};
+    let cache = CppSandbox::new();
+    cache.start_server(); // it makes the store
+    let stopped = cache.sccache(&["--stop-server"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    let (log, held) = (
+        cache.store().join("pending.log"),
+        cache.store().join("held.pipe"),
+    );
+    std::fs::remove_file(&log).unwrap();
+    let made = Command::new("mkfifo").arg(&log).status().unwrap();
+    assert!(made.success(), "mkfifo {}", log.display());
+    std::fs::hard_link(&log, &held).unwrap();
+    // Not start_server, which waits for the open of the store.
+    let started = cache.sccache(&["--start-server"]);
+    let text = String::from_utf8_lossy(&started.stderr);
+    assert!(
+        started.status.success() || text.contains("Timed out"),
+        "{text}"
+    );
+    let socket = cache.server_socket();
+    poll(Duration::from_secs(120), "no server listens", || {
+        connects(&socket)
+    });
+    let start = Instant::now();
+    compile_a(&cache);
+    let took = start.elapsed();
+    // The end of the wait: the path gets a usual file, and then the pipe gets a reader.
+    let file = cache.store().join("pending.log.file");
+    std::fs::write(&file, b"").unwrap();
+    std::fs::rename(&file, &log).unwrap();
+    let _reader = rustix::fs::open(&held, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty());
+    assert!(
+        took < Duration::from_secs(30),
+        "the compile waited {took:?}"
+    );
+    let stats = cache.wait_for("lost_puts", 1);
+    assert_eq!(
+        (stats["misses"].as_u64(), stats["puts"].as_u64()),
+        (Some(1), Some(0)),
+        "{stats}"
+    );
+}
+
 #[test]
 fn a_store_folder_that_others_can_open_does_not_stop_a_compile() {
     let cache = CppSandbox::new();
@@ -391,7 +447,7 @@ fn timed_compile(cache: &CppSandbox, root: &Path, name: &str) -> Duration {
 }
 
 #[test]
-fn a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time() {
+fn a_store_that_is_busy_at_the_start_does_not_hold_a_compile() {
     let cache = CppSandbox::new();
     let root = cache.path("proj");
     one_file(&root, "a.c", A);
@@ -399,7 +455,8 @@ fn a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time() {
     std::fs::write(root.join("src/c.c"), "int c(void) { return 3; }\n").unwrap();
     timed_compile(&cache, &root, "a");
     cache.wait_for("puts", 1);
-    assert!(cache.sccache(&["--stop-server"]).status.success());
+    let stopped = cache.sccache(&["--stop-server"]);
+    assert!(stopped.status.success(), "{stopped:?}");
     // The test takes the lock when the old server gives it back, and keeps it. Declared after
     // the sandbox, so that it ends first and teardown gets the lock.
     let held = std::fs::File::open(cache.store().join("daemon.lock")).unwrap();
@@ -407,8 +464,8 @@ fn a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time() {
     // The time of a start on a busy machine is not the hold that the test measures.
     cache.start_server();
     let took = timed_compile(&cache, &root, "b");
-    // PATIENCE (5 s) in late_cache.rs, plus 10 s for a loaded machine.
-    assert!(took < Duration::from_secs(15), "the compile took {took:?}");
+    // No compile waits for the open (late_cache.rs); 10 s for a loaded machine.
+    assert!(took < Duration::from_secs(10), "the compile took {took:?}");
     has_no_store(&cache, "another slicecache daemon uses the store folder");
 
     // When the lock is free, the server opens the store again: LATER_RETRIES (10 s) in

@@ -11,10 +11,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 use tokio::sync::watch;
-use tokio::time::{Instant, sleep, timeout, timeout_at};
+use tokio::time::{Instant, sleep, timeout};
 
-/// For this time after the start, a get and a call for the stats wait for the cache, and a
-/// failed open is tried again at once: another process can still have the store.
+/// For this time after the start, a failed open is tried again at once: another process can
+/// still have the store. No request waits for the open: a compile waits for its get and its put,
+/// and `--stop-server` for the stats.
 const PATIENCE: Duration = Duration::from_secs(5);
 const FIRST_RETRIES: Duration = Duration::from_millis(50);
 /// After the patience: the retries of an open that failed because the store folder was busy
@@ -25,9 +26,6 @@ const BUSY_RETRIES: Duration = Duration::from_millis(250);
 const LATER_RETRIES: Duration = Duration::from_secs(10);
 /// The build waits for a put, so a disk that does not answer must not hold it for ever.
 const PUT_LIMIT: Duration = Duration::from_secs(60);
-/// A put waits for an open that runs, but only until this time after the start. So an open
-/// that hangs holds the build for this time in total, and not each put for it.
-const OPEN_LIMIT: Duration = Duration::from_secs(60);
 
 /// An open that failed because the store folder cannot be opened or locked now, for example
 /// because another process has it. Such an open is cheap, so it is tried again more often than
@@ -52,13 +50,18 @@ enum State {
     Open(Arc<dyn Cache>),
 }
 
-/// The gets that were a miss because the cache was not open. The cache that opens counts only
-/// the gets that reach it, so it must add these to its misses: see [`EarlyMisses::add_to`].
+/// The requests that the cache answered itself because it was not open: each get was a miss,
+/// and each put was not stored, so it is a lost put (a miss later). The cache that opens counts
+/// only the requests that reach it, so it must add these: see [`EarlyMisses::add_to`].
 #[derive(Clone, Default)]
-pub struct EarlyMisses(Arc<AtomicU64>);
+pub struct EarlyMisses {
+    misses: Arc<AtomicU64>,
+    lost_puts: Arc<AtomicU64>,
+}
 
 impl EarlyMisses {
-    /// `cache`, with these misses and the counts of `direct` in its stats. Only this makes a
+    /// `cache`, with these misses and lost puts and the counts of `direct` in its stats. Only
+    /// this makes a
     /// [`Counted`], which is what the open of [`LateCache::start`] must give.
     pub fn add_to(&self, cache: Arc<dyn Cache>, direct: DirectCounters) -> Counted {
         Counted(Arc::new(WithEarlyMisses {
@@ -102,7 +105,8 @@ impl Cache for WithEarlyMisses {
 
     async fn stats(&self) -> slicecache_api::Result<Stats> {
         let mut stats = self.cache.stats().await?;
-        stats.misses += self.early.0.load(Relaxed);
+        stats.misses += self.early.misses.load(Relaxed);
+        stats.lost_puts += self.early.lost_puts.load(Relaxed);
         stats.direct_puts += self.direct.puts();
         stats.direct_dropped += self.direct.dropped();
         stats.direct_remove_failed += self.direct.remove_failed();
@@ -177,12 +181,12 @@ impl Drop for Early<'_> {
     }
 }
 
-/// Until the cache is open, each get is a miss. A put waits while an open runs, and stores
-/// nothing when the cache cannot open.
+/// Until the cache is open, each get is a miss, each put is not stored (it is a lost put), and
+/// the stats are an error. No request waits for the open: a compile waits for its get and its
+/// put (sccache answers a compile after its put), and the stop of the server for its stats. A
+/// slow open thus costs misses, not compile time.
 pub struct LateCache {
     state: watch::Receiver<State>,
-    patience_ends: Instant,
-    open_limit_ends: Instant,
     early_misses: EarlyMisses,
     records: Option<Records>,
     /// Runs at the drop. See [`at_end`](Self::at_end).
@@ -207,8 +211,7 @@ impl LateCache {
         open: impl Fn(&EarlyMisses) -> Result<Counted> + Send + Sync + 'static,
         records: Option<Records>,
     ) -> LateCache {
-        let (patience_ends, open_limit_ends) =
-            (Instant::now() + PATIENCE, Instant::now() + OPEN_LIMIT);
+        let patience_ends = Instant::now() + PATIENCE;
         let (sender, state) = watch::channel(State::Opening("it starts".into()));
         let (open, early_misses) = (Arc::new(open), EarlyMisses::default());
         let early = early_misses.clone();
@@ -258,8 +261,6 @@ impl LateCache {
         });
         LateCache {
             state,
-            patience_ends,
-            open_limit_ends,
             early_misses,
             records,
             at_end: None,
@@ -281,15 +282,11 @@ impl LateCache {
         }
     }
 
-    /// The cache, after a wait until it is open or failed, but not after `deadline`.
-    async fn cache(&self, deadline: Instant) -> slicecache_api::Result<Arc<dyn Cache>> {
-        let mut state = self.state.clone();
-        let settled = state.wait_for(|state| !matches!(state, State::Opening(_)));
-        // At the end of the time, the state says what the last error was.
-        let _ = timeout_at(deadline, settled).await;
+    /// The cache if it is open now. No request waits for the open.
+    fn open_now(&self) -> Option<Arc<dyn Cache>> {
         match &*self.state.borrow() {
-            State::Open(cache) => Ok(cache.clone()),
-            State::Opening(why) | State::Failed(why) => Err(Error::Unavailable(why.clone())),
+            State::Open(cache) => Some(cache.clone()),
+            State::Opening(_) | State::Failed(_) => None,
         }
     }
 }
@@ -298,13 +295,13 @@ impl LateCache {
 impl Cache for LateCache {
     async fn get(&self, key: &EntryKey) -> Option<Hit> {
         let mut early = Early::new(self.records.as_ref(), Op::Get, key);
-        match self.cache(self.patience_ends).await {
-            Ok(cache) => {
+        match self.open_now() {
+            Some(cache) => {
                 early.hand_over();
                 cache.get(key).await
             }
-            Err(_) => {
-                self.early_misses.0.fetch_add(1, Relaxed);
+            None => {
+                self.early_misses.misses.fetch_add(1, Relaxed);
                 early.outcome = Outcome::Miss;
                 None
             }
@@ -317,12 +314,15 @@ impl Cache for LateCache {
         len: Option<u64>,
         body: BodyStream,
     ) -> slicecache_api::Result<()> {
-        // A put has the bytes of a compile that is done, so it waits also for an open that is
-        // slower than the patience: a busy machine or a large store can make it so. A store
-        // that another process keeps, or that cannot open, has failed soon after the patience,
-        // so a put to it ends at once.
+        // The compile waits for its put, so a put never waits for the open: the store can take
+        // seconds to open on a busy disk. A put that comes before is not stored. It costs a
+        // miss later, so it counts as a lost put, and sccache counts a write error.
         let early = Early::new(self.records.as_ref(), Op::Put, key);
-        let cache = self.cache(self.open_limit_ends).await?; // its record is an error
+        let Some(cache) = self.open_now() else {
+            self.early_misses.lost_puts.fetch_add(1, Relaxed);
+            let why = self.fault().unwrap_or_default();
+            return Err(Error::Unavailable(format!("the store is not open: {why}"))); // its record is an error
+        };
         early.hand_over();
         let late = |_| Error::Unavailable(format!("the put did not end in {PUT_LIMIT:?}"));
         timeout(PUT_LIMIT, cache.put(key, len, body))
@@ -331,7 +331,10 @@ impl Cache for LateCache {
     }
 
     async fn stats(&self) -> slicecache_api::Result<Stats> {
-        self.cache(self.patience_ends).await?.stats().await
+        match self.open_now() {
+            Some(cache) => cache.stats().await,
+            None => Err(Error::Unavailable(self.fault().unwrap_or_default())),
+        }
     }
 }
 
@@ -410,9 +413,25 @@ mod tests {
         Error::Unavailable("busy".into()).into()
     }
 
+    /// Wait until the cache is open: no request waits for that.
+    async fn opened(cache: &LateCache) {
+        let mut state = cache.state.clone();
+        let open = state
+            .wait_for(|state| matches!(state, State::Open(_)))
+            .await;
+        assert!(open.is_ok(), "the open ended");
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn a_call_waits_for_a_store_that_is_busy_for_a_short_time() {
+    async fn a_store_that_is_busy_for_a_short_time_is_taken_soon() {
         let cache = opens_at(5, busy);
+        let start = Instant::now();
+        opened(&cache).await;
+        assert!(
+            start.elapsed() <= FIRST_RETRIES * 4,
+            "{:?}",
+            start.elapsed()
+        );
         assert!(cache.stats().await.is_ok());
         assert_eq!(cache.fault(), None);
     }
@@ -423,7 +442,8 @@ mod tests {
         let start = Instant::now();
         assert!(cache.stats().await.is_err());
         assert!(cache.get(&key()).await.is_none());
-        assert!(start.elapsed() <= PATIENCE + FIRST_RETRIES);
+        assert_eq!(start.elapsed(), Duration::ZERO, "a request waited");
+        sleep(PATIENCE + FIRST_RETRIES).await;
         assert_eq!(cache.fault().unwrap(), "busy");
         sleep(LATER_RETRIES * 200).await;
         assert!(cache.stats().await.is_ok());
@@ -458,10 +478,12 @@ mod tests {
         assert_eq!(cache.fault(), None, "the free store was not taken");
     }
 
-    /// The open of a store can take longer than the patience, for example when the machine is
-    /// busy. The put of a compile that ends meanwhile must not be lost.
+    /// The open of a store can take seconds, for example after a kill on a busy disk. A compile
+    /// waits for its get and its put, and the stop of the server for the stats, so none of them
+    /// may wait for the open: the get is a miss, the put is not stored, and the stats are an
+    /// error. The miss and the lost put count when the cache has opened.
     #[tokio::test(start_paused = true)]
-    async fn a_put_waits_for_an_open_that_is_slow_but_works() {
+    async fn no_request_waits_for_a_slow_open() {
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = std::sync::Mutex::new(released);
         let cache = LateCache::start(
@@ -471,46 +493,27 @@ mod tests {
             },
             None,
         );
-        // By hand: time does not go on by itself while the open runs.
-        tokio::time::advance(PATIENCE + FIRST_RETRIES).await;
-        assert!(
-            cache.get(&key()).await.is_none(),
-            "a get does not wait any more"
-        );
-        let (key, body) = (key(), stream::empty().boxed());
-        let mut put = cache.put(&key, None, body);
-        let early = (&mut put).now_or_never();
+        let got = cache.get(&key()).now_or_never();
+        let put = cache
+            .put(&key(), None, stream::empty().boxed())
+            .now_or_never();
+        let stats = cache.stats().now_or_never();
         release.send(()).unwrap();
+        assert!(matches!(got, Some(None)), "the get waited for the open");
         assert!(
-            early.is_none(),
-            "the put did not wait for the open: {early:?}"
+            matches!(put, Some(Err(Error::Unavailable(_)))),
+            "the put waited for the open, or was stored: {put:?}"
         );
-        assert_eq!(put.await, Ok(()));
-    }
-
-    /// A get that ends before the open is a miss to the build, and the put of that compile
-    /// waits for the open and is counted. So the stats must count the miss too.
-    #[tokio::test(start_paused = true)]
-    async fn a_get_before_a_slow_open_ends_is_counted_as_a_miss() {
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let released = std::sync::Mutex::new(released);
-        let cache = LateCache::start(
-            move |early| {
-                let _ = released.lock().unwrap().recv(); // the open runs until the test ends it
-                Ok(early.add_to(Arc::new(Takes), DirectCounters::default()))
-            },
-            None,
+        assert!(
+            matches!(stats, Some(Err(Error::Unavailable(_)))),
+            "the stats waited for the open: {stats:?}"
         );
-        tokio::time::advance(PATIENCE + FIRST_RETRIES).await;
-        assert!(cache.get(&key()).await.is_none());
-        let key = key();
-        let put = cache.put(&key, None, stream::empty().boxed());
-        release.send(()).unwrap();
-        assert_eq!(put.await, Ok(()));
-        // A get to the open cache is counted there, and not here again.
-        assert!(cache.get(&key).await.is_none());
+        opened(&cache).await;
         let stats = cache.stats().await.unwrap();
-        assert_eq!(stats.misses, 1, "{stats:?}");
+        assert_eq!((stats.misses, stats.lost_puts), (1, 1), "{stats:?}");
+        // A get to the open cache is counted there, and not here again.
+        assert!(cache.get(&key()).await.is_none());
+        assert_eq!(cache.stats().await.unwrap().misses, 1);
     }
 
     /// The records of the requests that the late cache answers itself, on a clock that the
@@ -565,21 +568,6 @@ mod tests {
         assert_eq!(all[0].bytes, 0, "no byte of the body was read");
     }
 
-    /// sccache can drop a get that waits (its read timeout). Its record is an error, as in the
-    /// engine, and it is sent one time.
-    #[tokio::test(start_paused = true)]
-    async fn a_get_that_is_dropped_while_it_waits_has_one_error_record() {
-        let (records, timings, _) = records();
-        let cache = opens_at_with(u32::MAX, busy, Some(records));
-        let key = key();
-        let mut get = cache.get(&key);
-        assert!((&mut get).now_or_never().is_none());
-        drop(get);
-        let all = timings.records();
-        assert_eq!(all.len(), 1, "{all:?}");
-        assert_eq!((all[0].op, all[0].outcome), (Op::Get, Outcome::Error));
-    }
-
     /// The open cache writes the record of each request that it gets, so the late cache must
     /// not write one too.
     #[tokio::test(start_paused = true)]
@@ -588,6 +576,7 @@ mod tests {
         let open =
             |early: &EarlyMisses| Ok(early.add_to(Arc::new(Takes), DirectCounters::default()));
         let cache = LateCache::start(open, Some(records));
+        opened(&cache).await;
         assert!(cache.get(&key()).await.is_none());
         let body = stream::empty().boxed();
         assert_eq!(cache.put(&key(), Some(0), body).await, Ok(()));
@@ -595,47 +584,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_open_that_hangs_holds_puts_only_until_a_limit_after_the_start() {
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let released = std::sync::Mutex::new(released);
-        let cache = LateCache::start(
-            move |early| {
-                let _ = released.lock().unwrap().recv(); // the open runs until the test ends it
-                Ok(early.add_to(Arc::new(Takes), DirectCounters::default()))
-            },
-            None,
-        );
-        tokio::time::advance(PATIENCE + FIRST_RETRIES).await;
-        let (key, body) = (key(), stream::empty().boxed());
-        let mut waits = cache.put(&key, None, body);
-        let early = (&mut waits).now_or_never();
-        tokio::time::advance(OPEN_LIMIT).await;
-        let ended = waits.now_or_never();
-        let late = cache
-            .put(&key, None, stream::empty().boxed())
-            .now_or_never();
-        release.send(()).unwrap();
-        assert!(
-            early.is_none(),
-            "the put did not wait for the open: {early:?}"
-        );
-        assert!(
-            matches!(ended, Some(Err(Error::Unavailable(_)))),
-            "{ended:?}"
-        );
-        assert!(matches!(late, Some(Err(Error::Unavailable(_)))), "{late:?}");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_put_to_a_store_that_stays_busy_fails_soon_after_the_patience() {
+    async fn a_put_to_a_store_that_stays_busy_fails_at_once() {
         let cache = opens_at(u32::MAX, busy);
         let start = Instant::now();
         let body = stream::empty().boxed();
         assert!(cache.put(&key(), None, body).await.is_err());
-        assert!(start.elapsed() <= PATIENCE + FIRST_RETRIES);
-        let body = stream::empty().boxed();
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        sleep(PATIENCE * 2).await;
+        let (start, body) = (Instant::now(), stream::empty().boxed());
         assert!(cache.put(&key(), None, body).await.is_err());
-        assert!(start.elapsed() <= PATIENCE + FIRST_RETRIES);
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]
@@ -651,7 +609,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_put_that_hangs_ends_with_an_error() {
         let cache = opens_at(1, busy);
+        opened(&cache).await;
         let body = stream::empty().boxed();
-        assert!(cache.put(&key(), None, body).await.is_err());
+        let put = cache.put(&key(), None, body).await;
+        assert!(
+            matches!(&put, Err(Error::Unavailable(why)) if why.contains("did not end")),
+            "{put:?}"
+        );
     }
 }
