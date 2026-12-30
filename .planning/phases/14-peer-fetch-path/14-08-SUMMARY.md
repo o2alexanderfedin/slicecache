@@ -246,3 +246,31 @@ None. T-14-18 (a wrong chunk is never pushed; the next peer sends it and it is h
 
 - Files: all files in `key-files` exist.
 - Commits `f190d81`, `b89869e`, `ecd4c1f`, `3075aab`, `935bd8d`, `3cdeda1`, `83b2cd8`, `60f6bdc` are ancestors of HEAD.
+
+## Re-check at a9a449f
+
+Date: 2026-12-30, 17:34 to 17:40 UTC. Machines: `slicecache-a` (192.168.139.42) and `slicecache-b` (192.168.139.100) only.
+
+**Build and install.** On each machine a release build of `a9a449f` (sccache submodule `5c9481e`) with `cargo build --release --locked -j 4` under `nice -n 15` (a: 1 min 46 s, incremental; b: 5 min 39 s, cold). Each machine packed its own three programs into a tarball, unpacked it and ran `slicecache setup` from it. The two builds gave the same bytes (SHA-256 of `slicecache` `a6e16a8c…`, `sccache` `0561ce44…`, `ccache-storage-slicecache` `ecde0c36…`); the installed files match `target/release`. The config file (group key) is the same file on both machines and setup did not change it. Deviation: b had no `~/phase14/src`, so it was cloned there from the same repository; a was fetched and checked out.
+
+**Method.** Each server started with `SCCACHE_LOG=warn,slicecache=info` and its own `SCCACHE_ERROR_LOG`. Each build: a new build folder, `cmake -DCMAKE_CXX_FLAGS=-DPHASE14_CHECK=N`, `cmake --build -j 4` under `nice -n 15`; 14 compiles (13 files and one CMake check). N = 1401 to 1410. Counts are from `slicecache stats`. Times are not a measurement (no A/B, no load record).
+
+| Step | What | Result |
+|------|------|--------|
+| 1 | Both servers up | pass: both `connected 1`, all four peer lines 0 |
+| 2 | N=1401 on a (5.26 s, 14 misses, 14 puts, 4 pending puts at its end), then at once on b | pass: b 13 of 14 hits in 1.40 s; `served from peers` 1,724,187 B; `received from peers` 104,519 B; peer lines 0 |
+| 3 | a paused (`kill -STOP` of the server PID, state `T`); N=1402 on b | pass: 4.64 s (no stall); `peer timeouts` 0 to 5, `peers skipped by breaker` 0 to 9 |
+| 4a | a still paused; N=1403 on b | pass: 3.98 s; no new timeouts (5); skips 9 to 23; `connected` 0 (the ping found the dead connection) |
+| 4b | `kill -CONT` of a; N=1404 on a, then on b at once | as expected: b `connected` 1 again, but 0 hits: a is still in its 30 s breaker skip (skips 23 to 37, no new timeouts) |
+| 4c | N=1405 on a; 30 s later on b | pass: b 13 of 14 hits in 1.06 s; no new timeouts |
+| 5a | `kill -9` of a's server; a starts again with `SLICECACHE_SYNC_INTERVAL_MS=120000` and builds N=1406 (14 puts, `pending puts` 14); b builds N=1406 at once | pass: b 13 of 14 hits in 1.12 s; a still had 14 pending puts after b's build (lazy pending puts are served); 0 lock errors in a's log |
+| 5b | `sccache --stop-server` on a with 14 pending puts, then at once N=1407 on a | stop: pass, 0.069 s, the old PID ended, its log says "14 pending puts were committed at the end". Next build: pass, 14 puts, 0 lock lines in its log |
+| 5b | N=1407 on b at once after a's build | **FAIL**: b 1 of 14 hits (4.31 s); `peer timeouts` 5 to 9, skips 37 to 45 |
+| 5b again | stop (0.052 s), N=1409 on a, then on b at once | **FAIL**, the same: 1 of 14 hits, timeouts 9 to 13, skips 45 to 53 |
+| 5c | stop (0.236 s), N=1410 on a, b waits 20 s, then N=1410 on b | pass: 13 of 14 hits, no new timeouts |
+
+Other `--stop-server` times: 0.073 s (a) and 0.048 s (b) at the end. All are below 5 s. No lock line in any server log of a (5 logs) or b.
+
+**New finding (step 5b, not fixed here).** After a clean `sccache --stop-server` and an immediate restart on a, b keeps the QUIC connection of the old a process: b's log has no "not connected" line for this stop. With `kill -9` b logged "not connected" at the moment of the kill. Its finds go on the old connection, time out (4 times 1 s), and the breaker then skips a. The new a process dials b at once ("is connected" in a's log), but b does not use that connection for these finds. 20 s later (after the 15 s ping) the hits come back. So "a peer that restarts gets hits again with no wait" holds for `kill -9`, but not for a clean stop that is followed by a fast restart. Probable cause: the new process binds the same UDP port before b sees the old connection close, and b keeps the old connection until the ping or the QUIC idle time finds it dead. Not proved: this needs a debug session.
+
+**Clean-up.** a resumed (`kill -CONT`) in step 4b. At the end both servers stopped. No `sccache`, `slicecache`, `cargo` or `cmake` process and no stopped process on either machine. No `orb` process left on the host.
