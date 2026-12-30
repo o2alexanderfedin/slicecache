@@ -2,7 +2,7 @@
 status: awaiting_human_verify
 trigger: "GitHub issue #159: after max_store_bytes is set below the current store size, the daemon evicts nothing and refuses every put as full (not stored (full) grows, evicted entries stays 0, bytes on disk unchanged after 1296 s). 0.5.1, 72.5 GB store, 29,060 entries, 484 GB of entry bytes (heavy dedup), 32 GiB limit."
 created: 2026-12-30T00:00:00Z
-updated: 2026-12-30T16:00:00Z
+updated: 2026-12-30T16:45:00Z
 ---
 
 ## Current Focus
@@ -10,32 +10,28 @@ updated: 2026-12-30T16:00:00Z
 bug_class: Bohrbug (deterministic logic; the trigger is a store far over a new, lower limit)
 
 reasoning_checkpoint:
-  hypothesis: "Two causes on one path. (B, fixed) Room::for_collection gives the copies of a collection half of the space left under the size limit. For a cache over its limit that is 0, also when the disk is free. Then SliceFS copies at most 8 packs a round (NO_ROOM_PACKS) and marks the whole store again for each round, so the bytes on disk drop only after (partly dead packs / 8) rounds, and the puts stay Full. (A, kept) After each start, a whole collection that evicts nothing comes before the first eviction; on a large store it keeps evicted at 0 for its time."
+  hypothesis: "Three causes on one path, all fixed. (A) After each start, a collection that evicts nothing came before the first eviction. On a large store it takes long, and evicted stays 0 and each put is refused meanwhile. (B) Room::for_collection gave the copies of a cache over its limit room 0, also with a free disk, so SliceFS copied 8 packs a round and looked at the whole store for each round. (C) In rounds() of the SliceFS adapter, with room 0 a round that copied nothing set the next rounds to 8 packs, also for packs with only dead data."
   confirming_evidence:
+    - "engine experiment: before 21 rounds and 161.1 s (first collection 19.0 s with evicted 0); after 1 round and 46.8 s, evicted at 0.6 s"
     - "direct collection on SliceFS: room 0 -> 12 rounds, room u64::MAX -> 1 round, same end size"
-    - "engine experiment (baseline.log): 21 rounds (2 in the first collection + 19) before the fix, 2 rounds (1 + 1) with (B), 1 round with (A) and (B)"
+    - "unit test of rounds() with room 0 and 96 dead packs: 8 rounds before, 3 after"
     - "code: the evicted counter is added before the run of the evicting collection, so evicted 0 means that the first collection had not ended"
-  falsification_test: "core test the_copies_of_a_cache_over_a_lower_limit_get_the_space_of_the_disk: rooms [0, 0] before the fix; if a fix leaves them 0, (B) is not fixed"
-  fix_rationale: "A cache well over its size limit (more than 5%, the threshold of to_evict) gives its copies half of the space under the disk rule (new EvictionPolicy::disk_limit), so the collection works in one or a few rounds. Near the limit nothing changes, so the soft limit stays. (A) stays: skipping the first collection evicts again after each restart during a long evicting collection (probe: 4 entries -> 1), because the data of the evicted entries still counts."
-  blind_spots: "The report has no errors counter, so a collection that fails each time cannot be excluded on the reported machine. The time of a SliceFS round on a 72.5 GB store is not measured. With (A) kept, evicted stays 0 for the time of one collection after the start. The store can be over its limit more for the time of one round (the copies)."
+  falsification_test: "a_cache_over_a_lower_limit_evicts_in_its_first_collection (evicted 0 before), the_copies_of_a_cache_over_a_lower_limit_get_the_space_of_the_disk (rooms), with_no_room_the_dead_packs_go_in_rounds_of_the_most_packs (rounds); if a fix leaves them red, that part is not fixed"
+  fix_rationale: "(A) the index keeps a durable note that a collection began and did not end, so a start can skip the first collection when the cache is well over its size limit, its entries are larger than the limit, and no collection was left open: then only the lower limit made it large. (B) the copies of a cache well over its size limit get half of the space under the disk rule. (C) a round that copied nothing does not change the size of the next round."
+  blind_spots: "Not measured on a real 72.5 GB store; the time of its one round is the SliceFS copy work. A cache well over a lower limit that also has much garbage counts the garbage as entries in its first eviction (more misses only). An index of an older version has no note, so an eviction that a kill stopped before the update is not seen (more misses only, once). The report has no errors counter, so a collection that fails each time cannot be excluded."
   candidate_causes:
-    - "code: the room of the copies is taken from the size limit, not the disk (B)"
     - "code: the collection that evicts nothing before the first eviction (A)"
+    - "code: the room of the copies taken from the size limit, not the disk (B)"
+    - "code: rounds() with room 0 after a round that copied nothing (C)"
     - "data: heavy dedup makes the estimate low, so more than one eviction can be needed (not the cause of evicted 0)"
     - "environment: the time of a SliceFS round grows with the chunk references, which turns rounds into minutes"
-  and_gate: "yes: the long time with no space needs (B) or (A) AND a large store; on a small store both are seconds"
+  and_gate: "yes: the long time needs (A) or (B) AND a large store; (C) needs a full disk AND more than 512 dead packs"
 
+coordinator_decision: "2026-12-30: make (A) with a guard that lives across a restart; test and fix the room-0 path of rounds(); measure again"
 hypothesis: confirmed, see reasoning_checkpoint and Resolution
-test: core engine tests (red before, green after) and the engine experiment on real SliceFS
-expecting: on the real machine, after a restart with max_store_bytes below the store size, evicted entries > 0 within about a minute, then the bytes on disk go below the limit and puts are stored
-next_action: owner checks on the real store (a copy of it, or the next limit change), and decides on (A)
-
-candidates:
-  - "code: Evictor::shrink runs collect(None) before each first eviction; on a store over its limit Room::for_collection gives room 0, so the collection copies at most 8 packs per round (NO_ROOM_PACKS), each round a full mark of the store; it can run for hours before any entry is evicted"
-  - "code: collect(None) fails each time; collected stays None, so each check starts again with collect(None) and never evicts"
-  - "code: LruLimit::evict estimate wanted = left*limit*4/5/used with heavy dedup"
-  - "code: evicted entries share chunks with kept ones, so the bytes on disk do not drop, and room 0 keeps the collector from copying the partly dead packs"
-  - "config/code: BLIND_FOR after an eviction that did not free disk space"
+test: core, index and SliceFS adapter tests (red before, green after), mutations, engine experiment before and after
+expecting: on the real machine, after a restart with max_store_bytes below the store size, evicted entries > 0 within about a minute, then the bytes on disk below the limit after one SliceFS round, and puts stored
+next_action: owner checks on the real store (a copy of it, or the next limit change)
 
 ## Symptoms
 
@@ -136,22 +132,57 @@ started: seen on 0.5.1; the eviction code did not change in its logic since then
   found: the first collection took 8 to 16 s for 2.67 GB of entry bytes (600 entries). The report has 484 GB of entry bytes, about 181 times more. If its time grows with the chunk references, one collection there takes in the order of 25 to 50 minutes.
   implication: one collection alone can explain "evicted 0 after 1296 s". With this fix the reporter can still see evicted 0 and refused puts for the time of the first collection; what changes is what follows: about one more round, not (partly dead packs / 8) rounds of that length
 
+- timestamp: 2026-12-30T16:05:00Z
+  checked: the new engine tests against the evictor of ae23486 (the API, MemIndex and the tests of this change in place)
+  found: 4 tests fail: a_cache_over_a_lower_limit_evicts_in_its_first_collection (evicted 0, want 6), the_copies_of_a_cache_over_a_lower_limit_get_the_space_of_the_disk (rooms [19010000, 19010000], want one collection), after_a_restart_a_collection_comes_before_the_next_eviction (10 entries held, the first collection failed and evicted nothing), over_a_lower_limit_collections_that_fail_again_and_again_do_not_empty_the_cache ((10, 5), want (4, 5)). garbage_goes_before_any_entry_also_over_a_lower_limit passes (guard).
+  implication: the first collection that evicts nothing is gone only with the change
+
+- timestamp: 2026-12-30T16:10:00Z
+  checked: mutations of the saved note in crates/slicecache-core/src/evict.rs
+  found: no check of the note -> the restart test (["9"], want ["6".."9"]) and the failure test ((1, 5)) fail; no note at the start of a collection -> the same two fail; the note never cleared -> the second lower limit of a_cache_over_a_lower_limit_evicts_in_its_first_collection fails (evicted 0, want 4); no entry_bytes check -> the garbage test fails ([], want ["a", "b"])
+  implication: each rule of the change has a test that fails without it
+
+- timestamp: 2026-12-30T16:20:00Z
+  checked: rounds() of crates/slicecache-store-slicefs/src/collect.rs with room 0 (a full disk) and 96 packs with only dead data, rounds of at most 48 packs (the pass with no copies, scaled down from 1024), new unit test with_no_room_the_dead_packs_go_in_rounds_of_the_most_packs
+  found: before the fix 8 rounds: 48, then 8 packs a round, because a round that copied nothing gave copy 0, fit = room / 1 / 2 = 0, and the clamp to NO_ROOM_PACKS. After the fix 3 rounds (48, 48, none). At the real size (1024 a round) the number of rounds after the first one is (dead packs - 1024) / 8 before the fix, and each round looks at the whole store.
+  implication: the room-0 path is slow on a full disk with more than 512 dead packs. Fixed: a round that copied nothing does not change the size of the next round. The test time (about 24 s) is mostly the fsync of 96 packs, not the rounds
+
+- timestamp: 2026-12-30T16:36:00Z
+  checked: the engine experiment on a real SliceFS store (600 entries, 184 MB on disk, 2.67 GB of entry bytes, limit 83 MB, fresh MemIndex as after an update), release, one run each and one after the other; before = 1a2a4dd (no fix of #159), after = this change (the saved note, the copies with room, the rounds fix)
+  found: fill 238.8 s (before) and 22.3 s (after), so the load changed during the runs. Before (load 49 -> 38): the first collection evicts nothing (19.0 s, room 0), 385 entries evicted at 21.2 s, 21 SliceFS rounds, below the limit and a put stored after 161.1 s. After (load 42 -> 38): 385 entries evicted at 0.6 s, 1 collection with 1 round (174 packs, 59 MB copied, room 236 GB), below the limit and a put stored after 46.8 s. Earlier, with only the room fix (ae23486, load 49 to 131): 2 rounds, 166.8 s.
+  implication: the whole path goes from 21 rounds to 1. The time that is left is the copy work of the one round (upstream SliceFS). The times come from a virtual clock that runs free and a loaded machine: compare the rounds, and the seconds only as an order
+
+- timestamp: 2026-12-30T16:55:00Z
+  checked: estimate, not measured: the reported store against the test store
+  found: the test store has 174 packs, fewer than ROUND_PACKS (1024), so one round takes all. The reported store has at least about 2,200 packs (72.5 GB / 32 MiB), so it needs about (partly dead packs / 1024) rounds, each one looking at the whole store, against (partly dead packs / 8) before. The time of one round there is not known: 46.8 s here, scaled by disk bytes (x 393) is about 5 h, scaled by packs (x 13) about 10 min; and the same round took 46 s and 149 s in two runs here at different load.
+  implication: the fix takes away the first collection and most rounds, but these data cannot show that a large store is below the limit within minutes. The check on a copy of the real store is the open test
+
+- timestamp: 2026-12-30T16:55:00Z
+  checked: a graceful stop during SliceCollection::run (read in the code: storage-engine v2.9.2 collect.rs, collect_until and round; the adapter run())
+  found: the collector returns Err(Stopped) when its flag is set, at the start of each round and in an inner loop; CollectorClock sets the flag when the stop of the engine is set; run() passes the error on (the main pass returns it when ended is set). So the note stays "began" after a stop. a_collection_that_is_stopped_hurts_nothing_and_the_next_one_works covers a stop before the run only; a stop in a round has no test. A kill leaves the note as it is.
+  implication: the guard holds for a stop, from the code; untested for a stop in the middle of a round
+
 ## Resolution
 
-root_cause: "Room::for_collection gave the copies of a collection half of the space left under the size limit. For a cache over its limit (after a lower limit) that is 0, also with much free disk, so SliceFS copied at most 8 packs a round and marked the whole store again for each round. The bytes on disk dropped only after (partly dead packs / 8) rounds, and each put was Full meanwhile. Contributing, by design and kept: after each start a collection that evicts nothing comes first, so evicted stays 0 for its time."
-fix: "Room::measure keeps copies_limit: when the cache is more than 5% over its size limit (is_well_over, now shared with to_evict), the limit of the disk rule (new EvictionPolicy::disk_limit with a default of the limit; LruLimit::limit = min(size_limit, disk_limit)); else the limit. for_collection gives half of the space under copies_limit. docs/setup.md tells it."
-verification: "rooms test red before ([0, 0]) and green after; near-limit and restart guards; mutation: copies under the limit -> rooms test fails, copies always under the disk rule -> near-limit test fails; slicecache-core tests; the whole workspace, clippy -D warnings, fmt, scripts/check-architecture.sh (see the commit); engine experiment 21 -> 2 SliceFS rounds. In MemStore a collection has no rounds, so only the rooms assertion is red before the fix; the shrink and put assertions pass before and after"
-oracle_type: derived (the exact room = (98% of the disk limit - used) / 2) and specified (below the limit, then a put is stored)
+root_cause: "Three causes on one path. (A) Evictor::shrink ran a whole collection that evicts nothing before the first eviction after each start; on a large store it takes long (estimate for 484 GB of entries: tens of minutes), and evicted stays 0 and each put is refused meanwhile. (B) Room::for_collection gave the copies of a cache over its limit room 0, also with a free disk, so SliceFS copied at most 8 packs a round (NO_ROOM_PACKS) and marked the whole store for each round. (C) rounds() in the SliceFS adapter: with room 0, a round that copied nothing set the next rounds to 8 packs, so on a full disk more than 512 dead packs went 8 a round."
+fix: "(A) ActionCache gets note_collection(begins) and collection_did_not_end() (MemIndex; RedbIndex with a one-row table that stays across a restart; contract). Evictor::collect notes the begin before it removes entries and the end after the run. shrink skips the first collection when the cache is more than 5% over its size limit, its entry bytes are more than the limit, and no collection was left open. (B, 763e1b3) the copies of a cache well over its size limit get half of the space under EvictionPolicy::disk_limit. (C) a round that copied nothing does not change the size of the next round. docs/setup.md tells it."
+verification: "red before, green after: a_cache_over_a_lower_limit_evicts_in_its_first_collection, the_copies_of_a_cache_over_a_lower_limit_get_the_space_of_the_disk, after_a_restart_a_collection_comes_before_the_next_eviction, over_a_lower_limit_collections_that_fail_again_and_again_do_not_empty_the_cache, with_no_room_the_dead_packs_go_in_rounds_of_the_most_packs; guards: garbage_goes_before_any_entry_also_over_a_lower_limit, near_the_limit_the_copies_get_half_of_the_space_under_it, the redb note across a reopen, the contract. Mutations of each rule fail a test. Engine experiment: 21 rounds and 161.1 s before, 1 round and 46.8 s after. Whole workspace, clippy -D warnings, fmt, scripts/check-architecture.sh: see the commit."
+oracle_type: specified (the issue: shrink to the limit, then store puts), derived (the exact room; the number of rounds)
 files_changed:
   - crates/slicecache-api/src/lib.rs
+  - crates/slicecache-core/src/contract.rs
   - crates/slicecache-core/src/evict.rs
-  - crates/slicecache-core/src/room.rs
   - crates/slicecache-core/src/mem.rs
+  - crates/slicecache-core/src/room.rs (763e1b3)
   - crates/slicecache-core/tests/engine.rs
+  - crates/slicecache-index-redb/src/lib.rs
+  - crates/slicecache-index-redb/tests/contract.rs
+  - crates/slicecache-store-slicefs/src/collect.rs
   - docs/setup.md
 
 open_points:
-  - "Owner decision: evict in the first collection when a cache is well over a lower limit (A). On a large store this can be about half of the wait (estimate). It saves one collection after a start, but needs a guard that lives across a restart (for example in the index), or each stop during a long evicting collection removes more entries."
-  - "From reading the code, not from a run: collect.rs rounds() with room 0 sets max_packs to 8 also after a round that copied nothing (copied / packs = 0 gives fit = 0). With more than 512 dead packs on a full disk they go 8 a round. In the runs here the pass of dead packs ended after its first round."
-  - "Upstream: SliceFS copies about 1 MB/s in these rounds (8-pack rounds about 11 s against about 4 s for a round that copies nothing), so a large store with many partly dead packs can still take long."
-  - "Not verified on a real 72.5 GB store. The times in this file come from a free-running virtual clock and a loaded machine; compare the rounds, not the seconds."
+  - "Upstream: SliceFS copies about 1 MB/s in these rounds, so the one round of a large store with many partly dead packs can still take long."
+  - "A cache well over a lower limit that also has much garbage counts the garbage as entries in its first eviction, so more entries go than needed (misses only)."
+  - "An index of an older version has no note: an eviction that a kill stopped before the update counts its data once (misses only)."
+  - "Not verified on a real 72.5 GB store: there it needs about (partly dead packs / 1024) rounds, and the time of one round is not known (estimate from about 10 min to about 5 h). The times in this file come from a virtual clock that runs free and a loaded machine; compare the rounds, not the seconds."
+  - "A graceful stop in the middle of a SliceFS round returns an error (read in the code), so the note stays; no test covers that case."
