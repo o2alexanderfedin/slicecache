@@ -39,8 +39,10 @@ const SWITCHED_ON: [&str; 2] = [
 /// for the server of the store, so that the first run can wait for its end.
 const OLD_SERVER: &str = "SLICECACHE_OLD_SERVER_SOCKET";
 
-/// The longest time that `--stop-server` waits for the end of the server.
-const END_LIMIT: Duration = Duration::from_secs(300);
+/// The longest time that `--stop-server` waits for the end of the server. The wait ends when
+/// the server process ends, so this limit is only for a server that hangs. An end of 5 min 35 s
+/// was seen on a loaded machine.
+const END_LIMIT: Duration = Duration::from_secs(1800);
 
 pub fn sccache_main() {
     // Before the environment changes: a basedir of the user switches the C/C++ rule off, and
