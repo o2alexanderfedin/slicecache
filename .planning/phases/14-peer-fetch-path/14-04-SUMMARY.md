@@ -16,7 +16,7 @@ actuals:
   tasks: 2
   commits: 2
 plan_head_before: c947c6c33bd4cd1b21d202e7bc813b610c9f9ac9
-plan_head_after: 7cdcedb
+plan_head_after: 7cdcedbb7943506d3f2e0fea1322158765672feb
 tech-stack:
   added: []
   patterns:
@@ -53,7 +53,7 @@ A member connection with no find or fetch for 15 minutes on the injected clock, 
 
 ## Red results (test first)
 
-- Six `lifetimes::` unit tests: compile error at HEAD (the module did not exist).
+- Six `lifetimes::` unit tests: no red run was made. The tests and the module were written together, and the first run was green. At HEAD the module did not exist, so the tests could not compile there.
 - `an_idle_member_is_closed_and_dialed_again_on_use`: with `IDLE_CLOSE` exported and the hook in place but no rule in `Task`, it failed after 60 s in `has_connections(0)` (`in time: Elapsed(())`): nothing closed the idle connection.
 - `a_held_request_keeps_an_idle_connection_open` and `a_new_member_evicts_the_least_recently_used_idle_one` pass only with the rules, so they had no separate red run. Instead a mutation check: with the in-flight condition removed from `Lifetimes::idle`, both failed (`found` was an error: the close broke the held request). The code was then put back.
 
@@ -86,6 +86,7 @@ A member connection with no find or fetch for 15 minutes on the injected clock, 
 ## Notes for the verifier
 
 - `MIN_IDLE_FOR_EVICTION` is not exported; the eviction test uses `IDLE_CLOSE / 2` (more than 60 s, less than `IDLE_CLOSE`).
+- The truth "a member with no dial-back address is not closed" is the `dial_back.contains_key` guard in `on_round` and in `Task::opened`, with no test. Today the guard cannot be false for a connected member, because `ConnectionEstablished` always calls `remember` before `opened`. It protects against a later change of that order.
 - The rules apply only to members. Connections of machines that have not proved the group key are limited by the rules of today (`PROVE_WAIT`, `MAX_UNPROVEN`, the pending limits) and by the new hard limit.
 - After an eviction, the closed peer is counted as open until its `ConnectionClosed` arrives. A second new connection in that time names the same peer again (a second close of it is harmless), so the cap can be over by one for a moment. It is a soft cap by design.
 - An inbound request whose service task panics never ends its in-flight count, so that peer is not closed by these rules any more. A panic in the service is a bug of its own; the connection then works as before this plan.
