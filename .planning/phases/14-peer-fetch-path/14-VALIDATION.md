@@ -2,7 +2,7 @@
 phase: "14"
 slug: "peer-fetch-path"
 status: draft
-nyquist_compliant: false
+nyquist_compliant: true
 wave_0_complete: false
 created: "2026-12-29"
 ---
@@ -61,6 +61,10 @@ created: "2026-12-29"
 | Owner (c) | 14-02 T2 | dormant member dialed on demand; a failed dial removes it | integration (loopback) | `... --test node a_member_that_cannot_be_dialed_again_is_removed`, `... a_peer_that_restarts_is_connected_again_and_has_the_same_id` | ❌ / ✅ change |
 | Owner idle | 14-04 T2 | idle close keeps member; next find dials once | integration (loopback + VirtualClock) | `... --test node an_idle_member_is_closed_and_dialed_again_on_use` | ❌ |
 | Owner LRU | 14-04 T1 | LRU picks oldest idle, never in-flight | unit | `cargo test -p slicecache-net-libp2p --lib lifetimes::` | ❌ |
+| Owner idle/LRU | 14-04 T2 | a held inbound request keeps an idle connection open, and it closes after the reply; a new member evicts the least recently used idle one through `node.rs` | integration (loopback + VirtualClock) | `... --test node a_held_request_keeps_an_idle_connection_open`, `... a_new_member_evicts_the_least_recently_used_idle_one` | ❌ |
+| PEER-02 | 14-05 T3 | a collection (MemStore reopen) during a copy is a miss, never a damaged hit; no peer fault, the peer is not skipped | integration (mem) | `... --test engine a_collection_during_a_copy_is_a_miss_and_no_fault_of_the_peer` | ❌ |
+| PEER-03 | 14-01 T2 | the `PeerCounters` given in `Parts` are the ones counted | integration (mem) | `... --test engine the_counters_of_the_parts_are_the_ones_counted` | ❌ |
+| all | 14-04 T2, 14-08 T2 | two daemons: a killed peer, its restart, an entry from a peer | integration (processes) | `cargo test -p slicecache --test peers` | ✅ |
 
 
 *Task IDs are filled in by the planner; status per row: ⬜ pending · ✅ green · ❌ red.*
@@ -69,10 +73,12 @@ created: "2026-12-29"
 
 ## Wave 0 Requirements
 
-- [ ] `mem.rs`: `MemTransport::finds_of`, `fetched_of`; `MemStore` counters `chunk_reads`, `hashes`, `links`; `MemStore` `local_len`/`push_known`
-- [ ] `tests/engine.rs`: `ScriptedPeer` (answer / freeze / delay on the clock / fail / freeze from call N)
-- [ ] `tests/node.rs`: test-only `connections()` hook on `Node` and a `VirtualClock` machine helper
-- [ ] `Engine::settled()` test hook and its calls in the immediate-mode peer tests (research Q3 5a)
+- [ ] `mem.rs`: `MemTransport::finds_of`, `fetched_of` (14-07 T2); `MemStore` counters `chunk_reads`, `hashes`, `links` and `local_len`/`push_known` (14-05 T1)
+- [ ] `tests/engine.rs`: `ScriptedPeer` (answer / freeze / delay on the clock / fail / freeze from call N) (14-07 T2)
+- [ ] `tests/node.rs`: test-only `connections()` hook on `Node` (14-02 T1), a `VirtualClock` machine helper and the `set_open_peer_cap` test hook (14-04 T2)
+- [ ] `Engine::settled()` test hook and its calls in the immediate-mode peer tests (research Q3 5a) (14-06 T2)
+
+Each item is made by the plan task named in brackets, in the same task as the first test that needs it, so no separate Wave 0 plan exists; `wave_0_complete` turns true when those tasks are done.
 
 (The owner checkpoint of research Open Questions 1 and 6 is answered in `14-CONTEXT.md`: read path; either side may idle-close.)
 
@@ -82,17 +88,17 @@ created: "2026-12-29"
 
 | Behavior | Requirement | Why Manual | Test Instructions |
 |----------|-------------|------------|-------------------|
-| Two real machines exchange a hit over QUIC/TCP with ping and idle close (14-08 Task 2 `<human-check>`) | PEER-03 / owner additions | needs two hosts | on `slicecache-a` and `slicecache-b`: share a group key, put on A, get on B, stop A's network, see B's get end within the deadline as a miss and the breaker after 3 faults in `slicecache stats` |
+| Two real machines exchange a hit, survive a stopped peer, and dial again (14-08 Task 3, `checkpoint:human-verify`) | PEER-03 / owner additions | needs two hosts | Only on the OrbStack machines `slicecache-a` and `slicecache-b`; builds at most -j 4 under `nice -n 15`; no timed measurement. 1. On both machines install this build of slicecache as docs/setup.md says, with the same `SLICECACHE_GROUP_KEY`, and with the other machine in `SLICECACHE_PEERS`. 2. On a: build a small C/C++ project with the `sccache` launcher. On b: build the same project in the same folder. Expected: `slicecache stats` on b shows `served from peers` above 0, `connected` 1, and the four peer lines at 0. 3. On a: kill the sccache server with `kill -9`. On b: build the project again with a new define (for example `-DPHASE14_CHECK=1`), so that each compile is a miss. Expected: the build does not stall (each compile waits at most the deadlines of docs/setup.md); `slicecache stats` on b shows `peer timeouts` or `other peer faults` above 0, or `connected` 0 after a failed dial. 4. On b: build again with another new define. Expected: no new wait for a (after 3 faults in a row `peers skipped by breaker` grows, or a is no longer a member). 5. On a: build the project with a third new define (this starts the server again, with the same identity). On b: build with that define. Expected: `served from peers` grows, with no wait for a discovery round. |
 
 ---
 
 ## Validation Sign-Off
 
-- [ ] All tasks have `<automated>` verify or Wave 0 dependencies
-- [ ] Sampling continuity: no 3 consecutive tasks without automated verify
-- [ ] Wave 0 covers all MISSING references
-- [ ] No watch-mode flags
-- [ ] Feedback latency < 600s
-- [ ] `nyquist_compliant: true` set in frontmatter
+- [x] All tasks have `<automated>` verify or Wave 0 dependencies (the one exception is the 14-08 Task 3 two-machine checkpoint, which is manual by design)
+- [x] Sampling continuity: no 3 consecutive tasks without automated verify
+- [x] Wave 0 covers all MISSING references
+- [x] No watch-mode flags
+- [x] Feedback latency < 600s
+- [x] `nyquist_compliant: true` set in frontmatter
 
 **Approval:** pending

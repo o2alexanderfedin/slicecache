@@ -147,14 +147,14 @@ Plans:
 **Plans**: 8 plans (waves 1-5)
 
 Plans:
-- [ ] 14-01-PLAN.md — Tracer: a fetch with no answer ends at `FETCH_CEILING` and shows as "peer timeouts" in `slicecache stats`; `PeerCounters` from the composition root; four peer counts
+- [ ] 14-01-PLAN.md — Tracer: a fetch with no answer ends at `FETCH_CEILING` and shows as "peer timeouts" in `slicecache stats`; then `PeerCounters` from the composition root through `Parts`; four peer counts
 - [ ] 14-02-PLAN.md — One duplex connection per pair (test), libp2p ping closes a dead connection, dormant members dialed on demand, one retry on a closed connection
 - [ ] 14-03-PLAN.md — Fork `--show-stats` peer lines from the same counters (zero baseline); docs mapping table and the meaning of "connected"
 - [ ] 14-04-PLAN.md — Idle close (15 min) and LRU eviction (64 peers) on the injected clock; hard limit of 256 connections
 - [ ] 14-05-PLAN.md — `BlobWriter::local_len` / `push_known`: one verified read and a link by id for local chunks, one hash for fetched chunks; SliceFS collection safety; SliceFS follow-up issue
 - [ ] 14-06-PLAN.md — A peer copy is served from its root after one window, in both modes; immediate-mode copy commit in the background
 - [ ] 14-07-PLAN.md — `PeerHealth`: adaptive find and fetch deadlines, skip after 3 faults, doubling skip with a cap, probe; docs
-- [ ] 14-08-PLAN.md — Fail over at once: keep every offer and the writer; B2 and B4 bounds; direct-namespace regression test; docs
+- [ ] 14-08-PLAN.md — Fail over at once: keep every offer and the writer; B2 and B4 bounds; direct-namespace regression test; docs; two-machine checkpoint
 **Notes**: On a miss, direct-mode manifest lookups stay local. A collection that runs during a copy must not break the per-chunk check.
 
 ### Phase 15: Rust and Cold Build

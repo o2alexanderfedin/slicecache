@@ -547,14 +547,14 @@ self.handle.write(|store| {
 
 ## Open Questions
 
-1. **Read local chunks or not (differs from the autonomous CONTEXT item "[Chunks already here]", "with no read").**
+1. **RESOLVED (owner, 14-CONTEXT.md "Owner decisions after research": the read path; implemented by plan 14-05).** **Read local chunks or not (differs from the autonomous CONTEXT item "[Chunks already here]", "with no read").**
    - What we know: a bare `contains` can be stale after a collection, but the failed pin refreshes the index, so that costs one miss, not more (once the "no stale handle" mapping is in). The real difference is a damaged local chunk: `contains` says yes and a pin takes a bad copy (`bad_copies.rs:13`), so with no read the chunk is not checked in this copy. The locked PEER-01 decision skips `open_checked` because "each chunk was checked by its hash when it came in"; with no read that is false for local chunks, and a damaged one breaks the body after its first byte (today it is a miss, and the chunk is fetched again from the peer, `tests/engine.rs:864-872`).
    - What the planner follows: the **read path** (`local_len` reads and checks; no hash on our side, no put, no bytes kept). It is the only path that keeps both locked PEER-01 decisions true. Put a `checkpoint:decision` for the owner before the adapter task; if the owner picks "no read", only `local_len` changes (to `contains`), and the get after a copy must then keep a check of the linked chunks.
-2. **SliceFS follow-up text.** One issue: "public `ChunkStore::pin(&ObjectId)` and `put` with a caller-checked id". Owner files it.
-3. **Immediate copies and a concurrent second get** copy twice (cheap). Accept, or add a small in-flight map keyed by `EntryKey` that lets the second get wait for the first copy (single-flight). Recommendation: accept for this phase.
-4. **Large groups vs `AskAllPeers`.** With more members than `MAX_OPEN_PEERS`, every miss dials dormant members. Recommendation: cap 64 (above expected group sizes); a subset lookup per key is future work.
-5. **Stats line wording.** Proposed `slicecache stats`: "peer timeouts", "other peer faults", "skipped by the breaker", "switched to another peer"; `--show-stats`: "Peer timeouts", "Peers skipped by breaker". Owner may trim.
-6. **Who may idle-close.** Recommended: only the side that dialed a connection closes it by the idle/LRU rule, so the other side (which may have no address to dial back, for example behind a NAT or with a one-sided static list) never loses a member through a close. Cost: a machine that is only dialed (never dials) keeps its connections until the dialer closes them. The owner may prefer "either side closes"; then a one-sided config can cost a miss on the other side until the next dial.
+2. **RESOLVED (plan 14-05 Task 2 files the issue at o2alexanderfedin/slicefs, after a duplicate check, and records its URL).** **SliceFS follow-up text.** One issue: "public `ChunkStore::pin(&ObjectId)` and `put` with a caller-checked id". Owner files it.
+3. **RESOLVED (plan 14-06 Task 2: accepted; a comment at the spawn says why no immediate-mode pending map is added).** **Immediate copies and a concurrent second get** copy twice (cheap). Accept, or add a small in-flight map keyed by `EntryKey` that lets the second get wait for the first copy (single-flight). Recommendation: accept for this phase.
+4. **RESOLVED (plan 14-04: `MAX_OPEN_PEERS` = 64 as a soft LRU cap, hard limit 256; a subset lookup per key stays future work).** **Large groups vs `AskAllPeers`.** With more members than `MAX_OPEN_PEERS`, every miss dials dormant members. Recommendation: cap 64 (above expected group sizes); a subset lookup per key is future work.
+5. **RESOLVED (plan 14-01: `slicecache stats` lines "peer timeouts", "other peer faults", "peers skipped by breaker", "switched to another peer"; plan 14-03 gives the `--show-stats` lines).** **Stats line wording.** Proposed `slicecache stats`: "peer timeouts", "other peer faults", "skipped by the breaker", "switched to another peer"; `--show-stats`: "Peer timeouts", "Peers skipped by breaker". Owner may trim.
+6. **RESOLVED (owner, 14-CONTEXT.md "Owner decisions after research": either side may close; implemented by plan 14-04).** **Who may idle-close.** Recommended: only the side that dialed a connection closes it by the idle/LRU rule, so the other side (which may have no address to dial back, for example behind a NAT or with a one-sided static list) never loses a member through a close. Cost: a machine that is only dialed (never dials) keeps its connections until the dialer closes them. The owner may prefer "either side closes"; then a one-sided config can cost a miss on the other side until the next dial.
 
 ## Environment Availability
 
@@ -609,7 +609,7 @@ self.handle.write(|store| {
 - [ ] `slicecache-core/src/lib.rs`: export new constants (`FETCH_CEILING`, `FETCH_FLOOR`, `FIND_FLOOR`, `REST_CAP`).
 - [ ] `tests/node.rs`: a `connections()` test hook on `Node` (test-only) and a `VirtualClock` machine helper.
 - [ ] `Engine::settled()` (test hook) and `settled()` calls in the immediate-mode peer tests listed in Q3 5a.
-- [ ] Owner checkpoint before the adapter task: read path vs no-read path (Open Question 1), and who may idle-close (Open Question 6).
+- [x] Owner checkpoint before the adapter task: read path vs no-read path (Open Question 1), and who may idle-close (Open Question 6). Answered in 14-CONTEXT.md; no checkpoint in the plans.
 
 ## Security Domain
 
