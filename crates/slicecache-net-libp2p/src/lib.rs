@@ -7,6 +7,7 @@
 
 mod discovery;
 mod identity;
+mod lifetimes;
 mod node;
 mod proof;
 mod wire;
