@@ -1,8 +1,8 @@
 ---
-status: awaiting_human_verify
+status: verifying
 trigger: "Phase 14 two-machine check (14-08 Task 3). Bug 1: after `sccache --stop-server` and an immediate build, the new server says 'another slicecache daemon uses the store folder' and 'slicecache did not start, so nothing is cached'; every compile is a miss and nothing is stored. Bug 2: after a kill -9 of a's server, b's breaker and 'gone', and a's restart, a build of a new N on a and then on b (5 s later) misses all 14 on b with no peer timeouts or faults; b's finds to a are answered with 'nothing'."
 created: 2026-12-30T06:30:00Z
-updated: 2026-12-30T11:20:00Z
+updated: 2026-12-30T13:00:00Z
 ---
 
 ## Current Focus
@@ -11,7 +11,7 @@ bug_class: Bohrbug with a load-dependent trigger (slow fsync on the OrbStack btr
 hypothesis: "confirmed - see reasoning_checkpoint and Resolution"
 test: "done: red-green tests, full workspace tests, two-machine steps 2-5 with the fix"
 expecting: "the user confirms on slicecache-a and slicecache-b"
-next_action: "wait for the human check of the bounded stop (bug 1, second fix); owner decision on the slow store open after a bounded end (evidence 2026-12-30T10:53); then archive this file to resolved/ and add the knowledge-base entry"
+next_action: "rebase onto origin (ec0feb2), full gates, push; then the human check; item 2 (slow open) waits for an owner decision on the SliceFS clean-up and the index close at the cut"
 
 reasoning_checkpoint:
   hypothesis: "Bug 2: PeerService::offer reads only the committed index, so a lazy put that waits for its batch (interval 1 s plus a sync of seconds on a busy disk) is Missing to peers; a build on b soon after a build on a misses each such entry with no fault. Bug 1: a stopped sccache server keeps the store lock until Engine::drop has committed its pending lazy puts (one sync, minutes on a busy disk); --stop-server returns before that, so the next server finds the store busy, goes Failed after PATIENCE and refuses the puts of the build"
@@ -156,6 +156,30 @@ started: "phase 14 two-machine check, 2026-12-29/30"
   checked: "full cargo test --workspace --locked --no-fail-fast on the final head (e11d700 + docs), macOS load average 100 to 170 from other work, nothing of this task on slicecache-a"
   found: "856 passed, 0 failed (62 test binaries); clippy --workspace --all-targets --locked --no-deps -D warnings clean; fmt --check clean; scripts/check-architecture.sh 'architecture rules hold'"
   implication: "the two failures of the first run did not come again"
+- timestamp: 2026-12-30T12:30:00Z
+  checked: "coordinator decision 2: is the slow open after a bounded end the redb repair? RedbIndex::open has a repair callback now, and the engine logs the time of the chunk store, the index and the pending log (de9fcc2); the chunk store logs its clean-up after a kill and its open (8ddd6ea). slicecache-a, release build, two dd conv=fsync writers; the same load before each open"
+  found: "after a bounded end: 26.2 s (chunks 26.2, index 0.04 repaired), 22.8 s (chunks 22.7, index 0.08 repaired), 8.8 s (chunks 8.6, index 0.17), 78.6 s (chunks 19.2 = clean-up after a kill 12.4 [waiting open 4.6, old collection 0.08, close 7.7] + open 6.8; index 59.4 repaired), more than 120 s, 25.8 s (chunks 18.7 = clean-up 17.5 [open 11.6, old collection 5.4, close 0.6] + open 1.1; index 7.1 repaired). After a clean end, same load: 12.2 s (chunks 7.3, no clean-up; index 4.9) and 26.1 s (chunks 16.5; index 9.6). end_old_leases took 0.25 ms"
+  implication: "not the redb repair alone: each part of the open waits for syncs behind the dd writers, also after a clean end (12 to 26 s). A bounded end adds two things: clean_up_after_a_kill opens and closes the SliceFS chunk store one more time (12.4 s and 17.5 s), and the index needs the redb repair (0.04 to 59 s). Closing the index at the cut would remove only the second part, and its own sync waits behind the same writers. The SliceFS open and close cost belongs to SliceFS (upstream); the clean-up could skip its extra open when no collection was half done, but that needs a SliceFS way to see that. With decision 1 a slow open costs only misses, not compile time"
+- timestamp: 2026-12-30T12:35:00Z
+  checked: "coordinator decision 3: END_LIMIT 4.5 s from the first line of sccache_main; the run that sends the stop has the same limit (380029a). slicecache-a, under the dd load, stops that reach the limit"
+  found: "stop took 4.61 s, 4.52 s, 4.52 s (shell time of sccache --stop-server); lock free 3.67, 10.37, 9.16 s after the stop"
+  implication: "the whole stop is 5 s at most"
+- timestamp: 2026-12-30T12:50:00Z
+  checked: "a new integration test failed one time at its first --stop-server, right after start_server; the reply to --stop-server comes from get_info, which calls current_size, which called LateCache::stats, which waited for the open until 5 s after the start of the server"
+  found: "the stop of a server whose open is slow waited for its reply up to the patience; with the limit of the stop run, that run was ended at 4.5 s and the stop gave code 1 (the server had the stop: the fork sends ServerMessage::Shutdown before the reply)"
+  implication: "the stats must not wait for the open either: LateCache::stats now answers at once (an error while the store opens). So no request waits for the open: get, put and stats"
+- timestamp: 2026-12-30T12:55:00Z
+  checked: "coordinator decision 1: LateCache get, put and stats never wait for the open; a put before the open is not stored, returns Unavailable and counts in lost_puts (EarlyMisses has misses and lost_puts); OPEN_LIMIT is gone, no path used it any more"
+  found: "late_cache no_request_waits_for_a_slow_open: red on the old LateCache ('the get waited for the open'), green now. cpp_faults a_compile_does_not_wait_for_a_slow_open_of_the_store (the pending log is a FIFO, so the open waits): red on the old LateCache ('the compile waited 60.1s'), green now (8 runs, 4.2 to 12 s)"
+  implication: "a slow open costs misses and lost puts, not compile time"
+- timestamp: 2026-12-30T13:40:00Z
+  checked: "all slicecache tests with a temporary sleep of 1.5 s, then 5 s, in the open of the sccache server (not committed)"
+  found: "1.5 s: 19 cpp, 5 cpp_faults, 8 direct_depfile, 6 direct_rules, 5 direct_verify, 3 sccache failed, all with 'puts is not N' or 'hits is not N': the tests counted on the old wait of a put for the open. After the fix of the test sandboxes (they start the server and wait for the open before a build that they count), 5 s: all pass but a_server_takes_the_store_soon_after_it_is_free, whose 3 s limit includes the open (expected with the sleep)"
+  implication: "no test counts on a wait for the open any more"
+- timestamp: 2026-12-30T14:10:00Z
+  checked: "coordinator: sccache.rs lazy_puts_survive_the_idle_end_of_the_server ('hits is not 2 after 17.97 s') and lazy_puts_survive_the_end_of_the_server ('WouldBlock'). lazy-stress.sh: 3 copies of the two tests at once, 4 rounds, under 32 yes (load 150-209), then under 16 yes and 2 F_FULLFSYNC writers of 256 MiB (load 200-212)"
+  found: "old code, CPU load only: 24 of 24 ok. Old code, CPU and IO load: 22 of 24 ok; the 2 failures are the idle test with 'hits is not 2' (stats: entries 2, misses 2, puts 2, pending 2; and hits 1, misses 1): the second build ran while the new server opened the store, so its gets were misses although the entries were there. New code (the test opens the store first), the same load (load 103-158): 24 of 24 ok, 2 runs with dropped puts that were counted as lost. WouldBlock did not come in 48 runs (no stop gave up its wait)"
+  implication: "the idle test: the test assumed the open ends within the patience of a get. The end test: since e11d700, --stop-server ends with 0 after 'did not end in 4.5 s' while the server can still have the store (wait_for_the_end returns, and the code of the stop run is 0), so an assert that the lock is free after a successful stop is wrong at that limit. The test now waits for the store when the stop says so, and prints the stop stderr if the store is held without it"
 
 ## Resolution
 
