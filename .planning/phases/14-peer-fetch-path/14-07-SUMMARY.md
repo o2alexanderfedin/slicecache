@@ -143,12 +143,14 @@ status: complete
 ## Test-first results (red)
 
 - Task 1, `health::` unit tests: written before the code. With the module only holding the tests, the lib test target did not compile (82 errors: `cannot find type PeerHealth`, `cannot find value FETCH_FLOOR`, `FIND_FLOOR` and others).
-- Task 2, tests and test support written before the fetch.rs change and run against the old code (1-fault rest, fixed `FIND_WAIT` and `FETCH_CEILING`):
+- Task 2, tests and test support written before the fetch.rs change and run against the old code (1-fault rest, fixed `FIND_WAIT` and `FETCH_CEILING`). The run printed only FAILED or "running for over 60 seconds"; the causes in brackets below are inferred from the old code, not read from the output:
   - `a_peer_rests_after_three_copies_that_the_client_stops`: FAILED (the second get did not ask the resting peer).
   - `each_kind_of_peer_fault_is_counted`: FAILED (the counts after one fault).
   - `peer_health_three_faults_skip_the_peer`, `peer_health_a_success_resets_the_count`, `peer_health_after_the_skip_one_get_tests_the_peer`, `a_peer_that_does_not_say_what_it_has_holds_up_three_gets_only`, `a_copy_that_takes_too_long_is_a_miss_and_gives_its_space_back`: hung (the old code rested the peer after one fault, so the second get never asked it, and the test waited for a find that never came). The run was stopped by hand. After that, `frozen_get` waits through `unless_hung`, so a regression of this kind is now a failure with "the peer is not asked", not a hang.
   - `peer_health_a_frozen_find_costs_its_deadline_only` (B1) and `peer_health_a_slow_fetch_is_no_fault` (B3): passed on the old code too. The old fixed deadlines (1 s find, 10 s fetch) already met these two bounds. The tests guard them for the new adaptive deadlines.
   - `a_peer_that_has_just_removed_the_entry_does_not_rest` (B8): green before and after.
+
+No separate red commits were made: each task is one commit with its tests (orchestrator rule, as in 14-01).
 
 ## Old tests changed to the new rule (not deleted)
 
@@ -200,6 +202,8 @@ None.
 ## Next Phase Readiness
 
 - Plan 14-08 can build the failover loop on `Asked` (it already tracks the copying peer and the probes) and on `ScriptedPeer` (`fetches(vec![Act::Answer; n], Act::Freeze)` for B2).
+- No engine test fails yet if `copy` used `FETCH_CEILING` in place of `fetch_deadline`: B3 also passes with the fixed ceiling. The unit tests cover the fetch deadline; B2 of 14-08 (a freeze after a fast first batch ends at `FETCH_FLOOR`) gives the engine-level check. The find side is covered by B6 (`FIND_FLOOR` after a fast find).
+- A find answer that waits unpolled while the copy of another peer runs gets a `took` that includes that copy. This can only make the average of that peer longer (up to the ceiling), so the bounds hold. The joint polling of finds and copy in 14-08 removes it.
 - The `cpp_faults.rs` comment "FIND_WAIT (1 s) in fetch.rs" is still true (the find ceiling); that test was not run here.
 
 ## Self-Check: PASSED
