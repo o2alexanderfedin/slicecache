@@ -58,10 +58,14 @@ struct StoreState {
     maintains: usize,
     fail_next_maintain: bool,
     collects: usize,
+    /// The space that each collection got for its copies, in their order.
+    rooms: Vec<u64>,
     /// The size of the disk, and what other programs use of it.
     disk: Option<(u64, u64)>,
     /// Deleted data keeps its disk space. It has the most that was in use.
     held_space: Option<u64>,
+    /// Each chunk takes this part of its length on the disk. 0 is 1.
+    shared: u64,
     fail_next_collect: bool,
     next_root: Option<Root>,
     chunk_reads: u64,
@@ -215,6 +219,12 @@ impl MemStore {
         self.state().disk = Some((total, others));
     }
 
+    /// From now on each chunk takes 1/`times` of its length on the disk, as if `times` entries
+    /// had it.
+    pub fn share_chunks(&self, times: u64) {
+        self.state().shared = times;
+    }
+
     /// From now on a delete does not make the disk more free.
     pub fn hold_space(&self) {
         let used = self.disk_bytes().unwrap();
@@ -247,6 +257,11 @@ impl MemStore {
     /// The number of collections that ended well.
     pub fn collects(&self) -> usize {
         self.state().collects
+    }
+
+    /// The space that each collection got for its copies, the first one first.
+    pub fn rooms(&self) -> Vec<u64> {
+        self.state().rooms.clone()
     }
 
     /// The number of `maintain` calls.
@@ -349,11 +364,12 @@ impl ChunkStore for MemStore {
         Ok(chunk.bytes)
     }
 
-    /// The sum of the lengths of all chunks.
+    /// The sum of the lengths of all chunks, or a part: see [`share_chunks`](Self::share_chunks).
     fn disk_bytes(&self) -> Result<u64> {
         let state = self.state();
         let chunks = state.blobs.values().flat_map(|blob| &blob.chunks);
-        Ok(chunks.map(|chunk| chunk.bytes.len() as u64).sum())
+        let bytes: u64 = chunks.map(|chunk| chunk.bytes.len() as u64).sum();
+        Ok(bytes / state.shared.max(1))
     }
 
     fn volume(&self) -> Result<Volume> {
@@ -406,8 +422,9 @@ struct MemCollection {
 }
 
 impl Collection for MemCollection {
-    fn run(self: Box<Self>, live: &[Root], _: u64, stop: &Arc<AtomicBool>) -> Result<Vec<Root>> {
+    fn run(self: Box<Self>, live: &[Root], room: u64, stop: &Arc<AtomicBool>) -> Result<Vec<Root>> {
         let mut state = self.store.state();
+        state.rooms.push(room);
         if std::mem::take(&mut state.fail_next_collect) || stop.load(SeqCst) {
             return Err(Error::Unavailable("the collection stopped".into()));
         }

@@ -721,6 +721,73 @@ async fn garbage_goes_before_any_entry() {
     );
 }
 
+/// Below the limit, the copies of a collection get half of the space that is left under it, so
+/// the cache stays below the limit also during the collection.
+#[tokio::test]
+async fn near_the_limit_the_copies_get_half_of_the_space_under_it() {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    let s = limited(10_500_000, &names).await;
+    let two = data(2 * MB as usize);
+    let put = s.engine.put(&key("new"), Some(2 * MB), body(&two)).await;
+    assert_eq!(put, Err(Error::Full));
+    s.check_size().await;
+    // 98% of 10.5 MB is 10.29 MB, and 9 MB are used.
+    assert_eq!(s.store.rooms(), [645_000, 645_000]);
+}
+
+/// Ten entries of 1 MB, which share their chunks `shared` times, and then a restart with a lower
+/// limit (#159). Puts stop below a limit, so only the lower limit brings the cache over it.
+async fn over_a_lower_limit(shared: u64, limit: u64) -> Setup {
+    let names: Vec<String> = (0..10).map(|n| n.to_string()).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let s = limited(u64::MAX, &names).await;
+    s.engine.stop().await;
+    s.store.share_chunks(shared);
+    start_on(NO_LIMITS, s.store.clone(), s.index.clone(), Some(limit))
+}
+
+/// The disk has space, so the copies may use it for the time of the collection. With no room,
+/// a collection of SliceFS copies a few packs in each round, and each round looks at the whole
+/// store (#159).
+#[tokio::test]
+async fn the_copies_of_a_cache_over_a_lower_limit_get_the_space_of_the_disk() {
+    let s = over_a_lower_limit(1, 6 * MB).await;
+    s.store.set_disk(100 * MB, 50 * MB); // 40 MB are free, and 1 MB must stay free
+    s.check_size().await;
+    // 98% of the 49 MB that the disk gives the cache, less the 10 MB that it uses, and half of it.
+    assert_eq!(s.store.rooms(), [19_010_000, 19_010_000]);
+    assert_eq!(s.held(), ["6", "7", "8", "9"]);
+    let stats = s.stats().await;
+    assert_eq!(
+        (stats.disk_bytes, stats.evicted, stats.refused, stats.errors),
+        (4 * MB, 6, 0, 0)
+    );
+    s.try_put("new").await.unwrap();
+}
+
+/// The collection of an eviction does not end, for example because the cache stops, and the
+/// entries share chunks, so they are still larger than the limit. After the restart, a
+/// collection frees the data of the evicted entries before more entries go. Else the eviction
+/// would count that data, and each stop during a long collection would remove more entries.
+#[tokio::test]
+async fn after_a_restart_a_collection_comes_before_the_next_eviction() {
+    let s = over_a_lower_limit(2, 2_500_000).await; // 10 MB of entries on 5 MB of disk
+    s.store.hold_collections();
+    s.clock.pending(2).await;
+    s.clock.advance(CHECK_EVERY);
+    s.store.collections_looked(1).await; // the one that evicts nothing
+    s.store.fail_next_collect(); // the one with the eviction
+    s.store.release_collections();
+    s.clock.pending(2).await;
+    assert_eq!(s.held(), ["6", "7", "8", "9"]);
+    assert_eq!(s.stats().await.disk_bytes, 5 * MB);
+    s.engine.stop().await;
+    let s = start_on(NO_LIMITS, s.store.clone(), s.index.clone(), Some(2_500_000));
+    s.check_size().await;
+    assert_eq!(s.held(), ["6", "7", "8", "9"]);
+    assert_eq!(s.stats().await.disk_bytes, 2 * MB);
+}
+
 /// Other programs need the disk, and that puts the cache over its limit.
 async fn over(names: &[&str], room: u64) -> Setup {
     let s = limited(u64::MAX, names).await;

@@ -270,6 +270,13 @@ pub trait EvictionPolicy: Send + Sync {
     /// space of the disk cannot be trusted.
     fn size_limit(&self, used: u64, volume: &Volume) -> u64;
 
+    /// The same limit when only the free space of the disk counts, and not the size. The copies
+    /// of a collection of a cache that is well over its size limit can use the space up to it.
+    /// By default the limit itself, so such copies get no more space.
+    fn disk_limit(&self, used: u64, volume: &Volume) -> u64 {
+        self.limit(used, volume)
+    }
+
     /// How many entries must go, so that the cache is well below `limit`. `lens` has the length of each entry, the least recently used
     /// first, and they go in this order. Entries share chunks, so nobody knows how much disk
     /// space one of them frees.

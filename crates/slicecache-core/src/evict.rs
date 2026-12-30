@@ -7,7 +7,7 @@
 
 use crate::commit::{IndexWrites, Lazy, commit_pending_locked};
 use crate::engine::{Counters, add, blocking};
-use crate::room::{Room, start_of_eviction};
+use crate::room::{Room, is_well_over, start_of_eviction};
 use futures_util::future::select;
 use slicecache_api::{
     ActionCache, ChunkStore, Clock, Entry, EntryKey, Error, EvictionPolicy, Result, Root, Volume,
@@ -71,14 +71,18 @@ pub struct LruLimit {
 
 impl EvictionPolicy for LruLimit {
     fn limit(&self, used: u64, volume: &Volume) -> u64 {
-        let keep_free = self.free_bytes.min(volume.total / 10);
-        let room = used.saturating_add(volume.free).saturating_sub(keep_free);
-        self.size_limit(used, volume)
-            .min(room.max(self.floor_bytes))
+        let size_limit = self.size_limit(used, volume);
+        size_limit.min(self.disk_limit(used, volume))
     }
 
     fn size_limit(&self, used: u64, volume: &Volume) -> u64 {
         self.size.bytes(used, volume)
+    }
+
+    fn disk_limit(&self, used: u64, volume: &Volume) -> u64 {
+        let keep_free = self.free_bytes.min(volume.total / 10);
+        let room = used.saturating_add(volume.free).saturating_sub(keep_free);
+        room.max(self.floor_bytes)
     }
 
     /// The estimate is that each byte of an entry needs the same disk space. When it is wrong,
@@ -265,7 +269,7 @@ impl Evictor {
     fn to_evict(&self, entries: &[(EntryKey, Entry)], now: Usage) -> usize {
         let lens: Vec<u64> = entries.iter().map(|(_, entry)| entry.len).collect();
         let count = self.policy.evict(&lens, now.used, now.limit);
-        if now.used > now.limit.saturating_add(now.limit / 20) {
+        if is_well_over(now.used, now.limit) {
             return count;
         }
         count.min(self.uses.not_recent(entries, self.clock.now()))
