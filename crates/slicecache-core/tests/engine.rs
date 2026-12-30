@@ -8,9 +8,9 @@ use slicecache_api::{
     Offer, PeerId, PeerService, PendingLog, Root, Stats,
 };
 use slicecache_core::{
-    AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Durability, Engine, FIND_WAIT,
-    FixedChunker, KEEP_FOR, Limits, LruLimit, MemFrontend, MemIndex, MemPendingLog, MemStore,
-    MemTransport, Parts, REST, SizeLimit, VirtualClock,
+    AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Durability, Engine, FETCH_CEILING,
+    FIND_WAIT, FixedChunker, KEEP_FOR, Limits, LruLimit, MemFrontend, MemIndex, MemPendingLog,
+    MemStore, MemTransport, Parts, REST, SizeLimit, VirtualClock,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -501,6 +501,7 @@ async fn the_counters_tell_what_happened() {
         verify_checks: 0,
         verify_mismatches: 0,
         verify_failed: 0,
+        peer_timeouts: 0,
     };
     assert_eq!(s.stats().await, expected);
 
@@ -938,6 +939,8 @@ async fn a_peer_that_does_not_say_what_it_has_holds_up_one_get_only() {
     assert_eq!(s.transport.finds(), 2);
 }
 
+/// The fetch of the peer has no answer, so its deadline [`FETCH_CEILING`] ends the copy before
+/// [`COPY_WAIT`] does; plan 14-08 gives `COPY_WAIT` a test of its own.
 #[tokio::test]
 async fn a_copy_that_takes_too_long_is_a_miss_and_gives_its_space_back() {
     let s = start_with(NO_LIMITS, MemStore::default(), Some(5 * MB));
@@ -954,6 +957,21 @@ async fn a_copy_that_takes_too_long_is_a_miss_and_gives_its_space_back() {
     let four = data(4 * MB as usize);
     let put = s.engine.put(&key("own"), Some(4 * MB), body(&four)).await;
     assert_eq!(put, Ok(()));
+}
+
+#[tokio::test]
+async fn a_fetch_with_no_answer_ends_at_its_deadline() {
+    let s = setup();
+    let frozen = BadPeer::new(Some(offer_of(b"bytes").await), None);
+    s.connect("frozen", frozen.clone());
+    let (wanted, wait) = (key("key"), async {
+        frozen.asked.notified().await;
+        s.clock.pending(2).await; // the deadline of the fetch and that of the get
+        s.clock.advance(FETCH_CEILING);
+    });
+    assert!(tokio::join!(s.get(&wanted), wait).0.is_none());
+    assert_eq!(s.clock.now(), FETCH_CEILING);
+    assert_eq!(s.stats().await.peer_timeouts, 1);
 }
 
 #[tokio::test]

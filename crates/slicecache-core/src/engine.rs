@@ -7,8 +7,8 @@ use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{
     ActionCache, Blob, BlobReader, BodyStream, Cache, ChunkStore, Chunker, Clock, Entry, EntryKey,
-    Error, EvictionPolicy, Hit, Namespace, Op, Outcome, PeerLookup, PendingLog, Result,
-    StageRecord, Stages, Stats, Timings, Transport,
+    Error, EvictionPolicy, Hit, Namespace, Op, Outcome, PeerCounters, PeerLookup, PendingLog,
+    Result, StageRecord, Stages, Stats, Timings, Transport,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -90,6 +90,8 @@ pub struct Engine {
     pub(crate) room: Option<Arc<Room>>,
     pub(crate) resting: Resting,
     pub(crate) counters: Arc<Counters>,
+    /// The counts of peer faults.
+    pub(crate) peer_counters: PeerCounters,
     /// The time of the clock at the start.
     started: Duration,
 }
@@ -167,6 +169,7 @@ impl Engine {
             room,
             resting: Resting::default(),
             counters,
+            peer_counters: PeerCounters::default(),
         })
     }
 
@@ -536,6 +539,7 @@ impl Cache for Engine {
             verify_checks: 0,
             verify_mismatches: 0,
             verify_failed: 0,
+            peer_timeouts: self.peer_counters.timeouts(),
         })
     }
 }

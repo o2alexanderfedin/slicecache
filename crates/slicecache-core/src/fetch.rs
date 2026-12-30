@@ -20,6 +20,10 @@ pub const FIND_WAIT: Duration = Duration::from_secs(1);
 /// together, also when one sends chunk after chunk slowly. sccache itself waits for 60 s.
 pub const COPY_WAIT: Duration = Duration::from_secs(30);
 
+/// A peer sends one batch of chunks (at most 1 MiB) in this time, or the copy goes on without
+/// it. This is the deadline of each fetch; [`COPY_WAIT`] stays the limit of the whole get.
+pub const FETCH_CEILING: Duration = Duration::from_secs(10);
+
 /// A peer that failed is not asked again before this time is over. If it were, each miss of a
 /// build would wait for it.
 pub const REST: Duration = Duration::from_secs(30);
@@ -45,10 +49,30 @@ impl Resting {
 
 /// Why a copy failed.
 enum Fault {
-    Peer(Error),
+    Peer(PeerFault),
     /// Another peer would not help.
     Here(Error),
 }
+
+/// What a peer did wrong.
+enum PeerFault {
+    /// It gave no answer within its deadline.
+    Late,
+    /// It answered with an error, or with wrong data.
+    Answer(Error),
+}
+
+impl std::fmt::Display for PeerFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PeerFault::Late => f.write_str("no answer in time"),
+            PeerFault::Answer(e) => e.fmt(f),
+        }
+    }
+}
+
+/// A call that had no answer within its deadline.
+struct Late;
 
 impl Engine {
     /// Copy the entry from a peer into the store, and read it there. The time of the copy,
@@ -60,6 +84,8 @@ impl Engine {
     ) -> Option<Hit> {
         let start = tally.as_ref().map(|tally| tally.clock.now());
         let copied = self.within(COPY_WAIT, self.copy_from_any(key)).await;
+        let copied =
+            copied.unwrap_or_else(|Late| Err(Error::Unavailable("no answer in time".into())));
         if let (Some(tally), Some(start)) = (tally.as_mut(), start) {
             tally.stages.peer += tally.since(start);
         }
@@ -99,11 +125,12 @@ impl Engine {
         };
         let mut asks: FuturesUnordered<_> = peers.into_iter().map(ask).collect();
         while let Some((found, peer)) = asks.next().await {
-            let offer = match found {
+            let found = found.map_err(|Late| PeerFault::Late);
+            let offer = match found.and_then(|found| found.map_err(PeerFault::Answer)) {
                 Ok(Some(offer)) => offer,
                 Ok(None) => continue,
-                Err(e) => {
-                    self.rest(peer, &e);
+                Err(why) => {
+                    self.rest(peer, why);
                     continue;
                 }
             };
@@ -117,7 +144,7 @@ impl Engine {
                     self.commit_blob(key, blob, space, Origin::Copy).await?;
                     return Ok(true);
                 }
-                Err(Fault::Peer(e)) => self.rest(peer, &e),
+                Err(Fault::Peer(why)) => self.rest(peer, why),
                 Err(Fault::Here(e)) => return Err(e),
             }
         }
@@ -136,7 +163,7 @@ impl Engine {
         if offer.len > limit {
             return Err(Fault::Here(Error::TooLarge { limit }));
         }
-        let wrong = |what: &str| Fault::Peer(Error::Damaged(what.into()));
+        let wrong = |what: &str| Fault::Peer(PeerFault::Answer(Error::Damaged(what.into())));
         let store = self.parts.store.clone();
         let chunker = self.parts.chunkers.for_namespace(key.namespace());
         let mut space = self.room.as_ref().map(Room::for_put);
@@ -151,7 +178,9 @@ impl Engine {
             let (mut chunks, mut missing) = self.local_chunks(ids).await.map_err(Fault::Here)?;
             while !missing.is_empty() {
                 let fetched = self.parts.transport.fetch(peer, &missing);
-                let fetched = fetched.await.map_err(Fault::Peer)?;
+                let fetched = self.within(FETCH_CEILING, fetched).await;
+                let fetched = fetched.map_err(|Late| Fault::Peer(PeerFault::Late))?;
+                let fetched = fetched.map_err(|e| Fault::Peer(PeerFault::Answer(e)))?;
                 if fetched.is_empty() || fetched.len() > missing.len() {
                     return Err(wrong("a peer sent another number of chunks"));
                 }
@@ -172,7 +201,7 @@ impl Engine {
             writer = pushed.await.map_err(|e| match e {
                 Error::Damaged(_) => {
                     add(&self.counters.bad_chunks, 1);
-                    Fault::Peer(e)
+                    Fault::Peer(PeerFault::Answer(e))
                 }
                 e => Fault::Here(e),
             })?;
@@ -206,19 +235,28 @@ impl Engine {
         .await
     }
 
-    fn rest(&self, peer: PeerId, why: &Error) {
-        if *why == Error::Missing {
-            return; // it has removed the entry in the meantime, and is as fast as before
+    /// Put a peer to rest after a fault, and count the fault.
+    fn rest(&self, peer: PeerId, why: PeerFault) {
+        match &why {
+            // It has removed the entry in the meantime, and is as fast as before.
+            PeerFault::Answer(Error::Missing) => return,
+            PeerFault::Late => self.peer_counters.add_timeout(),
+            PeerFault::Answer(_) => (),
         }
         tracing::warn!("the peer {} is not asked for a while: {why}", peer.0);
         self.resting.add(peer, self.parts.clock.now() + REST);
     }
 
-    /// An answer that comes at the same moment as the deadline still counts.
-    async fn within<T>(&self, d: Duration, call: impl Future<Output = Result<T>>) -> Result<T> {
+    /// The answer of `call`, or [`Late`] when it has none within `d` on the injected clock. An
+    /// answer that comes at the same moment as the deadline still counts.
+    async fn within<T>(
+        &self,
+        d: Duration,
+        call: impl Future<Output = T>,
+    ) -> std::result::Result<T, Late> {
         match select(pin!(call), self.parts.clock.sleep(d)).await {
-            Either::Left((answer, _)) => answer,
-            Either::Right(_) => Err(Error::Unavailable("no answer in time".into())),
+            Either::Left((answer, _)) => Ok(answer),
+            Either::Right(_) => Err(Late),
         }
     }
 }
@@ -234,7 +272,8 @@ impl RestOnDrop<'_> {
 impl Drop for RestOnDrop<'_> {
     fn drop(&mut self) {
         if let Some((engine, peer)) = self.0.take() {
-            engine.rest(peer, &Error::Unavailable("a copy did not end".into()));
+            let why = Error::Unavailable("a copy did not end".into());
+            engine.rest(peer, PeerFault::Answer(why));
         }
     }
 }

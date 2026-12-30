@@ -10,7 +10,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -527,6 +527,67 @@ pub struct Stats {
     /// exit code, a signal, or it did not start), or an input changed during the compile.
     #[serde(default)]
     pub verify_failed: u64,
+    /// Since the start: asks of a peer (a find, or a batch of chunks) with no answer within the
+    /// deadline of that peer.
+    #[serde(default)]
+    pub peer_timeouts: u64,
+}
+
+/// The counts of peer faults: see the `peer_*` fields of [`Stats`]. A clone counts in the same
+/// place.
+///
+/// The composition root makes one handle for each process and gives it to the engine, which
+/// adds to it. `slicecache stats` reads it through the stats of the engine, and the sccache
+/// server reads it through its storage. It is here, not in the core, because the sccache front
+/// end knows only this crate.
+#[derive(Clone, Debug, Default)]
+pub struct PeerCounters(Arc<PeerCounts>);
+
+#[derive(Debug, Default)]
+struct PeerCounts {
+    timeouts: AtomicU64,
+    faults: AtomicU64,
+    skipped: AtomicU64,
+    switches: AtomicU64,
+}
+
+impl PeerCounters {
+    /// A peer did not answer within its deadline.
+    pub fn add_timeout(&self) {
+        self.0.timeouts.fetch_add(1, Relaxed);
+    }
+
+    /// A peer had another fault: an error answer or wrong data, but not a late answer and not
+    /// an entry that it has just removed.
+    pub fn add_fault(&self) {
+        self.0.faults.fetch_add(1, Relaxed);
+    }
+
+    /// A get did not ask a peer, because it failed too often.
+    pub fn add_skipped(&self) {
+        self.0.skipped.fetch_add(1, Relaxed);
+    }
+
+    /// A copy went on with another peer after a peer fault.
+    pub fn add_switch(&self) {
+        self.0.switches.fetch_add(1, Relaxed);
+    }
+
+    pub fn timeouts(&self) -> u64 {
+        self.0.timeouts.load(Relaxed)
+    }
+
+    pub fn faults(&self) -> u64 {
+        self.0.faults.load(Relaxed)
+    }
+
+    pub fn skipped(&self) -> u64 {
+        self.0.skipped.load(Relaxed)
+    }
+
+    pub fn switches(&self) -> u64 {
+        self.0.switches.load(Relaxed)
+    }
 }
 
 /// The cache as a front end sees it.

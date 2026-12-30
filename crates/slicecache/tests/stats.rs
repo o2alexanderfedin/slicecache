@@ -78,6 +78,7 @@ fn stats_count_hits_misses_puts_and_bytes() {
         "verify_checks": 0,
         "verify_mismatches": 0,
         "verify_failed": 0,
+        "peer_timeouts": 0,
     });
     assert_eq!(Value::Object(stats.clone()), expected);
     // The pending log is private, and empty when the puts are immediate.
@@ -125,6 +126,7 @@ fn the_text_has_the_same_numbers_as_the_json() {
         ("received from peers", "bytes_received"),
         ("sent to peers", "bytes_sent"),
         ("wrong chunks of peers", "bad_chunks"),
+        ("peer timeouts", "peer_timeouts"),
         ("Peers", ""),
         ("connected", "peers"),
         ("Store", ""),

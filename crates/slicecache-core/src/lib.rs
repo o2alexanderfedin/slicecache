@@ -18,7 +18,7 @@ pub use clock::SystemClock;
 pub use commit::GroupCommit;
 pub use engine::{Chunkers, Durability, Engine, Limits, Parts};
 pub use evict::{BLIND_FOR, CHECK_EVERY, KEEP_FOR, LruLimit, SizeLimit};
-pub use fetch::{COPY_WAIT, FIND_WAIT, REST};
+pub use fetch::{COPY_WAIT, FETCH_CEILING, FIND_WAIT, REST};
 pub use mem::{
     FixedChunker, MemClient, MemDiscovery, MemFrontend, MemIndex, MemPendingLog, MemStore,
     MemTimings, MemTransport,
