@@ -507,6 +507,9 @@ async fn the_counters_tell_what_happened() {
         verify_mismatches: 0,
         verify_failed: 0,
         peer_timeouts: 0,
+        peer_faults: 0,
+        peers_skipped: 0,
+        peer_switches: 0,
     };
     assert_eq!(s.stats().await, expected);
 
@@ -976,7 +979,61 @@ async fn a_fetch_with_no_answer_ends_at_its_deadline() {
     });
     assert!(tokio::join!(s.get(&wanted), wait).0.is_none());
     assert_eq!(s.clock.now(), FETCH_CEILING);
-    assert_eq!(s.stats().await.peer_timeouts, 1);
+    let stats = s.stats().await;
+    assert_eq!((stats.peer_timeouts, stats.peer_faults), (1, 0));
+}
+
+/// The four peer counts of the stats: timeouts, other faults, skipped peers and switches.
+fn peer_counts(stats: &Stats) -> (u64, u64, u64, u64) {
+    let Stats {
+        peer_timeouts,
+        peer_faults,
+        peers_skipped,
+        peer_switches,
+        ..
+    } = *stats;
+    (peer_timeouts, peer_faults, peers_skipped, peer_switches)
+}
+
+#[tokio::test]
+async fn each_kind_of_peer_fault_is_counted() {
+    let s = setup();
+    let offer = offer_of(b"bytes").await;
+    for name in ["a", "b"] {
+        let broken = Some(Err(Error::Unavailable("broken".into())));
+        s.connect(name, BadPeer::new(Some(offer.clone()), broken));
+    }
+    // The copy from the second peer starts after the copy from the first one failed.
+    assert_eq!(s.get(&key("key")).await, None);
+    assert_eq!(peer_counts(&s.stats().await), (0, 2, 0, 1));
+
+    // The two peers that failed rest, and the new one does not say what it has.
+    let silent = BadPeer::new(None, None);
+    s.connect("silent", silent.clone());
+    let (wanted, wait) = (key("key"), async {
+        silent.asked.notified().await;
+        s.clock.pending(2).await; // the deadline of the find and that of the get
+        s.clock.advance(FIND_WAIT);
+    });
+    assert!(tokio::join!(s.get(&wanted), wait).0.is_none());
+    assert_eq!(s.clock.now(), FIND_WAIT);
+    assert_eq!(peer_counts(&s.stats().await), (1, 2, 2, 1));
+
+    // All three rest: the next get asks none of them.
+    assert_eq!(s.transport.finds(), 3);
+    assert_eq!(s.get(&key("key")).await, None);
+    assert_eq!(s.transport.finds(), 3);
+    assert_eq!(peer_counts(&s.stats().await), (1, 2, 5, 1));
+
+    // Peers that have just removed the entry have no fault, so the next one is no switch.
+    let s = setup();
+    for name in ["a", "b"] {
+        let gone = BadPeer::new(Some(offer.clone()), Some(Err(Error::Missing)));
+        s.connect(name, gone);
+    }
+    assert_eq!(s.get(&key("key")).await, None);
+    assert_eq!(s.transport.finds(), 2);
+    assert_eq!(peer_counts(&s.stats().await), (0, 0, 0, 0));
 }
 
 #[tokio::test]
@@ -1005,6 +1062,9 @@ async fn a_peer_rests_when_the_client_stops_in_the_middle_of_its_copy() {
     }
     assert_eq!(s.get(&key("key")).await, None);
     assert_eq!(s.transport.finds(), 1);
+    // The copy did not end, but its peer did not miss a deadline.
+    let stats = s.stats().await;
+    assert_eq!((stats.peer_faults, stats.peer_timeouts), (1, 0));
 }
 
 #[tokio::test]

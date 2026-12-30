@@ -118,12 +118,20 @@ impl Engine {
     async fn copy_from_any(&self, key: &EntryKey) -> Result<bool> {
         let mut peers = self.parts.peers.candidates(key).await;
         let now = self.parts.clock.now();
-        peers.retain(|peer| !self.resting.has(peer, now));
+        peers.retain(|peer| {
+            let resting = self.resting.has(peer, now);
+            if resting {
+                self.parts.peer_counters.add_skipped();
+            }
+            !resting
+        });
         let ask = |peer: PeerId| async move {
             let find = self.parts.transport.find(&peer, key);
             (self.within(FIND_WAIT, find).await, peer)
         };
         let mut asks: FuturesUnordered<_> = peers.into_iter().map(ask).collect();
+        // True after a copy of this get failed because of a fault of its peer.
+        let mut failed = false;
         while let Some((found, peer)) = asks.next().await {
             let found = found.map_err(|Late| PeerFault::Late);
             let offer = match found.and_then(|found| found.map_err(PeerFault::Answer)) {
@@ -136,6 +144,9 @@ impl Engine {
             };
             // It rests also when this get ends in the middle of the copy, because then the peer
             // was too slow.
+            if failed {
+                self.parts.peer_counters.add_switch();
+            }
             let slow = RestOnDrop(Some((self, peer.clone())));
             let copied = self.copy(&peer, key, offer).await;
             slow.disarm();
@@ -144,7 +155,10 @@ impl Engine {
                     self.commit_blob(key, blob, space, Origin::Copy).await?;
                     return Ok(true);
                 }
-                Err(Fault::Peer(why)) => self.rest(peer, why),
+                Err(Fault::Peer(why)) => {
+                    failed |= !matches!(why, PeerFault::Answer(Error::Missing));
+                    self.rest(peer, why);
+                }
                 Err(Fault::Here(e)) => return Err(e),
             }
         }
@@ -241,7 +255,7 @@ impl Engine {
             // It has removed the entry in the meantime, and is as fast as before.
             PeerFault::Answer(Error::Missing) => return,
             PeerFault::Late => self.parts.peer_counters.add_timeout(),
-            PeerFault::Answer(_) => (),
+            PeerFault::Answer(_) => self.parts.peer_counters.add_fault(),
         }
         tracing::warn!("the peer {} is not asked for a while: {why}", peer.0);
         self.resting.add(peer, self.parts.clock.now() + REST);

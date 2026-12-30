@@ -540,6 +540,9 @@ impl Cache for Engine {
             verify_mismatches: 0,
             verify_failed: 0,
             peer_timeouts: self.parts.peer_counters.timeouts(),
+            peer_faults: self.parts.peer_counters.faults(),
+            peers_skipped: self.parts.peer_counters.skipped(),
+            peer_switches: self.parts.peer_counters.switches(),
         })
     }
 }

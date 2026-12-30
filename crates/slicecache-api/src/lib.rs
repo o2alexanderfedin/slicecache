@@ -531,6 +531,17 @@ pub struct Stats {
     /// deadline of that peer.
     #[serde(default)]
     pub peer_timeouts: u64,
+    /// Since the start: other faults of peers: an error answer, wrong chunks, a wrong number of
+    /// chunks, or a copy that its get dropped. An entry that the peer has just removed is no
+    /// fault.
+    #[serde(default)]
+    pub peer_faults: u64,
+    /// Since the start: peers that a get did not ask, because they failed too often.
+    #[serde(default)]
+    pub peers_skipped: u64,
+    /// Since the start: copies that went on with another peer after a peer fault.
+    #[serde(default)]
+    pub peer_switches: u64,
 }
 
 /// The counts of peer faults: see the `peer_*` fields of [`Stats`]. A clone counts in the same
@@ -557,8 +568,7 @@ impl PeerCounters {
         self.0.timeouts.fetch_add(1, Relaxed);
     }
 
-    /// A peer had another fault: an error answer or wrong data, but not a late answer and not
-    /// an entry that it has just removed.
+    /// A peer had another fault: see [`Stats::peer_faults`].
     pub fn add_fault(&self) {
         self.0.faults.fetch_add(1, Relaxed);
     }
