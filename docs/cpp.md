@@ -316,7 +316,7 @@ A fault of slicecache does not stop a build. The compile is a miss, and the obje
 With the launcher:
 
 - **Stopped.** With no server, or when the server stops in the middle of a build, the compile runs locally. sccache then prints a warning with the words `compiling locally`. The next compile starts a new server.
-- **No store.** A store that another process has, or that cannot open, gives no cache. While the server runs, the line `Cache location` of `sccache --show-stats` says why (`slicecache: none, because ...`). The server tries again every 10 seconds.
+- **No store.** A store that another process has, or that cannot open, gives no cache. While the server runs, the line `Cache location` of `sccache --show-stats` says why (`slicecache: none, because ...`). The server tries again every 10 seconds, and every 0.25 seconds while another process has the store, so it takes the store as soon as it is free.
 - **Slow.** A store that is busy when the server starts holds a compile for about 5 seconds. A peer that does not answer costs at most 1 second when slicecache asks for an entry, and at most 10 seconds for each batch of chunks during a copy (less for a peer that answered fast before). After 3 faults in a row that peer is skipped for 30 seconds. Each fault after a skip doubles that time, up to 10 minutes. No request waits more than 30 seconds for peers in total. See [Slow or broken peers](#slow-or-broken-peers). sccache waits at most 60 seconds for a cache read (`SCCACHE_CACHE_READ_TIMEOUT_SECS`).
 - **Full.** When the store has no space for an entry, the entry is not stored. `slicecache stats` counts it as "not stored (full)".
 

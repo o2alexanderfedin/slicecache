@@ -2,7 +2,7 @@
 status: awaiting_human_verify
 trigger: "Phase 14 two-machine check (14-08 Task 3). Bug 1: after `sccache --stop-server` and an immediate build, the new server says 'another slicecache daemon uses the store folder' and 'slicecache did not start, so nothing is cached'; every compile is a miss and nothing is stored. Bug 2: after a kill -9 of a's server, b's breaker and 'gone', and a's restart, a build of a new N on a and then on b (5 s later) misses all 14 on b with no peer timeouts or faults; b's finds to a are answered with 'nothing'."
 created: 2026-12-30T06:30:00Z
-updated: 2026-12-30T07:55:00Z
+updated: 2026-12-30T11:20:00Z
 ---
 
 ## Current Focus
@@ -11,7 +11,7 @@ bug_class: Bohrbug with a load-dependent trigger (slow fsync on the OrbStack btr
 hypothesis: "confirmed - see reasoning_checkpoint and Resolution"
 test: "done: red-green tests, full workspace tests, two-machine steps 2-5 with the fix"
 expecting: "the user confirms on slicecache-a and slicecache-b"
-next_action: "wait for the human check; then archive this file to resolved/ and add the knowledge-base entry"
+next_action: "wait for the human check of the bounded stop (bug 1, second fix); owner decision on the slow store open after a bounded end (evidence 2026-12-30T10:53); then archive this file to resolved/ and add the knowledge-base entry"
 
 reasoning_checkpoint:
   hypothesis: "Bug 2: PeerService::offer reads only the committed index, so a lazy put that waits for its batch (interval 1 s plus a sync of seconds on a busy disk) is Missing to peers; a build on b soon after a build on a misses each such entry with no fault. Bug 1: a stopped sccache server keeps the store lock until Engine::drop has committed its pending lazy puts (one sync, minutes on a busy disk); --stop-server returns before that, so the next server finds the store busy, goes Failed after PATIENCE and refuses the puts of the build"
@@ -116,11 +116,52 @@ started: "phase 14 two-machine check, 2026-12-29/30"
   found: "step 2 (901): b 13/14 hits while a had 14 pending. Step 3 (kill -9 a, 902 on b): 3.96 s, peer_timeouts 0->5, skipped 9. Step 4 (903 on b): 3.65 s, timeouts stay 5, skipped 9->23. Step 5 (a restart, 110 s wait, 904 on a, 5 s, 904 on b): b 13/14 hits, served from peers grew. Reverse (905 b then a): a 13/14. Long interval on a (906, a pending 14 before and after): b 13/14, no new timeouts. Bug 1 under dd load: 23 pending at stop, stop returned after 82.6 s with the old pid gone, new server 0 lock errors, build 912 puts 14"
   implication: "both fixes work on the real machines; steps 3-5 pass"
 
+- timestamp: 2026-12-30T08:30:00Z
+  checked: "owner policy after the first fix (stop waits up to 30 min)"
+  found: "the owner: the total stop must take at most 5 s; a lost pending put is only a miss. So: the end sync of the old server gets a bound of about 2 s, --stop-server waits at most 5 s and says it waits after 1 s (also in slicecache setup), and the new server keeps a background retry for the store lock. Fixed constants, no settings"
+  implication: "the first Bug 1 fix (wait for the end, up to 30 min) is replaced by a bounded end plus a fast retry"
+- timestamp: 2026-12-30T09:10:00Z
+  checked: "slicecache-a, two dd conv=fsync writers: kill -9 of a server whose end sync was stuck (thread in D state in write_all_supers / wait_log_commit)"
+  found: "the lock was free 0.65 s and 0.73 s after the kill (2 runs); in 2 other runs the server ended by itself before the kill"
+  implication: "an end like a SIGKILL frees the lock soon in these runs; later runs (10:46, 11:00) show that it can take longer when a sync of the kernel is in progress"
+- timestamp: 2026-12-30T10:00:00Z
+  checked: "red runs on macOS (each test without its change)"
+  found: "cpp_faults the_stop_waits_at_most_5_s_for_the_end_of_the_server: 'the stop waited 20 s'; a_failed_stop_run_still_waits_for_the_end_of_the_server: old message text; setup setup_says_when_it_waits_for_the_end_of_the_old_server: no waiting line; sccache the_end_of_the_server_has_a_time_limit (hook removed): 'WouldBlock'; late_cache a_busy_store_folder_is_taken_soon_after_it_is_free (10 s interval): fault still set; sccache a_server_takes_the_store_soon_after_it_is_free (no Busy mapping): 'no store 3.097s'. All green with the change"
+  implication: "each change has a test that fails before it"
+- timestamp: 2026-12-30T10:31:00Z
+  checked: "fork: where the StorageFactory runs (advisor question: can a process that is not an ending server drop a LateCache and exit(0))"
+  found: "start_server binds the socket before it calls the factory (server.rs: 'Bind before the storage is made'); losers of the start race end before it; the client paths (empty_server_info) use storage_from_config, not the factory"
+  implication: "the at_end hook is armed only in a server that serves"
+- timestamp: 2026-12-30T10:40:00Z
+  checked: "slicecache-a, release build of 04230e9 installed; bounded stop under two dd conv=fsync writers with 13 pending puts (SLICECACHE_SYNC_INTERVAL_MS=600000), 9 timed runs (5001-5021, 6011-6061)"
+  found: "--stop-server took 0.66, 2.54, 2.99, 3.14, 3.49, 3.53, 4.22, 5.01, 5.02, 5.02, 5.26 s; the lock was free 0.67 to 22.4 s after the stop began (6.3, 10.3, 11.3 and 22.4 s in the runs that hit the 5 s limit). The waiting line came after 1 s; the limit line when the 5 s passed. With the store still busy the next build was uncached and fast (9.1-9.9 s, no errors) and the new server logged 'has the store now' when the lock went free"
+  implication: "the stop holds the 5 s limit; the old process can keep the lock longer while a sync of the kernel ends, and the 0.25 s retry covers that"
+- timestamp: 2026-12-30T10:33:00Z
+  checked: "update path on slicecache-a: old 0.6.0-era server (no bound) with 13 pending puts under the dd load; `slicecache setup` of the new build"
+  found: "setup took 5.15 s and printed 'slicecache: waiting for the old cache server to end' and the 5 s limit line; old process ended 58.9 s after the setup start; the new server logged 'nothing is cached until the store is free; slicecache tries again each 250ms' and 'slicecache has the store now' when the lock went free; the build in between took 9.1 s"
+  implication: "the setup line works; the retry takes the store when an old server without the bound ends"
+- timestamp: 2026-12-30T10:53:00Z
+  checked: "store open of the next server under the dd load: thread wchan samples every 0.25 s until the peer line of daemon::engine (after StoreFolder, SliceStore, RedbIndex and pending log open)"
+  found: "after a bounded end (unclean): 10.7 s, more than 120 s, 22.9 s; threads in wait_log_commit, write_all_supers, folio_wait_bit_common, wait_for_commit (btrfs fsync). After a clean end: 4.3 s and 0.4 s. In runs 5001 and 5021 the next build took 62.8 s and 54.7 s: a put waits for an open that is slower than the patience up to OPEN_LIMIT (60 s), and the fork sends CompileFinished only after the cache write (server.rs, cache_write.await)"
+  implication: "NOT fixed here (owner decision): the stop is fast, but after a bounded end on a very busy disk the next open needs the redb repair and its syncs, and the compiles of the next build wait for their puts up to 60 s. Options: a put does not wait past the patience, or the fork answers before the cache write"
+- timestamp: 2026-12-30T11:02:00Z
+  checked: "slicecache-a: bounded stop under load, then the load ends, the store opens, and the same build runs again (3 runs)"
+  found: "run 7001: log '13 pending puts were not synced', then hits 13, lost puts 0 (the batch was in a kernel sync, which ended after the exit). Run 7011: log 13, then hits 0, lost puts 13, misses 13. Run 7021: 'took more than 2s' (0 pending), then hits 13. hits + lost puts = 13 in each run"
+  implication: "no put is lost without a count, and no wrong entry is served; but the log text 'they are dropped' was too strong, so it now says 'they can be lost'"
+- timestamp: 2026-12-30T11:05:00Z
+  checked: "full cargo test --workspace --locked --no-fail-fast on macOS (it ran while the release build ran on slicecache-a)"
+  found: "854 passed, 2 failed: sccache.rs wrong_settings_do_not_stop_a_build and the_server_of_another_sccache_is_never_used, both 'Compile requests 0' with 'Local disk' (no server answered --show-stats); both pass alone (2/2)"
+  implication: "the same kind as the open load failure in server-start-under-load.md; builds_without_a_cache now prints the build stderr; the final full run decides"
+- timestamp: 2026-12-30T11:25:00Z
+  checked: "full cargo test --workspace --locked --no-fail-fast on the final head (e11d700 + docs), macOS load average 100 to 170 from other work, nothing of this task on slicecache-a"
+  found: "856 passed, 0 failed (62 test binaries); clippy --workspace --all-targets --locked --no-deps -D warnings clean; fmt --check clean; scripts/check-architecture.sh 'architecture rules hold'"
+  implication: "the two failures of the first run did not come again"
+
 ## Resolution
 
 root_cause: "Bug 2: PeerService::offer (crates/slicecache-core/src/fetch.rs) read only the committed index, so acknowledged lazy puts that wait for their batch sync (interval 1 s plus a sync of seconds to minutes on the busy btrfs disk) were 'nothing' to peers, while local gets saw them. Bug 1: the sccache server keeps the store lock until its process ends: first Engine::drop syncs its pending lazy puts, then the rest of the teardown runs (both minutes on the busy disk; run 910: commit 46 s after the stop, process end 36 s later), and `sccache --stop-server` returned before that, so a server that the next build started had no store (Failed after PATIENCE, retries each 10 s). AND-gate: both need the slow sync (environment) and the code gap."
-fix: "Bug 2 (3075aab): offer reads the pending put first, as Engine::find does; a pending blob that a reopen dropped falls back to the older index entry. Bug 1 (935bd8d): `--stop-server` finds the server PID on its socket, sends the stop with a second run of itself, then waits until the PID has ended or StoreFolder::in_use is false, at most 30 min after 3cdeda1 (5 min before; message after 1 s)."
-verification: "red-green tests (engine x3, peers real-store, sccache stop lock, folder in_use, cpp_faults no-wait guard); clippy -D warnings and fmt clean; full workspace tests; two-machine steps 2-5, reverse, deterministic long-interval and bug 1 under IO load (see evidence 07:41:55)"
+fix: "Bug 2 (3075aab): offer reads the pending put first, as Engine::find does; a pending blob that a reopen dropped falls back to the older index entry. Bug 1 (935bd8d, 3cdeda1, then the bounded stop of branch bugfix/stop-wait): `--stop-server` finds the server PID on its socket, sends the stop with a second run of itself, then waits until the PID has ended or StoreFolder::in_use is false, at most 5 s (END_LIMIT; it was 30 min), with 'slicecache: waiting for the old cache server to end' after 1 s, also shown by `slicecache setup`. The server process ends at most 2 s (END_OF_SERVER) after the drop of its storage, as a SIGKILL would: a thread logs the pending puts and calls exit(0). A server whose store folder is busy retries each 0.25 s (BUSY_RETRIES) in the Failed state, so no compile waits, and takes the store when it is free."
+verification: "red-green tests (engine x3, peers real-store, sccache stop lock, folder in_use, cpp_faults no-wait guard; for the bounded stop: cpp_faults the_stop_waits_at_most_5_s_for_the_end_of_the_server, setup setup_says_when_it_waits_for_the_end_of_the_old_server, sccache the_end_of_the_server_has_a_time_limit and a_server_takes_the_store_soon_after_it_is_free, late_cache a_busy_store_folder_is_taken_soon_after_it_is_free, sccache_main the_end_of_the_server_does_not_wait_for_a_sync_that_hangs); clippy -D warnings and fmt clean; full workspace tests; two-machine steps 2-5, reverse, deterministic long-interval and bug 1 under IO load (see evidence 07:41:55); bounded stop on slicecache-a under IO load: stop 0.66-5.26 s, hits + lost puts = puts (evidence 10:40, 11:02)"
 guardrail:
   target_test: { result: pass, tests: "engine.rs a_lazy_put_is_offered_to_peers_before_its_sync, the_newest_pending_put_is_offered_over_an_older_index_entry, a_lost_pending_put_offers_the_older_index_entry; peers.rs a_lazy_put_goes_to_the_peers_before_its_sync; sccache.rs lazy_puts_survive_the_end_of_the_server; folder.rs a_folder_is_in_use_while_it_is_open; cpp_faults.rs a_store_that_slicecache_daemon_has_does_not_stop_a_compile" }
   mutation_check: { result: skipped, reason_if_skipped: "no mutation tool is configured for this Rust workspace; signal 5 covers the fix sites" }
@@ -140,4 +181,11 @@ files_changed:
   - crates/slicecache/tests/sccache.rs
   - crates/slicecache/tests/cpp_faults.rs
   - docs/durability.md
+  - docs/setup.md
+  - docs/cpp.md
+  - crates/slicecache-core/src/commit.rs
+  - crates/slicecache-core/src/lib.rs
+  - crates/slicecache/src/late_cache.rs
+  - crates/slicecache/src/setup.rs
+  - crates/slicecache/tests/setup.rs
 oracle_type: "specified (docs/durability.md rules; the reported expected behavior)"
