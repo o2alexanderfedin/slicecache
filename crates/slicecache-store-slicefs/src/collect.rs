@@ -343,30 +343,31 @@ pub(crate) fn clean_up_after_a_kill(
     options: &Options,
     clock: &Arc<dyn Clock>,
 ) -> Result<()> {
-    let started = std::time::Instant::now();
+    let started = clock.now();
+    let took = || clock.now().saturating_sub(started);
     if !end_old_leases(chunks_dir)? {
         return Ok(()); // a collector also has a lease
     }
-    let leases = started.elapsed();
+    let leases = took();
     // The half collection can have a list of packs that it wants to remove. Until the list goes,
     // a store that opens does not see these packs, and entries look lost. A collector that takes
     // over drops the list. This one finds the lease of `waiting`, which is new, so it sleeps
     // before it looks at any data, and the sleep stops it.
     let waiting = open_slicefs(chunks_dir, options, clock)?;
-    let opened = started.elapsed();
+    let opened = took();
     let mut store = dir_store(chunks_dir).map_err(error)?;
     store.clock = Arc::new(SliceClock(clock.clone()));
     let mut store = SliceFs::prepare(store, options).map_err(error)?;
     end_old_collection(&mut store, &CollectOptions::default())?;
-    let ended = started.elapsed();
+    let ended = took();
     drop(waiting);
+    let all = took();
     tracing::debug!(
-        "the clean-up after a kill took {:?}: old leases {leases:?}, open {:?}, old \
+        "the clean-up after a kill took {all:?}: old leases {leases:?}, open {:?}, old \
          collection {:?}, close {:?}",
-        started.elapsed(),
-        opened - leases,
-        ended - opened,
-        started.elapsed() - ended,
+        opened.saturating_sub(leases),
+        ended.saturating_sub(opened),
+        all.saturating_sub(ended),
     );
     Ok(())
 }
