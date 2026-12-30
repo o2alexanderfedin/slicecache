@@ -19,8 +19,8 @@ actuals:
   tokens: 9600     # chars/4 over the realized diff (38,501 chars)
   tasks: 3
   commits: 3
-plan_head_before: c947c6c33bd4cd1b21d202e7bc813b610c9f9ac9
-plan_head_after: 0ffe6fed5ea35593a8a804f3e783072066066dc4
+plan_head_before: 7146be2f9eea60a7aaaf5c24b98af1f7e5fae9b6
+plan_head_after: 6568938d5ea35593a8a804f3e783072066066dc4
 
 tech-stack:
   added: []
@@ -130,9 +130,9 @@ status: complete
 
 ## Task Commits
 
-1. Task 1: BlobWriter::local_len and push_known on both stores, with contract checks: `223b904`
-2. Task 2: SliceFS links stay safe during a collection: `a503926`
-3. Task 3: a copy reads each local chunk once, links it, and hashes each fetched chunk once: `0ffe6fe`
+1. Task 1: BlobWriter::local_len and push_known on both stores, with contract checks: `e0427da`
+2. Task 2: SliceFS links stay safe during a collection: `491e98c`
+3. Task 3: a copy reads each local chunk once, links it, and hashes each fetched chunk once: `6568938`
 
 ## TDD red results (each test written before the code)
 
@@ -169,12 +169,12 @@ See `key-decisions` in the frontmatter. The most important ones:
 - Found during: Task 2 (red check)
 - Issue: the case of the plan ("after `begin_collect`, before the run ends") was green on link-only code when the link came before the first round. So it did not test the collection rule.
 - Fix: the test loops over each sleep of the collection and makes the link there. It asserts outside the clock loop, because an assert inside it would leave the collector waiting for the clock.
-- Commit: a503926
+- Commit: 491e98c
 
 **2. [Rule 1 - Test strength] `a_lost_link_does_not_reopen_the_store` also fails a pin on the current handle**
 - Issue: in case (b), the writer holds the handle from before the collection. A stale old handle never makes the store open again, so the test passed also with the old rule.
 - Fix: a second writer of the current epoch links the collected chunks and finishes. The test asserts `Unavailable`, the same epoch, and that an unsynced blob still reads.
-- Commit: a503926
+- Commit: 491e98c
 
 **3. Blob size in the SliceFS tests**
 - The tests use blobs of 200 KiB (fewer than 64 chunks), so no manifest node is put before `finish` and the bound "less than the smallest chunk" holds. `chunks_of` asserts this.
@@ -199,6 +199,6 @@ None.
 
 None. T-14-10 (a fetched chunk is hashed before the put; `bad_chunks` counts a wrong one), T-14-11 (a local chunk gets one checked read before the link) and T-14-12 (a lost link does not make the handle stale, and the chunk is put again during a collection) are mitigated and tested. No new endpoint, file access or schema.
 
-## Self-Check: PASSED
+## Self-Check: PASSED (after the rebase onto 14-03 and 14-04; core and SliceFS tests were run again, all green)
 
-- All 8 modified files exist. Commits 223b904, a503926 and 0ffe6fe are ancestors of HEAD.
+- All 8 modified files exist. Commits e0427da, 491e98c and 6568938 are ancestors of HEAD.
