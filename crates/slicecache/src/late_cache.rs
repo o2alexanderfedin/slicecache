@@ -43,9 +43,11 @@ impl std::error::Error for Busy {}
 
 #[derive(Clone)]
 enum State {
-    /// Not open yet. It has the last error, if there is one.
+    /// Not open yet, in the patience: a failed open is tried again at once. It has the last
+    /// error, if there is one. Requests do not wait for it.
     Opening(String),
-    /// Not open, and nobody waits any more. The retries go on.
+    /// Not open after the patience. The retries go on, less often. Requests do not wait for it
+    /// either.
     Failed(String),
     Open(Arc<dyn Cache>),
 }
@@ -137,7 +139,7 @@ pub struct Records {
 
 /// The record of a request while the late cache has it. It is sent at its drop, so exactly one
 /// time, unless the request went on to the open cache, which sends its own. A request that is
-/// dropped while it waits is an error, as in the engine.
+/// dropped before it has an outcome is an error, as in the engine.
 struct Early<'a> {
     records: Option<&'a Records>,
     op: Op,

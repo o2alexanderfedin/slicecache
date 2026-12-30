@@ -19,6 +19,8 @@ struct Project {
     env: Vec<(&'static str, String)>,
     /// The folder of the project in the sandbox.
     folder: String,
+    /// The first cargo run found a server: see [`Project::serve`].
+    served: AtomicBool,
 }
 
 /// The server ends with the test. Else it could write into the sandbox while that is removed.
@@ -75,6 +77,7 @@ impl Project {
             sandbox,
             env,
             folder,
+            served: AtomicBool::new(false),
         }
     }
 
@@ -118,6 +121,9 @@ impl Project {
     }
 
     fn command(&self, program: &str) -> Command {
+        if program == env!("CARGO") {
+            self.serve();
+        }
         let mut c = Command::new(program);
         c.current_dir(self.dir())
             .env_clear()
@@ -223,7 +229,39 @@ impl Project {
     /// Start a server, after the end of the one before it, and wait until its store is open:
     /// only then does `slicecache stats` answer. A get before that is a miss (late_cache.rs),
     /// and on a loaded machine the open took 8 s, longer than the 5 s that a get waits for it.
+    /// Before the first cargo run of the test: start the server, and wait until it has opened
+    /// the store or says why it has none. A build that starts the server itself counts badly:
+    /// its client compiles without the cache when the start takes more than 10 s (a loaded
+    /// machine), and a compile before the open of the store is a miss whose put is lost
+    /// (late_cache.rs).
+    fn serve(&self) {
+        if self.served.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let lock = self.sandbox.path("store/daemon.lock");
+        if lock.exists() {
+            common::wait_for_unlock(&lock).unwrap();
+        }
+        let started = self.sccache("--start-server");
+        let text = String::from_utf8_lossy(&started.stderr);
+        if !started.status.success() && !text.contains("Timed out waiting for server startup") {
+            return; // no server can start: the build shows why
+        }
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(120) {
+            // "slicecache: <store>" when the store is open, "slicecache: none, because <why>"
+            // when it is not; no such line while no server listens.
+            let shown = self.show_stats();
+            if shown.contains("slicecache: ") && !shown.contains("because it starts") {
+                return; // open, or the open failed, or another process has the store
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        eprintln!("the store did not open in 120 s: {}", self.show_stats());
+    }
+
     fn start_server(&self) {
+        self.served.store(true, Ordering::SeqCst);
         let lock = self.sandbox.path("store/daemon.lock");
         if lock.exists() {
             common::wait_for_unlock(&lock).unwrap();
@@ -254,7 +292,9 @@ impl Project {
 
     /// The stats of the store, after a wait until a server has it open.
     fn open_stats(&self) -> Value {
-        for _ in 0..200 {
+        // A loaded machine can take many seconds to open the store.
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(120) {
             let mut c = self.sandbox.store("store").command(&["stats", "--json"]);
             if let Ok(stats) = serde_json::from_slice::<Value>(&c.output().unwrap().stdout) {
                 return stats;

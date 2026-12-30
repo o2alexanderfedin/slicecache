@@ -268,9 +268,10 @@ fn a_failed_stop_run_still_waits_for_the_end_of_the_server() {
 /// gives up 4.5 s after the start of the program, so the whole stop takes 5 s at most, and says
 /// so. The next server takes the store when it is free.
 ///
-/// The time counts from the first connection of the stop run, a few milliseconds after its
-/// start: the start of a program in this test (nice 15) took 2.1 to 2.9 s at load 25, because
-/// other processes had the CPU. From a shell the start of this program took 0.02 to 0.04 s.
+/// The time counts from the first connection of the stop run, which comes after the start of
+/// the program: the start of a program in this test (nice 15) took 2.1 to 2.9 s at load 25,
+/// because other processes had the CPU, and from a shell 0.02 to 0.04 s. So the test has no
+/// lower limit of the time: the message shows that the wait reached its limit.
 #[test]
 fn the_stop_waits_at_most_5_s_for_the_end_of_the_server() {
     let cache = CppSandbox::new();
@@ -281,7 +282,6 @@ fn the_stop_waits_at_most_5_s_for_the_end_of_the_server() {
     let stderr = String::from_utf8_lossy(&stopped.stderr);
     assert!(times.released.is_none(), "the stop waited 20 s: {stderr}");
     let took = returned - times.first.expect("the stop run found the server");
-    assert!(took >= Duration::from_millis(4400), "{took:?}: {stderr}");
     assert!(took <= Duration::from_secs(5), "{took:?}: {stderr}");
     assert!(
         stderr.contains("waiting for the old cache server to end"),
