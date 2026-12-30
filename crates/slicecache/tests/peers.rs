@@ -130,13 +130,10 @@ fn a_daemon_goes_on_when_its_peer_is_killed_and_finds_it_again() {
     let (a, b) = pair(&sandbox);
     a.put("one", b"first");
     assert_eq!(b.get("one").unwrap(), b"first");
-    // b serves a copy at once and commits it in the background (immediate mode). A get before
-    // the end of that commit copies again from a peer, so with a dead peer it is a miss. The
-    // copy must be in the index of b before the kill.
-    wait_for(&b.client, "entries", 1);
     let again = a.client.clone();
     a.kill9();
-    // b has the entry, so it needs no peer for it.
+    // b has the entry, so it needs no peer for it: also while it still commits its copy in the
+    // background (immediate mode), a get of b finds the copy.
     let logs = || format!("{}\n{}", stats(&b.client), b.client.logs());
     let one = b.get("one");
     assert!(one.as_deref() == Some(b"first"), "{}", logs());
