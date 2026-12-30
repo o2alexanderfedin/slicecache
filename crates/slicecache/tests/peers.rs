@@ -24,8 +24,14 @@ fn number(client: &Client, name: &str) -> u64 {
 }
 
 fn wait_for_peers(client: &Client, wanted: u64) {
+    wait_for(client, "peers", wanted);
+}
+
+/// Wait until the stat `name` of `client` is `wanted`. Shows the stats and the daemon logs when
+/// it does not come.
+fn wait_for(client: &Client, name: &str, wanted: u64) {
     let start = Instant::now();
-    while number(client, "peers") != wanted {
+    while number(client, name) != wanted {
         assert!(
             start.elapsed() < Duration::from_secs(60),
             "{}\n{}",
@@ -124,8 +130,16 @@ fn a_daemon_goes_on_when_its_peer_is_killed_and_finds_it_again() {
     let (a, b) = pair(&sandbox);
     a.put("one", b"first");
     assert_eq!(b.get("one").unwrap(), b"first");
+    // b serves a copy at once and commits it in the background (immediate mode). A get before
+    // the end of that commit copies again from a peer, so with a dead peer it is a miss. The
+    // copy must be in the index of b before the kill.
+    wait_for(&b.client, "entries", 1);
     let again = a.client.clone();
     a.kill9();
+    // b has the entry, so it needs no peer for it.
+    let logs = || format!("{}\n{}", stats(&b.client), b.client.logs());
+    let one = b.get("one");
+    assert!(one.as_deref() == Some(b"first"), "{}", logs());
     let start = Instant::now();
     for key in 0..20 {
         assert_eq!(b.get(&format!("unknown {key}")), None);
@@ -138,7 +152,8 @@ fn a_daemon_goes_on_when_its_peer_is_killed_and_finds_it_again() {
         "{:?}",
         start.elapsed()
     );
-    assert_eq!(b.get("one").unwrap(), b"first");
+    let one = b.get("one");
+    assert!(one.as_deref() == Some(b"first"), "{}", logs());
 
     let a = again.start();
     a.put("new", b"second");
