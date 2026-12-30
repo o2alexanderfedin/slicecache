@@ -102,6 +102,8 @@ pub struct Node {
     calls: mpsc::UnboundedSender<Call>,
     rounds: mpsc::Sender<Vec<Target>>,
     members: watch::Receiver<Vec<api::PeerId>>,
+    /// The members with an open connection.
+    open: watch::Receiver<Vec<api::PeerId>>,
     addresses: watch::Receiver<Vec<Multiaddr>>,
     connections: watch::Receiver<usize>,
     open_peer_cap: watch::Sender<usize>,
@@ -175,6 +177,7 @@ impl Node {
         let (rounds, targets) = mpsc::channel(1);
         let (answers, answered) = mpsc::unbounded_channel();
         let (members_tx, members) = watch::channel(Vec::new());
+        let (open_tx, open) = watch::channel(Vec::new());
         let (addresses_tx, addresses) = watch::channel(Vec::new());
         let (connections_tx, connections) = watch::channel(0);
         let (open_peer_cap, _) = watch::channel(MAX_OPEN_PEERS);
@@ -184,6 +187,7 @@ impl Node {
             group: group.clone(),
             clock: clock.clone(),
             members: members_tx,
+            open: open_tx,
             addresses: addresses_tx,
             connections: connections_tx,
             service: service.clone(),
@@ -207,6 +211,7 @@ impl Node {
             calls,
             rounds,
             members,
+            open,
             addresses,
             connections,
             open_peer_cap,
@@ -302,8 +307,13 @@ fn wrong_answer() -> Error {
 
 #[async_trait]
 impl Transport for Node {
-    /// The peers that can be asked: connected, or dialed again on the next ask.
+    /// The members with an open connection.
     fn connected(&self) -> Vec<api::PeerId> {
+        self.open.borrow().clone()
+    }
+
+    /// The members: connected, or dialed again on the next ask.
+    fn askable(&self) -> Vec<api::PeerId> {
         self.members.borrow().clone()
     }
 
@@ -356,6 +366,9 @@ struct Task {
     group: GroupKey,
     clock: Arc<dyn Clock>,
     members: watch::Sender<Vec<api::PeerId>>,
+    /// The members that are not dormant. Each change of `members` or `dormant` sets it again
+    /// ([`Task::tell_open`]).
+    open: watch::Sender<Vec<api::PeerId>>,
     addresses: watch::Sender<Vec<Multiaddr>>,
     connections: watch::Sender<usize>,
     service: Service,
@@ -563,6 +576,21 @@ impl Task {
             self.members
                 .send_modify(|members| members.retain(|member| member.0 != gone));
         }
+        self.tell_open();
+    }
+
+    /// Set the members with an open connection: all members that are not dormant.
+    fn tell_open(&self) {
+        let dormant: HashSet<String> = self.dormant.iter().map(ToString::to_string).collect();
+        let members = self.members.borrow();
+        let open = members.iter().filter(|member| !dormant.contains(&member.0));
+        let open: Vec<_> = open.cloned().collect();
+        drop(members);
+        self.open.send_if_modified(|now| {
+            let changed = *now != open;
+            *now = open;
+            changed
+        });
     }
 
     /// Keep `address` to dial `peer` again.
@@ -616,6 +644,7 @@ impl Task {
                 };
                 self.remember(peer_id, address);
                 self.dormant.remove(&peer_id);
+                self.tell_open();
                 if member {
                     self.opened(peer_id);
                 }
@@ -648,6 +677,7 @@ impl Task {
                         tracing::info!("the peer {peer_id} is gone");
                         self.forget(&peer_id);
                     }
+                    self.tell_open();
                 }
                 // After the change of the members, so that a test that sees the count sees it too.
                 self.connections.send_modify(|count| *count -= 1);
@@ -748,6 +778,7 @@ impl Task {
                     self.opened(peer);
                     let member = api::PeerId(peer.to_string());
                     self.members.send_modify(|members| members.push(member));
+                    self.tell_open();
                 }
             }
             _ => self.stranger(peer, "it has another group key"),

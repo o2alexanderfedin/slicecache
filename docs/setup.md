@@ -78,7 +78,7 @@ export SLICECACHE_PEERS=desk.local:4655,192.168.1.20:4655
 ```
 
 - A server that started without the key keeps running without it. Stop it once with `~/.local/share/slicecache/bin/sccache --stop-server`; the next build starts a server with the key.
-- `~/.local/share/slicecache/bin/slicecache stats` shows under `connected` the group members that this machine can ask. A member whose connection closed stays in this count, and the next ask dials it again.
+- `~/.local/share/slicecache/bin/slicecache stats` shows under `connected` the group members that have an open connection to this machine. A member whose connection closed is not in this count, but it stays a member: the next ask dials it again.
 - For C and C++, set `CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER` to the same `sccache` path.
 
 ## Settings
@@ -215,4 +215,4 @@ The first group starts at zero each time the daemon starts. The others describe 
 - `lost puts` and `pending puts`: lazy puts that were lost and puts that wait for their sync. See [Durability](durability.md).
 - The `direct` lines: what direct mode did for C and C++ compiles of the sccache server. See [Direct mode](cpp.md#direct-mode).
 - `peer timeouts`, `other peer faults`, `peers skipped by breaker` and `switched to another peer`: peers that were slow or failed. See [Slow or broken peers](cpp.md#slow-or-broken-peers).
-- `connected`: the group members that this machine can ask. A member whose connection closed stays in this count, and the next ask dials it again. A member that cannot be dialed again leaves the count.
+- `connected`: the group members that have an open connection to this machine. A member whose connection closed leaves the count, but it stays a member: the next ask dials it again, and then it is in the count again. A member that cannot be dialed again stops being a member.

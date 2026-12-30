@@ -532,6 +532,20 @@ async fn an_idle_member_is_closed_and_dialed_again_on_use() {
     assert_eq!(*b.node.connections().borrow(), 1);
 }
 
+/// A member whose connection closed is still asked, but it is not connected: the stats count
+/// only the members with an open connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_with_no_connection_is_not_connected() {
+    let clock = VirtualClock::new();
+    let (a, b) = connected_on(&clock).await;
+    advance(&clock, 2, IDLE_CLOSE + ROUND).await;
+    a.has_connections(0).await;
+    assert_eq!(a.node.connected(), []);
+    assert_eq!(a.node.askable(), [b.id()]);
+    assert!(matches!(b.find(&a, "here").await, Ok(Some(_))));
+    assert_eq!(b.node.connected(), [a.id()]);
+}
+
 /// A request that waits for its answer keeps its connection open in both directions: a close
 /// would make it fail and be sent again, so the shop would count two calls.
 #[tokio::test(flavor = "multi_thread")]

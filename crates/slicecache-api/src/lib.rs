@@ -404,8 +404,16 @@ pub struct Offer {
 /// Talks to the peers. A call can take for ever, so the caller has the deadline.
 #[async_trait]
 pub trait Transport: Send + Sync {
-    /// The peers that can be asked now. Each one has shown that it is in our group.
+    /// The peers with an open connection now. Each one has shown that it is in our group. The
+    /// stats count them as connected.
     fn connected(&self) -> Vec<PeerId>;
+
+    /// The peers that a get can ask: the connected ones, and the members whose connection
+    /// closed, which the transport dials again on the next ask. The default is
+    /// [`connected`](Self::connected).
+    fn askable(&self) -> Vec<PeerId> {
+        self.connected()
+    }
 
     /// `None` when the peer does not have the entry.
     async fn find(&self, peer: &PeerId, key: &EntryKey) -> Result<Option<Offer>>;
@@ -472,7 +480,8 @@ pub struct Stats {
     pub bytes_sent: u64,
     /// Since the start: chunks of peers that were not what they should be.
     pub bad_chunks: u64,
-    /// Now: the peers that can be asked.
+    /// Now: the peers with an open connection. A member whose connection closed is not counted,
+    /// though the next ask dials it again.
     pub peers: u64,
     /// The time since the start.
     pub uptime_seconds: u64,
