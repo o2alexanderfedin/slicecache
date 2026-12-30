@@ -665,8 +665,8 @@ fn cmake_uses_the_launcher_and_a_rebuild_gets_hits() {
     machine.stop_server();
     std::fs::remove_dir_all(proj.join("build")).unwrap();
     ok(machine.sh(&configure, &[&proj]));
-    // The store must be open before the build: no get waits for the open, so a get before it
-    // is a miss (late_cache.rs). `stats` answers only after the open. The configure can have started the server, so the status of this
+    // The store must be open before the build: the gets wait for the open at most 3 s in total,
+    // and a put never waits (late_cache.rs). `stats` answers only after the open. The configure can have started the server, so the status of this
     // start does not count.
     let _ = machine
         .command(sccache.as_ref())

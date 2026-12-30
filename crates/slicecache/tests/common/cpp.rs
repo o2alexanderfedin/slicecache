@@ -165,8 +165,9 @@ impl CppSandbox {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        // No compile waits for the open of the store (late_cache.rs): a compile before it is a
-        // miss, and its put is lost. The tests count what their compiles store.
+        // The gets wait for the open of the store at most 3 s in total, and a put never waits
+        // (late_cache.rs): a compile before the open can be a miss whose put is lost. The tests
+        // count what their compiles store.
         while self.stats().is_null() {
             let shown = self.show_stats();
             if shown.contains("slicecache: none, because") && !shown.contains("because it starts") {

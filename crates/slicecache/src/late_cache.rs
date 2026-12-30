@@ -11,12 +11,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 use tokio::sync::watch;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 /// For this time after the start, a failed open is tried again at once: another process can
-/// still have the store. No request waits for the open: a compile waits for its get and its put,
-/// and `--stop-server` for the stats.
+/// still have the store.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// The time for which the gets of one start may wait for the open of the store, together: it
+/// begins with the first get that waits, and after it no get waits again. A get to a warm store
+/// that waits is a hit, and a build that starts the server has its first gets before the open
+/// (1.5 to 3.4 s on a quiet slicecache-a: 0 hits of 13 with no wait). The open can also take
+/// minutes (78 s after a kill on a busy disk); then the compiles lose this much time at most.
+/// A put never waits: sccache answers a compile only after its put. The stats do not wait
+/// either: the stop of the server waits for them.
+const GET_BUDGET: Duration = Duration::from_secs(3);
 const FIRST_RETRIES: Duration = Duration::from_millis(50);
 /// After the patience: the retries of an open that failed because the store folder was busy
 /// ([`Busy`]), for example while an old server still ends. Each one is cheap, and the cache
@@ -44,10 +51,9 @@ impl std::error::Error for Busy {}
 #[derive(Clone)]
 enum State {
     /// Not open yet, in the patience: a failed open is tried again at once. It has the last
-    /// error, if there is one. Requests do not wait for it.
+    /// error, if there is one. A get waits for it within [`GET_BUDGET`].
     Opening(String),
-    /// Not open after the patience. The retries go on, less often. Requests do not wait for it
-    /// either.
+    /// Not open after the patience. The retries go on, less often. No request waits for it.
     Failed(String),
     Open(Arc<dyn Cache>),
 }
@@ -184,11 +190,14 @@ impl Drop for Early<'_> {
 }
 
 /// Until the cache is open, each get is a miss, each put is not stored (it is a lost put), and
-/// the stats are an error. No request waits for the open: a compile waits for its get and its
-/// put (sccache answers a compile after its put), and the stop of the server for its stats. A
-/// slow open thus costs misses, not compile time.
+/// the stats are an error. Only a get waits for the open, and all gets together for at most
+/// [`GET_BUDGET`]: a compile waits for its get and its put (sccache answers a compile after its
+/// put), and the stop of the server for its stats. A slow open thus costs misses, and at most
+/// that budget of compile time.
 pub struct LateCache {
     state: watch::Receiver<State>,
+    /// The end of [`GET_BUDGET`], from the first get that waited.
+    gets_wait_until: std::sync::OnceLock<Instant>,
     early_misses: EarlyMisses,
     records: Option<Records>,
     /// Runs at the drop. See [`at_end`](Self::at_end).
@@ -263,6 +272,7 @@ impl LateCache {
         });
         LateCache {
             state,
+            gets_wait_until: std::sync::OnceLock::new(),
             early_misses,
             records,
             at_end: None,
@@ -284,12 +294,28 @@ impl LateCache {
         }
     }
 
-    /// The cache if it is open now. No request waits for the open.
+    /// The cache if it is open now.
     fn open_now(&self) -> Option<Arc<dyn Cache>> {
         match &*self.state.borrow() {
             State::Open(cache) => Some(cache.clone()),
             State::Opening(_) | State::Failed(_) => None,
         }
+    }
+
+    /// The cache for a get: if it is not open, wait for the open while the budget of the gets
+    /// lasts. The first get that waits starts that budget. No get waits for a failed open.
+    async fn open_for_a_get(&self) -> Option<Arc<dyn Cache>> {
+        if !matches!(&*self.state.borrow(), State::Opening(_)) {
+            return self.open_now();
+        }
+        let until = *self
+            .gets_wait_until
+            .get_or_init(|| Instant::now() + GET_BUDGET);
+        let mut state = self.state.clone();
+        let not_opening = state.wait_for(|state| !matches!(state, State::Opening(_)));
+        // The budget can be over: then only an open that has come is used.
+        let _ = timeout_at(until, not_opening).await;
+        self.open_now()
     }
 }
 
@@ -297,7 +323,7 @@ impl LateCache {
 impl Cache for LateCache {
     async fn get(&self, key: &EntryKey) -> Option<Hit> {
         let mut early = Early::new(self.records.as_ref(), Op::Get, key);
-        match self.open_now() {
+        match self.open_for_a_get().await {
             Some(cache) => {
                 early.hand_over();
                 cache.get(key).await
@@ -415,7 +441,7 @@ mod tests {
         Error::Unavailable("busy".into()).into()
     }
 
-    /// Wait until the cache is open: no request waits for that.
+    /// Wait until the cache is open.
     async fn opened(cache: &LateCache) {
         let mut state = cache.state.clone();
         let open = state
@@ -443,8 +469,13 @@ mod tests {
         let cache = opens_at(200, busy);
         let start = Instant::now();
         assert!(cache.stats().await.is_err());
+        assert_eq!(start.elapsed(), Duration::ZERO, "the stats waited");
         assert!(cache.get(&key()).await.is_none());
-        assert_eq!(start.elapsed(), Duration::ZERO, "a request waited");
+        assert_eq!(
+            start.elapsed(),
+            GET_BUDGET,
+            "the get did not wait for the budget"
+        );
         sleep(PATIENCE + FIRST_RETRIES).await;
         assert_eq!(cache.fault().unwrap(), "busy");
         sleep(LATER_RETRIES * 200).await;
@@ -481,11 +512,11 @@ mod tests {
     }
 
     /// The open of a store can take seconds, for example after a kill on a busy disk. A compile
-    /// waits for its get and its put, and the stop of the server for the stats, so none of them
-    /// may wait for the open: the get is a miss, the put is not stored, and the stats are an
-    /// error. The miss and the lost put count when the cache has opened.
+    /// waits for its put, and the stop of the server for the stats, so neither may wait for the
+    /// open: the put is not stored, and the stats are an error. The lost put counts when the
+    /// cache has opened.
     #[tokio::test(start_paused = true)]
-    async fn no_request_waits_for_a_slow_open() {
+    async fn no_put_and_no_stats_wait_for_a_slow_open() {
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = std::sync::Mutex::new(released);
         let cache = LateCache::start(
@@ -495,13 +526,11 @@ mod tests {
             },
             None,
         );
-        let got = cache.get(&key()).now_or_never();
         let put = cache
             .put(&key(), None, stream::empty().boxed())
             .now_or_never();
         let stats = cache.stats().now_or_never();
         release.send(()).unwrap();
-        assert!(matches!(got, Some(None)), "the get waited for the open");
         assert!(
             matches!(put, Some(Err(Error::Unavailable(_)))),
             "the put waited for the open, or was stored: {put:?}"
@@ -512,10 +541,110 @@ mod tests {
         );
         opened(&cache).await;
         let stats = cache.stats().await.unwrap();
-        assert_eq!((stats.misses, stats.lost_puts), (1, 1), "{stats:?}");
-        // A get to the open cache is counted there, and not here again.
+        assert_eq!((stats.misses, stats.lost_puts), (0, 1), "{stats:?}");
+    }
+
+    /// The gets of the open cache.
+    #[derive(Default)]
+    struct Counts(AtomicU32);
+
+    #[async_trait]
+    impl Cache for Counts {
+        async fn get(&self, _: &EntryKey) -> Option<Hit> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+        async fn put(
+            &self,
+            _: &EntryKey,
+            _: Option<u64>,
+            _: BodyStream,
+        ) -> slicecache_api::Result<()> {
+            Ok(())
+        }
+        async fn stats(&self) -> slicecache_api::Result<Stats> {
+            Ok(Stats::default())
+        }
+    }
+
+    /// A build that starts the server has its first gets before the open of the store. A get
+    /// waits for an open that ends within the budget, so it reaches the store: a hit of a warm
+    /// store. Here the store is busy for 1.5 s (30 tries, 50 ms apart).
+    #[tokio::test(start_paused = true)]
+    async fn a_get_waits_for_an_open_that_ends_within_the_budget() {
+        let counts = Arc::new(Counts::default());
+        let (calls, inner) = (AtomicU32::new(1), counts.clone());
+        let cache = LateCache::start(
+            move |early| {
+                if calls.fetch_add(1, Ordering::SeqCst) <= 30 {
+                    return Err(busy());
+                }
+                Ok(early.add_to(inner.clone(), DirectCounters::default()))
+            },
+            None,
+        );
+        let start = Instant::now();
+        let one = key();
+        let gets = futures_util::future::join_all((0..4).map(|_| cache.get(&one))).await;
+        assert!(gets.iter().all(Option::is_none));
+        assert_eq!(start.elapsed(), FIRST_RETRIES * 30, "the gets did not wait");
+        assert_eq!(
+            counts.0.load(Ordering::SeqCst),
+            4,
+            "a get did not reach the store"
+        );
+        assert_eq!(cache.stats().await.unwrap().misses, 0);
+    }
+
+    /// An open that takes much longer than the budget: the gets that come during the budget wait
+    /// to its end and are misses, and no get after it waits. So a slow open costs the compiles
+    /// at most the budget, in total. Here the store is busy for 60 s.
+    #[tokio::test(start_paused = true)]
+    async fn the_gets_wait_for_a_slow_open_at_most_the_budget_in_total() {
+        let counts = Arc::new(Counts::default());
+        let free = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (is_free, inner) = (free.clone(), counts.clone());
+        let cache = LateCache::start(
+            move |early| {
+                if !is_free.load(Ordering::SeqCst) {
+                    return Err(busy());
+                }
+                Ok(early.add_to(inner.clone(), DirectCounters::default()))
+            },
+            None,
+        );
+        let start = Instant::now();
+        let one = key();
+        let gets = futures_util::future::join_all((0..4).map(|_| cache.get(&one))).await;
+        assert!(gets.iter().all(Option::is_none));
+        assert_eq!(
+            start.elapsed(),
+            GET_BUDGET,
+            "the parallel gets waited apart"
+        );
+        sleep(Duration::from_millis(500)).await;
+        for _ in 0..3 {
+            let before = Instant::now();
+            assert!(cache.get(&key()).await.is_none());
+            assert_eq!(
+                before.elapsed(),
+                Duration::ZERO,
+                "a get waited after the budget"
+            );
+        }
+        let body = stream::empty().boxed();
+        let before = Instant::now();
+        assert!(cache.put(&key(), None, body).await.is_err());
+        assert_eq!(before.elapsed(), Duration::ZERO, "the put waited");
+        sleep(Duration::from_secs(60)).await;
+        free.store(true, Ordering::SeqCst);
+        opened(&cache).await;
+        let stats = cache.stats().await.unwrap();
+        assert_eq!((stats.misses, stats.lost_puts), (7, 1), "{stats:?}");
+        assert_eq!(counts.0.load(Ordering::SeqCst), 0);
+        // The open cache gets each get from now on.
         assert!(cache.get(&key()).await.is_none());
-        assert_eq!(cache.stats().await.unwrap().misses, 1);
+        assert_eq!(counts.0.load(Ordering::SeqCst), 1);
     }
 
     /// The records of the requests that the late cache answers itself, on a clock that the
@@ -534,17 +663,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_get_before_a_slow_open_ends_has_a_miss_record() {
         let (records, timings, clock) = records();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let released = std::sync::Mutex::new(released);
-        let open = move |early: &EarlyMisses| {
-            let _ = released.lock().unwrap().recv(); // the open runs until the test ends it
-            Ok(early.add_to(Arc::new(Takes), DirectCounters::default()))
-        };
-        let cache = LateCache::start(open, Some(records));
-        tokio::time::advance(PATIENCE + FIRST_RETRIES).await;
+        let cache = opens_at_with(u32::MAX, busy, Some(records));
         clock.advance(Duration::from_secs(7));
-        assert!(cache.get(&key()).await.is_none());
-        release.send(()).unwrap();
+        assert!(cache.get(&key()).await.is_none()); // after its wait
         let all = timings.records();
         assert_eq!(all.len(), 1, "{all:?}");
         let record = &all[0];

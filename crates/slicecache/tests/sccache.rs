@@ -245,9 +245,9 @@ impl Project {
     }
 
     /// Before the first cargo run of the test: start the server, and wait until it has opened
-    /// the store or says why it has none. No compile waits for the open (late_cache.rs): a
-    /// compile before it is a miss whose put is lost, so a build that starts the server itself
-    /// counts less than the test wants. It does not wait for a process that has the store: some
+    /// the store or says why it has none. The gets wait for the open at most 3 s in total, and
+    /// a put never waits (late_cache.rs): a compile before the open can be a miss whose put is
+    /// lost, so a build that starts the server itself can count less than the test wants. It does not wait for a process that has the store: some
     /// tests hold it with a daemon on purpose.
     fn serve(&self) {
         if self.served.swap(true, Ordering::SeqCst) {

@@ -705,8 +705,8 @@ fn direct_mode_stays_off() {
 
 /// As `ninja -j` at the start of a build: many compiles at once, and no server runs yet. So
 /// several clients start a server, and one of them wins. Each entry must be stored, or counted
-/// as a lost put: no compile waits for the open of the store, so a compile that ends before it
-/// is a miss and its put is lost (late_cache.rs). sccache counts each such put as a write
+/// as a lost put: a put never waits for the open of the store, so a compile that ends before it
+/// has its put lost (late_cache.rs). sccache counts each such put as a write
 /// error, and no other write error may come.
 ///
 /// A smoke test: on a machine with no other load it passed also before the fixes that it
