@@ -782,6 +782,10 @@ struct TransportState {
     peers: Vec<(PeerId, Arc<dyn PeerService>)>,
     finds: usize,
     fetched: Vec<ChunkId>,
+    /// The `find` calls to each peer.
+    finds_by: HashMap<PeerId, usize>,
+    /// The chunks that came from each peer.
+    fetched_by: HashMap<PeerId, Vec<ChunkId>>,
     received: u64,
 }
 
@@ -807,6 +811,17 @@ impl MemTransport {
         self.state().fetched.clone()
     }
 
+    /// The number of `find` calls to `peer`.
+    pub fn finds_of(&self, peer: &PeerId) -> usize {
+        self.state().finds_by.get(peer).copied().unwrap_or(0)
+    }
+
+    /// The chunks that came from `peer`.
+    pub fn fetched_of(&self, peer: &PeerId) -> Vec<ChunkId> {
+        let state = self.state();
+        state.fetched_by.get(peer).cloned().unwrap_or_default()
+    }
+
     fn peer(&self, peer: &PeerId) -> Result<Arc<dyn PeerService>> {
         let state = self.state();
         let found = state.peers.iter().find(|(id, _)| id == peer);
@@ -826,14 +841,21 @@ impl Transport for MemTransport {
     }
 
     async fn find(&self, peer: &PeerId, key: &EntryKey) -> Result<Option<Offer>> {
-        self.state().finds += 1;
+        {
+            let mut state = self.state();
+            state.finds += 1;
+            *state.finds_by.entry(peer.clone()).or_default() += 1;
+        }
         self.peer(peer)?.offer(key).await
     }
 
     async fn fetch(&self, peer: &PeerId, ids: &[ChunkId]) -> Result<Vec<Bytes>> {
         let chunks = self.peer(peer)?.chunks(ids, MEM_FETCH_BYTES).await?;
         let mut state = self.state();
-        state.fetched.extend(ids.iter().take(chunks.len()));
+        let came = &ids[..chunks.len().min(ids.len())];
+        state.fetched.extend(came);
+        let of_peer = state.fetched_by.entry(peer.clone()).or_default();
+        of_peer.extend(came);
         state.received += chunks.iter().map(|chunk| chunk.len() as u64).sum::<u64>();
         Ok(chunks)
     }

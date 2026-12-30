@@ -2,6 +2,7 @@
 
 use crate::commit::Origin;
 use crate::engine::{Engine, Tally, add, blocking, fault, reach};
+use crate::health::Admit;
 use crate::room::{Held, Room};
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -10,10 +11,12 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use slicecache_api::{Blob, ChunkId, EntryKey, Error, Hit, Offer, PeerId, PeerService, Result};
 use std::collections::HashMap;
 use std::pin::pin;
-use std::sync::Mutex;
 use std::time::Duration;
 
-/// A peer says in this time if it has an entry, or the get goes on without it.
+/// A peer says in this time if it has an entry, or the get goes on without it. This is the
+/// longest find deadline: a peer that answers fast gets a shorter one (see `health.rs`). The
+/// finds of a get run at the same time, so a peer that does not answer adds at most its find
+/// deadline to a get.
 pub const FIND_WAIT: Duration = Duration::from_secs(1);
 
 /// A get has its entry from the peers in this time, or it is a miss. This holds for all of them
@@ -21,31 +24,17 @@ pub const FIND_WAIT: Duration = Duration::from_secs(1);
 pub const COPY_WAIT: Duration = Duration::from_secs(30);
 
 /// A peer sends one batch of chunks (at most 1 MiB) in this time, or the copy goes on without
-/// it. This is the deadline of each fetch; [`COPY_WAIT`] stays the limit of the whole get.
+/// it. This is the longest fetch deadline: a peer that answers fast gets a shorter one (see
+/// `health.rs`). [`COPY_WAIT`] stays the limit of the whole get.
 pub const FETCH_CEILING: Duration = Duration::from_secs(10);
 
-/// A peer that failed is not asked again before this time is over. If it were, each miss of a
-/// build would wait for it.
+/// A peer with 3 faults in a row is not asked again before this time is over. If it were,
+/// each miss of a build would wait for it. Each new fault after the skip makes the next skip
+/// twice as long (see `health.rs`).
 pub const REST: Duration = Duration::from_secs(30);
 
 /// The chunks that a copy holds in memory at a time: 2 MiB on average, at most 8 MiB.
 const CHUNKS: usize = 256;
-
-/// The peers that failed, each with the time when it may be asked again.
-#[derive(Default)]
-pub(crate) struct Resting(Mutex<HashMap<PeerId, Duration>>);
-
-impl Resting {
-    fn add(&self, peer: PeerId, until: Duration) {
-        self.0.lock().unwrap().insert(peer, until);
-    }
-
-    fn has(&self, peer: &PeerId, now: Duration) -> bool {
-        let mut resting = self.0.lock().unwrap();
-        resting.retain(|_, until| *until > now);
-        resting.contains_key(peer)
-    }
-}
 
 /// Why a copy failed.
 enum Fault {
@@ -124,49 +113,70 @@ impl Engine {
     }
 
     /// The committed blob of the copy. `None` when no peer gave the entry.
+    ///
+    /// A skipped peer is not asked, so it adds nothing to the get. The other peers are asked
+    /// at the same time, each under its find deadline, so a peer that does not answer adds at
+    /// most that deadline (never more than [`FIND_WAIT`]). The first peer that has the entry
+    /// gives it; each fetch of chunks has the fetch deadline of the peer.
     async fn copy_from_any(&self, key: &EntryKey) -> Result<Option<Blob>> {
         let mut peers = self.parts.peers.candidates(key).await;
         let now = self.parts.clock.now();
-        peers.retain(|peer| {
-            let resting = self.resting.has(peer, now);
-            if resting {
-                self.parts.peer_counters.add_skipped();
+        let mut asked = Asked {
+            engine: self,
+            probes: Vec::new(),
+            copying: None,
+        };
+        peers.retain(|peer| match self.health.admit(peer, now) {
+            Admit::Ask => true,
+            Admit::Probe => {
+                asked.probes.push(peer.clone());
+                true
             }
-            !resting
+            Admit::Skip => {
+                self.parts.peer_counters.add_skipped();
+                false
+            }
         });
         let ask = |peer: PeerId| async move {
-            let find = self.parts.transport.find(&peer, key);
-            (self.within(FIND_WAIT, find).await, peer)
+            let start = self.parts.clock.now();
+            let deadline = self.health.find_deadline(&peer, start);
+            let found = self.within(deadline, self.parts.transport.find(&peer, key));
+            let found = found.await;
+            (found, self.parts.clock.now().saturating_sub(start), peer)
         };
         let mut asks: FuturesUnordered<_> = peers.into_iter().map(ask).collect();
         // True after a copy of this get failed because of a fault of its peer.
         let mut failed = false;
-        while let Some((found, peer)) = asks.next().await {
+        while let Some((found, took, peer)) = asks.next().await {
             let found = found.map_err(|Late| PeerFault::Late);
             let offer = match found.and_then(|found| found.map_err(PeerFault::Answer)) {
                 Ok(Some(offer)) => offer,
-                Ok(None) => continue,
+                Ok(None) => {
+                    asked.ok(&peer, took);
+                    continue;
+                }
                 Err(why) => {
-                    self.rest(peer, why);
+                    asked.fault(&peer, why);
                     continue;
                 }
             };
-            // It rests also when this get ends in the middle of the copy, because then the peer
-            // was too slow.
             if failed {
                 self.parts.peer_counters.add_switch();
             }
-            let slow = RestOnDrop(Some((self, peer.clone())));
+            // A get that ends in the middle of the copy makes it a fault of the peer (`Asked`),
+            // because then the peer was too slow.
+            asked.copying = Some(peer.clone());
             let copied = self.copy(&peer, key, offer).await;
-            slow.disarm();
+            asked.copying = None;
             match copied {
                 Ok((blob, space)) => {
+                    asked.ok(&peer, took);
                     self.commit_blob(key, blob, space, Origin::Copy).await?;
                     return Ok(Some(blob));
                 }
                 Err(Fault::Peer(why)) => {
                     failed |= !matches!(why, PeerFault::Answer(Error::Missing));
-                    self.rest(peer, why);
+                    asked.fault(&peer, why);
                 }
                 Err(Fault::Here(e)) => return Err(e),
             }
@@ -224,10 +234,16 @@ impl Engine {
 
             let mut fetched = HashMap::new();
             while !missing.is_empty() {
+                // A slow answer before the deadline is no fault; it makes the next deadline
+                // of the peer longer, up to FETCH_CEILING.
+                let start = self.parts.clock.now();
+                let deadline = self.health.fetch_deadline(peer, start);
                 let answer = self.parts.transport.fetch(peer, &missing);
-                let answer = self.within(FETCH_CEILING, answer).await;
+                let answer = self.within(deadline, answer).await;
                 let answer = answer.map_err(|Late| Fault::Peer(PeerFault::Late))?;
                 let answer = answer.map_err(|e| Fault::Peer(PeerFault::Answer(e)))?;
+                let now = self.parts.clock.now();
+                self.health.fetched(peer, now.saturating_sub(start), now);
                 if answer.is_empty() || answer.len() > missing.len() {
                     return Err(wrong("a peer sent another number of chunks"));
                 }
@@ -275,16 +291,27 @@ impl Engine {
         Ok((blob.map_err(Fault::Here)?, space))
     }
 
-    /// Put a peer to rest after a fault, and count the fault.
-    fn rest(&self, peer: PeerId, why: PeerFault) {
-        match &why {
-            // It has removed the entry in the meantime, and is as fast as before.
+    /// Count a fault of `peer`, and tell its health. After 3 faults in a row the peer is
+    /// skipped. [`Error::Missing`] is no fault: the peer has just removed the entry, and is as
+    /// fast as before.
+    fn charge(&self, peer: &PeerId, why: PeerFault) {
+        let late = Error::Unavailable("no answer in time".into());
+        let error = match &why {
             PeerFault::Answer(Error::Missing) => return,
-            PeerFault::Late => self.parts.peer_counters.add_timeout(),
-            PeerFault::Answer(_) => self.parts.peer_counters.add_fault(),
+            PeerFault::Late => {
+                self.parts.peer_counters.add_timeout();
+                &late
+            }
+            PeerFault::Answer(e) => {
+                self.parts.peer_counters.add_fault();
+                e
+            }
+        };
+        if self.health.fault(peer, error, self.parts.clock.now()) {
+            tracing::warn!("the peer {} is skipped for a while: {why}", peer.0);
+        } else {
+            tracing::debug!("a fault of the peer {}: {why}", peer.0);
         }
-        tracing::warn!("the peer {} is not asked for a while: {why}", peer.0);
-        self.resting.add(peer, self.parts.clock.now() + REST);
     }
 
     /// The answer of `call`, or [`Late`] when it has none within `d` on the injected clock. An
@@ -301,19 +328,44 @@ impl Engine {
     }
 }
 
-struct RestOnDrop<'a>(Option<(&'a Engine, PeerId)>);
+/// The peers that one get asks. When the get ends, it ends each probe that it did not end
+/// with a success or a fault, so the next get can test that peer. A copy that the get stops in
+/// the middle (the client went away, or [`COPY_WAIT`] ended) is a fault of its peer, not a
+/// timeout.
+struct Asked<'a> {
+    engine: &'a Engine,
+    /// The peers that this get tests after their skip, and has not given a result for.
+    probes: Vec<PeerId>,
+    /// The peer of the copy that runs.
+    copying: Option<PeerId>,
+}
 
-impl RestOnDrop<'_> {
-    fn disarm(mut self) {
-        self.0 = None;
+impl Asked<'_> {
+    /// `peer` did its part: it said that it has nothing, or its copy ended well. Its find took
+    /// `took`.
+    fn ok(&mut self, peer: &PeerId, took: Duration) {
+        self.probes.retain(|probe| probe != peer);
+        let now = self.engine.parts.clock.now();
+        self.engine.health.found(peer, took, now);
+    }
+
+    fn fault(&mut self, peer: &PeerId, why: PeerFault) {
+        // `Missing` is no result of the probe.
+        if !matches!(why, PeerFault::Answer(Error::Missing)) {
+            self.probes.retain(|probe| probe != peer);
+        }
+        self.engine.charge(peer, why);
     }
 }
 
-impl Drop for RestOnDrop<'_> {
+impl Drop for Asked<'_> {
     fn drop(&mut self) {
-        if let Some((engine, peer)) = self.0.take() {
+        if let Some(peer) = self.copying.take() {
             let why = Error::Unavailable("a copy did not end".into());
-            engine.rest(peer, PeerFault::Answer(why));
+            self.fault(&peer, PeerFault::Answer(why));
+        }
+        for peer in self.probes.drain(..) {
+            self.engine.health.probe_ended(&peer);
         }
     }
 }

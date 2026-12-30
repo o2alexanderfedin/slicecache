@@ -9,12 +9,12 @@ use slicecache_api::{
 };
 use slicecache_core::{
     AskAllPeers, BLIND_FOR, CHECK_EVERY, COPY_WAIT, Chunkers, Durability, Engine, FETCH_CEILING,
-    FIND_WAIT, FixedChunker, KEEP_FOR, Limits, LruLimit, MemFrontend, MemIndex, MemPendingLog,
-    MemStore, MemTransport, Parts, REST, SizeLimit, VirtualClock,
+    FIND_FLOOR, FIND_WAIT, FixedChunker, KEEP_FOR, Limits, LruLimit, MemFrontend, MemIndex,
+    MemPendingLog, MemStore, MemTransport, Parts, REST, SizeLimit, VirtualClock,
 };
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
 
@@ -1068,18 +1068,24 @@ async fn offer_of(bytes: &[u8]) -> Offer {
     s.engine.offer(&key("key")).await.unwrap().unwrap()
 }
 
+/// A peer is skipped after 3 faults in a row, not after 1 (plan 14-07), so it holds up three
+/// gets, each by its find deadline, and then none until its skip ends.
 #[tokio::test]
-async fn a_peer_that_does_not_say_what_it_has_holds_up_one_get_only() {
+async fn a_peer_that_does_not_say_what_it_has_holds_up_three_gets_only() {
     let s = setup();
     let silent = BadPeer::new(None, None);
     s.connect("silent", silent.clone());
-    let (key, wait) = (key("key"), async {
-        silent.asked.notified().await;
-        s.clock.advance(FIND_WAIT);
-    });
-    assert!(tokio::join!(s.get(&key), wait).0.is_none());
+    let key = key("key");
+    for finds in 1..=3 {
+        let wait = async {
+            silent.asked.notified().await;
+            s.clock.advance(FIND_WAIT);
+        };
+        assert!(tokio::join!(s.get(&key), wait).0.is_none());
+        assert_eq!(s.transport.finds(), finds);
+    }
     assert_eq!(s.get(&key).await, None);
-    assert_eq!(s.transport.finds(), 1);
+    assert_eq!(s.transport.finds(), 3);
 
     s.clock.advance(REST);
     let wait = async {
@@ -1087,7 +1093,7 @@ async fn a_peer_that_does_not_say_what_it_has_holds_up_one_get_only() {
         s.clock.advance(FIND_WAIT);
     };
     assert!(tokio::join!(s.get(&key), wait).0.is_none());
-    assert_eq!(s.transport.finds(), 2);
+    assert_eq!(s.transport.finds(), 4);
 }
 
 /// The fetch of the peer has no answer, so its deadline [`FETCH_CEILING`] ends the copy before
@@ -1103,8 +1109,14 @@ async fn a_copy_that_takes_too_long_is_a_miss_and_gives_its_space_back() {
         s.clock.advance(COPY_WAIT);
     });
     assert!(tokio::join!(s.get(&wanted), wait).0.is_none());
-    assert_eq!(s.get(&wanted).await, None);
-    assert_eq!(s.transport.finds(), 1);
+    // One fault does not skip a peer (plan 14-07), so the next get asks it again and also
+    // waits for the deadline of its fetch.
+    let wait = async {
+        stalled.asked.notified().await;
+        s.clock.advance(COPY_WAIT);
+    };
+    assert!(tokio::join!(s.get(&wanted), wait).0.is_none());
+    assert_eq!(s.transport.finds(), 2);
     let four = data(4 * MB as usize);
     let put = s.engine.put(&key("own"), Some(4 * MB), body(&four)).await;
     assert_eq!(put, Ok(()));
@@ -1138,6 +1150,8 @@ fn peer_counts(stats: &Stats) -> (u64, u64, u64, u64) {
     (peer_timeouts, peer_faults, peers_skipped, peer_switches)
 }
 
+/// A peer is skipped after 3 faults in a row (plan 14-07), so each fault comes three times
+/// before the skip.
 #[tokio::test]
 async fn each_kind_of_peer_fault_is_counted() {
     let s = setup();
@@ -1147,26 +1161,30 @@ async fn each_kind_of_peer_fault_is_counted() {
         s.connect(name, BadPeer::new(Some(offer.clone()), broken));
     }
     // The copy from the second peer starts after the copy from the first one failed.
-    assert_eq!(s.get(&key("key")).await, None);
-    assert_eq!(peer_counts(&s.stats().await), (0, 2, 0, 1));
+    for n in 1..=3 {
+        assert_eq!(s.get(&key("key")).await, None);
+        assert_eq!(peer_counts(&s.stats().await), (0, 2 * n, 0, n));
+    }
 
-    // The two peers that failed rest, and the new one does not say what it has.
+    // The two peers that failed are skipped, and the new one does not say what it has.
     let silent = BadPeer::new(None, None);
     s.connect("silent", silent.clone());
-    let (wanted, wait) = (key("key"), async {
-        silent.asked.notified().await;
-        s.clock.pending(2).await; // the deadline of the find and that of the get
-        s.clock.advance(FIND_WAIT);
-    });
-    assert!(tokio::join!(s.get(&wanted), wait).0.is_none());
-    assert_eq!(s.clock.now(), FIND_WAIT);
-    assert_eq!(peer_counts(&s.stats().await), (1, 2, 2, 1));
+    for n in 1..=3 {
+        let (wanted, wait) = (key("key"), async {
+            silent.asked.notified().await;
+            s.clock.pending(2).await; // the deadline of the find and that of the get
+            s.clock.advance(FIND_WAIT);
+        });
+        assert!(tokio::join!(s.get(&wanted), wait).0.is_none());
+        assert_eq!(peer_counts(&s.stats().await), (n, 6, 2 * n, 3));
+    }
+    assert_eq!(s.clock.now(), 3 * FIND_WAIT);
 
-    // All three rest: the next get asks none of them.
-    assert_eq!(s.transport.finds(), 3);
+    // All three are skipped: the next get asks none of them.
+    assert_eq!(s.transport.finds(), 9);
     assert_eq!(s.get(&key("key")).await, None);
-    assert_eq!(s.transport.finds(), 3);
-    assert_eq!(peer_counts(&s.stats().await), (1, 2, 5, 1));
+    assert_eq!(s.transport.finds(), 9);
+    assert_eq!(peer_counts(&s.stats().await), (3, 6, 9, 3));
 
     // Peers that have just removed the entry have no fault, so the next one is no switch.
     let s = setup();
@@ -1193,21 +1211,26 @@ async fn the_counters_of_the_parts_are_the_ones_counted() {
     assert_eq!(s.peer_counters.timeouts(), 1);
 }
 
+/// A copy that its client stops is one fault of its peer. A peer is skipped after 3 faults in
+/// a row (plan 14-07), so three such copies skip it.
 #[tokio::test]
-async fn a_peer_rests_when_the_client_stops_in_the_middle_of_its_copy() {
+async fn a_peer_rests_after_three_copies_that_the_client_stops() {
     let s = setup();
     let stalled = BadPeer::new(Some(offer_of(b"bytes").await), None);
     s.connect("stalled", stalled.clone());
     let wanted = key("key");
-    tokio::select! {
-        _ = s.get(&wanted) => panic!("the peer does not answer"),
-        () = stalled.asked.notified() => (),
+    for finds in 1..=3 {
+        tokio::select! {
+            _ = s.get(&wanted) => panic!("the peer does not answer"),
+            () = stalled.asked.notified() => (),
+        }
+        assert_eq!(s.transport.finds(), finds);
     }
     assert_eq!(s.get(&key("key")).await, None);
-    assert_eq!(s.transport.finds(), 1);
-    // The copy did not end, but its peer did not miss a deadline.
+    assert_eq!(s.transport.finds(), 3);
+    // The copies did not end, but their peer did not miss a deadline.
     let stats = s.stats().await;
-    assert_eq!((stats.peer_faults, stats.peer_timeouts), (1, 0));
+    assert_eq!(peer_counts(&stats), (0, 3, 1, 0));
 }
 
 #[tokio::test]
@@ -1256,6 +1279,243 @@ async fn a_peer_that_has_just_removed_the_entry_does_not_rest() {
         assert_eq!(s.get(&key("key")).await, None);
         assert_eq!(s.transport.finds(), finds);
     }
+}
+
+/// What a [`ScriptedPeer`] does in one call.
+#[derive(Clone)]
+enum Act {
+    /// The answer of its engine.
+    Answer,
+    /// No answer, ever.
+    Freeze,
+    /// The answer of its engine after this time on the clock of the test.
+    Delay(Duration),
+    /// This error.
+    Fail(Error),
+}
+
+/// A peer that serves the entries of a real engine, and does in each call what its script
+/// says.
+struct ScriptedPeer {
+    peer: Arc<Engine>,
+    clock: Arc<VirtualClock>,
+    /// The acts of the next finds, in order. After the last one it answers.
+    finds: Mutex<VecDeque<Act>>,
+    /// The acts of the next fetches, in order. After the last one it does `then`, so
+    /// `fetches(vec![Act::Answer; n], Act::Freeze)` freezes from fetch call `n + 1`.
+    fetches: Mutex<VecDeque<Act>>,
+    then: Act,
+}
+
+impl ScriptedPeer {
+    /// A peer that answers each call with the entries of `peer`. Its delays run on `clock`.
+    fn new(peer: &Setup, clock: &Arc<VirtualClock>) -> ScriptedPeer {
+        ScriptedPeer {
+            peer: peer.engine.clone(),
+            clock: clock.clone(),
+            finds: Mutex::default(),
+            fetches: Mutex::default(),
+            then: Act::Answer,
+        }
+    }
+
+    fn finds(self, acts: Vec<Act>) -> ScriptedPeer {
+        *self.finds.lock().unwrap() = acts.into();
+        self
+    }
+
+    fn fetches(self, acts: Vec<Act>, then: Act) -> ScriptedPeer {
+        *self.fetches.lock().unwrap() = acts.into();
+        ScriptedPeer { then, ..self }
+    }
+
+    async fn act(&self, act: Act) -> Result<(), Error> {
+        match act {
+            Act::Answer => Ok(()),
+            Act::Freeze => std::future::pending().await,
+            Act::Delay(d) => {
+                self.clock.sleep(d).await;
+                Ok(())
+            }
+            Act::Fail(e) => Err(e),
+        }
+    }
+}
+
+#[async_trait]
+impl PeerService for ScriptedPeer {
+    async fn offer(&self, key: &EntryKey) -> Result<Option<Offer>, Error> {
+        let act = self.finds.lock().unwrap().pop_front();
+        self.act(act.unwrap_or(Act::Answer)).await?;
+        self.peer.offer(key).await
+    }
+
+    async fn chunks(&self, ids: &[ChunkId], max_bytes: usize) -> Result<Vec<Bytes>, Error> {
+        let act = self.fetches.lock().unwrap().pop_front();
+        self.act(act.unwrap_or_else(|| self.then.clone())).await?;
+        self.peer.chunks(ids, max_bytes).await
+    }
+}
+
+const MS: Duration = Duration::from_millis(1);
+const SECOND: Duration = Duration::from_secs(1);
+
+fn peer_id(name: &str) -> PeerId {
+    PeerId(name.into())
+}
+
+/// A get of `key` from `s` while one find does not answer: it ends when the clock passes the
+/// find deadline `deadline`, and not before.
+async fn frozen_get(s: &Setup, key: &EntryKey, deadline: Duration) -> Option<Vec<u8>> {
+    let wait = async {
+        // The deadline of the find and that of the get.
+        let asked = unless_hung(s.clock.pending(2)).await;
+        asked.expect("the peer is not asked");
+        s.clock.advance(deadline - MS);
+        let early = s.clock.pending(2).now_or_never().is_some();
+        assert!(early, "a deadline before {deadline:?}");
+        s.clock.advance(MS);
+    };
+    tokio::join!(s.get(key), wait).0
+}
+
+/// B1: a peer that does not answer a find adds at most its find deadline to a get.
+#[tokio::test]
+async fn peer_health_a_frozen_find_costs_its_deadline_only() {
+    let (s, a) = (setup(), setup());
+    a.put(&key("key"), b"bytes").await;
+    let frozen = ScriptedPeer::new(&a, &s.clock).finds(vec![Act::Freeze]);
+    s.connect("frozen", Arc::new(frozen));
+    assert_eq!(frozen_get(&s, &key("key"), FIND_WAIT).await, None);
+    assert_eq!(s.clock.now(), FIND_WAIT);
+    assert_eq!(peer_counts(&s.stats().await), (1, 0, 0, 0));
+
+    // With a good peer too, the hit does not wait for the frozen one.
+    let s = setup();
+    let frozen = ScriptedPeer::new(&a, &s.clock).finds(vec![Act::Freeze]);
+    s.connect("frozen", Arc::new(frozen));
+    s.connect("good", a.engine.clone());
+    let got = unless_hung(s.get(&key("key"))).await;
+    assert_eq!(
+        got.expect("the hit waits for the frozen peer").unwrap(),
+        b"bytes"
+    );
+    assert_eq!(s.clock.now(), Duration::ZERO);
+    assert_eq!(s.transport.finds_of(&peer_id("frozen")), 1);
+    s.engine.settled().await; // the commit of the copy
+}
+
+/// B3: a slow fetch that ends before its deadline is no fault.
+#[tokio::test]
+async fn peer_health_a_slow_fetch_is_no_fault() {
+    let (s, a) = (setup(), setup());
+    // 9 chunks of 8 KiB: 3 fetch calls of 3 chunks, as `MemTransport` asks for at most
+    // 20,000 bytes in one call. The 3 delays (6 s) are less than COPY_WAIT.
+    let bytes = data(9 * 8192);
+    a.put(&key("key"), &bytes).await;
+    let slow = ScriptedPeer::new(&a, &s.clock).fetches(vec![], Act::Delay(2 * SECOND));
+    s.connect("slow", Arc::new(slow));
+    let wait = async {
+        for _ in 0..3 {
+            // The deadline of the get, the deadline of the fetch and the delay of the peer.
+            s.clock.pending(3).await;
+            s.clock.advance(2 * SECOND);
+        }
+    };
+    let wanted = key("key");
+    let got = tokio::join!(s.get(&wanted), wait).0;
+    assert!(got.unwrap() == bytes);
+    assert_eq!(s.clock.now(), 6 * SECOND);
+    assert_eq!(s.transport.fetched_of(&peer_id("slow")).len(), 9);
+    assert_eq!(peer_counts(&s.stats().await), (0, 0, 0, 0));
+    // It is not skipped.
+    assert_eq!(s.get(&key("other")).await, None);
+    assert_eq!(s.transport.finds_of(&peer_id("slow")), 2);
+    s.engine.settled().await;
+}
+
+/// B5: after 3 faults in a row a peer is not asked until its skip ends.
+#[tokio::test]
+async fn peer_health_three_faults_skip_the_peer() {
+    let (s, a) = (setup(), setup());
+    let frozen = vec![Act::Freeze, Act::Freeze, Act::Freeze];
+    s.connect(
+        "frozen",
+        Arc::new(ScriptedPeer::new(&a, &s.clock).finds(frozen)),
+    );
+    let frozen = peer_id("frozen");
+    for n in 1..=3 {
+        assert_eq!(frozen_get(&s, &key("key"), FIND_WAIT).await, None);
+        assert_eq!(s.transport.finds_of(&frozen), n);
+    }
+    let before = s.clock.now();
+    let got = unless_hung(s.get(&key("key"))).await;
+    assert_eq!(got.expect("a skipped peer holds up a get"), None);
+    assert_eq!(s.clock.now(), before);
+    assert_eq!(s.transport.finds_of(&frozen), 3);
+    assert_eq!(peer_counts(&s.stats().await), (3, 0, 1, 0));
+}
+
+/// B6: a success sets the fault count back to 0.
+#[tokio::test]
+async fn peer_health_a_success_resets_the_count() {
+    let (s, a) = (setup(), setup());
+    a.put(&key("key"), b"bytes").await;
+    let broken = Act::Fail(Error::Unavailable("broken".into()));
+    let acts = vec![
+        broken.clone(),
+        Act::Freeze,
+        Act::Answer,
+        broken,
+        Act::Freeze,
+    ];
+    s.connect(
+        "peer",
+        Arc::new(ScriptedPeer::new(&a, &s.clock).finds(acts)),
+    );
+    let peer = peer_id("peer");
+    assert_eq!(s.get(&key("one")).await, None);
+    assert_eq!(frozen_get(&s, &key("two"), FIND_WAIT).await, None);
+    assert_eq!(s.get(&key("key")).await.unwrap(), b"bytes");
+    assert_eq!(s.get(&key("four")).await, None);
+    // The find of the success took no time, so the deadline is the floor now.
+    assert_eq!(frozen_get(&s, &key("five"), FIND_FLOOR).await, None);
+    assert_eq!(s.transport.finds_of(&peer), 5);
+
+    assert_eq!(s.get(&key("six")).await, None);
+    assert_eq!(s.transport.finds_of(&peer), 6, "the peer is still asked");
+    assert_eq!(peer_counts(&s.stats().await), (2, 2, 0, 0));
+    s.engine.settled().await;
+}
+
+/// B7: after the skip one get tests the peer; a fault there skips it again for twice as long.
+#[tokio::test]
+async fn peer_health_after_the_skip_one_get_tests_the_peer() {
+    let (s, a) = (setup(), setup());
+    let frozen = vec![Act::Freeze; 4];
+    s.connect(
+        "peer",
+        Arc::new(ScriptedPeer::new(&a, &s.clock).finds(frozen)),
+    );
+    let peer = peer_id("peer");
+    for _ in 0..3 {
+        assert_eq!(frozen_get(&s, &key("key"), FIND_WAIT).await, None);
+    }
+    s.clock.advance(REST - MS);
+    assert_eq!(s.get(&key("key")).await, None);
+    assert_eq!(s.transport.finds_of(&peer), 3, "the skip has not ended");
+
+    s.clock.advance(MS);
+    assert_eq!(frozen_get(&s, &key("key"), FIND_WAIT).await, None);
+    assert_eq!(s.transport.finds_of(&peer), 4, "one test");
+
+    s.clock.advance(2 * REST - MS);
+    assert_eq!(s.get(&key("key")).await, None);
+    assert_eq!(s.transport.finds_of(&peer), 4, "the skip is twice as long");
+    s.clock.advance(MS);
+    assert_eq!(s.get(&key("key")).await, None);
+    assert_eq!(s.transport.finds_of(&peer), 5, "the next test");
+    assert_eq!(peer_counts(&s.stats().await), (4, 0, 2, 0));
 }
 
 #[tokio::test]

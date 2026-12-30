@@ -1,6 +1,6 @@
 use crate::commit::{GroupCommit, Origin};
 use crate::evict::{Evictor, Uses};
-use crate::fetch::Resting;
+use crate::health::PeerHealth;
 use crate::room::{Held, Room};
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
@@ -92,7 +92,8 @@ pub struct Engine {
     pub(crate) uses: Option<Arc<Uses>>,
     /// `None` when the cache has no limit.
     pub(crate) room: Option<Arc<Room>>,
-    pub(crate) resting: Resting,
+    /// The deadlines of each peer, and the peers that are skipped.
+    pub(crate) health: PeerHealth,
     pub(crate) counters: Arc<Counters>,
     /// The number of copies from peers whose commit runs in the background (immediate mode).
     background: Arc<watch::Sender<usize>>,
@@ -188,7 +189,7 @@ impl Engine {
             loops: Mutex::new(loops),
             uses,
             room,
-            resting: Resting::default(),
+            health: PeerHealth::default(),
             counters,
             background: Arc::new(watch::Sender::new(0)),
         })
