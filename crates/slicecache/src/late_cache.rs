@@ -17,12 +17,31 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 /// failed open is tried again at once: another process can still have the store.
 const PATIENCE: Duration = Duration::from_secs(5);
 const FIRST_RETRIES: Duration = Duration::from_millis(50);
+/// After the patience: the retries of an open that failed because the store folder was busy
+/// ([`Busy`]), for example while an old server still ends. Each one is cheap, and the cache
+/// takes the store soon after it is free.
+const BUSY_RETRIES: Duration = Duration::from_millis(250);
+/// After the patience: the retries of an open that failed for another reason.
 const LATER_RETRIES: Duration = Duration::from_secs(10);
 /// The build waits for a put, so a disk that does not answer must not hold it for ever.
 const PUT_LIMIT: Duration = Duration::from_secs(60);
 /// A put waits for an open that runs, but only until this time after the start. So an open
 /// that hangs holds the build for this time in total, and not each put for it.
 const OPEN_LIMIT: Duration = Duration::from_secs(60);
+
+/// An open that failed because the store folder cannot be opened or locked now, for example
+/// because another process has it. Such an open is cheap, so it is tried again more often than
+/// other failed opens (`BUSY_RETRIES`).
+#[derive(Debug)]
+pub struct Busy(pub Error);
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Busy {}
 
 #[derive(Clone)]
 enum State {
@@ -166,6 +185,17 @@ pub struct LateCache {
     open_limit_ends: Instant,
     early_misses: EarlyMisses,
     records: Option<Records>,
+    /// Runs at the drop. See [`at_end`](Self::at_end).
+    at_end: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+/// The last user has gone: the retries of the open end, and `at_end` runs.
+impl Drop for LateCache {
+    fn drop(&mut self) {
+        if let Some(at_end) = self.at_end.take() {
+            at_end();
+        }
+    }
 }
 
 impl LateCache {
@@ -183,27 +213,47 @@ impl LateCache {
         let (open, early_misses) = (Arc::new(open), EarlyMisses::default());
         let early = early_misses.clone();
         tokio::spawn(async move {
-            loop {
+            // The reason in the log, so that a retry that fails for the same reason says
+            // nothing new.
+            let mut logged = None;
+            // After the drop of the cache nobody uses the store: for example the sccache
+            // server ends, and must not take it then.
+            while !sender.is_closed() {
                 let (open, early) = (open.clone(), early.clone());
                 // A panic is an error here too: a damaged index can cause one.
                 let opened = tokio::task::spawn_blocking(move || open(&early)).await;
                 let error = match opened.unwrap_or_else(|e| Err(anyhow!("{e}"))) {
                     Ok(Counted(cache)) => {
+                        if logged.is_some() {
+                            tracing::info!("slicecache has the store now, so the cache works");
+                        }
                         sender.send_replace(State::Open(cache));
                         return;
                     }
                     Err(e) => e,
                 };
                 let text = format!("{error:#}");
-                let can_pass = matches!(error.downcast_ref(), Some(Error::Unavailable(_)));
+                let busy = error.downcast_ref::<Busy>().is_some();
+                let can_pass = busy || matches!(error.downcast_ref(), Some(Error::Unavailable(_)));
                 if can_pass && Instant::now() < patience_ends {
                     sender.send_replace(State::Opening(text));
                     sleep(FIRST_RETRIES).await;
-                } else {
-                    tracing::error!("slicecache did not start, so nothing is cached: {text}");
-                    sender.send_replace(State::Failed(text));
-                    sleep(LATER_RETRIES).await;
+                    continue;
                 }
+                // The state stays `Failed` during the retries, so no request waits for them.
+                if logged.as_ref() != Some(&text) {
+                    if busy {
+                        tracing::warn!(
+                            "nothing is cached until the store is free; slicecache tries again \
+                             each {BUSY_RETRIES:?}: {text}"
+                        );
+                    } else {
+                        tracing::error!("slicecache did not start, so nothing is cached: {text}");
+                    }
+                    logged = Some(text.clone());
+                }
+                sender.send_replace(State::Failed(text));
+                sleep(if busy { BUSY_RETRIES } else { LATER_RETRIES }).await;
             }
         });
         LateCache {
@@ -212,7 +262,15 @@ impl LateCache {
             open_limit_ends,
             early_misses,
             records,
+            at_end: None,
         }
+    }
+
+    /// Run `at_end` when the cache drops, after its last user. The sccache server drops its
+    /// storage, and with it this cache, when it ends.
+    pub fn at_end(mut self, at_end: impl FnOnce() + Send + Sync + 'static) -> LateCache {
+        self.at_end = Some(Box::new(at_end));
+        self
     }
 
     /// Why there is no cache now. `None` when it is open.
@@ -369,6 +427,35 @@ mod tests {
         assert_eq!(cache.fault().unwrap(), "busy");
         sleep(LATER_RETRIES * 200).await;
         assert!(cache.stats().await.is_ok());
+    }
+
+    /// Another process has the store folder past the patience: for example an old server
+    /// that still syncs at its end. The requests meanwhile do not wait, and the cache takes the
+    /// store soon after it is free.
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_store_folder_is_taken_soon_after_it_is_free() {
+        let free = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let is_free = free.clone();
+        let cache = LateCache::start(
+            move |early| {
+                if !is_free.load(Ordering::SeqCst) {
+                    let why = "another slicecache daemon uses the store folder";
+                    return Err(Busy(Error::Unavailable(why.into())).into());
+                }
+                Ok(early.add_to(Arc::new(Takes), DirectCounters::default()))
+            },
+            None,
+        );
+        // Not a whole number of seconds, so that no retry of a longer interval is due.
+        sleep(PATIENCE + Duration::from_millis(63_700)).await;
+        let start = Instant::now();
+        assert!(cache.get(&key()).await.is_none());
+        let body = stream::empty().boxed();
+        assert!(cache.put(&key(), None, body).await.is_err());
+        assert_eq!(start.elapsed(), Duration::ZERO, "a request waited");
+        free.store(true, Ordering::SeqCst);
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(cache.fault(), None, "the free store was not taken");
     }
 
     /// The open of a store can take longer than the patience, for example when the machine is

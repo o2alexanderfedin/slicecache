@@ -235,6 +235,21 @@ impl Project {
         self.open_stats();
     }
 
+    /// The stats of the store when the compiles of a build of `compiles` are each a hit or a
+    /// put: the puts go on after the build.
+    fn counted_stats(&self, compiles: u64) -> Value {
+        let count = |stats: &Value, name: &str| stats[name].as_u64().unwrap_or_default();
+        let mut stats = Value::Null;
+        for _ in 0..200 {
+            stats = self.open_stats();
+            if count(&stats, "hits") + count(&stats, "puts") == compiles {
+                return stats;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("not {compiles} hits and puts: {stats}");
+    }
+
     /// The stats of the store, after a wait until a server has it open.
     fn open_stats(&self) -> Value {
         for _ in 0..200 {
@@ -562,16 +577,27 @@ fn entries_survive_the_end_of_the_server() {
 }
 
 /// A project whose puts are lazy, and whose sync interval and limit never start a batch in a
-/// test: only the drain at the end of the server can commit them.
+/// test: only the drain at the end of the server can commit them. The warnings of the server go
+/// to [`SERVER_LOG`] in the sandbox.
 fn lazy_project() -> Project {
     let mut project = Project::new();
+    let log = text(&project.sandbox.path(SERVER_LOG));
     project.env.extend([
         ("SLICECACHE_DURABILITY", "lazy".into()),
         ("SLICECACHE_SYNC_INTERVAL_MS", "3600000".into()),
         ("SLICECACHE_SYNC_MAX_PENDING", "100000".into()),
+        ("SCCACHE_LOG", "warn".into()),
+        ("SCCACHE_ERROR_LOG", log),
     ]);
     project
 }
+
+/// The log of the sccache server of a [`lazy_project`].
+const SERVER_LOG: &str = "server.log";
+
+/// The words of the server log when the end of the server dropped puts (`end_the_process` in
+/// sccache_main.rs).
+const DROPPED: &str = "pending puts were not synced";
 
 /// Build, and check that the two puts are acknowledged and none is committed yet.
 fn lazy_build(project: &Project) {
@@ -581,8 +607,19 @@ fn lazy_build(project: &Project) {
     assert_eq!(stats["pending_puts"], 2, "{stats}");
 }
 
-/// After the end of the server: no put waits in the log, and a new server has all of them.
+/// After the end of the server: no put waits in the log, and a new server has all of them. The
+/// end has a time limit, and a loaded machine can make its sync slower: then the server says
+/// that it dropped puts, and each one must be a miss that the next start counts as lost.
 fn lazy_puts_are_hits(project: &Project) {
+    let server_log = std::fs::read_to_string(project.sandbox.path(SERVER_LOG));
+    if server_log.unwrap_or_default().contains(DROPPED) {
+        eprintln!("the end of the server dropped puts; each one must be counted as lost");
+        project.clean_build();
+        let stats = project.counted_stats(2);
+        let (hits, lost) = (stats["hits"].as_u64(), stats["lost_puts"].as_u64());
+        assert_eq!(hits.unwrap() + lost.unwrap(), 2, "{stats}");
+        return;
+    }
     let log = std::fs::read(project.sandbox.path("store/pending.log")).unwrap();
     assert!(log.is_empty(), "{}", String::from_utf8_lossy(&log));
     project.clean_build();
@@ -605,6 +642,53 @@ fn lazy_puts_survive_the_end_of_the_server() {
         .expect("the stopped server gave back the store");
     common::give_back(lock).unwrap();
     lazy_puts_are_hits(&project);
+}
+
+/// The end of the server has a time limit (`END_OF_SERVER` in sccache_main.rs), also when a
+/// step of it hangs: on a busy disk its last sync took minutes, and a server that the next
+/// build started had no store for that time. Here the last write of the pending log waits for a
+/// reader of a named pipe, so without the limit the server would never end.
+#[test]
+fn the_end_of_the_server_has_a_time_limit() {
+    let project = lazy_project();
+    lazy_build(&project);
+    let pipe = Pipe::new(project.sandbox.path("store/pending.log.new"));
+    let start = std::time::Instant::now();
+    let stopped = project.sccache("--stop-server");
+    let took = start.elapsed();
+    let lock = File::open(project.sandbox.path("store/daemon.lock")).unwrap();
+    let free = lock.try_lock();
+    drop(pipe); // before a failed assert: a server that still waits ends now
+    free.expect("the stopped server gave back the store");
+    common::give_back(lock).unwrap();
+    let stderr = String::from_utf8_lossy(&stopped.stderr);
+    assert!(stopped.status.success(), "{stderr}");
+    assert!(!stderr.contains("did not end"), "{took:?}: {stderr}");
+    // Each put is a hit, or a miss that the next start counts as lost.
+    project.clean_build();
+    let stats = project.counted_stats(2);
+    let (hits, lost) = (stats["hits"].as_u64(), stats["lost_puts"].as_u64());
+    assert_eq!(hits.unwrap() + lost.unwrap(), 2, "{stats}");
+}
+
+/// A named pipe. A process that opens it to write waits until another one opens it to read.
+struct Pipe(PathBuf);
+
+impl Pipe {
+    fn new(path: PathBuf) -> Pipe {
+        let made = Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(made.success(), "mkfifo {}", path.display());
+        Pipe(path)
+    }
+}
+
+/// An open to read, which ends the wait of each writer, then the removal.
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        use rustix::fs::{Mode, OFlags};
+        let _reader = rustix::fs::open(&self.0, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty());
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 #[test]
@@ -668,10 +752,11 @@ fn a_killed_server_does_not_stop_a_build() {
 
 /// Build with a store or settings that cannot work. `--show-stats` must give the reason.
 fn builds_without_a_cache(project: &Project, reason: &str) {
-    project.clean_build();
+    let built = project.clean_build();
     let stats = project.show_stats();
     let wanted = "slicecache: none, because";
-    assert!(stats.contains(wanted) && stats.contains(reason), "{stats}");
+    let found = stats.contains(wanted) && stats.contains(reason);
+    assert!(found, "{stats}\nthe build wrote:\n{built}");
 }
 
 #[test]
@@ -786,6 +871,30 @@ fn a_store_that_another_daemon_has_does_not_stop_a_build() {
     project.clean_build();
     let stats = project.show_stats();
     assert!(stats.contains("slicecache: none, because"), "{stats}");
+}
+
+/// Another process has the store for longer than a server waits at its start: in practice an
+/// old server that still ends. The new server compiles without the cache meanwhile, and takes
+/// the store soon after it is free, not only at its next start.
+#[test]
+fn a_server_takes_the_store_soon_after_it_is_free() {
+    let project = Project::new();
+    let daemon = project.sandbox.store("store").start();
+    project.clean_build();
+    let stats = project.show_stats();
+    assert!(stats.contains("slicecache: none, because"), "{stats}");
+    assert!(daemon.terminate().success());
+    let free = std::time::Instant::now();
+    while project.show_stats().contains("slicecache: none, because") {
+        let waited = free.elapsed();
+        assert!(
+            waited < Duration::from_secs(3),
+            "no store {waited:?} after it was free"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    project.clean_build();
+    project.stats("puts", 2);
 }
 
 #[test]

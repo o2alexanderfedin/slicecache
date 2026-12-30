@@ -11,7 +11,7 @@ use crate::cpp_paths::{CppPaths, FileRoots, RealFs};
 use crate::daemon;
 use crate::http::{HttpFrontend, PrivateSocket};
 use crate::keep_alive::{KeepAlive, Pulse};
-use crate::late_cache::{Counted, EarlyMisses, LateCache, Records};
+use crate::late_cache::{Busy, Counted, EarlyMisses, LateCache, Records};
 use anyhow::Result;
 use rustix::process::Pid;
 use sccache::cache::Storage;
@@ -19,12 +19,12 @@ use sccache::config::Config as Settings;
 use sccache::server::Activity;
 use sccache::{FileDigests, MAX_FILE_DIGESTS, MAX_SEARCH_LISTS, SearchListMemo, SystemFileClock};
 use slicecache_api::{Cache, Frontend, PeerCounters, Timings};
-use slicecache_core::SystemClock;
+use slicecache_core::{PendingPuts, SystemClock};
 use slicecache_crsh::CacheBackend;
 use slicecache_sccache::{DirectCounters, DirectMemos, DirectMode, SccacheStorage};
 use slicecache_store_slicefs::{StoreFolder, private_dir};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 
@@ -39,10 +39,27 @@ const SWITCHED_ON: [&str; 2] = [
 /// for the server of the store, so that the first run can wait for its end.
 const OLD_SERVER: &str = "SLICECACHE_OLD_SERVER_SOCKET";
 
-/// The longest time that `--stop-server` waits for the end of the server. The wait ends when
-/// the server process ends, so this limit is only for a server that hangs. An end of 5 min 35 s
-/// was seen on a loaded machine.
-const END_LIMIT: Duration = Duration::from_secs(1800);
+/// The longest time from the end of the server (its stop, or its idle end) to the end of its
+/// process. In this time the server syncs the lazy puts that wait, and ends as usual. When that
+/// is slower (on a busy disk it took minutes), the process ends at this time all the same, as
+/// a SIGKILL would end it. The puts that are not synced then can be lost: each lost one is only
+/// a miss, and the next start counts it in `lost_puts` (their records stay in the pending log).
+/// A put whose batch is in a sync of the kernel at that time can still become durable, because
+/// the kernel ends that sync. The store stays correct: an index entry is written only after the
+/// sync of its data, so no entry points to data that is not on the disk.
+const END_OF_SERVER: Duration = Duration::from_secs(2);
+
+/// The longest time that `--stop-server` waits for the end of the server. The server ends at
+/// most [`END_OF_SERVER`] after its stop, but a process whose disk does not answer can live a
+/// little longer: a thread in a sync ends only when the sync returns. When the wait gives up,
+/// the next server takes the store as soon as it is free (late_cache.rs).
+const END_LIMIT: Duration = Duration::from_secs(5);
+
+/// After this time the wait for the end of the server says that it waits.
+const TELL_AFTER: Duration = Duration::from_secs(1);
+
+/// The line of `--stop-server` while it waits. `slicecache setup` shows it too.
+const WAITING: &str = "slicecache: waiting for the old cache server to end";
 
 pub fn sccache_main() {
     // Before the environment changes: a basedir of the user switches the C/C++ rule off, and
@@ -191,13 +208,14 @@ fn stop_old_server() {
 }
 
 /// Stop the server of the store, and return only when it has ended or has given back the store,
-/// at most [`END_LIMIT`]. At its end the server syncs the lazy puts that wait, and it keeps the
-/// lock of the store until then. On a busy disk this took minutes, and a server that a build
-/// started in that time had no store: all compiles of the build were misses, and none was
-/// stored. A second run of this program sends the stop, so sccache gives its output and its
-/// exit code as before. The wait comes also when that run fails. Returns without a stop when no
-/// server runs: then sccache says so.
+/// at most [`END_LIMIT`] after the start of this run. At its end the server syncs the lazy puts
+/// that wait, for at most [`END_OF_SERVER`], and it keeps the lock of the store until its process
+/// has ended. A server that a build starts before that has no store for this time: its compiles
+/// are misses, and are not stored. A second run of this program sends the stop, so sccache gives
+/// its output and its exit code as before. The wait comes also when that run fails. Returns
+/// without a stop when no server runs: then sccache says so.
 fn stop_and_wait_for_the_end() {
+    let start = Instant::now();
     let Ok(config) = config::from_environment() else {
         return;
     };
@@ -219,7 +237,7 @@ fn stop_and_wait_for_the_end() {
     };
     // Also after a failed run: the server can have the stop and go on to its end when its
     // reply cannot be read, for example the reply of a server of another release.
-    wait_for_the_end(pid, &config.store);
+    wait_for_the_end(pid, &config.store, start);
     std::process::exit(status.code().unwrap_or(1));
 }
 
@@ -237,25 +255,23 @@ fn listener(socket: &Path) -> Option<Pid> {
     Pid::from_raw(pid)
 }
 
-/// Wait until the process `pid` has ended or no process has the store, at most [`END_LIMIT`].
-/// A server that never had the store ends soon, also when another daemon has the store.
-fn wait_for_the_end(pid: Pid, store: &Path) {
-    let start = Instant::now();
+/// Wait until the process `pid` has ended or no process has the store, until [`END_LIMIT`]
+/// after `start`. A server that never had the store ends soon, also when another daemon has
+/// the store.
+fn wait_for_the_end(pid: Pid, store: &Path, start: Instant) {
     let mut told = false;
     while rustix::process::test_kill_process(pid).is_ok() && StoreFolder::in_use(store) {
         let waited = start.elapsed();
         if waited >= END_LIMIT {
             eprintln!(
-                "slicecache: the server did not end in {} s; the next server opens the store \
-                 when it is free",
+                "slicecache: the old cache server did not end in {} s; the next server takes \
+                 the store when it is free",
                 END_LIMIT.as_secs()
             );
             return;
         }
-        if !told && waited >= Duration::from_secs(1) {
-            eprintln!(
-                "slicecache: the server writes its last puts to the store; waiting for its end"
-            );
+        if !told && waited >= TELL_AFTER {
+            eprintln!("{WAITING}");
             told = true;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -299,18 +315,25 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
     // only in memory and bounded.
     let search_lists = Arc::new(SearchListMemo::new(MAX_SEARCH_LISTS));
     let (counted, peers_counted) = (counters.clone(), peer_counters.clone());
+    // The lazy puts of the engine when it is open: the end of the server tells how many it drops.
+    let pending = Arc::new(OnceLock::new());
+    let opened = pending.clone();
     let opens = move |early: &EarlyMisses| {
         let (clock, timings, counted) = (clock.clone(), timings.clone(), counted.clone());
+        let peers_counted = peers_counted.clone();
         open(
             early,
             &pulse,
             clock,
             timings,
             counted,
-            peers_counted.clone(),
+            peers_counted,
+            &opened,
         )
     };
-    let cache = Arc::new(LateCache::start(opens, records));
+    // The server drops its storage, and with it this cache, when it ends.
+    let at_end = move || end_within(END_OF_SERVER, pending, end_the_process);
+    let cache = Arc::new(LateCache::start(opens, records).at_end(at_end));
     let state = cache.clone();
     let store = config.map(|config| config.store.display().to_string());
     let store = store.unwrap_or_default();
@@ -333,6 +356,8 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
     ))
 }
 
+/// Open the store. A store folder that cannot be opened or locked now is [`Busy`]: for example
+/// an old server still ends and has it. `pending` gets the lazy puts of the engine.
 fn open(
     early_misses: &EarlyMisses,
     pulse: &Pulse,
@@ -340,10 +365,15 @@ fn open(
     timings: Option<Arc<dyn Timings>>,
     direct: DirectCounters,
     peer_counters: PeerCounters,
+    pending: &OnceLock<PendingPuts>,
 ) -> Result<Counted> {
     let config = config::from_environment()?;
-    let folder = StoreFolder::open(&config.store)?;
+    let folder = StoreFolder::open(&config.store).map_err(|e| match e {
+        e @ slicecache_api::Error::Unavailable(_) => anyhow::Error::new(Busy(e)),
+        e => e.into(),
+    })?;
     let engine = daemon::engine(&folder, &config, clock, timings, peer_counters)?;
+    let _ = pending.set(engine.pending_puts());
     // `slicecache stats` asks this cache, so the direct counts of the storage go into it.
     let counted = early_misses.add_to(engine, direct);
     let engine = counted.cache();
@@ -366,6 +396,40 @@ fn open(
     Ok(counted)
 }
 
+/// Begin the end of the process: `limit` after this call, `end` gets the number of lazy puts
+/// that still wait for their sync, unless the process has ended before. Another thread waits,
+/// so the end of the server goes on meanwhile.
+fn end_within(
+    limit: Duration,
+    pending: Arc<OnceLock<PendingPuts>>,
+    end: impl FnOnce(usize) + Send + 'static,
+) {
+    let waits = std::thread::Builder::new()
+        .name("end of server".into())
+        .spawn(move || {
+            std::thread::sleep(limit);
+            end(pending.get().map_or(0, PendingPuts::len));
+        });
+    if let Err(e) = waits {
+        tracing::warn!("the end of the server has no time limit: {e}");
+    }
+}
+
+/// End the process now, as a SIGKILL would: the threads that sync or write the index stop. See
+/// [`END_OF_SERVER`].
+fn end_the_process(pending: usize) {
+    if pending > 0 {
+        tracing::warn!(
+            "{pending} pending puts were not synced {END_OF_SERVER:?} after the end of the \
+             server; the process ends now, so they can be lost: each lost put is a miss, and \
+             the next start counts it in lost_puts"
+        );
+    } else {
+        tracing::info!("the end of the server took more than {END_OF_SERVER:?}; it ends now");
+    }
+    std::process::exit(0);
+}
+
 /// Serve the frames of ccache storage helpers on the CRSH socket of the store. A fault leaves
 /// the server without it: ccache then gets errors, and compiles.
 fn serve_crsh(cache: Arc<dyn Cache>, config: &config::Config, pulse: Pulse) {
@@ -384,4 +448,78 @@ fn serve_crsh(cache: Arc<dyn Cache>, config: &config::Config, pulse: Pulse) {
             tracing::warn!("the ccache socket does not work any more: {e}");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::{StreamExt, stream};
+    use slicecache_api::{EntryKey, Namespace};
+    use slicecache_core::{
+        AskAllPeers, Chunkers, Durability, Engine, FixedChunker, Limits, MemIndex, MemPendingLog,
+        MemStore, MemTransport, Parts, VirtualClock,
+    };
+    use std::collections::HashMap;
+
+    /// A lazy engine on `store` whose batch starts at 2 pending puts.
+    fn lazy_engine(store: &MemStore) -> Arc<Engine> {
+        let transport = Arc::new(MemTransport::default());
+        let parts = Parts {
+            store: Arc::new(store.clone()),
+            index: Arc::new(MemIndex::default()),
+            chunkers: Chunkers {
+                default: Arc::new(FixedChunker(8192)),
+                by_namespace: HashMap::new(),
+            },
+            peers: Arc::new(AskAllPeers(transport.clone())),
+            transport,
+            clock: VirtualClock::new(),
+            eviction: None,
+            timings: None,
+            pending_log: Arc::new(MemPendingLog::default()),
+            peer_counters: PeerCounters::default(),
+        };
+        let limits = Limits {
+            max_entry_bytes: u64::MAX,
+            commit_wait: Duration::ZERO,
+            durability: Durability::Lazy {
+                interval: Duration::from_secs(3600),
+                max_pending: 2,
+            },
+        };
+        Engine::start(parts, limits)
+    }
+
+    /// The end of a server whose sync hangs (a disk that does not answer): the end comes at its
+    /// time all the same, and tells how many puts were not synced. Before the bound, the end
+    /// of the server waited for the sync, and the next server had no store for minutes.
+    #[test]
+    fn the_end_of_the_server_does_not_wait_for_a_sync_that_hangs() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let store = MemStore::default();
+        let engine = runtime.block_on(async { lazy_engine(&store) });
+        store.hold_syncs();
+        runtime.block_on(async {
+            for n in 0..3u8 {
+                let key = EntryKey::new(Namespace::parse("test").unwrap(), vec![n]).unwrap();
+                let body = stream::iter([Ok(bytes::Bytes::from(vec![n; 100]))]).boxed();
+                engine.put(&key, None, body).await.unwrap();
+            }
+            store.sync_started(1).await; // the batch of the count limit waits in its sync
+        });
+        let pending = Arc::new(OnceLock::new());
+        let _ = pending.set(engine.pending_puts());
+        // The drop commits the pending puts after that batch, so it waits too.
+        let dropped = std::thread::spawn(move || drop(engine));
+        let (sender, ended) = std::sync::mpsc::channel();
+        let start = Instant::now();
+        let limit = Duration::from_millis(200);
+        end_within(limit, pending, move |n| sender.send(n).unwrap());
+        let not_synced = ended.recv_timeout(Duration::from_secs(10));
+        let took = start.elapsed();
+        store.release_syncs();
+        dropped.join().unwrap();
+        assert_eq!(not_synced, Ok(3));
+        assert!(took >= limit && took < Duration::from_secs(2), "{took:?}");
+    }
 }

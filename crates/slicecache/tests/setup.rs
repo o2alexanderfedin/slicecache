@@ -248,6 +248,56 @@ fn one_command_gives_all_projects_one_cache_and_one_command_stops_it() {
     assert!(!stats.unwrap().status.success(), "no server runs");
 }
 
+/// Setup stops the old server, and that stop can wait some seconds for its end. Setup must say
+/// so. Here the test is the old server: it holds the lock of the store, closes each connection
+/// with no reply, and gives back the store 2 s after the stop (the second connection).
+#[test]
+fn setup_says_when_it_waits_for_the_end_of_the_old_server() {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let machine = Machine::new();
+    let store = machine.store();
+    let socket = slicecache::sccache_socket(&store);
+    for folder in [store.clone(), socket.parent().unwrap().to_owned()] {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700).create(folder).unwrap();
+    }
+    let lock = std::fs::File::create(store.join("daemon.lock")).unwrap();
+    lock.lock().unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let server = {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let (mut connections, mut stop_at, mut lock) = (0, None, Some(lock));
+            while !done.load(SeqCst) {
+                if listener.accept().is_ok() {
+                    connections += 1;
+                    if connections == 2 {
+                        stop_at = Some(Instant::now());
+                    }
+                }
+                if stop_at.is_some_and(|at: Instant| at.elapsed() > Duration::from_secs(2))
+                    && let Some(lock) = lock.take()
+                {
+                    common::give_back(lock).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    };
+    let out = machine.setup(&[], "");
+    done.store(true, SeqCst);
+    server.join().unwrap();
+    std::fs::remove_file(&socket).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{out:?}");
+    let waiting = "slicecache: waiting for the old cache server to end";
+    assert!(stderr.lines().any(|line| line == waiting), "{stderr}");
+}
+
 #[test]
 fn share_makes_one_private_key_and_join_takes_it() {
     let first = Machine::new();

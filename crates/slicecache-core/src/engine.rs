@@ -1,4 +1,4 @@
-use crate::commit::{GroupCommit, Origin};
+use crate::commit::{GroupCommit, Origin, PendingPuts};
 use crate::evict::{Evictor, Uses};
 use crate::health::PeerHealth;
 use crate::room::{Held, Room};
@@ -214,6 +214,11 @@ impl Engine {
         let mut count = self.background.subscribe();
         let none = count.wait_for(|running| *running == 0).await;
         none.expect("the engine has the sender");
+    }
+
+    /// The lazy puts that wait for their batch. The handle works also after the engine is gone.
+    pub fn pending_puts(&self) -> PendingPuts {
+        self.commit.pending_puts()
     }
 
     /// The entry of the lazy put of `key` that waits for its batch, if there is one. Read it
@@ -552,7 +557,9 @@ fn lost_at_start(log: &dyn PendingLog, index: &dyn ActionCache, counters: &Count
 impl Drop for Engine {
     /// The sccache server ends its runtime and never stops the engine, so the pending lazy
     /// puts are committed here. It needs no runtime and blocks for one sync, at the end of the
-    /// process only. It does nothing while the thread panics, or when no put is pending.
+    /// process only. It does nothing while the thread panics, or when no put is pending. The
+    /// sccache server gives its end a time limit, and ends its process when this sync is
+    /// slower ([`pending_puts`](Self::pending_puts) then tells how many puts it drops).
     fn drop(&mut self) {
         let pending = self.commit.pending_len();
         if pending == 0 || std::thread::panicking() {

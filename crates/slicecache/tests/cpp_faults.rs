@@ -158,65 +158,115 @@ fn a_store_that_slicecache_daemon_has_does_not_stop_a_compile() {
     let _daemon = cache.sandbox.store("store").start();
     compile_a(&cache);
     has_no_store(&cache, "another slicecache daemon");
-    // The stop waits for the end of the server, not for the store of the daemon.
-    let start = Instant::now();
-    assert!(cache.sccache(&["--stop-server"]).status.success());
-    let took = start.elapsed();
-    assert!(took < Duration::from_secs(20), "the stop took {took:?}");
+    // The stop waits for the end of the server, not for the store of the daemon: that would
+    // last until the limit of the wait.
+    let stopped = cache.sccache(&["--stop-server"]);
+    let stderr = String::from_utf8_lossy(&stopped.stderr);
+    assert!(stopped.status.success(), "{stderr}");
+    assert!(!stderr.contains("did not end"), "{stderr}");
+}
+
+/// A server of the store of a sandbox that the test plays: it holds the lock of the store and
+/// closes each connection with no reply. The first connection only finds the server; the
+/// second one sends the stop, and the end of the server comes `end_after` that.
+struct FakeServer {
+    socket: std::path::PathBuf,
+    done: Arc<AtomicBool>,
+    /// It gives the time at which the server gave back the store, if it did.
+    thread: std::thread::JoinHandle<Option<Instant>>,
+}
+
+impl FakeServer {
+    fn start(cache: &CppSandbox, end_after: Duration) -> FakeServer {
+        use std::os::unix::fs::DirBuilderExt;
+        let socket = cache.server_socket();
+        for folder in [cache.store(), socket.parent().unwrap().to_owned()] {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700).create(folder).unwrap();
+        }
+        let lock = std::fs::File::create(cache.store().join("daemon.lock")).unwrap();
+        lock.lock().unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                let (mut connections, mut stop_at, mut lock) = (0, None, Some(lock));
+                let mut released = None;
+                while !done.load(SeqCst) {
+                    if listener.accept().is_ok() {
+                        connections += 1;
+                        if connections == 2 {
+                            stop_at = Some(Instant::now());
+                        }
+                    }
+                    if stop_at.is_some_and(|at| at.elapsed() > end_after)
+                        && let Some(lock) = lock.take()
+                    {
+                        common::give_back(lock).unwrap();
+                        released = Some(Instant::now());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                released
+            })
+        };
+        FakeServer {
+            socket,
+            done,
+            thread,
+        }
+    }
+
+    /// End the server now. It gives the time at which it gave back the store, if it did.
+    fn end(self) -> Option<Instant> {
+        self.done.store(true, SeqCst);
+        let released = self.thread.join().unwrap();
+        std::fs::remove_file(&self.socket).unwrap();
+        released
+    }
 }
 
 /// The run that sends the stop can fail while the server goes on to its end, for example when
 /// the reply of a server of another release cannot be read. `--stop-server` must still wait
-/// until the server gives back the store. Here the test is the server: it holds the lock of the
-/// store and closes each connection with no reply.
+/// until the server gives back the store.
 #[test]
 fn a_failed_stop_run_still_waits_for_the_end_of_the_server() {
-    use std::os::unix::fs::DirBuilderExt;
     let cache = CppSandbox::new();
-    let socket = cache.server_socket();
-    for folder in [cache.store(), socket.parent().unwrap().to_owned()] {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700).create(folder).unwrap();
-    }
-    let lock = std::fs::File::create(cache.store().join("daemon.lock")).unwrap();
-    lock.lock().unwrap();
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let done = Arc::new(AtomicBool::new(false));
-    let server = {
-        let done = done.clone();
-        std::thread::spawn(move || {
-            // The first connection only finds the server; the second one sends the stop.
-            let (mut connections, mut stop_at, mut lock) = (0, None, Some(lock));
-            let mut released = None;
-            while !done.load(SeqCst) {
-                if listener.accept().is_ok() {
-                    connections += 1;
-                    if connections == 2 {
-                        stop_at = Some(Instant::now());
-                    }
-                }
-                // The end of the server comes 2 s after the stop.
-                if stop_at.is_some_and(|at| at.elapsed() > Duration::from_secs(2))
-                    && let Some(lock) = lock.take()
-                {
-                    common::give_back(lock).unwrap();
-                    released = Some(Instant::now());
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            released
-        })
-    };
+    let server = FakeServer::start(&cache, Duration::from_secs(2));
     let stopped = cache.sccache(&["--stop-server"]);
     let returned = Instant::now();
-    done.store(true, SeqCst);
-    let released = server.join().unwrap();
-    std::fs::remove_file(&socket).unwrap();
+    let released = server.end();
     let stderr = String::from_utf8_lossy(&stopped.stderr);
     assert!(!stopped.status.success(), "{stderr}");
     let released = released.expect("the stop returned before the end of the server");
     assert!(returned >= released, "{stderr}");
+    assert!(
+        stderr.contains("waiting for the old cache server to end"),
+        "{stderr}"
+    );
+}
+
+/// A server whose end takes longer, for example because its disk does not answer: the stop
+/// gives up after 5 s and says so. The next server takes the store when it is free.
+#[test]
+fn the_stop_waits_at_most_5_s_for_the_end_of_the_server() {
+    let cache = CppSandbox::new();
+    let server = FakeServer::start(&cache, Duration::from_secs(20));
+    let start = Instant::now();
+    let stopped = cache.sccache(&["--stop-server"]);
+    let took = start.elapsed();
+    let released = server.end();
+    let stderr = String::from_utf8_lossy(&stopped.stderr);
+    assert!(released.is_none(), "the stop waited 20 s: {stderr}");
+    assert!(took >= Duration::from_secs(5), "{took:?}: {stderr}");
+    assert!(took < Duration::from_secs(12), "{took:?}: {stderr}");
+    assert!(
+        stderr.contains("waiting for the old cache server to end"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("did not end in 5 s"), "{stderr}");
 }
 
 #[test]
