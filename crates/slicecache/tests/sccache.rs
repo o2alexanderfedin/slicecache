@@ -825,6 +825,35 @@ fn a_damaged_index_does_not_stop_a_build() {
     project.clean_build();
 }
 
+/// A server whose config does not work has no store, so its socket cannot depend on one. Two
+/// folders with the same error, but with other settings (here other stores and homes), must
+/// not share it: before, the stop in one folder ended the server of the other, whose
+/// `--show-stats` then found no server ('Compile requests 0', 'Local disk'). Two test runs at
+/// the same time did so in `builds_without_a_cache`.
+#[test]
+fn a_server_without_a_config_is_not_shared_with_other_settings() {
+    let (mut first, mut second) = (Project::new(), Project::new());
+    for project in [&mut first, &mut second] {
+        project
+            .env
+            .push(("SLICECACHE_CONFIG", "/no/such/file".into()));
+    }
+    let started = first.sccache("--start-server");
+    assert!(started.status.success(), "{started:?}");
+    let reason = "slicecache: none, because the config file /no/such/file";
+    assert!(
+        first.show_stats().contains(reason),
+        "{}",
+        first.show_stats()
+    );
+    let _ = second.sccache("--stop-server");
+    let stats = first.show_stats();
+    assert!(
+        stats.contains(reason),
+        "the server of the first folder ended:\n{stats}"
+    );
+}
+
 #[test]
 fn the_server_of_another_sccache_is_never_used() {
     let mut project = Project::new();

@@ -141,12 +141,37 @@ unsafe fn share_between_folders() {
 fn server_socket() -> PathBuf {
     match config::from_environment() {
         Ok(config) => config::sccache_socket(&config.store),
-        // A server that has no cache and can say why.
-        Err(e) => {
-            let stem = config::socket_stem(format!("{e:#}").as_bytes());
-            config::sockets_folder().join(format!("{stem}.sock"))
-        }
+        Err(e) => no_config_socket(&format!("{e:#}")),
     }
+}
+
+/// The variables, other than those of slicecache, that the config comes from: the folders of
+/// the config file and of the store.
+const CONFIG_FOLDERS: [&str; 3] = ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"];
+
+/// The socket of a server whose config does not work: it has no cache and says why. It has no
+/// store to name it, so its name comes from the error and from each variable that the config
+/// comes from. Two environments with the same error but other settings then do not share one
+/// server, and a stop in one does not end the server of the other: before, two test runs at the
+/// same time did so.
+fn no_config_socket(error: &str) -> PathBuf {
+    let mut vars: Vec<_> = std::env::vars_os()
+        .filter(|(name, _)| {
+            let name = name.to_string_lossy();
+            let ours = name.starts_with("SLICECACHE_") && name != OLD_SERVER;
+            ours || CONFIG_FOLDERS.contains(&&*name)
+        })
+        .collect();
+    vars.sort();
+    let mut bytes = error.as_bytes().to_vec();
+    for (name, value) in vars {
+        bytes.push(0);
+        bytes.extend(name.as_encoded_bytes());
+        bytes.push(b'=');
+        bytes.extend(value.as_encoded_bytes());
+    }
+    let stem = config::socket_stem(&bytes);
+    config::sockets_folder().join(format!("{stem}.sock"))
 }
 
 /// A socket path on which nobody can listen or connect: a connect fails at once with an error
