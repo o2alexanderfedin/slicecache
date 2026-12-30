@@ -160,6 +160,21 @@ When one of these differs, the machines get no hits from each other. They never 
 
 To share the cache, give the machines the same group key: see [Share the cache between machines](../README.md#share-the-cache-between-machines).
 
+### Slow or broken peers
+
+A peer can be slow, stop to answer, or fail. Each ask of a peer has a time limit. A peer that does not answer in that time is a timeout. A wrong answer, a closed connection or an error of the peer is another fault. A peer that failed again and again is not asked for some time (the breaker skips it). When a copy from a peer stops, the copy goes on with another peer that has the entry. When no peer can give the entry, the compile gets a miss and runs. A peer fault never gives a wrong object.
+
+`slicecache stats` and `sccache --show-stats` show the same peer counts, because the sccache server reads them from the counters that `slicecache stats` reads:
+
+| What happened | `slicecache stats` | `sccache --show-stats` |
+|---|---|---|
+| A peer did not answer an ask in time | `peer timeouts` | `Peer timeouts` |
+| A peer gave a wrong answer or an error, or its connection closed | `other peer faults` | `Other peer faults` |
+| A peer was not asked, because the breaker skips it | `peers skipped by breaker` | `Peers skipped by breaker` |
+| A copy went on with another peer after a peer failed | `switched to another peer` | `Switched to another peer` |
+
+`sccache --zero-stats` sets these lines of `sccache --show-stats` to zero; `slicecache stats` keeps counting from the start of the server. A cache that is not slicecache shows no peer lines.
+
 ## Direct mode
 
 In direct mode, a C/C++ hit skips the preprocessor, as in stock sccache and ccache. The cache keeps a second entry for each compile: the direct entry. Its key comes from the source file, the flags and the compiler. It names the headers that the compile read, with their hashes, and the result entry. When the source and these headers did not change, the compile gets the result entry with no preprocessor run.

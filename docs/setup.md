@@ -77,7 +77,7 @@ export SLICECACHE_PEERS=desk.local:4655,192.168.1.20:4655
 ```
 
 - A server that started without the key keeps running without it. Stop it once with `~/.local/share/slicecache/bin/sccache --stop-server`; the next build starts a server with the key.
-- `~/.local/share/slicecache/bin/slicecache stats` shows the number of connected peers.
+- `~/.local/share/slicecache/bin/slicecache stats` shows under `connected` the group members that this machine can ask. A member whose connection closed stays in this count, and the next ask dials it again.
 - For C and C++, set `CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER` to the same `sccache` path.
 
 ## Settings
@@ -177,6 +177,18 @@ Since the daemon started (0 s)
   misses                  0
   puts                    1
   errors                  0
+  lost puts               0
+  direct puts             0
+  direct entries dropped  0
+  direct removals lost    0
+  direct hits             0
+  direct misses, no entry 0
+  direct misses, changed  0
+  direct misses, not allowed 0
+  direct misses, fault    0
+  direct verify checks    0
+  direct verify mismatches 0
+  direct verify failed    0
   evicted entries         0
   not stored (full)       0
   served from local store 6522
@@ -184,12 +196,22 @@ Since the daemon started (0 s)
   received from peers     0
   sent to peers           0
   wrong chunks of peers   0
+  peer timeouts           0
+  other peer faults       0
+  peers skipped by breaker 0
+  switched to another peer 0
 Peers
   connected               0
 Store
   entries                 1
   entry bytes             6522
   bytes on disk           81920
+  pending puts            0
 ```
 
 The first group starts at zero each time the daemon starts. The others describe the present. "Received from peers" is what came over the network, so it does not count the chunks that were here already. `slicecache stats --json` gives the same numbers as one JSON object.
+
+- `lost puts` and `pending puts`: lazy puts that were lost and puts that wait for their sync. See [Durability](durability.md).
+- The `direct` lines: what direct mode did for C and C++ compiles of the sccache server. See [Direct mode](cpp.md#direct-mode).
+- `peer timeouts`, `other peer faults`, `peers skipped by breaker` and `switched to another peer`: peers that were slow or failed. See [Slow or broken peers](cpp.md#slow-or-broken-peers).
+- `connected`: the group members that this machine can ask. A member whose connection closed stays in this count, and the next ask dials it again. A member that cannot be dialed again leaves the count.
