@@ -1882,6 +1882,53 @@ async fn a_lazy_peer_copy_is_a_hit_before_its_sync() {
     assert_eq!((entries, b.stats().await.hits), (0, 1));
 }
 
+/// The peers see a lazy put before its sync, as a local get does. The sync of a batch can take
+/// many seconds on a busy disk, and then another machine would miss each entry of a build.
+#[tokio::test]
+async fn a_lazy_put_is_offered_to_peers_before_its_sync() {
+    let (a, b) = (start(LAZY, MemStore::default()), setup());
+    b.connect("a", a.engine.clone());
+    let bytes = data(MIB + 7);
+    a.put(&key("key"), &bytes).await;
+    assert_eq!(a.index.len(), 0, "the put waits for its batch");
+    let offer = a.engine.offer(&key("key")).await.unwrap();
+    assert_eq!(offer.map(|offer| offer.len), Some(bytes.len() as u64));
+    assert!(
+        b.get(&key("key")).await == Some(bytes),
+        "a copy of the pending put"
+    );
+    assert_eq!((a.index.len(), b.stats().await.hits), (0, 1));
+}
+
+/// A newer pending put of a key is offered, and not the older index entry: a peer gets what a
+/// local get of the key gets.
+#[tokio::test]
+async fn the_newest_pending_put_is_offered_over_an_older_index_entry() {
+    let old = setup();
+    old.put(&key("key"), b"older bytes").await;
+    let a = start_on(LAZY, old.store.clone(), old.index.clone(), None);
+    let newer = data(100 * KIB);
+    a.put(&key("key"), &newer).await;
+    let offer = a.engine.offer(&key("key")).await.unwrap();
+    assert_eq!(offer.map(|offer| offer.len), Some(newer.len() as u64));
+}
+
+/// A reopen drops a pending blob before its sync. Then the peers get the older entry of the
+/// key, as a local get does, and never an offer whose chunks are gone.
+#[tokio::test]
+async fn a_lost_pending_put_offers_the_older_index_entry() {
+    let old = setup();
+    old.put(&key("key"), b"older bytes").await;
+    let a = start_on(LAZY, old.store.clone(), old.index.clone(), None);
+    a.put(&key("key"), &data(100 * KIB)).await;
+    a.put(&key("other"), &data(100 * KIB)).await;
+    a.store.reopen(); // a fault reopen: the pending blobs have no sync
+    let offer = a.engine.offer(&key("key")).await.unwrap();
+    assert_eq!(offer.map(|offer| offer.len), Some(11), "the older entry");
+    let offer = a.engine.offer(&key("other")).await;
+    assert!(matches!(offer, Ok(None)), "{offer:?}");
+}
+
 /// The answer of `call`, or `None` after 10 s of wall-clock time. It only turns a hang into a
 /// test failure: the tests wait on state, never for this time.
 #[allow(clippy::disallowed_methods)] // a guard, not a time of the engine

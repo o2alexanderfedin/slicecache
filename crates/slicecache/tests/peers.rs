@@ -85,6 +85,32 @@ fn an_entry_comes_from_the_other_daemon_and_a_new_version_moves_only_what_change
     assert!(more < 300_000, "{more}");
 }
 
+/// A lazy put is offered to the peers before its sync. Here the sync of a comes only after an
+/// hour, as it can come after many seconds on a busy disk, and b still copies the entries.
+#[test]
+fn a_lazy_put_goes_to_the_peers_before_its_sync() {
+    let sandbox = Sandbox::new();
+    let clients = group(&sandbox, &["a", "b"]);
+    let lazy = clients[0].clone();
+    let lazy = lazy.env("SLICECACHE_DURABILITY", "lazy");
+    let lazy = lazy.env("SLICECACHE_SYNC_INTERVAL_MS", "3600000");
+    let (a, b) = (lazy.start(), clients[1].start());
+    wait_for_peers(&a.client, 1);
+    wait_for_peers(&b.client, 1);
+    let bytes = xorshift(2, 3 * MIB);
+    a.put("one", &bytes);
+    a.put("empty", b"");
+    assert_eq!(number(&a.client, "pending_puts"), 2);
+    assert!(b.get("one").as_ref() == Some(&bytes));
+    assert_eq!(b.get("empty").unwrap(), b"");
+    assert_eq!(number(&a.client, "pending_puts"), 2, "no sync came between");
+    let got = stats(&b.client);
+    assert_eq!(
+        (&got["hits"], &got["peer_timeouts"]),
+        (&2.into(), &0.into())
+    );
+}
+
 #[test]
 fn a_daemon_goes_on_when_its_peer_is_killed_and_finds_it_again() {
     let sandbox = Sandbox::new();

@@ -216,6 +216,12 @@ impl Engine {
         none.expect("the engine has the sender");
     }
 
+    /// The entry of the lazy put of `key` that waits for its batch, if there is one. Read it
+    /// before the index: the batch removes a slot only after its index entry is written.
+    pub(crate) fn pending_entry(&self, key: &EntryKey) -> Option<Entry> {
+        self.commit.pending_entry(key)
+    }
+
     /// Read an entry of the store. `Ok(None)` when the index does not have the key and no
     /// lazy put of it is pending.
     ///

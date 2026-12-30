@@ -113,7 +113,7 @@ You can delete `pending.log` when no daemon and no sccache server uses the store
 
 ## Other machines
 
-Other machines see a new entry only after its batch writes the index entry. A lazy put that waits for its sync is not offered to peers.
+Other machines see a new entry at once, also a lazy put that waits for its sync: the peers get what a local get of the key gets. A sync can take many seconds on a busy disk, and the other machines must not miss the entries of a build for that time. When the put is lost later (a crash, or a reopen of the store before the sync), a peer that copied it keeps a correct copy: it checked each chunk by its hash. After such a reopen, the peers get the older entry of the key again, or a miss.
 
 A copy from a peer is served to the client before its sync, in both modes. Each chunk of the copy was checked by its hash when it came in, so the get reads only the first window of the copy before it sends the first byte. In immediate mode the copy is committed in the background. A crash right after the get can lose that copy: the next get of the key is then a miss here and copies the entry again (the peer still has it). A failed background commit writes a warning and adds 1 to `errors`.
 

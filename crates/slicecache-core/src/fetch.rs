@@ -500,19 +500,40 @@ impl Drop for Asked<'_> {
 
 #[async_trait]
 impl PeerService for Engine {
+    /// The entry that a local get of `key` reads: a lazy put that waits for its sync too. The
+    /// sync of a batch can take seconds on a busy disk, and the peers must not miss the puts of
+    /// a build for that time. A peer checks each chunk by its hash, so a put that is lost later
+    /// cannot give it wrong bytes.
     async fn offer(&self, key: &EntryKey) -> Result<Option<Offer>> {
         let (store, index) = (self.parts.store.clone(), self.parts.index.clone());
         let (key, uses) = (key.clone(), self.uses.clone());
         let now = self.parts.clock.now();
+        let pending = self.pending_entry(&key);
         blocking(move || {
-            let Some(entry) = index.get(&key)? else {
-                return Ok(None);
+            let pending = match pending {
+                Some(entry) => match store.chunks(&entry.root) {
+                    Ok(chunks) => Some((entry, chunks)),
+                    // A reopen dropped the blob before its sync, and the batch counts it as
+                    // lost. An older entry of the key can still be offered.
+                    Err(Error::Missing) => None,
+                    Err(e) => return Err(e),
+                },
+                None => None,
+            };
+            let (entry, chunks) = match pending {
+                Some(found) => found,
+                None => {
+                    let Some(entry) = index.get(&key)? else {
+                        return Ok(None);
+                    };
+                    let chunks = store.chunks(&entry.root)?;
+                    (entry, chunks)
+                }
             };
             // This also keeps the entry while the peer copies it.
             if let Some(uses) = uses {
                 uses.hit(&key, now);
             }
-            let chunks = store.chunks(&entry.root)?;
             let len = entry.len;
             Ok(Some(Offer { len, chunks }))
         })
