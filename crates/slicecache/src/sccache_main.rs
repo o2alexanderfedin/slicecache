@@ -248,6 +248,7 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
             file_digests,
             search_lists,
         },
+        peer_counters,
     ))
 }
 
