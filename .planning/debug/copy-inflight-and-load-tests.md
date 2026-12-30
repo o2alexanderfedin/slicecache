@@ -13,6 +13,20 @@ test: "1: engine test with held syncs, second get, finds() unchanged. 2, 3: keep
 expecting: "1: red before the fix (finds +1), green after. 2: the slow stage is local work (cc, sync), not the peer wait. 3: the daemon ended or the store opened later than server start + 5 s"
 next_action: "owner: confirm in normal work. Open, other areas (not changed here): cpp_faults the_stop_waits_at_most_5_s_for_the_end_of_the_server 13.48 s (s1 r1); sccache linked::a_failure_in_a_cached_test_program_names_its_line 'puts is not 7' (s1 r2); sccache lazy_puts_survive_the_end_of_the_server and lazy_puts_survive_the_idle_end_of_the_server (s2 r3, r4)"
 
+reasoning_checkpoint:
+  hypothesis: "1: find() did not read an immediate-mode copy whose commit ran, so a second get asked the peers. 2: the 10 s bound timed the sync of the immediate put, not the hold of the paused peer. 3: the test needed daemon end + store open before the first put of the build; under load the end took 6.8 s (past the 5 s patience) and the open 5.9 s, and a put during an open in the Failed state is refused"
+  confirming_evidence:
+    - "1: engine test red (finds 2 vs 1) before, green after; peers killed-peer test 3/3 red unfixed, 5/5 + 4/4 green fixed"
+    - "2: timings records: get 0.28-0.39 s, put sync 0.8-3.6 s (17.1 s in another run); 8 s deadline mutant red with the new test, green with the old"
+    - "3: server log of the failed run (EVOPEN/EVPUT lines); forced path red with misses 2, puts 0"
+  falsification_test: "1: a slot-first lookup or no epoch rule must fail a guard test (both do). 2: a long find deadline must fail the test (it does). 3: the new form must pass when every put of build 1 is refused (it does)"
+  fix_rationale: "1: the slot is the missing state; index-first keeps client puts visible. 2: measure the one stage the fault can hold. 3: count stores over two builds, true under both late-cache rules"
+  blind_spots: "1: offer() does not offer a copy whose commit runs (a third peer asks the first one). 2: the bound is still a time bound on one stage (FIND_WAIT + 4 s); no run of 10 s or more was caught. 3: not run on the uncommitted late_cache.rs of the other agent"
+  candidate_causes:
+    - "code: engine lookup (1), test bound (2), test expectation (3)"
+    - "environment: disk sync time and daemon end time under load (2, 3)"
+  and_gate: "1: no. 2: no. 3: yes - slow daemon end AND slow store open in the Failed state"
+
 ## Symptoms
 
 expected: "1: a second get of a key whose copy is being committed is a local hit. 2: a paused peer adds at most its find deadline to a compile. 3: the server takes the store after the daemon ends and the build's 2 puts are stored"
@@ -22,6 +36,14 @@ reproduction: "1: an engine with held syncs. 2, 3: the test binaries beside othe
 started: "1: 832116b (plan 14-06). 2, 3: seen in stress5 of .planning/debug/peers-test-no-peers.md"
 
 ## Eliminated
+
+- hypothesis: "2: the paused peer holds the get longer than its find deadline"
+  evidence: "peer stage 0.275-0.387 s in 3 runs (timings records); the slow stage was the sync of the immediate put"
+  timestamp: 2026-12-30T13:10:00Z
+
+- hypothesis: "3: the store test fails only because the daemon holds the store too long"
+  evidence: "r3: the daemon ended at 13:01:25.685, but the refused put came at 13:01:28.344, during the 5.9 s open after it; both times were needed (AND)"
+  timestamp: 2026-12-30T13:20:00Z
 
 ## Evidence
 
@@ -62,7 +84,7 @@ started: "1: 832116b (plan 14-06). 2, 3: seen in stress5 of .planning/debug/peer
 
 - timestamp: 2026-12-30T13:20:00Z
   checked: "stress s2 (4 rounds planned; 2 copies of the store test beside whole cpp_faults, sccache, peers; load 62-130) with local-only EVOPEN/EVGET/EVPUT info lines in late_cache.rs (not committed) and the server log"
-  found: "r1, r2 (4 runs): pass; daemon end 0.7-2.4 s after SIGTERM; the open after the lock took 0.93-1.46 s within the patience. r3 store1 FAILED, exact signature: SIGTERM 13:01:18.884; open attempts Busy every ~0.1 s from 13:01:19.418; patience over -> 13:01:24.474 'state Failed: another slicecache daemon uses the store folder'; daemon ended 13:01:25.685 (6.8 s after SIGTERM); next attempt 13:01:25.744 got the lock and the open ran 5.89 s (to 13:01:31.634) with the state still Failed; meanwhile 2 gets were early misses and the put of 'two' at 13:01:28.344 was refused at once ('EVPUT refused', sccache 'Cache write errors 1'); the put of 'one' came at 13:01:32.7 after the open and was stored, but its cache write took 17.1 s (sync on the loaded disk). Final stats: misses 2, puts 1"
+  found: "r1, r2 (4 runs): pass; daemon end 0.7-2.4 s after SIGTERM; the open after the lock took 0.93-1.46 s within the patience. r3 store1 FAILED with the same kind of signature (puts 1, misses 2; the first report had puts 0): SIGTERM 13:01:18.884; open attempts Busy every ~0.1 s from 13:01:19.418; patience over -> 13:01:24.474 'state Failed: another slicecache daemon uses the store folder'; daemon ended 13:01:25.685 (6.8 s after SIGTERM); next attempt 13:01:25.744 got the lock and the open ran 5.89 s (to 13:01:31.634) with the state still Failed; meanwhile 2 gets were early misses and the put of 'two' at 13:01:28.344 was refused at once ('EVPUT refused', sccache 'Cache write errors 1'); the put of 'one' came at 13:01:32.7 after the open and was stored, but its cache write took 17.1 s (sync on the loaded disk). Final stats: misses 2, puts 1"
   implication: "AND of two load-bound times: the graceful end of the daemon (6.8 s) passed the 5 s patience of the late cache, and the store open after it (5.9 s) ran while the state was Failed, so a put did not wait for that open. The test needs daemon end + open to finish before the first put of the build; on a loaded disk that is a race. The late cache rule is the area of the other agent, whose uncommitted late_cache.rs makes it explicit: no request waits for the open, and a put before it is a lost put. So puts == 2 is wrong under both designs"
 
 - timestamp: 2026-12-30T13:45:00Z
@@ -75,6 +97,16 @@ started: "1: 832116b (plan 14-06). 2, 3: seen in stress5 of .planning/debug/peer
   found: "red: 'the get took 8.002209s (the whole compile 8.816393464s)', peer_us 8001906. The old assertion (whole compile < 10 s) would have passed this mutant"
   implication: "the new assertion measures the property; it is stronger than the old one, not weaker"
 
+- timestamp: 2026-12-30T14:00:00Z
+  checked: "forced path of issue 3, local-only tests (not committed): the daemon holds the store for all of build 1 and ends after it, so each put of build 1 comes while the store is busy"
+  found: "old form (one build, then puts == 2): red, 'puts is not 2 after 19.09 s', misses 2, puts 0, lost_puts 0, sccache 'Cache write errors 2' - the exact first signature. New form (build, end, open_stats, build, puts == 2): green"
+  implication: "the new assertion holds on the failing path; the old one cannot"
+
+- timestamp: 2026-12-30T14:05:00Z
+  checked: "the other failures of the stress binaries, in detail"
+  found: "s2 r3 lazy_puts_survive_the_end_of_the_server: 'the end of the server dropped puts', then hits + lost_puts = 0 (left 0, right 2) with entries 2, misses 2, puts 2, pending_puts 2, uptime 18 s. s2 r3 and r4 lazy_puts_survive_the_idle_end_of_the_server: 'hits is not 2' with entries 2, hits 1, misses 1, puts 1, pending_puts 1. s1 r2 linked::a_failure_in_a_cached_test_program_names_its_line: store stats misses 0, puts 0, uptime 33 s (about the start of the stats poll), a server holds the store; --show-stats of the live server: compile requests 1 (unsupported 1), compilations 0, cache location the sandbox store. Not the signature of broken-config-tests-share-server.md (that one is 'Compile requests 0' and 'Local disk')"
+  implication: "the lazy_puts failures have index entries but gets that missed: gets before the store open of the next server (the late-cache area of the other agent). The linked failure looks like the build's server was replaced by a new one before the stats poll; cause not established, no owner"
+
 ## Resolution
 
 root_cause: "1) engine.rs commit_blob (since 832116b): an immediate-mode copy from a peer was served at once and committed by a background task, but kept nowhere that find() reads, so a get of the key before the end of that commit missed locally and asked the peers again (a second transfer; a miss when the peer had died). 2) Not a product fault: the 10 s bound covered the whole compile, and in this sandbox (immediate mode) sccache answers a compile only after its put, which waits for a sync; on the loaded disk the sync took 0.8-3.6 s (17.1 s for one put in s2), while the paused peer held the get 0.28-0.39 s. 3) AND of two load-bound times against a test that needed both to end before the first put of the build: the graceful end of the daemon took 6.8 s, past the 5 s patience of the late cache (state Failed), and the store open after it took 5.9 s; during an open that starts in the Failed state a put does not wait (late_cache.rs), so the put of 'two' was refused (puts 1 of 2). The other agent's coming late_cache.rs makes this the rule: no request waits for the open"
@@ -86,4 +118,5 @@ verification: |
   signal 4 (regressions): cargo test --workspace --locked --no-fail-fast: 860 passed, 0 failed (load 120 at the start, 37 at the end); clippy --workspace --all-targets -D warnings clean; fmt --check clean; check-architecture.sh holds. Stress s3 (final tests, load 176-197): 3 of 3 rounds, all 5 test processes pass.
   signal 5 (oracle): specified - a get after a copy is a local hit with no find; derived - the newest acknowledged put wins; implicit - no extra error after a reopen.
 oracle_type: specified
+guardrail_verdict: accepted for 1, 2 and 3; the four failures of other tests in the stresses stay open (Evidence 13:14 and 14:05)
 files_changed: [crates/slicecache-core/src/engine.rs, crates/slicecache-core/src/fetch.rs, crates/slicecache-core/tests/engine.rs, crates/slicecache/tests/peers.rs, crates/slicecache/tests/cpp_faults.rs, crates/slicecache/tests/common/cpp.rs, crates/slicecache/tests/sccache.rs, docs/durability.md]
