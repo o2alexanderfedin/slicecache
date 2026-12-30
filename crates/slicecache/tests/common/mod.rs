@@ -144,15 +144,41 @@ impl Client {
 
     /// Start a daemon and wait until it is ready. `Err` when it stops before that.
     pub fn try_start(&self) -> Result<Daemon, Output> {
-        // A file and not a pipe, so that a daemon never waits for a reader of its log.
-        let log = tempfile::NamedTempFile::new_in(&self.sandbox).unwrap();
+        // A file and not a pipe, so that a daemon never waits for a reader of its log. It stays
+        // in the sandbox, so that a failed test can show it ([`Self::logs`]).
+        let mut log = tempfile::Builder::new();
+        let log = log
+            .prefix("daemon-")
+            .suffix(".log")
+            .tempfile_in(&self.sandbox);
+        let (_, log) = log.unwrap().keep().unwrap();
         let mut daemon = self.command(&["daemon"]);
-        daemon.stderr(File::create(log.path()).unwrap());
+        daemon.stderr(File::create(&log).unwrap());
         self.start_command(daemon).map_err(|(status, line)| Output {
             status,
             stdout: line.into_bytes(),
-            stderr: std::fs::read(log.path()).unwrap(),
+            stderr: std::fs::read(&log).unwrap(),
         })
+    }
+
+    /// The logs of all daemons of the sandbox, for the message of a failed test.
+    pub fn logs(&self) -> String {
+        let mut logs: Vec<_> = std::fs::read_dir(&self.sandbox)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("daemon-")
+            })
+            .collect();
+        logs.sort();
+        let text = |path: &PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+        let logs = logs
+            .iter()
+            .map(|path| format!("{}:\n{}", path.display(), text(path)));
+        logs.collect::<Vec<_>>().join("\n")
     }
 
     /// Start a daemon from a command that the test changed. `Err` has the exit status and

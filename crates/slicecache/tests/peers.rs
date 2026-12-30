@@ -22,8 +22,9 @@ fn wait_for_peers(client: &Client, wanted: u64) {
     while number(client, "peers") != wanted {
         assert!(
             start.elapsed() < Duration::from_secs(60),
-            "{}",
-            stats(client)
+            "{}\n{}",
+            stats(client),
+            client.logs()
         );
         std::thread::sleep(Duration::from_millis(100));
     }
