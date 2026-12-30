@@ -173,6 +173,8 @@ A peer can be slow, stop to answer, or fail. Each ask of a peer has a time limit
 | A peer was not asked, because the breaker skips it | `peers skipped by breaker` | `Peers skipped by breaker` |
 | A copy went on with another peer after a peer failed | `switched to another peer` | `Switched to another peer` |
 
+"switched to another peer" counts each copy that goes on at once with another peer that has the entry, after the peer of the copy failed. The chunks that the copy has already stay, so the switch costs only the time limit of the peer that failed.
+
 `sccache --zero-stats` sets these lines of `sccache --show-stats` to zero; `slicecache stats` keeps counting from the start of the server. A cache that is not slicecache shows no peer lines.
 
 ## Direct mode

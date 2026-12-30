@@ -401,6 +401,47 @@ mod tests {
         assert_eq!(chunks, vec![Bytes::from_static(b"bytes")]);
     }
 
+    /// Fails when a get of a direct key asks a peer. [`engine`] makes its transport from the
+    /// network config (libp2p) and its store from a folder, so this test makes the same peers
+    /// part, [`LocalDirect`] around [`AskAllPeers`], with in-memory parts and a peer that
+    /// offers every key.
+    #[tokio::test]
+    async fn a_direct_miss_sends_no_find_to_a_peer() {
+        use slicecache_api::Cache;
+        use slicecache_core::{
+            Durability, FixedChunker, MemIndex, MemPendingLog, MemStore, VirtualClock,
+        };
+        let transport = Arc::new(MemTransport::default());
+        transport.connect(PeerId("a".into()), Arc::new(OffersAll));
+        let peers = LocalDirect::new(Arc::new(AskAllPeers(transport.clone())));
+        let parts = Parts {
+            store: Arc::new(MemStore::default()),
+            index: Arc::new(MemIndex::default()),
+            chunkers: Chunkers {
+                default: Arc::new(FixedChunker(8192)),
+                by_namespace: HashMap::new(),
+            },
+            peers: Arc::new(peers),
+            transport: transport.clone(),
+            clock: VirtualClock::new(),
+            eviction: None,
+            timings: None,
+            pending_log: Arc::new(MemPendingLog::default()),
+            peer_counters: PeerCounters::default(),
+        };
+        let limits = Limits {
+            max_entry_bytes: u64::MAX,
+            commit_wait: Duration::ZERO,
+            durability: Durability::Immediate,
+        };
+        let engine = Engine::start(parts, limits);
+        assert!(engine.get(&key(DIRECT_NAMESPACE)).await.is_none());
+        assert_eq!(transport.finds(), 0, "a direct miss asked a peer");
+        // A key of another namespace asks the peer. Its chunk is wrong, so it is a miss too.
+        assert!(engine.get(&key("sccache")).await.is_none());
+        assert_eq!(transport.finds(), 1);
+    }
+
     /// Fails when the wrapper keeps the engine alive or panics on a Weak that does not
     /// upgrade: a peer must get a miss, never an error or a panic.
     #[tokio::test]
