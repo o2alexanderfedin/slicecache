@@ -18,8 +18,8 @@ affects: [15-12, RUST-02]
 actuals:
   tokens: 26700    # chars/4 over the parent diff (32,833) and the fork diff (74,147)
   tasks: 3
-  commits: 3       # see the note under "Commits": 15-13 commits came in with a rebase
-plan_head_before: d612f3b
+  commits: 2       # git rev-list --count d612f3b..42ad467; the docs commits come after plan_head_after
+plan_head_before: d612f3b1f60b5fb190aa41a243fa2ced0c00421e
 plan_head_after: 42ad4671fc940bf96d95a4d84c9fb7b8d172b2ab
 
 tech-stack:
@@ -121,8 +121,7 @@ None.
 
 None outside the threat model. T-15-42 is updated (see above).
 
-## Self-Check
+## Self-Check: PASSED
 
-Self-Check: PASSED
 - Fork commit `0fcace09` is on `origin/slicecache-linked`; slicecache commits `e4a1e67` and `42ad467` are on HEAD and on `origin/feature/phase-15-rust-cold-build`.
-- Grep criteria: end-to-end test 1, `struct BuildJobserver` 1, log text 1, `fn build_jobserver_` 11 (8 tests and 3 slot helpers), `MSG_CMSG_CLOEXEC` 2, `MSG_CTRUNC` 3, `shared_jobserver_has_no_free_token` 1, setup note 1 and old note 0.
+- Grep criteria: end-to-end test 1, `struct BuildJobserver` 1, log text 1, `fn build_jobserver_` 11 (criterion >= 8: 8 tests and 3 `build_jobserver_slot` functions), `MSG_CMSG_CLOEXEC` 2, `MSG_CTRUNC` 3, `shared_jobserver_has_no_free_token` 1, setup note 1 and old note 0.
