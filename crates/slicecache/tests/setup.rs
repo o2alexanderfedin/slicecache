@@ -171,8 +171,8 @@ impl Machine {
     }
 
     /// Wait for the numbers, because puts go on after a build. The server gives up a put at
-    /// the latest 120 s after its start (it waits 60 s for the open of the store, then 60 s
-    /// for the put), so a longer wait cannot change the answer.
+    /// the latest 60 s after it came (a put does not wait for the open of the store), so a
+    /// longer wait cannot change the answer.
     fn wait_until(
         &self,
         what: &str,
@@ -203,6 +203,19 @@ impl Machine {
         self.home().join(caches).join("slicecache")
     }
 
+    /// Start the server, and wait until it has opened the store: no compile waits for the
+    /// open (late_cache.rs), so a compile before it is a miss and its put is lost.
+    fn start_server(&self) {
+        let mut start = self.command(&self.program("sccache"));
+        let out = start.arg("--start-server").output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() || stderr.contains("Timed out"),
+            "{out:?}"
+        );
+        self.wait_until("the store is open", |_| true);
+    }
+
     /// The next compile must not meet a server that still holds the store.
     fn stop_server(&self) {
         let out = self
@@ -228,6 +241,7 @@ fn one_command_gives_all_projects_one_cache_and_one_command_stops_it() {
     let machine = Machine::new();
     machine.good_setup(&[], "");
     let on = machine.read(".cargo/config.toml");
+    machine.start_server();
     machine.build("one");
     machine.build("two");
     machine.wait_for("puts", 2);
@@ -246,6 +260,56 @@ fn one_command_gives_all_projects_one_cache_and_one_command_stops_it() {
         .arg("stats")
         .output();
     assert!(!stats.unwrap().status.success(), "no server runs");
+}
+
+/// Setup stops the old server, and that stop can wait some seconds for its end. Setup must say
+/// so. Here the test is the old server: it holds the lock of the store, closes each connection
+/// with no reply, and gives back the store 2 s after the stop (the second connection).
+#[test]
+fn setup_says_when_it_waits_for_the_end_of_the_old_server() {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let machine = Machine::new();
+    let store = machine.store();
+    let socket = slicecache::sccache_socket(&store);
+    for folder in [store.clone(), socket.parent().unwrap().to_owned()] {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700).create(folder).unwrap();
+    }
+    let lock = std::fs::File::create(store.join("daemon.lock")).unwrap();
+    lock.lock().unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let server = {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let (mut connections, mut stop_at, mut lock) = (0, None, Some(lock));
+            while !done.load(SeqCst) {
+                if listener.accept().is_ok() {
+                    connections += 1;
+                    if connections == 2 {
+                        stop_at = Some(Instant::now());
+                    }
+                }
+                if stop_at.is_some_and(|at: Instant| at.elapsed() > Duration::from_secs(2))
+                    && let Some(lock) = lock.take()
+                {
+                    common::give_back(lock).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    };
+    let out = machine.setup(&[], "");
+    done.store(true, SeqCst);
+    server.join().unwrap();
+    std::fs::remove_file(&socket).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{out:?}");
+    let waiting = "slicecache: waiting for the old cache server to end";
+    assert!(stderr.lines().any(|line| line == waiting), "{stderr}");
 }
 
 #[test]
@@ -579,6 +643,7 @@ fn cmake_uses_the_launcher_and_a_rebuild_gets_hits() {
     let ok = |out: Output| assert!(out.status.success(), "{out:?}");
 
     let line = source_line(&machine.good_setup(&[], ""));
+    machine.start_server(); // the compiles of the configure and the build count
     let configure = format!("{line} && cmake -S \"$1\" -B \"$1/build\" -G \"Unix Makefiles\"");
     let build = format!("{line} && cmake --build \"$1/build\" -j 2");
     ok(machine.sh(
@@ -600,9 +665,8 @@ fn cmake_uses_the_launcher_and_a_rebuild_gets_hits() {
     machine.stop_server();
     std::fs::remove_dir_all(proj.join("build")).unwrap();
     ok(machine.sh(&configure, &[&proj]));
-    // The store must be open before the build. On a loaded machine the open can take longer
-    // than the patience of a get, and such a get is a miss (PR #97 counts it). `stats` answers
-    // only after the open. The configure can have started the server, so the status of this
+    // The store must be open before the build: the gets wait for the open at most 3 s in total,
+    // and a put never waits (late_cache.rs). `stats` answers only after the open. The configure can have started the server, so the status of this
     // start does not count.
     let _ = machine
         .command(sccache.as_ref())
@@ -714,6 +778,7 @@ fn a_guarded_cmake_project_in_two_worktrees_uses_slicecache_and_shares_the_objec
     );
 
     let line = source_line(&machine.good_setup(&[], ""));
+    machine.start_server(); // the compiles of the configure and the build count
     let _ = std::fs::remove_file(&calls);
     let sccache = machine.program("sccache");
     let launcher = format!("CMAKE_CXX_COMPILER_LAUNCHER:STRING={}", sccache.display());

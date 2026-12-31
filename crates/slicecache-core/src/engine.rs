@@ -1,19 +1,20 @@
-use crate::commit::{GroupCommit, Origin};
+use crate::commit::{GroupCommit, Origin, PendingPuts};
 use crate::evict::{Evictor, Uses};
-use crate::fetch::Resting;
+use crate::health::PeerHealth;
 use crate::room::{Held, Room};
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use slicecache_api::{
     ActionCache, Blob, BlobReader, BodyStream, Cache, ChunkStore, Chunker, Clock, Entry, EntryKey,
-    Error, EvictionPolicy, Hit, Namespace, Op, Outcome, PeerLookup, PendingLog, Result,
-    StageRecord, Stages, Stats, Timings, Transport,
+    Error, EvictionPolicy, Hit, Namespace, Op, Outcome, PeerCounters, PeerLookup, PendingLog,
+    Result, StageRecord, Stages, Stats, Timings, Transport,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 /// A put hands its bytes to the store each time it holds this many.
@@ -51,6 +52,9 @@ pub struct Parts {
     pub timings: Option<Arc<dyn Timings>>,
     /// The lazy client puts that wait for their sync, for the count of lost puts.
     pub pending_log: Arc<dyn PendingLog>,
+    /// Where the engine counts peer faults. The composition root keeps a clone for other
+    /// readers.
+    pub peer_counters: PeerCounters,
 }
 
 pub struct Limits {
@@ -88,10 +92,94 @@ pub struct Engine {
     pub(crate) uses: Option<Arc<Uses>>,
     /// `None` when the cache has no limit.
     pub(crate) room: Option<Arc<Room>>,
-    pub(crate) resting: Resting,
+    /// The deadlines of each peer, and the peers that are skipped.
+    pub(crate) health: PeerHealth,
     pub(crate) counters: Arc<Counters>,
+    /// The number of copies from peers whose commit runs in the background (immediate mode).
+    background: Arc<watch::Sender<usize>>,
+    /// The blobs of those copies, so that a get finds them before their index entries.
+    copies: Arc<Copies>,
     /// The time of the clock at the start.
     started: Duration,
+}
+
+/// The copies from peers whose commit runs in the background (immediate mode), one per key: a
+/// newer copy of a key replaces the older one. A slot leaves only after the end of its commit,
+/// so after its index entry when the commit worked.
+#[derive(Default)]
+struct Copies(Mutex<CopySlots>);
+
+#[derive(Default)]
+struct CopySlots {
+    /// The blob of each key, and the number of its slot.
+    map: HashMap<EntryKey, (u64, Blob)>,
+    /// The number of the last slot.
+    last: u64,
+}
+
+impl Copies {
+    /// The lock guards no invariant across a panic: each call changes the map in one step.
+    fn slots(&self) -> std::sync::MutexGuard<'_, CopySlots> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The blob of the copy of `key` whose commit runs, if there is one.
+    fn get(&self, key: &EntryKey) -> Option<Blob> {
+        self.slots().map.get(key).map(|(_, blob)| *blob)
+    }
+
+    /// Keep `blob` as the copy of `key` until the drop of the returned slot.
+    fn hold(self: &Arc<Self>, key: &EntryKey, blob: Blob) -> CopySlot {
+        let mut slots = self.slots();
+        slots.last += 1;
+        let seq = slots.last;
+        slots.map.insert(key.clone(), (seq, blob));
+        CopySlot {
+            copies: self.clone(),
+            key: key.clone(),
+            seq,
+        }
+    }
+}
+
+/// The slot of one copy whose commit runs. Its drop removes the slot, unless a newer copy of
+/// the key replaced it: at the end of the commit, and also when the task is aborted.
+struct CopySlot {
+    copies: Arc<Copies>,
+    key: EntryKey,
+    seq: u64,
+}
+
+impl Drop for CopySlot {
+    fn drop(&mut self) {
+        let mut slots = self.copies.slots();
+        if slots
+            .map
+            .get(&self.key)
+            .is_some_and(|(seq, _)| *seq == self.seq)
+        {
+            slots.map.remove(&self.key);
+        }
+    }
+}
+
+/// One commit that runs in the background, in the count of [`Engine::settled`]. The count goes
+/// down at its drop, also when the task is aborted.
+struct Running(Arc<watch::Sender<usize>>);
+
+impl Running {
+    fn new(count: &Arc<watch::Sender<usize>>) -> Running {
+        count.send_modify(|running| *running += 1);
+        Running(count.clone())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.send_modify(|running| *running -= 1);
+    }
 }
 
 /// See [`Stats`].
@@ -165,13 +253,17 @@ impl Engine {
             loops: Mutex::new(loops),
             uses,
             room,
-            resting: Resting::default(),
+            health: PeerHealth::default(),
             counters,
+            background: Arc::new(watch::Sender::new(0)),
+            copies: Arc::default(),
         })
     }
 
     /// End the loops and wait until the queued puts are answered. Each later put is an error.
-    /// A collection that runs ends soon after.
+    /// A collection that runs ends soon after. The background commits of copies from peers
+    /// need no wait of their own: each one is in the queue before its task starts, so the stop
+    /// of the commit answers it too.
     pub async fn stop(&self) {
         let loops = std::mem::take(&mut *self.loops.lock().unwrap());
         for task in loops {
@@ -181,15 +273,33 @@ impl Engine {
         self.commit.stop().await;
     }
 
-    /// Read an entry of the store. `Ok(None)` when the index does not have the key and no
-    /// lazy put of it is pending. `is_copy`: this get has just copied it from a peer.
+    /// For tests: wait until no commit of a copy from a peer runs in the background.
+    #[doc(hidden)]
+    pub async fn settled(&self) {
+        let mut count = self.background.subscribe();
+        let none = count.wait_for(|running| *running == 0).await;
+        none.expect("the engine has the sender");
+    }
+
+    /// The lazy puts that wait for their batch. The handle works also after the engine is gone.
+    pub fn pending_puts(&self) -> PendingPuts {
+        self.commit.pending_puts()
+    }
+
+    /// The entry of the lazy put of `key` that waits for its batch, if there is one. Read it
+    /// before the index: the batch removes a slot only after its index entry is written.
+    pub(crate) fn pending_entry(&self, key: &EntryKey) -> Option<Entry> {
+        self.commit.pending_entry(key)
+    }
+
+    /// Read an entry of the store. `Ok(None)` when the index does not have the key, no lazy
+    /// put of it is pending, and no copy of it from a peer is being committed.
     ///
     /// The times of the stages `lookup` and `read` go into `tally`. On a hit, the body takes
     /// `tally`, so the record is sent when the body ends or is dropped.
     pub(crate) async fn find(
         &self,
         key: &EntryKey,
-        is_copy: bool,
         tally: &mut Option<Tally>,
     ) -> Result<Option<Hit>> {
         let (store, index) = (self.parts.store.clone(), self.parts.index.clone());
@@ -197,8 +307,10 @@ impl Engine {
         let (key, uses) = (key.clone(), self.uses.clone());
         let now = self.parts.clock.now();
         let clock = tally.as_ref().map(|tally| tally.clock.clone());
-        // Before the index: the batch removes a slot only after its index entry is written.
+        // Before the index: the batch removes a slot only after its index entry is written, and
+        // so does the commit of a copy.
         let pending = self.commit.pending_entry(&key);
+        let copy = self.copies.get(&key);
         let found = blocking(move || {
             let mut stages = Stages::default();
             let found = (|| {
@@ -210,6 +322,18 @@ impl Engine {
                     None => index.get(&key)?,
                 };
                 stages.lookup = since(&clock, start);
+                // A copy only when the index has no entry. So it never hides a client put of
+                // the key that was acknowledged after the copy: that put is in the index.
+                if let (None, Some(copy)) = (&found, copy) {
+                    if let Some(uses) = uses {
+                        uses.hit(&key, now);
+                    }
+                    let start = time(&clock);
+                    let checked = open_copy(&*store, &copy);
+                    stages.read = since(&clock, start);
+                    // A fault of the copy has no index entry to remove.
+                    return checked.transpose();
+                }
                 let Some(entry) = found else {
                     return Ok(None);
                 };
@@ -247,27 +371,86 @@ impl Engine {
         let Some((reader, first)) = found? else {
             return Ok(None);
         };
+        Ok(Some(self.hit(reader, first, Outcome::Hit, tally)))
+    }
+
+    /// Serve the blob that this get has just copied from a peer, from its own root. It reads
+    /// one window before the first byte, not the whole blob as [`find`](Self::find) does,
+    /// because the copy has checked all of it: each local chunk by the verified read of the
+    /// store, each fetched chunk by its hash in the writer, and the length against the offer.
+    /// The served root is the one that this get copied, not the entry that the index has for
+    /// the key now. `Ok(None)` (a miss) when the store was opened again since the copy began:
+    /// the commit refuses such a blob, and its chunks may be gone.
+    ///
+    /// Why an immediate-mode copy may be served before it is in the pending map or the index:
+    /// - The epoch is the same before and after the open, so the reader has the same opening
+    ///   of the store as the writer had. The chunks that the body reads are those that the
+    ///   copy checked.
+    /// - A reopen or a collection that comes later keeps the packs of this opening while the
+    ///   reader holds them, or makes a read fail. Then the body breaks with an error, as for
+    ///   any hit with a damaged byte; it never gives other bytes.
+    /// - The root is enough to read the blob; the index entry is not necessary for that.
+    /// - The commit task only makes the copy durable and puts it in the index. Until it ends,
+    ///   later gets find the copy by its slot ([`find`](Self::find)), with the same epoch rule.
+    ///   A lost commit is a later miss here (the peer still has the entry), never a wrong hit.
+    pub(crate) async fn serve_copy(
+        &self,
+        blob: Blob,
+        tally: &mut Option<Tally>,
+    ) -> Result<Option<Hit>> {
+        let store = self.parts.store.clone();
+        let clock = tally.as_ref().map(|tally| tally.clock.clone());
+        let opened = timed(&clock, move || {
+            if store.epoch() != blob.epoch {
+                return Ok(None);
+            }
+            let opened = store.open(&blob.root);
+            // Before an error of the open: a reopen drops the blob, and that is a miss.
+            if store.epoch() != blob.epoch {
+                return Ok(None);
+            }
+            let mut reader = opened?;
+            if reader.len() != blob.len {
+                return Err(Error::Damaged("the copy has another length".into()));
+            }
+            let first = read_window(&mut *reader, 0)?;
+            Ok(Some((reader, first)))
+        });
+        let (opened, took) = opened.await?;
+        if let Some(tally) = tally {
+            tally.stages.read += took;
+        }
+        let Some((reader, first)) = opened else {
+            return Ok(None);
+        };
+        Ok(Some(self.hit(reader, first, Outcome::Peer, tally)))
+    }
+
+    /// The hit of a reader whose first window is read. `outcome` is [`Outcome::Hit`] for an
+    /// entry that was here, or [`Outcome::Peer`] for a copy of this get. The body takes `tally`.
+    fn hit(
+        &self,
+        reader: Box<dyn BlobReader>,
+        first: Bytes,
+        outcome: Outcome,
+        tally: &mut Option<Tally>,
+    ) -> Hit {
         let len = reader.len();
         let counters = self.counters.clone();
         let count = move |piece: &Bytes| {
-            let served = match is_copy {
-                true => &counters.bytes_served_peers,
-                false => &counters.bytes_served_local,
+            let served = match outcome {
+                Outcome::Peer => &counters.bytes_served_peers,
+                _ => &counters.bytes_served_local,
             };
             add(served, piece.len() as u64);
-        };
-        let outcome = match is_copy {
-            true => Outcome::Peer,
-            false => Outcome::Hit,
         };
         if let Some(tally) = tally {
             (tally.outcome, tally.bytes) = (outcome, len);
         }
-        let hit = Hit {
+        Hit {
             len,
             body: body(reader, first, tally.take()).inspect_ok(count).boxed(),
-        };
-        Ok(Some(hit))
+        }
     }
 
     /// `tally` takes the bytes received so far and the times of the stages `write` (in the
@@ -336,8 +519,9 @@ impl Engine {
         committed
     }
 
-    /// Make a finished blob the entry of `key`. In immediate mode it is durable after that. In
-    /// lazy mode a get finds it after that, and a batch makes it durable later.
+    /// Make a finished blob the entry of `key`. In immediate mode a client put is durable after
+    /// that, and a copy from a peer is committed in the background. In lazy mode a get finds
+    /// the blob after that, and a batch makes it durable later.
     pub(crate) async fn commit_blob(
         &self,
         key: &EntryKey,
@@ -348,7 +532,8 @@ impl Engine {
         if let Some(uses) = &self.uses {
             uses.stored(key, self.parts.clock.now());
         }
-        if let Durability::Lazy { .. } = self.limits.durability {
+        let lazy = matches!(self.limits.durability, Durability::Lazy { .. });
+        if lazy || origin == Origin::Copy {
             // The store was opened again (a collection) after the blob began: no later sync
             // can make it durable, so it is refused before the ack, as in immediate mode. A
             // reopen after this check is the short window that the next batch counts. Not on
@@ -359,6 +544,8 @@ impl Engine {
                     "the store was opened again during the put".into(),
                 ));
             }
+        }
+        if lazy {
             // The slot keeps the space until its index entry is written.
             let submitted = (self.commit)
                 .submit_lazy(key.clone(), blob, space, origin)
@@ -370,10 +557,40 @@ impl Engine {
             }
             return submitted;
         }
-        self.commit.submit(key.clone(), blob).await?;
-        if let Some(space) = &mut space {
-            space.is_stored = true;
+        // A copy has no client acknowledgement: the get serves it now, and a task makes it
+        // durable and puts it in the index. Until the end of that task, its slot lets `find`
+        // read it when the index has no entry of the key (a client put of the key that was
+        // acknowledged meanwhile is in the index, so the copy does not hide it). A crash before
+        // the commit loses only the copy, which is a later miss (the peer still has it).
+        let slot = (origin == Origin::Copy).then(|| self.copies.hold(key, blob));
+        // The item is in the queue when `submit` returns, so a later `stop` also answers it.
+        let done = self.commit.submit(key.clone(), blob);
+        if origin == Origin::Put {
+            // Acknowledged means durable.
+            done.await?;
+            if let Some(space) = &mut space {
+                space.is_stored = true;
+            }
+            return Ok(());
         }
+        let (counters, running) = (self.counters.clone(), Running::new(&self.background));
+        tokio::spawn(async move {
+            let _running = running;
+            // It drops first: after the index write (`find` reads the slot before the index),
+            // and before the count of `settled`.
+            let _slot = slot;
+            match done.await {
+                Ok(()) => {
+                    if let Some(space) = &mut space {
+                        space.is_stored = true;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("a copy from a peer was not committed here: {e}");
+                    add(&counters.errors, 1);
+                }
+            }
+        });
         Ok(())
     }
 }
@@ -424,7 +641,9 @@ fn lost_at_start(log: &dyn PendingLog, index: &dyn ActionCache, counters: &Count
 impl Drop for Engine {
     /// The sccache server ends its runtime and never stops the engine, so the pending lazy
     /// puts are committed here. It needs no runtime and blocks for one sync, at the end of the
-    /// process only. It does nothing while the thread panics, or when no put is pending.
+    /// process only. It does nothing while the thread panics, or when no put is pending. The
+    /// sccache server gives its end a time limit, and ends its process when this sync is
+    /// slower ([`pending_puts`](Self::pending_puts) then tells how many puts it drops).
     fn drop(&mut self) {
         let pending = self.commit.pending_len();
         if pending == 0 || std::thread::panicking() {
@@ -444,7 +663,7 @@ impl Drop for Engine {
 impl Cache for Engine {
     async fn get(&self, key: &EntryKey) -> Option<Hit> {
         let mut tally = self.tally(Op::Get, key);
-        match self.find(key, false, &mut tally).await {
+        match self.find(key, &mut tally).await {
             Ok(Some(hit)) => {
                 add(&self.counters.hits, 1);
                 return Some(hit);
@@ -536,6 +755,10 @@ impl Cache for Engine {
             verify_checks: 0,
             verify_mismatches: 0,
             verify_failed: 0,
+            peer_timeouts: self.parts.peer_counters.timeouts(),
+            peer_faults: self.parts.peer_counters.faults(),
+            peers_skipped: self.parts.peer_counters.skipped(),
+            peer_switches: self.parts.peer_counters.switches(),
         })
     }
 }
@@ -684,6 +907,26 @@ fn open_checked(store: &dyn ChunkStore, entry: &Entry) -> Result<(Box<dyn BlobRe
         checked += read_window(&mut *reader, checked)?.len() as u64;
     }
     Ok((reader, first))
+}
+
+/// [`open_checked`] for the blob of a copy from a peer whose commit runs, with the epoch rule
+/// of [`Engine::serve_copy`]. `None` when the store was opened again since the copy: then the
+/// blob may be gone, and its failed commit counts that, so the get copies the entry again with
+/// no error of its own.
+fn open_copy(store: &dyn ChunkStore, blob: &Blob) -> Option<Result<(Box<dyn BlobReader>, Bytes)>> {
+    if store.epoch() != blob.epoch {
+        return None;
+    }
+    let entry = Entry {
+        root: blob.root,
+        len: blob.len,
+    };
+    let checked = open_checked(store, &entry);
+    // Also after an error of the read: a reopen drops the blob, and that is a miss.
+    if store.epoch() != blob.epoch {
+        return None;
+    }
+    Some(checked)
 }
 
 /// The first window, then the rest of the blob, one window at a time when it is asked for.

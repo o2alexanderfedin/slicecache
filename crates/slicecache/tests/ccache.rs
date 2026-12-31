@@ -39,11 +39,10 @@ fn start_owner(cache: &CppSandbox) {
 
 #[test]
 fn a_second_compile_gets_a_remote_hit_through_the_helper() {
-    let mut cache = CppSandbox::new().with_ccache();
-    if !cache.ccache_ready() {
+    // The ccache log names the fault of a storage error.
+    let Some(cache) = sandbox(Path::new(HELPER)) else {
         return;
-    }
-    cache.use_ccache_helper(Path::new(HELPER));
+    };
     warm_up(Path::new(HELPER));
     start_owner(&cache);
     let src = cache.path("src");
@@ -55,8 +54,18 @@ fn a_second_compile_gets_a_remote_hit_through_the_helper() {
 
     let ccache = cache.ccache_stats();
     let counter = |name: &str| ccache.get(name).copied().unwrap_or(0);
-    assert!(counter("remote_storage_read_hit") >= 1, "{ccache:?}");
-    assert_eq!(counter("remote_storage_error"), 0, "{ccache:?}");
+    let failed = counter("remote_storage_read_hit") == 0 || counter("remote_storage_error") > 0;
+    if failed {
+        let log = ccache_log(&cache);
+        let storage = log
+            .lines()
+            .filter(|l| l.contains("storage") || l.contains("emote"));
+        let storage = storage.collect::<Vec<_>>().join("\n");
+        panic!(
+            "{ccache:?}\nccache:\n{storage}\nhelper:\n{}",
+            helper_log(&cache)
+        );
+    }
     let store = cache.store_stats();
     assert_eq!(store["puts"], 2, "a result and a manifest: {store}");
     assert!(store["hits"].as_u64().unwrap_or(0) >= 1, "{store}");

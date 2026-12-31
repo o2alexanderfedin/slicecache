@@ -1,15 +1,19 @@
 //! Faults of slicecache on the C/C++ launcher path: a stopped, slow or full slicecache. Each test
 //! checks four things: the compile or the build exits with 0, each object is byte-equal to the
 //! object of a plain compile with the same flags, a sign shows that the fault fired, and, for a
-//! slow fault, the compile ends inside a time limit.
+//! slow fault, the compile (or the step of it that the fault can hold) ends inside a time limit.
 
 mod common;
 
 use common::cpp::{
-    CppSandbox, JOBS, Paused, held_compiler, lines, make, pid_on, poll, prefix_maps,
+    CppSandbox, JOBS, Paused, connects, file_len, held_compiler, lines, make, pid_on, poll,
+    prefix_maps, records,
 };
-use std::path::Path;
+use slicecache_core::FIND_WAIT;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 /// The number of C sources of the parallel build: 4 batches of `make -j4`.
@@ -113,8 +117,10 @@ fn a_server_killed_during_a_parallel_build_does_not_stop_it() {
     compiles_ended(&marker);
     objects_are_right(&cache, &root);
 
-    // The next server uses the store again.
-    let hits = cache.wait_at_least("puts", 1)["hits"].as_u64().unwrap();
+    // The next server uses the store again. No compile waits for its open (late_cache.rs), so
+    // the compiles of the build that end before it are misses and their puts are lost; the
+    // first server stored at least one entry, which the next build must hit.
+    let hits = cache.wait_at_least("hits", 0)["hits"].as_u64().unwrap();
     let clean = cache.command("make", &root).arg("clean").status();
     assert!(clean.unwrap().success());
     make(&cache, &root, |_| {});
@@ -156,6 +162,298 @@ fn a_store_that_slicecache_daemon_has_does_not_stop_a_compile() {
     let _daemon = cache.sandbox.store("store").start();
     compile_a(&cache);
     has_no_store(&cache, "another slicecache daemon");
+    // The stop waits for the end of the server, not for the store of the daemon: that would
+    // last until the limit of the wait.
+    let stopped = cache.sccache(&["--stop-server"]);
+    let stderr = String::from_utf8_lossy(&stopped.stderr);
+    assert!(stopped.status.success(), "{stderr}");
+    assert!(!stderr.contains("did not end"), "{stderr}");
+}
+
+/// A server of the store of a sandbox that the test plays: it holds the lock of the store. The
+/// first connection only finds the server, and stays open; the second one sends the stop, which
+/// the server closes with no reply, and the end of the server comes `end_after` that. Later
+/// connections are closed with no reply too.
+struct FakeServer {
+    socket: std::path::PathBuf,
+    done: Arc<AtomicBool>,
+    /// It gives the times of the first connection and of the end, if they came.
+    thread: std::thread::JoinHandle<Times>,
+}
+
+/// What a [`FakeServer`] saw.
+struct Times {
+    /// The first connection: the stop run asks for the process on the socket just after its
+    /// start.
+    first: Option<Instant>,
+    /// The time at which the server gave back the store.
+    released: Option<Instant>,
+}
+
+impl FakeServer {
+    fn start(cache: &CppSandbox, end_after: Duration) -> FakeServer {
+        use std::os::unix::fs::DirBuilderExt;
+        let socket = cache.server_socket();
+        for folder in [cache.store(), socket.parent().unwrap().to_owned()] {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700).create(folder).unwrap();
+        }
+        let lock = std::fs::File::create(cache.store().join("daemon.lock")).unwrap();
+        lock.lock().unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                let (mut connections, mut stop_at, mut lock) = (0, None, Some(lock));
+                let (mut first, mut released, mut kept) = (None, None, None);
+                while !done.load(SeqCst) {
+                    if let Ok((stream, _)) = listener.accept() {
+                        connections += 1;
+                        if connections == 1 {
+                            first = Some(Instant::now());
+                            // The stop run reads the process of the server from this one. A
+                            // real server keeps a connection until its request comes; after a
+                            // close the kernel no longer gives the process (macOS: ENOTCONN).
+                            kept = Some(stream);
+                        }
+                        if connections == 2 {
+                            stop_at = Some(Instant::now());
+                        }
+                    }
+                    if stop_at.is_some_and(|at| at.elapsed() > end_after)
+                        && let Some(lock) = lock.take()
+                    {
+                        common::give_back(lock).unwrap();
+                        released = Some(Instant::now());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                drop(kept);
+                Times { first, released }
+            })
+        };
+        FakeServer {
+            socket,
+            done,
+            thread,
+        }
+    }
+
+    /// End the server now. It gives what it saw.
+    fn end(self) -> Times {
+        self.done.store(true, SeqCst);
+        let times = self.thread.join().unwrap();
+        std::fs::remove_file(&self.socket).unwrap();
+        times
+    }
+}
+
+/// The run that sends the stop can fail while the server goes on to its end, for example when
+/// the reply of a server of another release cannot be read. `--stop-server` must still wait
+/// until the server gives back the store.
+#[test]
+fn a_failed_stop_run_still_waits_for_the_end_of_the_server() {
+    let cache = CppSandbox::new();
+    let server = FakeServer::start(&cache, Duration::from_secs(2));
+    let stopped = cache.sccache(&["--stop-server"]);
+    let returned = Instant::now();
+    let released = server.end().released;
+    let stderr = String::from_utf8_lossy(&stopped.stderr);
+    assert!(!stopped.status.success(), "{stderr}");
+    let released = released.expect("the stop returned before the end of the server");
+    assert!(returned >= released, "{stderr}");
+    assert!(
+        stderr.contains("waiting for the old cache server to end"),
+        "{stderr}"
+    );
+}
+
+/// A server whose end takes longer, for example because its disk does not answer: the stop
+/// gives up 4.5 s after the start of the program, so the whole stop takes 5 s at most, and says
+/// so. The next server takes the store when it is free.
+///
+/// The time counts from the first connection of the stop run, which comes after the start of
+/// the program: the start of a program in this test (nice 15) took 2.1 to 2.9 s at load 25,
+/// because other processes had the CPU, and from a shell 0.02 to 0.04 s. So the test has no
+/// lower limit of the time: the message shows that the wait reached its limit.
+#[test]
+fn the_stop_waits_at_most_5_s_for_the_end_of_the_server() {
+    let cache = CppSandbox::new();
+    let server = FakeServer::start(&cache, Duration::from_secs(20));
+    let stopped = cache.sccache(&["--stop-server"]);
+    let returned = Instant::now();
+    let times = server.end();
+    let stderr = String::from_utf8_lossy(&stopped.stderr);
+    assert!(times.released.is_none(), "the stop waited 20 s: {stderr}");
+    let took = returned - times.first.expect("the stop run found the server");
+    assert!(took <= Duration::from_secs(5), "{took:?}: {stderr}");
+    assert!(
+        stderr.contains("waiting for the old cache server to end"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("did not end in 4.5 s"), "{stderr}");
+}
+
+/// The open of the store of a sandbox waits on its pending log, a named pipe, until
+/// [`HeldOpen::release`]: the server opens the pipe to write, and that waits until the test
+/// opens it to read. The store must exist, and its server must not run.
+struct HeldOpen {
+    log: PathBuf,
+    held: PathBuf,
+    reader: Option<rustix::fd::OwnedFd>,
+}
+
+impl HeldOpen {
+    fn new(cache: &CppSandbox) -> HeldOpen {
+        let (log, held) = (
+            cache.store().join("pending.log"),
+            cache.store().join("held.pipe"),
+        );
+        std::fs::remove_file(&log).unwrap();
+        let made = Command::new("mkfifo").arg(&log).status().unwrap();
+        assert!(made.success(), "mkfifo {}", log.display());
+        std::fs::hard_link(&log, &held).unwrap();
+        HeldOpen {
+            log,
+            held,
+            reader: None,
+        }
+    }
+
+    /// The end of the wait: the path gets a usual file, and then the pipe gets a reader.
+    fn release(&mut self) -> std::io::Result<()> {
+        use rustix::fs::{Mode, OFlags};
+        if self.reader.is_some() {
+            return Ok(());
+        }
+        let file = self.log.with_extension("log.file");
+        std::fs::write(&file, b"")?;
+        std::fs::rename(&file, &self.log)?;
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK;
+        self.reader = Some(rustix::fs::open(&self.held, flags, Mode::empty())?);
+        Ok(())
+    }
+}
+
+/// A test that fails before the release must not leave its server in the open.
+impl Drop for HeldOpen {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
+
+/// Start the server of `cache` with `--start-server`, which does not wait for the open of the
+/// store, and wait until it listens.
+fn start_before_the_open(cache: &CppSandbox) {
+    let started = cache.sccache(&["--start-server"]);
+    let text = String::from_utf8_lossy(&started.stderr);
+    assert!(
+        started.status.success() || text.contains("Timed out"),
+        "{text}"
+    );
+    let socket = cache.server_socket();
+    poll(Duration::from_secs(120), "no server listens", || {
+        connects(&socket)
+    });
+}
+
+/// A project at `root` with the sources `a`, `b` and `c`.
+fn three_files(root: &Path) {
+    one_file(root, "a.c", A);
+    std::fs::write(root.join("src/b.c"), "int b(void) { return 2; }\n").unwrap();
+    std::fs::write(root.join("src/c.c"), "int c(void) { return 3; }\n").unwrap();
+}
+
+/// A build that starts the server has its first gets before the open of the store: on a quiet
+/// slicecache-a the open took 1.5 to 3.4 s, and such a build got 0 hits of 13 from a warm store
+/// when no get waited. A get waits for the open within a budget (`GET_BUDGET`, 3 s, in
+/// late_cache.rs), so an open of 1.5 s gives the build its hits.
+#[test]
+fn a_build_that_starts_with_the_server_gets_its_hits_from_an_open_of_1_5_s() {
+    let cache = CppSandbox::new();
+    let root = cache.path("proj");
+    three_files(&root);
+    cache.start_server();
+    for name in ["a", "b", "c"] {
+        timed_compile(&cache, &root, name);
+    }
+    cache.wait_for("puts", 3);
+    let stopped = cache.sccache(&["--stop-server"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    common::wait_for_unlock(&cache.store().join("daemon.lock")).unwrap();
+    let mut held = HeldOpen::new(&cache);
+    start_before_the_open(&cache);
+    let released = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        held.release().unwrap();
+        held
+    });
+    for name in ["a", "b", "c"] {
+        timed_compile(&cache, &root, name);
+    }
+    let _held = released.join().unwrap();
+    let stats = cache.wait_for("hits", 3);
+    assert_eq!(stats["misses"], 0, "{stats}");
+}
+
+/// The store can take much longer to open, for example after a kill on a busy disk (8 to 78 s
+/// were measured on slicecache-a). sccache answers a compile only after its put, so the put
+/// never waits for the open, and the gets of all compiles wait for it together for at most the
+/// budget (`GET_BUDGET`, 3 s, in late_cache.rs). Then each compile is a miss, and its put is not
+/// stored: both are counted when the store has opened.
+///
+/// Here the open waits until the test ends it, after the compiles. Before, each get waited 5 s
+/// for the open and each put up to 60 s. The records of the gets give their waits.
+#[test]
+fn a_slow_open_of_the_store_costs_the_compiles_at_most_the_budget_in_total() {
+    let mut cache = CppSandbox::new();
+    let timings = cache.path(TIMINGS);
+    cache.env("SLICECACHE_TIMINGS", &timings);
+    let root = cache.path("proj");
+    three_files(&root);
+    cache.start_server(); // it makes the store
+    let stopped = cache.sccache(&["--stop-server"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    common::wait_for_unlock(&cache.store().join("daemon.lock")).unwrap();
+    let mut held = HeldOpen::new(&cache);
+    start_before_the_open(&cache);
+    let start = Instant::now();
+    for name in ["a", "b", "c"] {
+        timed_compile(&cache, &root, name);
+    }
+    let took = start.elapsed();
+    held.release().unwrap();
+    // The open is held for all the compiles, so a put that waited for it would hold its compile
+    // until the test ends the open.
+    assert!(
+        took < Duration::from_secs(30),
+        "the compiles took {took:?}: a put waited"
+    );
+    let stats = cache.wait_for("lost_puts", 3);
+    assert_eq!(
+        (stats["misses"].as_u64(), stats["puts"].as_u64()),
+        (Some(3), Some(0)),
+        "{stats}"
+    );
+    // The server writes the records in the background.
+    poll(Duration::from_secs(60), "not 3 get records", || {
+        records(&timings, "get").len() >= 3
+    });
+    let gets = records(&timings, "get");
+    let waits: Vec<_> = gets
+        .iter()
+        .map(|get| Duration::from_micros(get["total_us"].as_u64().unwrap()))
+        .collect();
+    let total: Duration = waits.iter().sum();
+    // 3 s, plus 1 s for a loaded machine.
+    assert!(
+        total < Duration::from_secs(4),
+        "the gets waited {total:?} in total: {waits:?}; the compiles took {took:?}"
+    );
+    let long = waits.iter().filter(|wait| **wait > Duration::from_secs(1));
+    assert!(long.count() <= 1, "more than one get waited: {waits:?}");
 }
 
 #[test]
@@ -261,7 +559,7 @@ fn timed_compile(cache: &CppSandbox, root: &Path, name: &str) -> Duration {
 }
 
 #[test]
-fn a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time() {
+fn a_store_that_is_busy_at_the_start_does_not_hold_a_compile() {
     let cache = CppSandbox::new();
     let root = cache.path("proj");
     one_file(&root, "a.c", A);
@@ -269,7 +567,8 @@ fn a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time() {
     std::fs::write(root.join("src/c.c"), "int c(void) { return 3; }\n").unwrap();
     timed_compile(&cache, &root, "a");
     cache.wait_for("puts", 1);
-    assert!(cache.sccache(&["--stop-server"]).status.success());
+    let stopped = cache.sccache(&["--stop-server"]);
+    assert!(stopped.status.success(), "{stopped:?}");
     // The test takes the lock when the old server gives it back, and keeps it. Declared after
     // the sandbox, so that it ends first and teardown gets the lock.
     let held = std::fs::File::open(cache.store().join("daemon.lock")).unwrap();
@@ -277,8 +576,9 @@ fn a_store_that_is_busy_at_the_start_holds_a_compile_for_a_short_time() {
     // The time of a start on a busy machine is not the hold that the test measures.
     cache.start_server();
     let took = timed_compile(&cache, &root, "b");
-    // PATIENCE (5 s) in late_cache.rs, plus 10 s for a loaded machine.
-    assert!(took < Duration::from_secs(15), "the compile took {took:?}");
+    // The gets wait for the open at most 3 s in total (`GET_BUDGET` in late_cache.rs); 10 s
+    // for a loaded machine.
+    assert!(took < Duration::from_secs(10), "the compile took {took:?}");
     has_no_store(&cache, "another slicecache daemon uses the store folder");
 
     // When the lock is free, the server opens the store again: LATER_RETRIES (10 s) in
@@ -319,11 +619,29 @@ fn machine(ports: [u16; 2], own: usize) -> CppSandbox {
         .env("SLICECACHE_PEER_PORT", ports[own].to_string())
         // With a key, a server has no idle timeout, and a failed test would leave one for ever.
         .env("SCCACHE_IDLE_TIMEOUT", "60");
+    // The stage times of each request, and a server log with the time of each step of a
+    // compile (the get, the compile, the cache write), for the message of a failed test.
+    let (timings, log) = (cache.path(TIMINGS), cache.path(SERVER_LOG));
+    cache
+        .env("SLICECACHE_TIMINGS", timings)
+        .env("SCCACHE_LOG", "info,sccache=debug")
+        .env("SCCACHE_LOG_MILLIS", "1")
+        .env("SCCACHE_ERROR_LOG", log);
     one_file(&cache.path("proj"), "a.c", A);
     std::fs::write(cache.path("proj/src/b.c"), "int b(void) { return 2; }\n").unwrap();
     cache
 }
 
+/// The file of the stage times of a [`machine`] (`SLICECACHE_TIMINGS`).
+const TIMINGS: &str = "timings.jsonl";
+
+/// The log of the sccache server of a [`machine`].
+const SERVER_LOG: &str = "server.log";
+
+/// Only the get of a compile can wait for a paused peer: for at most the find deadline of that
+/// peer (`FIND_WAIT`). So the test measures the get, not the whole compile. The rest of the
+/// compile is local work, and in this sandbox the put waits for its sync (immediate mode): at
+/// load 99 to 130 the get took 0.28 to 0.39 s, and the sync of the put 0.8 to 3.6 s.
 #[test]
 fn a_paused_peer_holds_a_compile_for_a_short_time() {
     let ports = [common::free_port(), common::free_port()];
@@ -344,10 +662,33 @@ fn a_paused_peer_holds_a_compile_for_a_short_time() {
     let _paused = Paused::new(pid);
     // The count must not change while one is paused.
     let received = two.stats()["bytes_received"].clone();
+    let (timings, log) = (two.path(TIMINGS), two.path(SERVER_LOG));
+    let logged = file_len(&log);
     let took = timed_compile(&two, &two.path("proj"), "a");
-    // FIND_WAIT (1 s) in fetch.rs, plus 9 s for a loaded machine.
-    assert!(took < Duration::from_secs(10), "the compile took {took:?}");
     let stats = two.wait_for("misses", 1);
     let got = (&stats["hits"], &stats["bytes_received"]);
     assert_eq!(got, (&1.into(), &received), "{stats}");
+    // The record of the one miss. The server writes the records in the background.
+    let misses = || {
+        let gets = records(&timings, "get").into_iter();
+        gets.filter(|get| get["outcome"] == "miss")
+            .collect::<Vec<_>>()
+    };
+    poll(Duration::from_secs(60), "the miss has no record", || {
+        !misses().is_empty()
+    });
+    let [get] = &misses()[..] else {
+        panic!("not one miss: {:?}", misses());
+    };
+    let held = Duration::from_micros(get["total_us"].as_u64().unwrap());
+    let compile_log = || {
+        let text = std::fs::read(&log).unwrap_or_default();
+        String::from_utf8_lossy(text.get(logged..).unwrap_or_default()).into_owned()
+    };
+    // FIND_WAIT, plus 4 s for a loaded machine: the rest of the get is one lookup in the index.
+    assert!(
+        held < FIND_WAIT + Duration::from_secs(4),
+        "the get took {held:?} (the whole compile {took:?}): {get}\n{}",
+        compile_log()
+    );
 }

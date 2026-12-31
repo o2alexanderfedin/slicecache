@@ -151,17 +151,22 @@ fn fitting_packs(chunks_dir: &Path, room: u64) -> std::io::Result<usize> {
 }
 
 /// Collect until there is not much left to do. The copies of each round need about `room` bytes
-/// at most.
-fn rounds(store: &Store, how: &CollectOptions, room: u64, ended: &AtomicBool) -> Result<()> {
+/// at most. It gives the number of rounds.
+fn rounds(store: &Store, how: &CollectOptions, room: u64, ended: &AtomicBool) -> Result<usize> {
     let mut how = how.clone();
-    for _ in 0..MAX_ROUNDS {
+    for done in 1..=MAX_ROUNDS {
         let round = storage_engine::collect_until(store, &ListRefs, &how, ended);
         let round = round.map_err(unavailable)?;
         tracing::info!("a collection round: {round:?}");
         // A new name makes a round skip its deletes. A round that did nearly all that it may do
         // left work for the next one.
         if round.skipped == 0 && round.packs < (how.max_packs as u64).div_ceil(2) {
-            break;
+            return Ok(done);
+        }
+        // A round that copied nothing tells nothing about the room that the copies need. With
+        // no room, the next rounds would get the fewest packs, also for packs with only dead data.
+        if round.copied == 0 {
+            continue;
         }
         if let Some(copy) = round.copied.checked_div(round.packs) {
             // Most packs are smaller than the largest ones, and more of them is dead.
@@ -170,7 +175,7 @@ fn rounds(store: &Store, how: &CollectOptions, room: u64, ended: &AtomicBool) ->
             how.max_packs = fit.clamp(min_packs(room), ROUND_PACKS);
         }
     }
-    Ok(())
+    Ok(MAX_ROUNDS)
 }
 
 impl SliceCollection {
@@ -343,19 +348,32 @@ pub(crate) fn clean_up_after_a_kill(
     options: &Options,
     clock: &Arc<dyn Clock>,
 ) -> Result<()> {
+    let started = clock.now();
+    let took = || clock.now().saturating_sub(started);
     if !end_old_leases(chunks_dir)? {
         return Ok(()); // a collector also has a lease
     }
+    let leases = took();
     // The half collection can have a list of packs that it wants to remove. Until the list goes,
     // a store that opens does not see these packs, and entries look lost. A collector that takes
     // over drops the list. This one finds the lease of `waiting`, which is new, so it sleeps
     // before it looks at any data, and the sleep stops it.
     let waiting = open_slicefs(chunks_dir, options, clock)?;
+    let opened = took();
     let mut store = dir_store(chunks_dir).map_err(error)?;
     store.clock = Arc::new(SliceClock(clock.clone()));
     let mut store = SliceFs::prepare(store, options).map_err(error)?;
     end_old_collection(&mut store, &CollectOptions::default())?;
+    let ended = took();
     drop(waiting);
+    let all = took();
+    tracing::debug!(
+        "the clean-up after a kill took {all:?}: old leases {leases:?}, open {:?}, old \
+         collection {:?}, close {:?}",
+        opened.saturating_sub(leases),
+        ended.saturating_sub(opened),
+        all.saturating_sub(ended),
+    );
     Ok(())
 }
 
@@ -453,6 +471,30 @@ mod tests {
         };
         rounds(&store, &how, 0, &AtomicBool::new(false)).unwrap();
         assert!(before >= 30 && packs() < 4, "{before} {}", packs());
+    }
+
+    /// The disk is full, so there is no room for copies. The packs that have only dead data need
+    /// none, so the rounds stay as large as they can be: each round looks at the whole store.
+    #[test]
+    fn with_no_room_the_dead_packs_go_in_rounds_of_the_most_packs() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = |i: u8| {
+            let store = engine::dir_store(dir.path()).unwrap();
+            let store = SliceFs::new(store, Options::default()).unwrap();
+            store.put(&[i]).unwrap();
+            store.sync().unwrap();
+        };
+        (0..96).for_each(pack);
+        let store = engine::dir_store(dir.path()).unwrap();
+        let no_copies = CollectOptions {
+            dead_one_of: 0,
+            small_packs: usize::MAX,
+            max_packs: 48,
+            ..CollectOptions::default()
+        };
+        let rounds = rounds(&store, &no_copies, 0, &AtomicBool::new(false)).unwrap();
+        // 2 rounds of 48 packs, and one that finds no more.
+        assert_eq!(rounds, 3);
     }
 
     /// The disk gives an error that says nothing about the data.

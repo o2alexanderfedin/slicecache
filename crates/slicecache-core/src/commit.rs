@@ -141,6 +141,24 @@ impl IndexWrites {
     }
 }
 
+/// The number of lazy puts that have no index entry yet. It does not keep the store or the
+/// index, and it works while the engine drops: the end of the sccache server reads it when its
+/// time is over, to tell how many puts it drops.
+#[derive(Clone)]
+pub struct PendingPuts(Option<Arc<Lazy>>);
+
+impl PendingPuts {
+    /// A slot leaves the map only after its index entry is written, so a put in this count has
+    /// no index entry yet, or it got one a moment ago.
+    pub fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |lazy| lazy.slots().map.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// Where a lazy put comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -459,7 +477,12 @@ impl GroupCommit {
 
     /// The number of lazy puts that have no index entry yet.
     pub fn pending_len(&self) -> usize {
-        self.lazy.as_ref().map_or(0, |lazy| lazy.slots().map.len())
+        self.pending_puts().len()
+    }
+
+    /// A handle that gives [`pending_len`](Self::pending_len) also after this commit is gone.
+    pub fn pending_puts(&self) -> PendingPuts {
+        PendingPuts(self.lazy.clone())
     }
 
     /// The lost acknowledged client puts, one per key: the keys that the start found in the

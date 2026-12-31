@@ -160,6 +160,23 @@ When one of these differs, the machines get no hits from each other. They never 
 
 To share the cache, give the machines the same group key: see [Share the cache between machines](../README.md#share-the-cache-between-machines).
 
+### Slow or broken peers
+
+A peer can be slow, stop to answer, or fail. Each ask of a peer has a time limit. A peer that does not answer in that time is a timeout. A wrong answer, a closed connection or an error of the peer is another fault. A peer that failed again and again is not asked for some time (the breaker skips it). When a copy from a peer stops, the copy goes on with another peer that has the entry. When no peer can give the entry, the compile gets a miss and runs. A peer fault never gives a wrong object.
+
+`slicecache stats` and `sccache --show-stats` show the same peer counts, because the sccache server reads them from the counters that `slicecache stats` reads:
+
+| What happened | `slicecache stats` | `sccache --show-stats` |
+|---|---|---|
+| A peer did not answer an ask in time | `peer timeouts` | `Peer timeouts` |
+| A peer gave a wrong answer or an error, or its connection closed | `other peer faults` | `Other peer faults` |
+| A peer was not asked, because the breaker skips it | `peers skipped by breaker` | `Peers skipped by breaker` |
+| A copy went on with another peer after a peer failed | `switched to another peer` | `Switched to another peer` |
+
+"switched to another peer" counts each copy that goes on at once with another peer that has the entry, after the peer of the copy failed. The chunks that the copy has already stay, so the switch costs only the time limit of the peer that failed.
+
+`sccache --zero-stats` sets these lines of `sccache --show-stats` to zero; `slicecache stats` keeps counting from the start of the server. A cache that is not slicecache shows no peer lines.
+
 ## Direct mode
 
 In direct mode, a C/C++ hit skips the preprocessor, as in stock sccache and ccache. The cache keeps a second entry for each compile: the direct entry. Its key comes from the source file, the flags and the compiler. It names the headers that the compile read, with their hashes, and the result entry. When the source and these headers did not change, the compile gets the result entry with no preprocessor run.
@@ -299,13 +316,13 @@ A fault of slicecache does not stop a build. The compile is a miss, and the obje
 With the launcher:
 
 - **Stopped.** With no server, or when the server stops in the middle of a build, the compile runs locally. sccache then prints a warning with the words `compiling locally`. The next compile starts a new server.
-- **No store.** A store that another process has, or that cannot open, gives no cache. While the server runs, the line `Cache location` of `sccache --show-stats` says why (`slicecache: none, because ...`). The server tries again every 10 seconds.
-- **Slow.** A store that is busy when the server starts holds a compile for about 5 seconds. A peer that does not answer costs at most 1 second when slicecache asks for an entry, or 30 seconds during a copy. Then that peer is not asked for 30 seconds. sccache waits at most 60 seconds for a cache read (`SCCACHE_CACHE_READ_TIMEOUT_SECS`).
+- **No store.** A store that another process has, or that cannot open, gives no cache. While the server runs, the line `Cache location` of `sccache --show-stats` says why (`slicecache: none, because ...`). The server tries again every 10 seconds, and every 0.25 seconds while another process has the store, so it takes the store as soon as it is free.
+- **Slow.** Until the server has opened the store (on a busy disk this can take many seconds), the gets of the compiles wait for the open, but all of them together for at most 3 seconds after each server start. So a short open still gives hits, and a long one costs at most 3 seconds. After that, each compile is a miss until the open ends. A put never waits, so its entry is not stored: `lost puts` counts these entries, and sccache counts them as cache write errors. A peer that does not answer costs at most 1 second when slicecache asks for an entry, and at most 10 seconds for each batch of chunks during a copy (less for a peer that answered fast before). After 3 faults in a row that peer is skipped for 30 seconds. Each fault after a skip doubles that time, up to 10 minutes. No request waits more than 30 seconds for peers in total. See [Slow or broken peers](#slow-or-broken-peers). sccache waits at most 60 seconds for a cache read (`SCCACHE_CACHE_READ_TIMEOUT_SECS`).
 - **Full.** When the store has no space for an entry, the entry is not stored. `slicecache stats` counts it as "not stored (full)".
 
 With ccache, when the server stops, is slow or cannot use the store, the helper answers ccache before the 10 seconds that ccache waits (its `data-timeout`). So such a fault makes a compile wait less than 10 seconds. The error answer makes the compile a miss. ccache then counts `remote_storage_error` in `ccache --print-stats`, and does not use slicecache for the rest of that compile. The tests check that `remote_storage_timeout` stays 0 in these cases. For a helper that does not start, see [Limits](#limits).
 
 - **Stopped.** When the server stops, the helper starts it again for the next request. When the helper stops, ccache starts a new one.
 - **No store.** A server that cannot use the store gives no answer to the helper. The helper then answers with an error in at most 5 seconds. When that server ran already before the request, the helper then answers each request with an error at once for the next 30 seconds.
-- **Slow.** The helper waits at most 5 seconds for an answer to a get, and 8 seconds for a put. Then it answers with an error. For the next 2 seconds, it answers each request with an error at once.
+- **Slow.** The helper waits at most 5 seconds for an answer to a get, and 8 seconds for a put, also while the server still opens the store. Then it answers with an error. For the next 2 seconds, it answers each request with an error at once.
 - **Full.** An entry that does not fit is not stored, and ccache counts no error. `slicecache stats` counts it as "not stored (full)". The next compile of the same file is a miss.

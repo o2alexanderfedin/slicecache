@@ -25,12 +25,12 @@ use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use sccache::cache::{
     Cache as Lookup, CacheMode, CacheRead, CacheStorage, CacheWrite, DirectOutcome, DirectStats,
-    PreprocessorCacheStorage,
+    PeerStats, PreprocessorCacheStorage,
 };
 use sccache::config::PreprocessorCacheModeConfig;
 use sccache::lru_disk_cache::ReadSeek;
 use sccache::{FileDigests, PreprocessorCacheEntry, SearchListMemo};
-use slicecache_api::{Cache, EntryKey, Error, Namespace, Result};
+use slicecache_api::{Cache, EntryKey, Error, Namespace, PeerCounters, Result};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -332,10 +332,25 @@ pub struct SccacheStorage {
     removed: Removed,
     /// The memos of direct mode that the fork gets.
     memos: DirectMemos,
+    /// The peer counts of the engine: `slicecache stats` reads the same handle.
+    peers: PeerCounters,
+    /// Runs at the drop. See [`at_end`](Self::at_end).
+    at_end: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+/// The last user has gone: `at_end` runs.
+impl Drop for SccacheStorage {
+    fn drop(&mut self) {
+        if let Some(at_end) = self.at_end.take() {
+            at_end();
+        }
+    }
 }
 
 impl SccacheStorage {
     /// It starts the writer task of the direct entries, so call it inside a tokio runtime.
+    // The composition root gives each part by name; a struct of them would only move the list.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cache: Arc<dyn Cache>,
         location: Location,
@@ -344,6 +359,7 @@ impl SccacheStorage {
         direct: DirectMode,
         counters: DirectCounters,
         memos: DirectMemos,
+        peers: PeerCounters,
     ) -> Self {
         let (writer, queue) = mpsc::unbounded_channel();
         let queued = Arc::new(AtomicUsize::new(0));
@@ -367,7 +383,21 @@ impl SccacheStorage {
             queued,
             removed,
             memos,
+            peers,
+            at_end: None,
         }
+    }
+
+    /// Run `at_end` when this storage drops. The sccache server drops it when it ends: in the
+    /// drop of its last service, which drops the storage before the count that the server waits
+    /// for. So the server does not drop its runtime until `at_end` returns, and the tasks of the
+    /// runtime still run meanwhile. The cache inside drops later: the writer task of the direct
+    /// entries keeps it, and can end after the server has begun to drop its runtime. When the
+    /// server ends after its 10 s wait for its clients instead, a client still has the storage,
+    /// and `at_end` runs only with the runtime's drop.
+    pub fn at_end(mut self, at_end: impl FnOnce() + Send + Sync + 'static) -> Self {
+        self.at_end = Some(Box::new(at_end));
+        self
     }
 
     /// All bytes of an entry. They are read before sccache writes its first output file, because
@@ -568,6 +598,18 @@ impl CacheStorage for SccacheStorage {
 
     fn basedirs(&self) -> &[Vec<u8>] {
         &self.basedirs
+    }
+
+    /// The counts of the handle that the engine adds to, so `sccache --show-stats` and
+    /// `slicecache stats` show the same peer faults.
+    fn peer_stats(&self) -> Option<PeerStats> {
+        let peers = &self.peers;
+        Some(PeerStats {
+            timeouts: peers.timeouts(),
+            faults: peers.faults(),
+            skipped: peers.skipped(),
+            switches: peers.switches(),
+        })
     }
 }
 
@@ -823,6 +865,7 @@ mod tests {
                 file_digests,
                 search_lists,
             },
+            PeerCounters::default(),
         );
         (storage, counters)
     }
@@ -1332,6 +1375,7 @@ mod tests {
                     file_digests: Arc::new(FileDigests::new(10, Arc::new(StoppedClock))),
                     search_lists: Arc::new(SearchListMemo::new(10)),
                 },
+                PeerCounters::default(),
             );
             storage.preprocessor_cache_mode_config()
         };
@@ -1340,6 +1384,42 @@ mod tests {
         assert!(!config(true, false).verify);
         let off = config(false, true);
         assert!(!off.use_preprocessor_cache_mode && !off.verify);
+    }
+
+    /// The storage reads the peer counts from the handle that the engine adds to (a clone).
+    #[tokio::test]
+    async fn peer_stats_read_the_shared_counters() {
+        let fake = Fake::open();
+        let peers = PeerCounters::default();
+        let storage = SccacheStorage::new(
+            fake.clone(),
+            Box::new(String::new),
+            Vec::new(),
+            CacheMode::ReadWrite,
+            DirectMode {
+                on: false,
+                verify: false,
+            },
+            DirectCounters::default(),
+            DirectMemos {
+                file_digests: Arc::new(FileDigests::new(10, Arc::new(StoppedClock))),
+                search_lists: Arc::new(SearchListMemo::new(10)),
+            },
+            peers.clone(),
+        );
+        let engine = peers.clone();
+        engine.add_timeout();
+        engine.add_timeout();
+        engine.add_skipped();
+        assert_eq!(
+            CacheStorage::peer_stats(&storage),
+            Some(PeerStats {
+                timeouts: 2,
+                faults: 0,
+                skipped: 1,
+                switches: 0,
+            })
+        );
     }
 
     /// Verify mode: each check adds 1 to the checks, and a mismatch adds 1 to the mismatches

@@ -9,11 +9,11 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::FutureExt;
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, Either, select};
 use rustix::process::{Resource, getrlimit, setrlimit};
 use slicecache_api::{
-    ChunkId, Clock, Discovery, EntryKey, Frontend, Offer, PeerId, PeerLookup, PeerService, Timings,
-    Transport,
+    ChunkId, Clock, Discovery, EntryKey, Frontend, Offer, PeerCounters, PeerId, PeerLookup,
+    PeerService, Timings, Transport,
 };
 use slicecache_core::{
     AskAllPeers, Chunkers, Engine, Limits, LruLimit, MemTransport, Parts, SystemClock,
@@ -38,6 +38,11 @@ const COMMIT_WAIT: Duration = Duration::from_millis(10);
 /// The time that open requests have to end after a signal. A client that stalls must not hold
 /// up the stop.
 const STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// The time that the end of a daemon or of an sccache server gives the network to tell the peers
+/// that this machine stops, and to close the connections ([`Node::stop`]). It takes about a
+/// millisecond on a LAN, and a peer that does not answer costs 200 ms.
+pub const NETWORK_STOP_WAIT: Duration = Duration::from_millis(500);
 
 /// The cache gets smaller when the disk has less free space than this, or than a tenth of its
 /// size. A collection also needs some of it for copies.
@@ -92,16 +97,24 @@ pub fn raise_open_files() {
     }
 }
 
-/// Make the engine on an open store folder. Call it inside a tokio runtime. `timings` takes
-/// the stage record of each request (see [`timings`]).
+/// An open of the store that takes longer says so in the log, with the time of each part.
+const SLOW_OPEN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Make the engine on an open store folder, and the node of the network when the settings have
+/// one and it starts. Call it inside a tokio runtime. `timings` takes the stage record of each
+/// request (see [`timings`]). The engine counts peer faults in `peer_counters`. At the end, stop
+/// the node before the engine ([`stop_network`]).
 pub fn engine(
     folder: &StoreFolder,
     config: &Config,
     clock: Arc<SystemClock>,
     timings: Option<Arc<dyn Timings>>,
-) -> Result<Arc<Engine>> {
+    peer_counters: PeerCounters,
+) -> Result<(Arc<Engine>, Option<Arc<Node>>)> {
+    let started = std::time::Instant::now();
     let store = SliceStore::open(folder, clock.clone())
         .with_context(|| format!("open the store {}", folder.chunks_dir().display()))?;
+    let store_took = started.elapsed();
     let index = RedbIndex::open(&folder.index_path()).with_context(|| {
         let path = folder.index_path();
         format!(
@@ -109,10 +122,23 @@ pub fn engine(
             path.display()
         )
     })?;
+    let index_took = started.elapsed() - store_took;
     let pending_log = FilePendingLog::open(&folder.pending_log_path()).with_context(|| {
         let path = folder.pending_log_path();
         format!("open the pending log {}", path.display())
     })?;
+    let took = started.elapsed();
+    let repaired = if index.repaired() {
+        ", repaired because it was not closed cleanly"
+    } else {
+        ""
+    };
+    let parts = format!("chunks {store_took:?}, index {index_took:?}{repaired}");
+    if index.repaired() || took > SLOW_OPEN {
+        tracing::info!("the store opened in {took:?} ({parts})");
+    } else {
+        tracing::debug!("the store opened in {took:?} ({parts})");
+    }
     let network = config.network.as_ref();
     let node = network.and_then(|network| match node(folder, network, clock.clone()) {
         Ok(node) => Some(Arc::new(node)),
@@ -143,6 +169,7 @@ pub fn engine(
         })),
         timings,
         pending_log: Arc::new(pending_log),
+        peer_counters,
     };
     let limits = Limits {
         max_entry_bytes: config.max_entry_bytes,
@@ -152,14 +179,24 @@ pub fn engine(
     let engine = Engine::start(parts, limits);
     let service: Arc<dyn PeerService> = engine.clone();
     local.serve(Arc::downgrade(&service));
-    if let (Some(node), Some(network)) = (node, network) {
+    if let (Some(node), Some(network)) = (&node, network) {
         // The node keeps only a Weak. The engine owns `local` as its peers part, so the Weak
         // lives as long as the engine.
         let service: Arc<dyn PeerService> = local;
         node.serve(Arc::downgrade(&service));
-        node.discover(discoveries(&node, network));
+        node.discover(discoveries(node, network));
     }
-    Ok(engine)
+    Ok((engine, node))
+}
+
+/// Tell the peers that this machine stops, and close the connections, for at most
+/// [`NETWORK_STOP_WAIT`]. Without it a peer does not see the end of this process before the
+/// QUIC idle time, and asks it until then. See [`Node::stop`].
+pub async fn stop_network(node: &Node, clock: &dyn Clock) {
+    let stopped = node.stop();
+    if let Either::Right(_) = select(stopped, clock.sleep(NETWORK_STOP_WAIT)).await {
+        tracing::warn!("the network did not stop in {NETWORK_STOP_WAIT:?}");
+    }
 }
 
 /// Keeps the entries of [`DIRECT_NAMESPACE`] on this machine (D-23): a local miss of one asks
@@ -269,7 +306,9 @@ fn discoveries(node: &Node, network: &Network) -> Vec<Arc<dyn Discovery>> {
 async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
     let clock = Arc::new(SystemClock::default());
     let timings = config.timings.as_deref().and_then(timings);
-    let engine = engine(folder, config, clock.clone(), timings)?;
+    // One handle for the process; only the engine reads it here.
+    let peer_counters = PeerCounters::default();
+    let (engine, node) = engine(folder, config, clock.clone(), timings, peer_counters)?;
 
     let frontend = HttpFrontend::bind(&config.socket)?;
     let crsh_path = config::crsh_socket(&config.store);
@@ -312,6 +351,10 @@ async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
             Ok(())
         }
     };
+    // First, so that the peers stop asking this machine at once.
+    if let Some(node) = &node {
+        stop_network(node, &*clock).await;
+    }
     // It removes the socket when it ends.
     ccache.abort();
     let _ = ccache.await;
@@ -394,6 +437,47 @@ mod tests {
         assert_eq!((offer.len, offer.chunks), (5, vec![ChunkId([7; 33])]));
         let chunks = local.chunks(&[ChunkId([7; 33])], 1 << 20).await.unwrap();
         assert_eq!(chunks, vec![Bytes::from_static(b"bytes")]);
+    }
+
+    /// Fails when a get of a direct key asks a peer. [`engine`] makes its transport from the
+    /// network config (libp2p) and its store from a folder, so this test makes the same peers
+    /// part, [`LocalDirect`] around [`AskAllPeers`], with in-memory parts and a peer that
+    /// offers every key.
+    #[tokio::test]
+    async fn a_direct_miss_sends_no_find_to_a_peer() {
+        use slicecache_api::Cache;
+        use slicecache_core::{
+            Durability, FixedChunker, MemIndex, MemPendingLog, MemStore, VirtualClock,
+        };
+        let transport = Arc::new(MemTransport::default());
+        transport.connect(PeerId("a".into()), Arc::new(OffersAll));
+        let peers = LocalDirect::new(Arc::new(AskAllPeers(transport.clone())));
+        let parts = Parts {
+            store: Arc::new(MemStore::default()),
+            index: Arc::new(MemIndex::default()),
+            chunkers: Chunkers {
+                default: Arc::new(FixedChunker(8192)),
+                by_namespace: HashMap::new(),
+            },
+            peers: Arc::new(peers),
+            transport: transport.clone(),
+            clock: VirtualClock::new(),
+            eviction: None,
+            timings: None,
+            pending_log: Arc::new(MemPendingLog::default()),
+            peer_counters: PeerCounters::default(),
+        };
+        let limits = Limits {
+            max_entry_bytes: u64::MAX,
+            commit_wait: Duration::ZERO,
+            durability: Durability::Immediate,
+        };
+        let engine = Engine::start(parts, limits);
+        assert!(engine.get(&key(DIRECT_NAMESPACE)).await.is_none());
+        assert_eq!(transport.finds(), 0, "a direct miss asked a peer");
+        // A key of another namespace asks the peer. Its chunk is wrong, so it is a miss too.
+        assert!(engine.get(&key("sccache")).await.is_none());
+        assert_eq!(transport.finds(), 1);
     }
 
     /// Fails when the wrapper keeps the engine alive or panics on a Weak that does not

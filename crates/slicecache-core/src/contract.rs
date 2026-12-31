@@ -46,6 +46,8 @@ pub fn check_chunk_store(store: &dyn ChunkStore, chunker: Arc<dyn Chunker>) {
     let end = read_at(&mut *reader, len, 1);
     assert!(end.is_empty(), "a read at the end gives nothing");
 
+    check_known_chunks(store, chunker.clone(), &blob, &bytes);
+
     let empty = put(store, chunker, b"");
     assert_eq!(empty.len, 0, "the length of an empty blob");
     store.sync().expect("a sync");
@@ -57,6 +59,60 @@ pub fn check_chunk_store(store: &dyn ChunkStore, chunker: Arc<dyn Chunker>) {
     unknown.0[32] ^= 1;
     let missing = store.open(&unknown).err();
     assert_eq!(missing, Some(Error::Missing), "an unknown root");
+}
+
+/// Check `local_len` and `push_known` with the chunks of `blob`, which has `bytes` and is synced.
+fn check_known_chunks(
+    store: &dyn ChunkStore,
+    chunker: Arc<dyn Chunker>,
+    blob: &Blob,
+    bytes: &[u8],
+) {
+    let ids = store.chunks(&blob.root).expect("the chunks");
+    let mut writer = store.begin(chunker.clone()).expect("a writer");
+    let mut lens = Vec::new();
+    for id in &ids {
+        let len = store.read_chunk(id).expect("a chunk").len() as u64;
+        let found = writer.local_len(id).expect("a look for a chunk");
+        assert_eq!(found, Some(len), "the length of a chunk that is here");
+        lens.push(len);
+    }
+    let mut unknown = ids[0];
+    unknown.0[32] ^= 1;
+    let found = writer.local_len(&unknown).expect("a look for a chunk");
+    assert_eq!(found, None, "a chunk that is in no blob");
+
+    for (id, len) in ids.iter().zip(&lens) {
+        writer
+            .push_known(id, *len)
+            .expect("a link of a chunk that is here");
+    }
+    let linked = writer.finish().expect("a blob of linked chunks");
+    assert_eq!(linked.len, blob.len, "the length of the linked blob");
+    let read = read_at(&mut *open(store, &linked.root), 0, bytes.len());
+    assert!(
+        read == bytes,
+        "the linked blob has the bytes of the first one"
+    );
+
+    // Bytes that were written before a link keep their place, as before a pushed chunk.
+    let head = noise(chunker.max_len() + 5);
+    let mut writer = store.begin(chunker).expect("a writer");
+    writer.write(&head).expect("a write");
+    for (id, len) in ids.iter().zip(&lens).take(2) {
+        writer
+            .push_known(id, *len)
+            .expect("a link of a chunk that is here");
+    }
+    let mixed = writer.finish().expect("a blob");
+    let expected = [&head[..], &bytes[..(lens[0] + lens[1]) as usize]].concat();
+    assert_eq!(
+        mixed.len,
+        expected.len() as u64,
+        "the length of the mixed blob"
+    );
+    let read = read_at(&mut *open(store, &mixed.root), 0, expected.len());
+    assert!(read == expected, "the written bytes come first");
 }
 
 /// Check the way of a blob from one new store to another one with the same hash.
@@ -206,6 +262,13 @@ pub fn check_action_cache(index: &dyn ActionCache) {
     let removed = [(c.clone(), entry(1)), (d.clone(), entry(9))];
     index.remove_many(&removed).expect("a remove");
     assert_eq!(held(), [(d, entry(2)), (e, entry(4))], "only equal ones go");
+
+    let did_not_end = || index.collection_did_not_end().expect("the note");
+    assert!(!did_not_end(), "no note");
+    index.note_collection(true).expect("a note");
+    assert!(did_not_end(), "a collection began");
+    index.note_collection(false).expect("a note");
+    assert!(!did_not_end(), "the collection came to its end");
 }
 
 /// Notes the length of each window and the cut in it.

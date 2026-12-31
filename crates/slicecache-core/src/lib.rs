@@ -9,16 +9,18 @@ pub mod contract;
 mod engine;
 mod evict;
 mod fetch;
+mod health;
 mod mem;
 mod peers;
 mod room;
 mod virtual_clock;
 
 pub use clock::SystemClock;
-pub use commit::GroupCommit;
+pub use commit::{GroupCommit, PendingPuts};
 pub use engine::{Chunkers, Durability, Engine, Limits, Parts};
 pub use evict::{BLIND_FOR, CHECK_EVERY, KEEP_FOR, LruLimit, SizeLimit};
-pub use fetch::{COPY_WAIT, FIND_WAIT, REST};
+pub use fetch::{COPY_WAIT, FETCH_CEILING, FIND_WAIT, REST};
+pub use health::{FETCH_FLOOR, FIND_FLOOR, REST_CAP};
 pub use mem::{
     FixedChunker, MemClient, MemDiscovery, MemFrontend, MemIndex, MemPendingLog, MemStore,
     MemTimings, MemTransport,

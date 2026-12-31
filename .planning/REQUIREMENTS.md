@@ -20,7 +20,7 @@
 ### Lazy durability (DUR)
 
 - [x] **DUR-01**: A put answers the compiler before the disk sync. The sync runs later in a batch, and a read of the new entry works before the sync ends
-- [x] **DUR-02**: A graceful daemon stop (or restart) syncs every acknowledged put first, so CORE-05 holds for a restart
+- [x] **DUR-02**: A graceful daemon stop (or restart) syncs every acknowledged put first, so CORE-05 holds for a restart. (Phase 14 decision: the sccache server ends at most 2 s after a stop, so `sccache --stop-server` can lose lazy puts; each loss is only a miss. See docs/durability.md.)
 - [x] **DUR-03**: After SIGKILL, an acknowledged put can be lost only as a whole index entry, which is then a miss. No wrong or partial bytes are ever served: a get gives the bytes of an acknowledged put of that key, or a miss. The daemon counts such losses, and the docs state the rule (owner decision 2026-12-25: relax CORE-05 for the index under SIGKILL)
 - [x] **DUR-04**: The sync mode is configurable. The default is `lazy` on every OS (owner decision 2026-12-27). The measured sync times (macOS `F_FULLFSYNC`, Linux `fsync`) are the reason, and the docs give them
 
@@ -37,9 +37,9 @@
 
 ### Peer path (PEER)
 
-- [ ] **PEER-01**: A peer hit is served to the compiler before the local commit and sync end
-- [ ] **PEER-02**: A fetched chunk that is already in the store is not written again, and a fetched chunk is checked by hash one time only
-- [ ] **PEER-03**: A slow or frozen peer has a deadline and a circuit breaker, so it cannot add more than the deadline to any build step (closes RES-02)
+- [x] **PEER-01**: A peer hit is served to the compiler before the local commit and sync end
+- [x] **PEER-02**: A fetched chunk that is already in the store is not written again, and a fetched chunk is checked by hash one time only
+- [x] **PEER-03**: A slow or frozen peer has a deadline and a circuit breaker, so it cannot add more than the deadline to any build step (closes RES-02)
 - [ ] **PEER-04**: After DIR-05 shows zero mismatches, direct-mode manifests are shared with peers (get-only from peers, merged on receive). A peer's manifest can at worst cause a miss or a verified preprocess, never a wrong object
 
 ### Rust (RUST)
@@ -92,9 +92,9 @@
 | DIR-06 | Phase 13 | Complete |
 | DIR-07 | Phase 13 | Complete |
 | DIR-08 | Phase 16 | Pending |
-| PEER-01 | Phase 14 | Pending |
-| PEER-02 | Phase 14 | Pending |
-| PEER-03 | Phase 14 | Pending |
+| PEER-01 | Phase 14 | Complete |
+| PEER-02 | Phase 14 | Complete |
+| PEER-03 | Phase 14 | Complete |
 | PEER-04 | Phase 17 | Pending |
 | RUST-01 | Phase 15 | Pending |
 | RUST-02 | Phase 15 | Pending |
