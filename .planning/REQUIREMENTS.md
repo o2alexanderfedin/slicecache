@@ -45,9 +45,10 @@
 ### Rust (RUST)
 
 - [x] **RUST-01**: Rust input digests are cached by file identity (size, mtime, inode) with the racy-timestamp rule, if MEAS-04 shows hashing as a real cost
-- [ ] **RUST-02**: The Rust cold-build overhead over no cache (+26% CPU on 41 small crates) is measured on SliceFS and reduced where a stage shows a cause
+- [x] **RUST-02**: The Rust cold-build overhead over no cache (+26% CPU on 41 small crates) is measured on SliceFS and reduced where a stage shows a cause
   - Note (Phase 15): the 41-crate workspace no longer exists (.planning/research/ARCHITECTURE.md, section 3.6); the overhead was measured on SliceFS (docs/measurements/profile.md, RUST-02).
   - Note (Phase 15 gap closure): after the jobserver fix of the fork, the new pair (docs/measurements/profile/slicefs-15b.jsonl) gives J = 2.68 and G wall +14.5%; not met: condition 2 (cache write shows a cause) and condition 3 (G wall rest +8.08%) fail (docs/measurements/profile.md, RUST-02 after the jobserver fix).
+  - Note (Phase 15 gap closure round 2): with the jobserver of cargo for the rustc of the server, 2 pairs (docs/measurements/profile/slicefs-15c.jsonl) give J = 3.05 and 3.06 and G wall rest +3.5%; met: conditions 1, 2 and 3 hold (docs/measurements/profile.md, RUST-02 with the jobserver of cargo).
 
 ### Cold build (COLD)
 
@@ -99,7 +100,7 @@
 | PEER-03 | Phase 14 | Complete |
 | PEER-04 | Phase 17 | Pending |
 | RUST-01 | Phase 15 | Complete |
-| RUST-02 | Phase 15 | Pending |
+| RUST-02 | Phase 15 | Complete |
 | COLD-01 | Phase 15 | Complete |
 | COLD-02 | Phase 15 | Complete |
 

@@ -508,6 +508,94 @@ The edit loop is reported, not rated: it shows the cost of the one-job rule when
 
 RUST-02 stays Pending: condition 1 holds, so the jobserver fix holds, and two conditions fail as remaining gaps. Condition 2: cache write (the `store_write`, `sync` and `index` regions, 44.33 s, 2.13% of the cold CPU; put write alone 1.96%) shows a cause, and the gap-closure rules name no change for it. Condition 3: G wall rest of +8.08% (46.75 s of 578.82 s) is the wall cost of the one-job rule, and the fallback design of the rules applies: a share of cargo's jobserver for each rustc of the server, by (a) SCM_RIGHTS over the Unix socket or (b) a token proxy in the client. No fix is made in this gap closure, and the dep-info run stays reported only (RUST-03 deferred).
 
+The rows with the jobserver of cargo (gap closure round 2): see [RUST-02 with the jobserver of cargo](#rust-02-with-the-jobserver-of-cargo).
+
+### RUST-02 with the jobserver of cargo
+
+Two pairs ran on 2026-12-31 (pair 1 from 17:45Z to 18:03Z, no cache first; pair 2 from 18:17Z to 18:36Z, slicecache first) and the edit loop from 18:04Z to 18:17Z: SliceFS `v2.8.2`, `cargo build --locked --workspace --all-targets`, Rust 1.100.1, 4 jobs at nice 15, slicecache 0.7.0 at `a80da4b` with the fork at `0fcace0` and lazy puts; the rows are in [profile/slicefs-15c.jsonl](profile/slicefs-15c.jsonl) and [profile/slicefs-15c-edit.jsonl](profile/slicefs-15c-edit.jsonl).
+
+| Pair | Arm | Wall s | CPU s | CPU s per wall s | Build other s | Client s | Server own s | Compiler s | Load before / after | Mean load | Pair load difference | Valid | Median put sync ms | Busy samples |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 (ba) | no cache (first) | 488.47 | 1,778.79 | 3.64 | 29.66 | 1,749.13 (the rustc runs) | – | – | 85.15 / 113.01 | 99.08 | 6.02 | yes | – | – |
+| 1 (ba) | slicecache cold | 565.52 | 2,031.19 | 3.59 | 32.64 | 34.98 | 95.49 | 1,868.08 | 107.00 / 79.13 | 93.06 | 6.02 | yes | 0.26 | 11,593 |
+| 2 (ab) | slicecache cold (first) | 557.56 | 2,013.25 | 3.61 | 33.63 | 34.17 | 95.00 | 1,850.45 | 69.57 / 79.32 | 74.44 | 0.34 | yes | 0.25 | 12,428 |
+| 2 (ab) | no cache | 524.73 | 1,781.32 | 3.39 | 30.30 | 1,751.02 (the rustc runs) | – | – | 73.71 / 74.49 | 74.10 | 0.34 | yes | – | – |
+
+```text
+pair 1 ORDER=ba: G cpu +14.2% (repeats), G wall +15.8% (repeats), G wall rest +8.1% (cannot tell)
+pair 2 ORDER=ab: G cpu +13.0% (repeats), G wall +6.3% (cannot tell), G wall rest -1.0% (noise)
+combined (2 usable, mean): G wall rest +3.5% (noise)
+verdict: condition 3 holds
+next: stop
+```
+
+Against round 1, the no-cache arm took 488.47 s and 524.73 s with 1,778.79 s and 1,781.32 s of CPU (578.82 s and 1,828.30 s before) and the cold arm 565.52 s and 557.56 s with 2,031.19 s and 2,013.25 s (662.63 s and 2,082.16 s); the cold arm now uses 3.59 and 3.61 CPU s per wall s against 3.14, and the no-cache arm 3.64 and 3.39 against 3.16.
+
+Condition 1 holds: J = (1,868.08 − 104.42 − 40.17) / 565.52 = 3.05 in pair 1 and (1,850.45 − 107.07 − 39.35) / 557.56 = 3.06 in pair 2, both at most 4.2 (round 1 had 2.68 with one job for each rustc of the server).
+
+| Part of the extra CPU (subtraction only) | Pair 1 CPU s | Pair 1 share of the cold CPU | Pair 2 CPU s | Pair 2 share of the cold CPU |
+|---|---|---|---|---|
+| Total difference | 252.40 (2,031.19 − 1,778.79) | 12.43% | 231.93 (2,013.25 − 1,781.32) | 11.52% |
+| Server own CPU | 95.49 | 4.70% | 95.00 | 4.72% |
+| Extra rustc CPU (compiler − no-cache client) | 118.95 (1,868.08 − 1,749.13) | 5.86% | 99.43 (1,850.45 − 1,751.02) | 4.94% |
+| – of it dep-info runs (estimate, by elapsed sum) | 85.90 | 4.23% | 72.71 | 3.61% |
+| – of it file-names runs (estimate, by elapsed sum) | 33.05 | 1.63% | 26.72 | 1.33% |
+| Client CPU of the cold arm | 34.98 | 1.72% | 34.17 | 1.70% |
+| Build other difference | 2.98 (32.64 − 29.66) | 0.15% | 3.33 (33.63 − 30.30) | 0.17% |
+
+Stages that only slicecache has, as the mean of the 2 pairs (limits: estimated CPU at least 2% of the CPU of the cold row, or elapsed sum / 4 at least 5% of its wall; both samples have at least 4,000 busy samples, so the server regions are rated):
+
+| Stage | n | Elapsed sum s | Mean ms | p90 ms | Estimated CPU s | Share of the cold CPU | Elapsed sum / 4, share of the cold wall | Shows a cause |
+|---|---|---|---|---|---|---|---|---|
+| Dep-info run | 496 | 105.74 | 213.2 | 346.8 | 79.31 | 3.92% | 4.71% | yes (reported only) |
+| File-names run | 496 | 39.76 | 80.2 | 88.6 | 29.88 | 1.48% | 1.77% | no |
+| Extern hashing | 496 | 12.15 | 24.5 | 53.1 | 1.97 | 0.10% | 0.54% | no |
+| Source hashing | 496 | 0.71 | 1.4 | 2.4 | 0.11 | 0.01% | 0.03% | no |
+| Server own: `key` region | 3,818 and 3,932 samples | – | – | – | 30.75 | 1.52% | – | no |
+| Server own: `other` region | 4,023 and 4,711 samples | – | – | – | 34.57 | 1.71% | – | no |
+| Server own: `extract` region | 0 and 0 samples | – | – | – | 0.00 | 0.00% | – | no |
+| Compile | 565 | 1,897.90 | 3,359.1 | 6,646.0 | – | – | – | not rated |
+| Key | 567 | 117.24 | 206.8 | 307.5 | – | – | – | not rated |
+
+The hashing CPU comes from the BLAKE3 `check` samples of the `key` region (297 of 11,593 and 226 of 12,428 busy samples, times the server own CPU: 2.45 s and 1.73 s), split by elapsed sum, as in round 1.
+
+Condition 2 holds: no rated stage shows a cause, and the dep-info run (79.31 s, 3.92% of the cold CPU) is reported only.
+
+| SliceFS store work (reported only) | n | Elapsed sum s | Mean ms | p90 ms | Estimated CPU s | Share of the cold CPU | Elapsed sum / 4, share of the cold wall | Passes the limits |
+|---|---|---|---|---|---|---|---|---|
+| Cache write | 565 | 34.19 | 60.5 | 146.0 | 29.92 | 1.48% | 1.52% | no |
+| Put write | 565 | 30.02 | 53.1 | 129.9 | 26.76 | 1.32% | 1.34% | no |
+| Put sync | 565 | 0.52 | 0.9 | 1.3 | 2.69 | 0.13% | 0.02% | no |
+| Server own: `store_write` region | 3,370 and 3,370 samples | – | – | – | 26.76 | 1.32% | – | no |
+| Server own: `sync` region | 327 and 351 samples | – | – | – | 2.69 | 0.13% | – | no |
+| Server own: `index` region | 55 and 64 samples | – | – | – | 0.47 | 0.02% | – | no |
+
+No store work row passes the limits (1,995 and 2,031 of the 3,370 `store_write` samples were zstd frames), so this round names no lever on the slicecache side.
+
+| Wall rule on the rest | Pair 1 (ba) | Pair 2 (ab) |
+|---|---|---|
+| Raw G wall (not used) | 565.52 − 488.47 = 77.05 s, +15.8% | 557.56 − 524.73 = 32.83 s, +6.3% |
+| Raw G cpu (not used) | +14.2% | +13.0% |
+| E = (key + cache write) / 4 | (115.98 + 33.85) / 4 = 37.46 s, 7.67% | (118.50 + 34.52) / 4 = 38.26 s, 7.29% |
+| Rest | 39.59 s | −5.43 s |
+| G wall rest (limit +5%) | +8.11% | −1.03% |
+| Mean load, no cache / slicecache | 99.08 / 93.06 | 74.10 / 74.44 |
+| Load flag (report only) | no (6.02) | no (0.34) |
+
+Condition 3 holds: the mean G wall rest of the 2 pairs is +3.5%, at most +5%, and the stop rule says `next: stop` after pair 2 (round 1 had +8.08% in one pair).
+
+| Step | Edited file | Compiled units | Hits / misses | Wall s | CPU s | CPU s per wall s | Load before / after | Mean load |
+|---|---|---|---|---|---|---|---|---|
+| edit (slicecache) | `crates/slicefs/src/lib.rs` | 3 | 0 / 109 | 109.09 | 443.00 | 4.06 | 57.63 / 151.25 | 104.44 |
+| nocache-base (setup) | – | 261 | – | 508.50 | 1,801.44 | 3.54 | 132.24 / 75.47 | 103.86 |
+| nocache-edit | `crates/slicefs/src/lib.rs` | 3 | – | 98.29 | 378.48 | 3.85 | 72.15 / 62.94 | 67.55 |
+
+Both rebuilds compiled the same 3 packages as in round 1 (112 compile requests in the slicecache arm: 109 misses, 3 not cacheable), and the slicecache edit gives G wall +11.0% and G cpu +17.0% against `nocache-edit` (round 1: 146.75 s against 110.92 s, G wall +32.3% and G cpu +16.4%).
+
+The edit loop is reported, not rated, and its slicecache step ran at the higher mean load (104.44 against 67.55).
+
+RUST-02 is met: conditions 1, 2 and 3 all hold (J of 3.05 and 3.06, no rated stage shows a cause, and G wall rest +3.5% over 2 pairs). So the one-job rule of plan 15-07 with the fd passing of plan 15-11 is the shipped design: the rustc of the server uses the jobserver of cargo, and it gets one job only when no descriptors come. The dep-info run stays reported only (RUST-03 deferred), and this round makes no fix.
+
 ## Results: Rust input digests (RUST-01)
 
 MEAS-04 numbers (the warm SliceFS build of Phase 11, 494 hits; "Results: Rust warm build of SliceFS"):
