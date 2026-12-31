@@ -555,7 +555,9 @@ PY
 # pair_n, pair_order, pair_arm, valid, cpu, wall, and in cold-ccache the optional helper.cpu_s of
 # the slicecache row); a missing or empty file means no pairs. Prints one line per pair, one
 # "combined" line, one "verdict:" line and, last, one "next:" line ("next: stop" or
-# "next: pair N ORDER=ab|ba"). Returns 2 on a bad MODE and 1 on a line that is not JSON.
+# "next: pair N ORDER=ab|ba"). Rows whose pair_mode is not MODE are skipped (rows with no
+# pair_mode are kept). Returns 2 on a bad MODE, and 1 on a line that is not JSON or on a pair
+# that has one arm two times.
 pair_verdict() {
   case "${2:-}" in
     cold-ccache | cold-abseil | cold-rust) ;;
@@ -582,6 +584,9 @@ pairs = {}
 for r in rows:
     n = r.get("pair_n")
     if not num(n):
+        continue
+    # A row of another pair mode is not part of this rule (a row with no pair_mode is kept).
+    if r.get("pair_mode") not in (None, mode):
         continue
     pairs.setdefault(int(n), []).append(r)
 
@@ -610,7 +615,11 @@ for n in sorted(pairs):
     group = pairs[n]
     arm = {}
     for r in group:
-        arm.setdefault(r.get("pair_arm"), r)
+        a = r.get("pair_arm")
+        if a in arm:
+            print("pair_verdict: pair %d of %s has the arm %s two times" % (n, path, a), file=sys.stderr)
+            sys.exit(1)
+        arm[a] = r
     s, ref = arm.get("slicecache"), arm.get("reference")
     order = next((r.get("pair_order") for r in group if r.get("pair_order")), "?")
     gc = gw = None

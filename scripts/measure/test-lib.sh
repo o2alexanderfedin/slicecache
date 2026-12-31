@@ -637,6 +637,16 @@ done
 check "pair_verdict 4 usable pairs: the label names 3" 0 "combined (3 usable, median)" pair_verdict "$V/four.jsonl" cold-abseil
 has "pair_verdict 4 usable pairs: the median of the first 3" "G wall +7.0% (cannot tell)"
 
+# --- pair_verdict: rows of another pair mode, and one arm two times (IN-03) ---
+row "$V/modes.jsonl" 1 ab slicecache 100 100 true ', "pair_mode": "cold-ccache"'
+row "$V/modes.jsonl" 1 ab reference 100 100 true ', "pair_mode": "cold-ccache"'
+check "pair_verdict skips the rows of another pair mode" 0 "next: pair 1 ORDER=ab" pair_verdict "$V/modes.jsonl" cold-abseil
+check "pair_verdict keeps the rows of its pair mode" 0 "next: stop" pair_verdict "$V/modes.jsonl" cold-ccache
+cp "$V/noise.jsonl" "$V/dup.jsonl"
+row "$V/dup.jsonl" 1 ab reference 100 100 false
+check "pair_verdict refuses a pair with one arm two times" 1 "has the arm reference two times" \
+  pair_verdict "$V/dup.jsonl" cold-abseil
+
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
 # empty variable cannot make the path start at /.
