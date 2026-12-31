@@ -48,7 +48,7 @@ All 11 findings are fixed (2026-12-31). Fork commits are on `o2alexanderfedin/sc
 | WR-01 | fixed | fork `b0c047ac` |
 | WR-02 | fixed | fork `7a6032d9` |
 | WR-03 | fixed | `73ae664` |
-| WR-04 | fixed | `97dd02f` |
+| WR-04 | fixed | `97dd02f`, `d471e3d` |
 | WR-05 | fixed | fork `b0c047ac`, `0be62467` |
 | IN-01 | fixed | fork `b0c047ac` |
 | IN-02 | fixed (Linux and Android; no check is possible on macOS and the BSDs) | fork `0dd08409` |
@@ -59,9 +59,9 @@ All 11 findings are fixed (2026-12-31). Fork commits are on `o2alexanderfedin/sc
 
 Verification, all in the main checkout of this worktree:
 
-- Fork, macOS: `cargo test --locked` (all 905 lib tests and the integration tests pass). `cargo clippy --all-targets -- -D warnings` reports only 4 lints in files that this change did not touch.
+- Fork, macOS: `cargo test --locked` (all 905 lib tests and the integration tests pass). `cargo clippy --all-targets -- -D warnings` fails on 4 lints in `src/util.rs`, `src/cache/multilevel.rs`, `src/cache/readonly.rs` and `src/compiler/preprocessor_cache.rs`. These files are the same at `0fcace09`, so the base fails too; they are not changed here.
 - Fork, Docker Linux (`rust:1.100.0-bookworm`, 4 CPUs): the changed tests (`cargo test --locked --lib jobserver` and `net::`) pass, 18 and 3 tests. On Linux the mixed pipe ends of IN-02 are refused.
-- Workspace, macOS: `cargo test --workspace --locked` (890 passed, 0 failed, 1 ignored), `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo fmt --all --check` pass. Each new test of WR-03, WR-04 and WR-05 was also run on the old code, and failed there.
+- Workspace, macOS: `cargo test --workspace --locked` (890 passed, 0 failed, 1 ignored), `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo fmt --all --check` pass. Each new test of WR-03, WR-04 and WR-05 was also run on the code before its fix, and failed there. The stop tests (`the_stop_waits*`, `a_failed_stop_run*`, `*previous_release*`, `*socket_name`) passed 8 runs in a row.
 - `bash scripts/measure/test-lib.sh`: all 341 cases pass. The changed `edit_rebuild` cases (a partial rebuild, 0 units, no log, a full rebuild) were also run directly with stub `build` and `row`, because test-lib.sh replaces `rust-matrix.sh` with a stub.
 
 ## Summary
@@ -133,7 +133,7 @@ Then treat `MSG_CTRUNC` as "should not occur", and log it at `warn!`.
 **Issue:** Before this change, a new client after an update used the server that already ran. Now a new client connects only to `<stem>-2.sock`. The previous-generation server keeps the lock of the store and of `<stem>.crsh`. The first build after the update starts a new server, and this server opens no store: all compiles are misses and nothing is stored. Only `--stop-server` stops the old server (`sccache_main.rs:84`). With no group key, the old server ends after its idle time (10 min). With a group key, `SCCACHE_IDLE_TIMEOUT=0` is set (`sccache_main.rs:102`), so the old server never ends. The cache stays off until the user runs `slicecache setup`. The user gets no message about it. `docs/setup.md:31` tells the user to run setup, but an update that only replaces the binary does not do it.
 **Fix:** Stop the old servers also on the server-start path, not only on `--stop-server`. For example, call `stop_old_servers` (or a version with no wait) before `run_server_process`, or in the server when `StoreFolder::in_use` is true at its start. At least make the server with no store say why in each `CompileFinished` warning or in `--show-stats` ("the store is in use by the server of an older release; run `slicecache setup`").
 
-**Fix status:** fixed (`73ae664`). The server stops the servers on the older socket names of its store when it makes its storage. It uses the same quiet stop runs and the same 4.5 s limit as `--stop-server`, on a thread of its own. The late cache takes the store when it is free. Tests: `a_new_server_stops_the_server_of_the_previous_release_and_gets_the_store` (cpp_faults.rs), and `a_new_client_never_uses_a_server_under_the_previous_socket_name` (cpp.rs) now checks that the stop is the only request that the old server gets. Both new tests failed on the old code.
+**Fix status:** fixed (`73ae664`). The server stops the servers on the older socket names of its store when it makes its storage. It uses the same quiet stop runs and the same 4.5 s limit as `--stop-server`, on a thread of its own. The late cache takes the store when it is free. Tests: `a_new_server_stops_the_server_of_the_previous_release_and_gets_the_store` (cpp_faults.rs), and `a_new_client_never_uses_a_server_under_the_previous_socket_name` (cpp.rs) now checks that the stop is the only request that the old server gets. The cpp_faults.rs test failed on the code before WR-03 (`puts is not 0`). The final form of the cpp.rs test failed on the code of `97dd02f`, which has WR-04 but not WR-03 (`the new server sent no stop`). After an update, the first new server thus stops a running server on the previous socket name of its store, also an installed one.
 
 ### WR-04: `--stop-server` can return while the old server still has the store, and a slow old server takes the time of the current stop
 
@@ -155,7 +155,7 @@ fn wait_for_the_end(pids: &[Pid], store: &Path, start: Instant) {
 }
 ```
 
-**Fix status:** fixed (`97dd02f`). All stop runs (old and current) start first and share one budget (4.5 s from the start, 5 s in total). The wait ends only when each signalled server has ended or the store is free. All pids are kept, and the exit code is the code of the current stop run. Test: `the_stop_waits_for_an_old_server_that_still_has_the_store`, which failed on the old code.
+**Fix status:** fixed (`97dd02f`, test `d471e3d`). All stop runs (old and current) start first and share one budget (4.5 s from the start, 5 s in total). The wait ends only when each signalled server has ended or the store is free. All pids are kept, and the exit code is the code of the current stop run. Test: `the_stop_waits_for_an_old_server_that_still_has_the_store`. Its fake old server listens only after the current server has started, so only `--stop-server` stops it (with WR-03 the current server stops it at its start). The test failed on the code before WR-04.
 
 ### WR-05: `TestPool::assert_closed` cannot see an open copy of the read end, so the leak test passes with a leak
 
