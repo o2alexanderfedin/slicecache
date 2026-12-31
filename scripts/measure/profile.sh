@@ -75,8 +75,35 @@
 #                In round 2 (COLD_RUST_STOP=rest, plan 15-13) it runs right after pair 1: a ba pair
 #                ends with the slicecache cold arm, whose target folder and store it needs. It
 #                cannot run after pair 2, because it needs exactly 2 rows in the rows file.
+# Step lists of Phase 16 (plan 16-01). step_run runs one step of a list: a call runs each step of
+# the list that is not done yet, in order, each behind the gate, and stops at the first step that
+# does not complete. The markers are in the work folder: step-NAME.started (written after the gate
+# passed), step-NAME.built (the build ended with exit 0 and wrote rows) and step-NAME.copied (the
+# rows are in their rows file). A step with .copied is done and does not run again. A gate refusal
+# writes no marker, so the step runs at the next call. A step with .started and no .built makes the
+# next call refuse (FORCE=1 runs it again, owner's OK). A step with .built and no .copied (the copy
+# was refused, for example by privacy_scan) is only copied again at the next call: no gate, no
+# build. Each copied row gets driver_step (the step name) and bin_commit (BIN_COMMIT, or null). A
+# row that is not valid is copied, gets the .copied marker and stops the mode (the owner reads it
+# first; the next call goes on with the next step). The knobs DIRECT, VERIFY and STORE_LIMIT of
+# the caller are removed; only the step lists set them, per step.
+#   c-verify     DIR-02 (D9): PROJECT sqlite, abseil (needs ABSEIL_COMMIT, also in a dry run) or
+#                clang2rust (always C2R_TESTS=OFF; another value is refused), work folder
+#                PROFILE_ROOT/c-PROJECT. With STORE_LIMIT=default, WARM_RUNS=1 and SAMPLE_SECS=0:
+#                cold (DIRECT=true, PROFILE=0; the fill, a matrix row), then verify-warm (the step
+#                warm with DIRECT=true, VERIFY=true and PROFILE=1, so the verify warnings are in the
+#                server log), then verify-folder (the step folder with DIRECT=true, VERIFY=true and
+#                PROFILE=0). The warm build runs before the folder build, so its verify checks the
+#                entries of the fill. The cold row goes to PROFILE_MATRIX_DOCS/c-sqlite-16.jsonl,
+#                cpp-abseil-16.jsonl or cpp-clang2rust-16.jsonl; the two verify rows go to
+#                PROFILE_DOCS/verify-16.jsonl (a verify row is never a matrix row). Minutes:
+#                EXPECT_SQLITE for each sqlite step; EXPECT_ABSEIL_COLD, EXPECT_ABSEIL_WARM and
+#                EXPECT_ABSEIL_FOLDER; EXPECT_C2R_COLD, EXPECT_C2R_WARM and EXPECT_C2R_FOLDER. The
+#                clang2rust rows stay in WORK/private/step-NAME.jsonl and reach a docs file only
+#                after privacy_scan (WORK/private/shas.txt; an empty no-hits.txt when it is missing).
 # PROFILE_DOCS (default docs/measurements/profile) is the folder of the rows files.
-# PROFILE_DRY_RUN=1 (pair modes and edit-rust): print the pair (or the edit steps) that would run,
+# PROFILE_MATRIX_DOCS (default docs/measurements/matrix) is the folder of the matrix rows files.
+# PROFILE_DRY_RUN=1 (pair modes, edit-rust and the step lists): print the pair (or the steps) that would run,
 # its order, its steps and its rows file, then exit 0 before any marker, gate or build. It writes
 # nothing.
 # Work folder: ${PROFILE_ROOT:-$HOME/slicecache-measure/profile}/MODE. A mode runs once: the
@@ -102,9 +129,11 @@ unset GATE_TEST # the test hooks of measure_gate are for test-lib.sh only
 
 MODE=${1:-}
 case "$MODE" in
-  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust | edit-rust | pair-smoke) ;;
-  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust|edit-rust|pair-smoke" ;;
+  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust | edit-rust | pair-smoke | c-verify) ;;
+  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust|edit-rust|pair-smoke|c-verify" ;;
 esac
+# The knobs of the arm scripts (plan 16-01): only the step lists of Phase 16 set them, per step.
+unset DIRECT VERIFY STORE_LIMIT
 
 # Expected minutes per gated build (plan 11-05 interfaces).
 EXPECT_SMOKE=${EXPECT_SMOKE:-5}
@@ -123,10 +152,16 @@ EXPECT_SLICEFS_WARM=${EXPECT_SLICEFS_WARM:-10}
 EXPECT_SLICEFS_EDIT=${EXPECT_SLICEFS_EDIT:-10}
 EXPECT_SLICEFS_NOCACHE_EDIT=${EXPECT_SLICEFS_NOCACHE_EDIT:-25}
 EXPECT_SQLITE=${EXPECT_SQLITE:-5}
+# Phase 16 (plan 16-01).
+EXPECT_ABSEIL_WARM=${EXPECT_ABSEIL_WARM:-10}
+EXPECT_ABSEIL_FOLDER=${EXPECT_ABSEIL_FOLDER:-10}
+EXPECT_C2R_WARM=${EXPECT_C2R_WARM:-40}
+EXPECT_C2R_FOLDER=${EXPECT_C2R_FOLDER:-40}
+EXPECT_SLICEFS_REF=${EXPECT_SLICEFS_REF:-30}
 DRY=${PROFILE_DRY_RUN:-0}
 case "$DRY:$MODE" in
-  1:cold-ccache | 1:cold-abseil | 1:cold-rust | 1:edit-rust | 0:*) ;;
-  *) die "PROFILE_DRY_RUN=1 works only in the pair modes (cold-ccache, cold-abseil, cold-rust) and in edit-rust, not in $MODE" ;;
+  1:cold-ccache | 1:cold-abseil | 1:cold-rust | 1:edit-rust | 1:c-verify | 0:*) ;;
+  *) die "PROFILE_DRY_RUN=1 works only in the pair modes (cold-ccache, cold-abseil, cold-rust), in edit-rust and in the step lists (c-verify), not in $MODE" ;;
 esac
 
 # cold_rust_rows: the rows file name of cold-rust and edit-rust (COLD_RUST_ROWS, default slicefs-15.jsonl). It
@@ -157,8 +192,30 @@ if [ "$MODE" = cold-rust ]; then
   esac
 fi
 
+# The C/C++ step lists (plan 16-01): PROJECT sqlite, abseil or clang2rust; clang2rust only with
+# C2R_TESTS=OFF. Checked before the work folder, a marker or a gate.
+case "$MODE" in
+  c-verify)
+    case "${PROJECT:-}" in
+      sqlite | abseil) ;;
+      clang2rust)
+        case "${C2R_TESTS:-}" in
+          "" | OFF) ;;
+          *) die "$MODE builds clang2rust with C2R_TESTS=OFF only, not '${C2R_TESTS:-}'" ;;
+        esac
+        export C2R_TESTS=OFF
+        ;;
+      *) die "$MODE needs PROJECT sqlite, abseil or clang2rust, not '${PROJECT:-}'" ;;
+    esac
+    export PROJECT
+    ;;
+esac
+
 ROOT=${PROFILE_ROOT:-$HOME/slicecache-measure/profile}
-W=$(phys_any "$ROOT/$MODE")
+case "$MODE" in
+  c-verify) W=$(phys_any "$ROOT/c-$PROJECT") ;; # one work folder per project for all its steps (D2)
+  *) W=$(phys_any "$ROOT/$MODE") ;;
+esac
 [ -n "$W" ] && [ "$W" != / ] || die "empty work folder"
 path_within "$W" "$repo" && die "the work folder $W lies in the repo $repo"
 in_aged_cache "$W" && die "the work folder $W lies in the aged cache"
@@ -168,6 +225,7 @@ if [ "$DRY" != 1 ]; then
 fi
 echo "profile.sh $MODE: work folder $W"
 DOCS=${PROFILE_DOCS:-$repo/docs/measurements/profile}
+MDOCS=${PROFILE_MATRIX_DOCS:-$repo/docs/measurements/matrix}
 export PROFILE=1 JOBS=4 NICE=15
 export MEASURE_NO_LOAD_WAIT=${MEASURE_NO_LOAD_WAIT:-1}
 
@@ -559,6 +617,153 @@ mode_pair_smoke() {
   echo "pair-smoke rows: $run/abs/rows.jsonl, $run/cc/rows.jsonl and $run/rust/rows.jsonl; edit rows (edit, nocache-base, nocache-edit): $run/rust/runs.jsonl (not copied to docs)"
 }
 
+# ---------------------------------------------------------------- step lists (plan 16-01)
+# step_run S WD SCRIPT NAME MIN ARMSTEP DEST: one step of a resumable step list (see the header).
+# The prefix assignments of the caller are the env of the step. S is the folder of the markers, WD
+# the work folder of SCRIPT (its rows file is WD/runs.jsonl), ARMSTEP the step of SCRIPT, MIN its
+# expected minutes and DEST the rows file of the step.
+step_run() {
+  local s=$1 wd=$2 script=$3 name=$4 min=$5 armstep=$6 dest=$7
+  local keep private=0 rc=0 n0
+  if [ "$script" = cmake-front.sh ] && [ "${PROJECT:-}" = clang2rust ]; then
+    private=1
+    keep=$W/private/step-$name.jsonl
+  else
+    keep=$s/step-$name.rows
+  fi
+  if [ -e "$s/step-$name.copied" ]; then
+    echo "step $name: done ($s/step-$name.copied)"
+    return 0
+  fi
+  if [ -e "$s/step-$name.built" ]; then
+    # A copy-only retry: the build ended, the copy did not. No gate and no build.
+    if [ "$DRY" = 1 ]; then
+      echo "dry run: step $name: built already; only the copy of its rows to $dest"
+      return 0
+    fi
+    echo "step $name: the build ended in an earlier call; only the copy of $keep (no gate, no build)"
+    step_finish "$s" "$name" "$keep" "$dest" "$private" 0
+    return 0
+  fi
+  if [ -e "$s/step-$name.started" ] && [ "${FORCE:-0}" != 1 ]; then
+    die "step $name ran already and did not finish ($s/step-$name.started); FORCE=1 runs it again (owner's OK)"
+  fi
+  if [ "$DRY" = 1 ]; then
+    echo "dry run: step $name: $script $armstep ($min min); rows to $dest"
+    return 0
+  fi
+  gate "$min" "$name" # a refusal stops here, before the marker
+  mkdir -p "$s"
+  now_iso >"$s/step-$name.started"
+  rm -f "${W:?}/gate-refused.txt"
+  n0=$(lines_of "$wd/runs.jsonl")
+  (call "$name" "$min" "$wd" "$script" "$armstep") || rc=$?
+  if [ "$private" = 1 ]; then
+    mkdir -p "$W/private"
+    chmod 700 "$W/private"
+  fi
+  new_rows "$wd/runs.jsonl" "$n0" | python3 -I -c '
+import json, sys
+name, bincommit = sys.argv[1:3]
+for line in sys.stdin:
+    if line.strip():
+        r = json.loads(line)
+        r["driver_step"] = name
+        r["bin_commit"] = bincommit or None
+        print(json.dumps(r, sort_keys=True))
+' "$name" "${BIN_COMMIT:-}" >"$keep"
+  if [ "$rc" != 0 ] && [ ! -s "$keep" ] && [ -e "$W/gate-refused.txt" ]; then
+    # The gate of call or of the arm script refused: no build ran, so no marker stays.
+    rm -f "${s:?}/step-$name.started"
+    stop "measure_gate refused step $name before its build (see $W/gate-refused.txt); no marker: it runs at the next call"
+  fi
+  if [ "$rc" = 0 ] && [ -s "$keep" ]; then now_iso >"$s/step-$name.built"; fi
+  step_finish "$s" "$name" "$keep" "$dest" "$private" "$rc"
+}
+
+# step_finish S NAME KEEP DEST PRIVATE RC: the privacy scan (PRIVATE=1, clang2rust), the copy of
+# the kept rows KEEP to DEST, then the checks: the exit status RC of the build, at least one row,
+# and valid rows.
+step_finish() {
+  local s=$1 name=$2 keep=$3 dest=$4 private=$5 rc=$6 n bad
+  n=$(lines_of "$keep")
+  if [ "$n" -gt 0 ]; then
+    if [ "$private" = 1 ]; then
+      # Full builds have no sampled names; a missing shas.txt still refuses.
+      [ -e "$W/private/no-hits.txt" ] || : >"$W/private/no-hits.txt"
+      privacy_scan "$keep" "$W/private/shas.txt" "$W/private/no-hits.txt" ||
+        stop "the clang2rust rows of step $name hold private text; nothing copied; fix the rows file or the cause, then call again"
+    fi
+    mkdir -p "$(dirname "$dest")"
+    cat "$keep" >>"$dest"
+    echo "step $name: $n rows to $dest"
+  fi
+  [ "$rc" = 0 ] || stop "step $name failed (exit $rc); $n rows copied to $dest"
+  [ "$n" -gt 0 ] || stop "step $name wrote no row"
+  bad=$(python3 -I -c '
+import json, sys
+bad = []
+for line in open(sys.argv[1]):
+    r = json.loads(line)
+    if r.get("valid") is not True:
+        bad.append("%s %s" % (r.get("step"), r.get("invalid_reasons")))
+print("; ".join(bad))
+' "$keep")
+  now_iso >"$s/step-$name.copied"
+  DONE="$DONE $name"
+  [ -z "$bad" ] ||
+    stop "step $name wrote a row that is not valid ($bad); the owner decides; the next call goes on with the next step"
+}
+
+# c_min KIND: the expected minutes of a step of PROJECT. KIND is cold, warm, folder or ref (the
+# cold build of a stock arm).
+c_min() {
+  case "$PROJECT:$1" in
+    sqlite:*) echo "$EXPECT_SQLITE" ;;
+    tiny:*) echo "$EXPECT_SMOKE" ;;
+    abseil:cold) echo "$EXPECT_ABSEIL_COLD" ;;
+    abseil:ref) echo "$EXPECT_ABSEIL_REF" ;;
+    abseil:warm) echo "$EXPECT_ABSEIL_WARM" ;;
+    abseil:folder) echo "$EXPECT_ABSEIL_FOLDER" ;;
+    clang2rust:cold | clang2rust:ref) echo "$EXPECT_C2R_COLD" ;;
+    clang2rust:warm) echo "$EXPECT_C2R_WARM" ;;
+    clang2rust:folder) echo "$EXPECT_C2R_FOLDER" ;;
+    *) die "no expected minutes for a $1 step of PROJECT '$PROJECT'" ;;
+  esac
+}
+
+# c_rows_file: the name of the matrix rows file of PROJECT.
+c_rows_file() {
+  case "$PROJECT" in
+    sqlite) echo c-sqlite-16.jsonl ;;
+    abseil) echo cpp-abseil-16.jsonl ;;
+    clang2rust) echo cpp-clang2rust-16.jsonl ;;
+    *) echo "c-$PROJECT-16.jsonl" ;;
+  esac
+}
+
+# flow_c_verify S WD MROWS VROWS: the steps of c-verify (see the header). MROWS gets the cold row,
+# VROWS the two verify rows. PROJECT tiny uses EXPECT_SMOKE (for the smoke of plan 16-03).
+flow_c_verify() {
+  local s=$1 wd=$2 mrows=$3 vrows=$4 mc mw mf
+  mc=$(c_min cold)
+  mw=$(c_min warm)
+  mf=$(c_min folder)
+  export STORE_LIMIT=default WARM_RUNS=1 SAMPLE_SECS=0
+  PLANNED="cold verify-warm verify-folder"
+  DIRECT=true PROFILE=0 step_run "$s" "$wd" cmake-front.sh cold "$mc" cold "$mrows"
+  DIRECT=true VERIFY=true PROFILE=1 step_run "$s" "$wd" cmake-front.sh verify-warm "$mw" warm "$vrows"
+  DIRECT=true VERIFY=true PROFILE=0 step_run "$s" "$wd" cmake-front.sh verify-folder "$mf" folder "$vrows"
+}
+
+mode_c_verify() {
+  if [ "$PROJECT" = abseil ]; then
+    [ -n "${ABSEIL_COMMIT:-}" ] || die "$MODE of abseil needs ABSEIL_COMMIT (the abseil pin)"
+    export ABSEIL_COMMIT
+  fi
+  flow_c_verify "$W" "$W" "$MDOCS/$(c_rows_file)" "$DOCS/verify-16.jsonl"
+}
+
 case "$MODE" in
   tiny-smoke) mode_tiny_smoke ;;
   abseil-pair) mode_abseil_pair ;;
@@ -569,5 +774,6 @@ case "$MODE" in
   cold-rust) mode_cold_rust ;;
   edit-rust) mode_edit_rust ;;
   pair-smoke) mode_pair_smoke ;;
+  c-verify) mode_c_verify ;;
 esac
 echo "profile.sh $MODE: done ($(now_iso)); steps:$DONE"

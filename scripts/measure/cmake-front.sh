@@ -86,6 +86,16 @@
 # GTEST_DIR (abseil) puts googletest at a fixed path, outside the source tree.
 # EXTRA_ROOTS becomes SLICECACHE_EXTRA_ROOTS of the builds (docs/cpp.md, a dependency outside the
 # project), for example the GTEST_DIR folder; each row records the number of its entries.
+# Knobs of plan 16-01 (D8), checked before any folder is made; another value stops the script:
+#   DIRECT       empty (the default of the binary), true or false: true and false write the line
+#                `direct_mode = <value>` into the config file of the sandbox (WORK/config.toml).
+#   VERIFY       empty or true: true writes `verify_direct = true`. It needs DIRECT=true, because
+#                verify mode does nothing without direct mode.
+#   STORE_LIMIT  empty or default: empty exports SLICECACHE_MAX_STORE_BYTES (200 GiB, or the value
+#                of the caller); default leaves it unset, so the store limit of the binary holds.
+# Each slicecache row records direct_setting ("default", "true" or "false"), verify_direct (true
+# or false) and store_limit (bytes, or "default"); a ccache+slicecache row records store_limit
+# only. A row with verify_direct true is a verify row: it is never a speed row of the matrix.
 set -euo pipefail
 JOBS=${JOBS:-4}
 NICE=${NICE:-15}
@@ -104,6 +114,16 @@ case "$PROJECT" in
   *) die "unknown PROJECT '$PROJECT' (tiny, abseil, clang2rust, sqlite)" ;;
 esac
 [ $# -gt 0 ] || die "usage: WORK=... PROJECT=$PROJECT $0 count cold warm folder series nocache"
+
+# ---------------------------------------------------------------- knobs (plan 16-01, D8)
+DIRECT=${DIRECT:-}
+VERIFY=${VERIFY:-}
+STORE_LIMIT=${STORE_LIMIT:-}
+case "$DIRECT" in "" | true | false) ;; *) die "DIRECT must be empty, true or false, not '$DIRECT'" ;; esac
+case "$VERIFY" in "" | true) ;; *) die "VERIFY must be empty or true, not '$VERIFY'" ;; esac
+[ "$VERIFY" != true ] || [ "$DIRECT" = true ] ||
+  die "VERIFY=true needs DIRECT=true (verify mode does nothing without direct mode)"
+case "$STORE_LIMIT" in "" | default) ;; *) die "STORE_LIMIT must be empty or default, not '$STORE_LIMIT'" ;; esac
 
 # ---------------------------------------------------------------- guards (D-06, D-03, D-12)
 WORK=${WORK:-$HOME/slicecache-measure/cmake/$PROJECT}
@@ -184,7 +204,13 @@ chmod 700 "$WORK/private"
 : >"$WORK/config.toml" # no group key: nothing listens on the network
 export SLICECACHE_STORE=$WORK/store SLICECACHE_SOCKET=$WORK/daemon.sock
 export SLICECACHE_CONFIG=$WORK/config.toml SLICECACHE_MDNS=false
-export SLICECACHE_MAX_STORE_BYTES=$max_store
+if [ -z "$STORE_LIMIT" ]; then
+  export SLICECACHE_MAX_STORE_BYTES=$max_store
+  STORE_LIMIT_ROW=$max_store
+else
+  unset SLICECACHE_MAX_STORE_BYTES # the store limit of the binary
+  STORE_LIMIT_ROW=default
+fi
 [ -z "$EXTRA_ROOTS" ] || export SLICECACHE_EXTRA_ROOTS=$EXTRA_ROOTS
 export SCCACHE_CONF=$WORK/none.toml SCCACHE_DIR=$WORK/plain SCCACHE_IDLE_TIMEOUT=0
 export RUSTC_WRAPPER= CARGO_INCREMENTAL=0
@@ -207,6 +233,12 @@ if [ -n "${PEER_KEY_FILE:-}" ]; then
   chmod 600 "$WORK/config.toml"
   export SLICECACHE_MDNS=true
 fi
+# The knobs, after the peer block (which writes the file again); fixed text only.
+case "$DIRECT" in
+  true) echo 'direct_mode = true' >>"$WORK/config.toml" ;;
+  false) echo 'direct_mode = false' >>"$WORK/config.toml" ;;
+esac
+[ "$VERIFY" != true ] || echo 'verify_direct = true' >>"$WORK/config.toml"
 [ ! -e "$SCCACHE_CONF" ] || die "$SCCACHE_CONF must not exist"
 [ ${#SLICECACHE_SOCKET} -lt 100 ] || die "WORK is too long for a socket path: $SLICECACHE_SOCKET"
 ROWS=$WORK/runs.jsonl
@@ -839,7 +871,8 @@ row() {
     "kind=$kind" "slicecache_sha=$SLICECACHE_SHA" "slicecache_version=$SLICECACHE_VERSION" \
     "time_utc=$(now_iso)" "jobs=$JOBS" "nice=$(ps -o nice= -p $$ | tr -d ' ')" "public=$PUBLIC" \
     "home=$HOME" "machine=${MACHINE:-}" "toolchain=$(toolchain_text)" \
-    "toolchain_peer=${TOOLCHAIN_PEER:-}" "build_sys=$BUILD_SYS" "extra_roots=$EXTRA_ROOTS" "$@" <<'PY'
+    "toolchain_peer=${TOOLCHAIN_PEER:-}" "build_sys=$BUILD_SYS" "extra_roots=$EXTRA_ROOTS" \
+    "direct_setting=${DIRECT:-default}" "verify_direct=${VERIFY:-false}" "store_limit=$STORE_LIMIT_ROW" "$@" <<'PY'
 import json, os, sys
 rows, tmp, work = sys.argv[1:4]
 kv = dict(a.split("=", 1) for a in sys.argv[4:])
@@ -894,6 +927,13 @@ if kv.get("machine"):
 if kv.get("extra_roots"):
     r["extra_roots"] = len([e for e in kv["extra_roots"].split(":") if e])
 r["toolchain"] = kv["toolchain"]
+# The knobs of plan 16-01: rows of the slicecache server only.
+if kv["kind"] == "cache":
+    r["direct_setting"] = kv.get("direct_setting") or "default"
+    r["verify_direct"] = kv.get("verify_direct") == "true"
+if kv["kind"] in ("cache", "ccache-helper"):
+    sl = kv.get("store_limit", "")
+    r["store_limit"] = int(sl) if sl.isdigit() else sl
 if kv.get("toolchain_peer"):
     r["toolchain_peer"] = kv["toolchain_peer"]
     r["toolchain_equal"] = kv["toolchain_peer"] == kv["toolchain"]
