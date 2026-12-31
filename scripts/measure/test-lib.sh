@@ -660,6 +660,20 @@ line "fault_scrub: a relative name stays, a path in parentheses goes" "fault: re
 line "fault_scrub: other lines pass unchanged" "pid=7"
 line "fault_scrub: other lines pass unchanged (starts)" "starts=1"
 
+# --- need_stock_sccache: one check for the abseil modes and pair-smoke (IN-05) ---
+printf '#!/bin/sh\necho "sccache 0.20.0"\n' >"$T/old-sccache"
+chmod +x "$T/old-sccache"
+check "profile.sh pair-smoke without SCCACHE_REF_BIN" 1 "pair-smoke needs SCCACHE_REF_BIN (stock sccache 0.21.0)" \
+  env -u SCCACHE_REF_BIN PROFILE_ROOT="$PR/root8" PROFILE_DOCS="$PR/docs8" "$BASH" "$HERE/profile.sh" pair-smoke
+check "profile.sh pair-smoke with sccache 0.20.0" 1 "SCCACHE_REF_BIN prints 'sccache 0.20.0', not 'sccache 0.21.0'" \
+  env SCCACHE_REF_BIN="$T/old-sccache" PROFILE_ROOT="$PR/root8" PROFILE_DOCS="$PR/docs8" "$BASH" "$HERE/profile.sh" pair-smoke
+check "profile.sh cold-abseil dry run with sccache 0.20.0" 1 "not 'sccache 0.21.0'" \
+  env PROFILE_DRY_RUN=1 SCCACHE_REF_BIN="$T/old-sccache" ABSEIL_COMMIT=c0 PROFILE_ROOT="$PR/root9" \
+  PROFILE_DOCS="$PR/docs9" "$BASH" "$HERE/profile.sh" cold-abseil
+check "profile.sh cold-abseil dry run without ABSEIL_COMMIT" 1 "needs ABSEIL_COMMIT" \
+  env -u ABSEIL_COMMIT PROFILE_DRY_RUN=1 SCCACHE_REF_BIN="$T/stock-sccache" PROFILE_ROOT="$PR/root9" \
+  PROFILE_DOCS="$PR/docs9" "$BASH" "$HERE/profile.sh" cold-abseil
+
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
 # empty variable cannot make the path start at /.

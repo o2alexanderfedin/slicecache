@@ -226,12 +226,17 @@ mode_tiny_smoke() {
   echo "tiny-smoke rows: $cw/runs.jsonl and $rw/runs.jsonl (not copied to docs)"
 }
 
-# The checks of the abseil modes: stock sccache 0.21.0 in SCCACHE_REF_BIN and the abseil pin.
-need_stock_abseil() {
+# The check of stock sccache 0.21.0 in SCCACHE_REF_BIN (the abseil modes and pair-smoke).
+need_stock_sccache() {
   local v
   [ -n "${SCCACHE_REF_BIN:-}" ] && [ -x "$SCCACHE_REF_BIN" ] || die "$MODE needs SCCACHE_REF_BIN (stock sccache 0.21.0)"
   v=$("$SCCACHE_REF_BIN" --version 2>/dev/null | sed -n 1p)
   [ "$v" = "sccache 0.21.0" ] || die "SCCACHE_REF_BIN prints '$v', not 'sccache 0.21.0'"
+}
+
+# The checks of the abseil modes: stock sccache 0.21.0 and the abseil pin.
+need_stock_abseil() {
+  need_stock_sccache
   [ -n "${ABSEIL_COMMIT:-}" ] || die "$MODE needs ABSEIL_COMMIT (the abseil pin)"
 }
 
@@ -439,10 +444,8 @@ mode_rust_warm() {
 # The pair path once on tiny projects (plan 15-03): the three pair shapes through pair_run, each
 # in its own sub folder of a new run folder. A failed step stops the mode (no retry).
 mode_pair_smoke() {
-  local run v
-  [ -n "${SCCACHE_REF_BIN:-}" ] && [ -x "$SCCACHE_REF_BIN" ] || die "pair-smoke needs SCCACHE_REF_BIN (stock sccache 0.21.0)"
-  v=$("$SCCACHE_REF_BIN" --version 2>/dev/null | sed -n 1p)
-  [ "$v" = "sccache 0.21.0" ] || die "SCCACHE_REF_BIN prints '$v', not 'sccache 0.21.0'"
+  local run
+  need_stock_sccache
   run=$W/run-$(date -u +%y%m%d-%H%M%S)
   [ ! -e "$run" ] || die "the run folder $run exists already"
   # The longest socket path: abs/sccache-ref.sock of the stock server (limit 103 bytes).
