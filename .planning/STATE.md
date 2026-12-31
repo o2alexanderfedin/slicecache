@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 15
 current_phase_name: Rust and Cold Build
 status: executing
-stopped_at: Completed 15-05-PLAN.md
-last_updated: "2026-12-31T06:35:56.608Z"
+stopped_at: Completed 15-06-PLAN.md
+last_updated: "2026-12-31T06:56:26.120Z"
 last_activity: 2026-12-31
 last_activity_desc: Phase 14 complete, transitioned to Phase 15
-state_head: 059a086b62a1aa705e29cdabaef6f495748a70fa
+state_head: 21e654ad1892d8e343366c828b5338e51469b0be
 progress:
   total_phases: 7
   completed_phases: 4
   total_plans: 39
-  completed_plans: 38
+  completed_plans: 39
   percent: 57
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 15 of 17 (Rust and Cold Build)
-Plan: 5 of 6
+Plan: 6 of 6
 Status: Ready to execute
 Last activity: 2026-12-31 — Completed 15-03 (helper facts, profiled no-cache Rust arm, pair-smoke run)
 
@@ -106,6 +106,7 @@ Progress: [██████░░░░] 57%
 | Phase 15 P03 | 31min | 3 tasks | 5 files |
 | Phase 15 P04 | 25 min | 2 tasks | 3 files |
 | Phase 15 P05 | 18 min | 3 tasks | 4 files |
+| Phase 15 P06 | 20min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -207,6 +208,7 @@ From v1.0:
 - [Phase 15]: COLD-02: the SQLite ccache cold gap was noise (pair 1, G wall +1.9%); no cause remains; the 2026-12-24 gap came from the immediate put, which DUR-01 removed
 - [Phase 15]: RUST-02: dep-info run (5.56% CPU) reported only; file-names run (2.27% estimated CPU) is a gap; RUST-02 stays open
 - [Phase 15]: RUST-01: no digest cache; BLAKE3 in the key of the cold row is 0.13% of the CPU
+- [Phase 15]: COLD-01: the abseil cold gap was noise (one pair, G cpu -3.6%, G wall -4.0%); the put sync left the wall path with DUR-01
 
 ### Pending Todos
 
@@ -241,8 +243,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-31T06:35:55.760Z
-Stopped at: Completed 15-05-PLAN.md
+Last session: 2026-12-31T06:56:25.303Z
+Stopped at: Completed 15-06-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed

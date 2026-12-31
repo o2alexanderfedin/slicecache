@@ -50,7 +50,7 @@
 
 ### Cold build (COLD)
 
-- [ ] **COLD-01**: The cause found in MEAS-02 is fixed, or shown to be noise in the matrix
+- [x] **COLD-01**: The cause found in MEAS-02 is fixed, or shown to be noise in the matrix
 - [x] **COLD-02**: The ccache-path cold wall gap (59 s against 29.6 s for stock ccache) is measured after DUR-01 and fixed if a cause remains
 
 ## Future Requirements
@@ -99,7 +99,7 @@
 | PEER-04 | Phase 17 | Pending |
 | RUST-01 | Phase 15 | Complete |
 | RUST-02 | Phase 15 | Pending |
-| COLD-01 | Phase 15 | Pending |
+| COLD-01 | Phase 15 | Complete |
 | COLD-02 | Phase 15 | Complete |
 
 **Coverage:**
