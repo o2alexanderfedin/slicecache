@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 15
 current_phase_name: Rust and Cold Build
 status: verifying
-stopped_at: Completed 15-12-PLAN.md
-last_updated: "2026-12-31T17:39:53.712Z"
+stopped_at: Completed 15-14-PLAN.md
+last_updated: "2026-12-31T18:40:21.775Z"
 last_activity: 2026-12-31
 last_activity_desc: Phase 14 complete, transitioned to Phase 15
-state_head: a80da4b1831ce2bb6edd04ad91f59db337ca5c2f
+state_head: 1c5972429696b68cc0e6146f4aea1207638c3715
 progress:
   total_phases: 7
   completed_phases: 4
   total_plans: 47
-  completed_plans: 46
+  completed_plans: 47
   percent: 57
 ---
 
@@ -114,6 +114,7 @@ Progress: [██████░░░░] 57%
 | Phase 15 P13 | 15min | 3 tasks | 4 files |
 | Phase 15 P11 | about 4 h | 3 tasks | 16 files |
 | Phase 15 P12 | 10min | 2 tasks | 1 files |
+| Phase 15 P14 | 57 min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -225,6 +226,7 @@ From v1.0:
 - [Phase 15]: Round 2 runs pair 1 (ba), the edit loop, then pair 2 (ab) and pair 3 (ba) as the G wall rest rule names them
 - [Phase 15]: 15-11: sccache socket renamed to <stem>-2.sock (request generation 2) so new clients never send jobserver descriptors to an older server; --stop-server also stops the server at the previous name
 - [Phase 15]: 15-12: the programs for the new SliceFS pairs (15-14) are in profile-15c with BIN_COMMIT a80da4b; profile-15 and profile-15b stay for their rows
+- [Phase 15]: 15-14: RUST-02 met with 2 SliceFS pairs: J 3.05 and 3.06 (limit 4.2), no rated stage shows a cause, combined G wall rest +3.5% (limit +5%); the one-job rule of 15-07 with the fd passing of 15-11 is the shipped design
 
 ### Pending Todos
 
@@ -259,8 +261,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-31T17:39:52.610Z
-Stopped at: Completed 15-12-PLAN.md
+Last session: 2026-12-31T18:40:20.746Z
+Stopped at: Completed 15-14-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed

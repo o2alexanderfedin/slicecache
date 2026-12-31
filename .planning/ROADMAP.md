@@ -168,7 +168,7 @@ Plans:
   3. The Rust cold-build overhead over no cache (+26% CPU on 41 small crates) is measured on SliceFS, and each stage that shows a cause is reduced
   4. If MEAS-04 shows input hashing as a real cost, Rust input digests are reused by file identity (size, mtime, inode) with the racy-timestamp rule, and a file that `include_str!` reads, edited to the same size, is still a miss. If MEAS-04 does not show it, the report gives the numbers and no cache is built
 
-**Plans**: 13/14 plans executed
+**Plans**: 14/14 plans executed
 
 Plans:
 - [x] 15-01-PLAN.md — Pair driver and stop rule: `pair_verdict`, modes cold-ccache, cold-abseil, cold-rust, tests, Phase 15 rules in profile.md (tracer; wave 1)
@@ -184,7 +184,7 @@ Plans:
 - [x] 15-11-PLAN.md — Gap RUST-02 round 2: fork, the client sends cargo's jobserver descriptors with the compile (SCM_RIGHTS), the rustc of the server uses them, one-job fallback, tests on macOS and Linux, pointer bump (gap closure; wave 1)
 - [x] 15-12-PLAN.md — Gap RUST-02 round 2: untimed release build of the fd-passing commit, bin.env in profile-15c (gap closure; wave 2)
 - [x] 15-13-PLAN.md — Gap RUST-02 round 2: stop rule on G wall rest (COLD_RUST_STOP=rest, up to 3 pairs), round-2 order in the stub harness, round-2 rules in profile.md before the pairs (gap closure; wave 2)
-- [ ] 15-14-PLAN.md — Gap RUST-02 round 2: 1 to 3 SliceFS pairs and the edit loop, conditions J, stage rule (SliceFS store work reported only) and stop rule, report, RUST-02 status (gap closure; wave 3)
+- [x] 15-14-PLAN.md — Gap RUST-02 round 2: 1 to 3 SliceFS pairs and the edit loop, conditions J, stage rule (SliceFS store work reported only) and stop rule, report, RUST-02 status (gap closure; wave 3)
 **Notes**: No persisted dep-info memo (RUST-03 is a future requirement) and no Rust direct mode.
 
 ### Phase 16: Direct Mode by Default and Speed Matrix
@@ -226,6 +226,6 @@ Phases execute in numeric order: 11 → 12 → 13 → 14 → 15 → 16 → 17. P
 | 12. Lazy Durability | v1.2 | 7/7 | Complete    | 2026-12-28 |
 | 13. Local Direct Mode | v1.2 | 11/11 | Complete    | 2026-12-29 |
 | 14. Peer Fetch Path | v1.2 | 8/8 | Complete    | 2026-12-30 |
-| 15. Rust and Cold Build | v1.2 | 13/14 | In Progress | - |
+| 15. Rust and Cold Build | v1.2 | 14/14 | In Progress | - |
 | 16. Direct Mode by Default and Speed Matrix | v1.2 | 0/TBD | Not started | - |
 | 17. Peer-Shared Manifests | v1.2 | 0/TBD | Not started | - |
