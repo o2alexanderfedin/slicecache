@@ -1070,6 +1070,139 @@ check "c-verify clang2rust: the next call runs the verify steps" 0 "steps: verif
 check "c-verify clang2rust: C2R_TESTS=OFF for each step" 0 "3" grep -c 'C2R_TESTS=OFF' "$SG/arm-env"
 check "c-verify clang2rust: two verify rows" 0 "2" grep -c . "$SD/verify-16.jsonl"
 
+# --- plan 16-01: the knobs of rust-matrix.sh (toolchain step, stub rustc and cargo) ---
+mkdir -p "$T/rbin"
+printf '#!/bin/sh\necho "rustc 1.100.1 (stub)"\n' >"$T/rbin/rustc"
+printf '#!/bin/sh\necho "cargo 1.100.1 (stub)"\n' >"$T/rbin/cargo"
+chmod +x "$T/rbin/rustc" "$T/rbin/cargo"
+RMENV="env -u DIRECT -u VERIFY -u STORE_LIMIT PATH=$T/rbin:$PATH SCCACHE_BIN=/usr/bin/true SLICECACHE_BIN=/usr/bin/false"
+check "rust-matrix.sh toolchain with DIRECT=true VERIFY=true" 0 "rustc 1.100.1 (stub)" \
+  $RMENV WORK="$KW/ra" DIRECT=true VERIFY=true "$BASH" "$HERE/rust-matrix.sh" toolchain
+cp "$KW/ra/config.toml" "$OUT"
+line "rust-matrix.sh DIRECT=true: config.toml has direct_mode = true" "direct_mode = true"
+line "rust-matrix.sh VERIFY=true: config.toml has verify_direct = true" "verify_direct = true"
+check "rust-matrix.sh toolchain with no knobs" 0 "rustc 1.100.1 (stub)" \
+  $RMENV WORK="$KW/rb" "$BASH" "$HERE/rust-matrix.sh" toolchain
+check "rust-matrix.sh no knobs: config.toml is empty" 1 - test -s "$KW/rb/config.toml"
+check "rust-matrix.sh refuses DIRECT=yes" 1 "DIRECT" $RMENV WORK="$KW/rc" DIRECT=yes "$BASH" "$HERE/rust-matrix.sh" toolchain
+hasnt "rust-matrix.sh DIRECT=yes: no WORK" "$KW/rc"
+check "rust-matrix.sh refuses STORE_LIMIT=x" 1 "STORE_LIMIT" $RMENV WORK="$KW/rd" STORE_LIMIT=x "$BASH" "$HERE/rust-matrix.sh" toolchain
+hasnt "rust-matrix.sh STORE_LIMIT=x: no WORK" "$KW/rd"
+check "rust-matrix.sh refuses VERIFY=true with no DIRECT" 1 "VERIFY=true needs DIRECT=true" \
+  $RMENV WORK="$KW/re" VERIFY=true "$BASH" "$HERE/rust-matrix.sh" toolchain
+hasnt "rust-matrix.sh VERIFY=true with no DIRECT: no WORK" "$KW/re"
+check "rust-matrix.sh: default-warm runs step_warm sccache-default" 0 "sccache-default" \
+  grep -F 'default-cold | default-warm | default-folder) "step_${s#default-}" sccache-default ;;' "$HERE/rust-matrix.sh"
+
+# --- plan 16-01: profile.sh c-rows in the stub tree ---
+# A stub ccache 4.14.3 first on PATH, in its own folder; crows_root ROOT PROJECT makes the three
+# markers of c-verify.
+mkdir -p "$T/ccbin" "$T/ccbad"
+printf '#!/bin/sh\necho "ccache version 4.14.3"\necho "Features: stub"\n' >"$T/ccbin/ccache"
+printf '#!/bin/sh\necho "ccache version 4.13.0"\n' >"$T/ccbad/ccache"
+chmod +x "$T/ccbin/ccache" "$T/ccbad/ccache"
+crows_root() {
+  mkdir -p "$1/c-$2"
+  : >"$1/c-$2/step-cold.copied"
+  : >"$1/c-$2/step-verify-warm.copied"
+  : >"$1/c-$2/step-verify-folder.copied"
+}
+# fill FILE JSON: a fill row (driver_step cold) with the slicecache object JSON.
+fill() { mkdir -p "$(dirname "$1")"; printf '{"driver_step": "cold", "slicecache": %s}\n' "$2" >>"$1"; }
+CRENV="$PENV PATH=$T/ccbin:$PATH SCCACHE_REF_BIN=$T/stock-sccache"
+stub cr
+crows_root "$SR" sqlite
+fill "$SD/m/c-sqlite-16.jsonl" '{"direct_puts": 1}'
+check "c-rows stub sqlite: the five steps" 0 "steps: warm sccache-ref-cold ccache-ref-cold sccache-ref-warm ccache-ref-warm" \
+  $CRENV STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+check "c-rows stub sqlite: the arm steps in order" 0 "warm sccache-ref-cold ccache-ref-cold sccache-ref-warm ccache-ref-warm" \
+  paste -sd ' ' "$SG/arm-calls"
+check "c-rows stub sqlite: REF_DEFAULT=1, WARM_RUNS=1, STORE_LIMIT=default and PROFILE=0 for each step" 0 "5" \
+  grep -c 'STORE_LIMIT=default REF_DEFAULT=1 WARM_RUNS=1 PROFILE=0 PROJECT=sqlite' "$SG/arm-env"
+check "c-rows stub sqlite: DIRECT and VERIFY empty for each step" 1 "0" grep -cE 'DIRECT=(true|false)|VERIFY=true' "$SG/arm-env"
+check "c-rows stub sqlite: the fill row and 5 new rows" 0 "6" grep -c . "$SD/m/c-sqlite-16.jsonl"
+check "c-rows stub sqlite: the driver steps of the new rows" 0 "cold warm sccache-ref-cold ccache-ref-cold sccache-ref-warm ccache-ref-warm" \
+  python3 -I -c 'import json, sys; print(*[json.loads(l)["driver_step"] for l in open(sys.argv[1])])' "$SD/m/c-sqlite-16.jsonl"
+
+stub cra
+crows_root "$SR" abseil
+check "c-rows stub abseil: the three stock steps" 0 "steps: sccache-ref-cold ccache-ref-cold ccache-ref-warm" \
+  $CRENV STUB_LOG="$SG" PROJECT=abseil ABSEIL_COMMIT=c0 PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+check "c-rows stub abseil: no slicecache warm" 0 "sccache-ref-cold ccache-ref-cold ccache-ref-warm" paste -sd ' ' "$SG/arm-calls"
+line "c-rows stub abseil: only the stock steps" "sccache-ref-cold ccache-ref-cold ccache-ref-warm"
+
+stub crh
+crows_root "$SR" sqlite
+fill "$SD/m/c-sqlite-16.jsonl" '{"direct_puts": 100}'
+check "c-rows stub: 89 direct hits for 100 direct entries stops the mode" 1 "the warm build got 89 direct hits for 100 direct entries of the fill (below 90%)" \
+  $CRENV STUB_LOG="$SG" STUB_SLICECACHE='{"direct_hits": 89}' PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+check "c-rows stub, 89 hits: the warm row is copied" 0 "warm" field "$SD/m/c-sqlite-16.jsonl" 2 'r["driver_step"]'
+check "c-rows stub, 89 hits: no stock step ran" 0 "warm" paste -sd ' ' "$SG/arm-calls"
+line "c-rows stub, 89 hits: only warm" "warm"
+stub crn
+crows_root "$SR" sqlite
+fill "$SD/m/c-sqlite-16.jsonl" '{"direct_puts": 100}'
+check "c-rows stub: 90 direct hits and 12 misses with no entry go on" 0 "steps: warm sccache-ref-cold" \
+  $CRENV STUB_LOG="$SG" STUB_SLICECACHE='{"direct_hits": 90, "direct_misses_no_entry": 12}' PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+stub crc
+crows_root "$SR" sqlite
+fill "$SD/m/c-sqlite-16.jsonl" '{"direct_puts": 100}'
+check "c-rows stub: a changed miss stops the mode" 1 "changed or fault misses" \
+  $CRENV STUB_LOG="$SG" STUB_SLICECACHE='{"direct_hits": 100, "direct_misses_changed": 1}' PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+check "c-rows stub, a changed miss: no stock step ran" 0 "warm" paste -sd ' ' "$SG/arm-calls"
+stub crz
+crows_root "$SR" sqlite
+fill "$SD/m/c-sqlite-16.jsonl" '{"direct_puts": 0}'
+check "c-rows stub: a fill with 0 direct entries stops before warm" 1 "the fill wrote no direct entry" \
+  $CRENV STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+hasnt "c-rows stub, 0 direct entries: no arm call" "$SG/arm-calls"
+stub crm
+crows_root "$SR" sqlite
+fill "$SD/m/c-sqlite-16.jsonl" '{}'
+check "c-rows stub: a fill with no direct_puts stops before warm" 1 "the fill wrote no direct entry" \
+  $CRENV STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+hasnt "c-rows stub, no direct_puts: no arm call" "$SG/arm-calls"
+
+stub crx
+check "c-rows with no c-verify markers refuses" 1 "c-rows runs after c-verify of sqlite" \
+  $CRENV STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+hasnt "c-rows with no c-verify markers: no gate call" "$SG/gate-calls"
+crows_root "$SR" sqlite
+check "c-rows with sccache 0.20.0 refuses" 1 "not 'sccache 0.21.0'" \
+  $CRENV STUB_LOG="$SG" SCCACHE_REF_BIN="$T/old-sccache" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+check "c-rows with ccache 4.13.0 refuses" 1 "ccache version 4.13.0" \
+  $PENV PATH="$T/ccbad:$PATH" SCCACHE_REF_BIN="$T/stock-sccache" STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+hasnt "c-rows refusals: no gate call" "$SG/gate-calls"
+fill "$SD/m/c-sqlite-16.jsonl" '{"direct_puts": 1}'
+check "c-rows dry run: the step list" 0 "dry run: step warm: cmake-front.sh warm (5 min); rows to $SD/m/c-sqlite-16.jsonl" \
+  $CRENV PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+has "c-rows dry run: the last step" "dry run: step ccache-ref-warm: cmake-front.sh ccache-ref-warm (5 min)"
+check "c-rows dry run: no new row" 0 "1" grep -c . "$SD/m/c-sqlite-16.jsonl"
+hasnt "c-rows dry run: no marker" "$SR/c-sqlite/step-warm.started"
+hasnt "c-rows dry run: no gate call" "$SG/gate-calls"
+
+# --- plan 16-01: profile.sh rust-rows in the stub tree ---
+stub rr
+check "rust-rows stub: the four steps" 0 "steps: cold default-cold warm default-warm" \
+  $PENV STUB_LOG="$SG" SCCACHE_REF_BIN="$T/stock-sccache" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" rust-rows
+check "rust-rows stub: the arm steps in order" 0 "cold default-cold warm default-warm" paste -sd ' ' "$SG/arm-calls"
+SRP="$(cd "$SR" && pwd -P)"
+cp "$SG/arm-work" "$OUT"
+line "rust-rows stub: cold in the rust work folder" "cold $SRP/rust-rows/rust"
+line "rust-rows stub: default-warm in the rust work folder" "default-warm $SRP/rust-rows/rust"
+cp "$SG/arm-env" "$OUT"
+line "rust-rows stub: the env of cold" "cold DIRECT= VERIFY=unset STORE_LIMIT=default REF_DEFAULT=unset WARM_RUNS=unset PROFILE=0 PROJECT=unset C2R_TESTS=unset NO_TESTS=1 PLAIN_SCCACHE=set"
+line "rust-rows stub: the env of default-warm" "default-warm DIRECT=unset VERIFY=unset STORE_LIMIT=default REF_DEFAULT=unset WARM_RUNS=unset PROFILE=0 PROJECT=unset C2R_TESTS=unset NO_TESTS=1 PLAIN_SCCACHE=set"
+check "rust-rows stub: the rows in rust-slicefs-16.jsonl" 0 "cold default-cold warm default-warm" \
+  python3 -I -c 'import json, sys; print(*[json.loads(l)["driver_step"] for l in open(sys.argv[1])])' "$SD/m/rust-slicefs-16.jsonl"
+check "rust-rows dry run: the step list" 0 "dry run: step default-warm: rust-matrix.sh default-warm (10 min); rows to $SD-dry/m/rust-slicefs-16.jsonl" \
+  $PENV PROFILE_DRY_RUN=1 STUB_LOG="$SG" SCCACHE_REF_BIN="$T/stock-sccache" PROFILE_ROOT="$SR-dry" PROFILE_DOCS="$SD-dry" PROFILE_MATRIX_DOCS="$SD-dry/m" "$BASH" "$SP" rust-rows
+has "rust-rows dry run: the default-cold minutes" "dry run: step default-cold: rust-matrix.sh default-cold (30 min)"
+hasnt "rust-rows dry run: no work folder" "$SR-dry"
+hasnt "rust-rows dry run: no rows" "$SD-dry"
+check "rust-rows without SCCACHE_REF_BIN refuses" 1 "rust-rows needs SCCACHE_REF_BIN" \
+  $PENV -u SCCACHE_REF_BIN STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" rust-rows
+
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
 # empty variable cannot make the path start at /.
