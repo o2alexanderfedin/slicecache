@@ -460,7 +460,7 @@ Condition 3 fails: G wall rest is +8.08%, above +5%, although the cold arm ran a
 | nocache-base (setup) | – | 261 | – | 619.08 | 1,858.06 | 3.00 | 217.81 / 188.96 | 203.38 |
 | nocache-edit | `crates/slicefs/src/lib.rs` | 3 | – | 110.92 | 394.44 | 3.56 | 188.96 / 158.77 | 173.87 |
 
-Both rebuilds compiled the same 3 packages (`slicefs`, `slicefs-cli`, `prolly-bench`), which with `--all-targets` are 109 rustc runs (`slicefs-cli` alone has 82 test files); the slicecache edit gives G wall +32.3% and G cpu +16.4% against `nocache-edit`, and `nocache-base` is a second no-cache cold build, a setup row.
+Both rebuilds compiled the same 3 packages (`slicefs`, `slicefs-cli`, `prolly-bench`), which with `--all-targets` gave 112 compile requests in the slicecache arm (109 misses, 3 not cacheable; `slicefs-cli` alone has 82 test files); the slicecache edit gives G wall +32.3% and G cpu +16.4% against `nocache-edit`, and `nocache-base` is a second no-cache cold build, a setup row.
 
 The edit loop is reported, not rated: it shows the cost of the one-job rule when one large crate and its dependents rebuild alone, and keeping to -j is the intended behaviour (the owner caps builds at -j 4 on this shared Mac).
 

@@ -79,7 +79,7 @@ Each step ran one time. No step was refused, failed or run again. No FORCE=1. Al
 | Edit loop: G wall / G cpu | +32.3% / +16.4% (reported, not rated) |
 | Edit loop: nocache-base (setup row) | 619.08 s wall, 1,858.06 s CPU, 261 packages |
 
-The 3 compiled units of both rebuilds are the packages `slicefs`, `slicefs-cli` and `prolly-bench`. With `--all-targets` they are 109 rustc runs (`slicefs-cli` has 82 test files).
+The 3 compiled units of both rebuilds are the packages `slicefs`, `slicefs-cli` and `prolly-bench`. With `--all-targets` they gave 112 compile requests in the slicecache arm: 109 misses and 3 not cacheable (`slicefs-cli` has 82 test files).
 
 RUST-02 status: Pending. Conditions: 1 holds, 2 fails, 3 fails.
 
