@@ -671,3 +671,55 @@ else:
     print("next: pair %d ORDER=%s" % (nn, "ab" if nn % 2 else "ba"))
 PY
 }
+
+# profile_needs_stats KIND: 0 when the profile of a row of KIND gets --stats (the record check):
+# the arms with a slicecache server, cache (sccache) and ccache-helper (ccache through the helper).
+profile_needs_stats() {
+  case "${1:-}" in
+    cache | ccache-helper) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# helper_facts LOG SINCE: the facts of the ccache helper log (`<unix seconds> pid <pid>: <text>`)
+# from SINCE (unix seconds) on, also in LOG.1 after a rotation. Prints pid=<pid of the last start
+# line, or empty>, starts=N, exits=N, faults=N, then the first 5 faults as "fault: <text>". A line
+# whose text does not start with "start:" or "exit:" is a fault. A missing log is not an error.
+helper_facts() {
+  local f files=""
+  for f in "$1.1" "$1"; do
+    [ ! -f "$f" ] || files="$files $f"
+  done
+  # shellcheck disable=SC2086 # the names come from LOG; an empty list reads nothing
+  { [ -z "$files" ] || cat $files; } | awk -v since="${2:-0}" '
+    $1 ~ /^[0-9]+$/ && $2 == "pid" && $1 + 0 >= since + 0 {
+      i = index($0, ": ")
+      if (i == 0) next
+      text = substr($0, i + 2)
+      if (index(text, "start:") == 1) { starts++; pid = $3; sub(/:$/, "", pid) }
+      else if (index(text, "exit:") == 1) exits++
+      else { faults++; if (faults <= 5) ft[faults] = text }
+    }
+    END {
+      printf "pid=%s\nstarts=%d\nexits=%d\nfaults=%d\n", pid, starts, exits, faults
+      for (k = 1; k <= faults && k <= 5; k++) printf "fault: %s\n", ft[k]
+    }'
+}
+
+# cputime_s TEXT: a `ps -o cputime=` value ([[dd-]hh:]mm:ss.ss) in seconds. Empty or bad text
+# prints nothing and returns 1.
+cputime_s() {
+  printf '%s\n' "${1:-}" | awk '
+    {
+      t = $0; d = 0
+      if (t !~ /^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+(\.[0-9]+)?$/) exit 1
+      if (index(t, "-")) { d = substr(t, 1, index(t, "-") - 1); t = substr(t, index(t, "-") + 1) }
+      n = split(t, p, ":")
+      s = d * 86400
+      if (n == 3) s += p[1] * 3600 + p[2] * 60 + p[3]
+      else s += p[1] * 60 + p[2]
+      printf "%.10g\n", s
+      ok = 1
+    }
+    END { exit ok ? 0 : 1 }'
+}

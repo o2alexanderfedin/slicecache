@@ -22,7 +22,12 @@
 #             also as the single steps ccache-ref-cold, ccache-ref-warm and ccache-ref-folder
 #   ccache-cold, ccache-warm, ccache-folder  (phase 9) ccache as the launcher, with slicecache as
 #             its remote storage through the lines that `slicecache setup --ccache` writes (setup
-#             runs with HOME in WORK). Rows have "kind": "ccache-helper" and ccache's remote counters
+#             runs with HOME in WORK). Rows have "kind": "ccache-helper", ccache's remote counters
+#             and a "helper" object (plan 15-03): pid_found, cpu_s (ps cputime of the last helper
+#             that started, read before the helpers stop), and the starts, exits, faults and at
+#             most 5 fault_texts of the helper log since the build started (WORK as $WORK, HOME
+#             as ~). In profile mode its profile has the record check (--stats), as the
+#             slicecache arm has, and the log lines of the build are in RAW/helper.log
 #   ccache-peer (two machines) PEER_RUNS times as peer, with the ccache arm: delete the store and
 #             the ccache folder, start the server, wait for a peer, build in the first folder at c1
 #   sccache-ref stock sccache (SCCACHE_REF_BIN) with a local disk cache: cold, warm (WARM_RUNS
@@ -281,7 +286,10 @@ profile_run() {
   [ -z "$(ls -A "$RAW/client-times" 2>/dev/null)" ] || set -- "$@" --client-times "$RAW/client-times"
   [ -z "$own" ] || set -- "$@" --server-own "$own"
   [ ! -e "$RAW/timings.jsonl" ] || set -- "$@" --timings "$RAW/timings.jsonl"
-  [ "$kind" != cache ] || set -- "$@" --stats "$RAW/slicecache.json"
+  # The arms with a slicecache server (cache, ccache-helper) get the record check.
+  if profile_needs_stats "$kind"; then
+    set -- "$@" --stats "$RAW/slicecache.json"
+  fi
   [ ! -s "$RAW/sample.txt" ] || set -- "$@" --sample "$RAW/sample.txt"
   set -- "$@" --out "$RAW/profile.json"
   printf '%q ' "$@" | sed 's/ $//' >"$RAW/profile-cmd.txt"
@@ -653,6 +661,7 @@ build() {
   uptime | sed 's/.*load average[s]*: //' >"$T/load-before"
   host_load >"$T/host-load-before"
   t0=$(date +%s)
+  printf '%s\n' "$t0" >"$T/build-t0" # row(): the helper log lines of this build
   hm0=$(date +%H:%M)
   if [ "$PROFILE" = 1 ] && [ "$SAMPLE_SECS" -gt 0 ] && [ -n "$SERVER_REAL" ]; then
     (
@@ -726,6 +735,28 @@ compiler_id() { # GCC names itself only as "c++ (Ubuntu ...)" in its first line
 # its own file, so no SHA reaches a row.
 ident_key() { printf '%s|%s\n' "$(commit_of 1)" "$(compiler_id)"; }
 
+# helper_row_facts: the facts of the ccache helper for the row of this build, into
+# $T/helper-facts (lib.sh helper_facts, then cpu_s=): its log lines since the build started, and
+# the CPU of the last helper that started (ps cputime), read while it lives. In profile mode the
+# log lines of this build go to RAW/helper.log. The row gets counts and fault texts, no pid and
+# no path.
+helper_row_facts() {
+  local hlog since pid cpu=""
+  hlog=$(find "${XDG_STATE_HOME:-$WORK/state}" "$WORK/ccache-home" -name ccache-storage-slicecache.log \
+    2>/dev/null | sed -n 1p || true)
+  since=$(cat "$T/build-t0" 2>/dev/null || echo 0)
+  helper_facts "$hlog" "$since" >"$T/helper-facts"
+  pid=$(sed -n 's/^pid=//p' "$T/helper-facts")
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    cpu=$(cputime_s "$(ps -o cputime= -p "$pid" 2>/dev/null | tr -d ' ')") || cpu=""
+  fi
+  printf 'cpu_s=%s\n' "$cpu" >>"$T/helper-facts"
+  if [ "$PROFILE" = 1 ] && [ -n "$RAW" ] && [ -n "$hlog" ]; then
+    cat "$hlog.1" "$hlog" 2>/dev/null | awk -v s="$since" '$1 ~ /^[0-9]+$/ && $1 + 0 >= s + 0' \
+      >"$RAW/helper.log" || true
+  fi
+}
+
 # row STEP LABEL BUILDDIR KIND [key=value ...]: append one JSON row. KIND is cache (slicecache),
 # ccache (the reference arm) or nocache.
 row() {
@@ -736,9 +767,11 @@ row() {
   if [ "$PUBLIC" = 1 ]; then
     if [ "$bdir" = "$B2" ]; then sha=$(git -C "$M2" rev-parse HEAD); else sha=$(git -C "$SRC" rev-parse HEAD); fi
   fi
+  rm -f "${T:?}/helper-facts"
   if [ "$kind" = ccache-helper ]; then
     "$CCACHE_BIN" --print-stats >"$T/ccache-stats.txt"
     du -sk "$CCACHE_DIR" | awk '{print $1}' >"$T/ccache-kib.txt"
+    helper_row_facts # before helpers_stop: the helper still lives, so its CPU can be read
     helpers_stop
   fi
   if [ "$kind" = cache ] || [ "$kind" = ccache-helper ]; then
@@ -1007,6 +1040,25 @@ elif kv["kind"] == "ccache-helper":
             reasons.append("bad_chunks above 0")
         if r["step"] == "ccache-peer" and not r["peers"]:
             reasons.append("no peer")
+    # The helper of this build (plan 15-03): counts, CPU and fault texts; no pid, no path. The
+    # faults are numbers for the report, not a valid rule.
+    h = {"pid_found": False, "cpu_s": None, "starts": 0, "exits": 0, "faults": 0,
+         "fault_texts": []}
+    hp = os.path.join(tmp, "helper-facts")
+    if os.path.exists(hp):
+        for hl in open(hp).read().splitlines():
+            if hl.startswith("fault: "):
+                h["fault_texts"].append(hl[len("fault: "):].replace(work, "$WORK")
+                                        .replace(kv["home"], "~"))
+                continue
+            key, _, val = hl.partition("=")
+            if key == "pid":
+                h["pid_found"] = val != ""
+            elif key == "cpu_s":
+                h["cpu_s"] = float(val) if val else None
+            elif key in ("starts", "exits", "faults"):
+                h[key] = int(val)
+    r["helper"] = h
 else:
     r["hits"] = r["misses"] = None
 for k in ("path_gate_objects", "gate_excused_objects", "own_path_objects"):
@@ -1060,7 +1112,7 @@ with open(rows, "a") as f:
 print("row", r["step"], r["label"], "rep", r["rep"], "n", r["n"], "hits", r["hits"],
       "misses", r["misses"], "wall", r["wall"], "cpu", r["cpu"], "valid", r["valid"], reasons)
 PY
-  rm -f "${T:?}/baseline.json" "${T:?}/smoke.json" "${T:?}/profile.json"
+  rm -f "${T:?}/baseline.json" "${T:?}/smoke.json" "${T:?}/profile.json" "${T:?}/helper-facts"
   RAW=
   RAW_LOG=
   ROW_N=

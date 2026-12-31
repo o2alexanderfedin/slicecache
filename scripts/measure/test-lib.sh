@@ -364,4 +364,52 @@ check "profile.sh dry run of a mode with no pair refuses" 1 "PROFILE_DRY_RUN=1 w
   env PROFILE_DRY_RUN=1 PROFILE_ROOT="$PR/root7" PROFILE_DOCS="$PR/docs7" "$BASH" "$HERE/profile.sh" tiny-smoke
 hasnt "profile.sh refused dry run makes no work folder" "$PR/root7"
 
+# --- profile_needs_stats, helper_facts, cputime_s (plan 15-03) ---
+# line NAME TEXT: one more case that the last output has the line TEXT (whole line).
+line() {
+  N=$((N + 1))
+  if grep -qxF -- "$2" "$OUT"; then echo "ok $N - $1"; else
+    echo "not ok $N - $1 (output has no line '$2')"; sed 's/^/#   /' "$OUT"; FAILED=1; fi
+}
+check "profile_needs_stats cache" 0 "-" profile_needs_stats cache
+check "profile_needs_stats ccache-helper" 0 "-" profile_needs_stats ccache-helper
+check "profile_needs_stats ccache" 1 "-" profile_needs_stats ccache
+check "profile_needs_stats sccache" 1 "-" profile_needs_stats sccache
+check "profile_needs_stats nocache" 1 "-" profile_needs_stats nocache
+H="$T/helper"
+mkdir "$H"
+printf '%s\n' "990 pid 7: start: endpoint /old, store /old" \
+  "1000 pid 4242: start: endpoint /x, store /y" \
+  "1001 pid 4242: the store owner did not answer in 8 s" \
+  "1002 pid 4242: exit: idle" >"$H/one.log"
+check "helper_facts one helper since the start" 0 "pid=4242" helper_facts "$H/one.log" 1000
+line "helper_facts one helper: starts" "starts=1"
+line "helper_facts one helper: exits" "exits=1"
+line "helper_facts one helper: faults" "faults=1"
+line "helper_facts one helper: fault text" "fault: the store owner did not answer in 8 s"
+printf '%s\n' "1000 pid 10: start: endpoint /x, store /y" "1003 pid 11: start: endpoint /x, store /y" >"$H/two.log"
+check "helper_facts two starts: the last pid" 0 "pid=11" helper_facts "$H/two.log" 1000
+line "helper_facts two starts: starts" "starts=2"
+check "helper_facts missing log" 0 "starts=0" helper_facts "$H/none.log" 1000
+line "helper_facts missing log: empty pid" "pid="
+line "helper_facts missing log: exits" "exits=0"
+line "helper_facts missing log: faults" "faults=0"
+: >"$H/many.log"
+for i in 1 2 3 4 5 6 7; do printf '100%s pid 5: fault number %s\n' "$i" "$i" >>"$H/many.log"; done
+check "helper_facts seven faults: full count" 0 "faults=7" helper_facts "$H/many.log" 1000
+N=$((N + 1))
+if [ "$(grep -c '^fault: ' "$OUT")" = 5 ] && grep -qxF "fault: fault number 5" "$OUT" &&
+  ! grep -qF "fault number 6" "$OUT"; then
+  echo "ok $N - helper_facts seven faults: only the first 5 texts"
+else
+  echo "not ok $N - helper_facts seven faults: only the first 5 texts"; sed 's/^/#   /' "$OUT"; FAILED=1
+fi
+check "cputime_s minutes" 0 "1.5" cputime_s 0:01.50
+line "cputime_s minutes: exact" "1.5"
+check "cputime_s hours" 0 "3723.25" cputime_s 1:02:03.25
+line "cputime_s hours: exact" "3723.25"
+check "cputime_s days" 0 "90061" cputime_s 1-01:01:01.00
+check "cputime_s empty" 1 "-" cputime_s ""
+check "cputime_s bad text" 1 "-" cputime_s abc
+
 exit "$FAILED"
