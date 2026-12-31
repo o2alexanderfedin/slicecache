@@ -21,6 +21,7 @@ use sccache::{FileDigests, MAX_FILE_DIGESTS, MAX_SEARCH_LISTS, SearchListMemo, S
 use slicecache_api::{Cache, Frontend, PeerCounters, Timings};
 use slicecache_core::{PendingPuts, SystemClock};
 use slicecache_crsh::CacheBackend;
+use slicecache_net_libp2p::Node;
 use slicecache_sccache::{DirectCounters, DirectMemos, DirectMode, SccacheStorage};
 use slicecache_store_slicefs::{StoreFolder, private_dir};
 use std::path::{Path, PathBuf};
@@ -358,7 +359,9 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
     let (counted, peers_counted) = (counters.clone(), peer_counters.clone());
     // The lazy puts of the engine when it is open: the end of the server tells how many it drops.
     let pending = Arc::new(OnceLock::new());
-    let opened = pending.clone();
+    // The node of the network when the engine has one: the end of the server stops it.
+    let network = Arc::new(OnceLock::new());
+    let (opened, opened_network) = (pending.clone(), network.clone());
     let opens = move |early: &EarlyMisses| {
         let (clock, timings, counted) = (clock.clone(), timings.clone(), counted.clone());
         let peers_counted = peers_counted.clone();
@@ -369,11 +372,20 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
             timings,
             counted,
             peers_counted,
-            &opened,
+            Opened {
+                pending: &opened,
+                network: &opened_network,
+            },
         )
     };
-    // The server drops its storage, and with it this cache, when it ends.
-    let at_end = move || end_within(END_OF_SERVER, pending, end_the_process);
+    // The server drops its storage, and with it this cache, when it ends. The time limit of the
+    // end starts first, so the stop of the network is in it.
+    let at_end = move || {
+        end_within(END_OF_SERVER, pending, end_the_process);
+        if let Some(node) = network.get() {
+            stop_network_now(node.clone());
+        }
+    };
     let cache = Arc::new(LateCache::start(opens, records).at_end(at_end));
     let state = cache.clone();
     let store = config.map(|config| config.store.display().to_string());
@@ -397,8 +409,16 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
     ))
 }
 
+/// What the end of the server needs of the open engine.
+struct Opened<'a> {
+    /// The lazy puts of the engine.
+    pending: &'a OnceLock<PendingPuts>,
+    /// The node of the network, when the engine has one.
+    network: &'a OnceLock<Arc<Node>>,
+}
+
 /// Open the store. A store folder that cannot be opened or locked now is [`Busy`]: for example
-/// an old server still ends and has it. `pending` gets the lazy puts of the engine.
+/// an old server still ends and has it. `opened` gets what the end of the server needs.
 fn open(
     early_misses: &EarlyMisses,
     pulse: &Pulse,
@@ -406,15 +426,18 @@ fn open(
     timings: Option<Arc<dyn Timings>>,
     direct: DirectCounters,
     peer_counters: PeerCounters,
-    pending: &OnceLock<PendingPuts>,
+    opened: Opened,
 ) -> Result<Counted> {
     let config = config::from_environment()?;
     let folder = StoreFolder::open(&config.store).map_err(|e| match e {
         e @ slicecache_api::Error::Unavailable(_) => anyhow::Error::new(Busy(e)),
         e => e.into(),
     })?;
-    let engine = daemon::engine(&folder, &config, clock, timings, peer_counters)?;
-    let _ = pending.set(engine.pending_puts());
+    let (engine, node) = daemon::engine(&folder, &config, clock, timings, peer_counters)?;
+    let _ = opened.pending.set(engine.pending_puts());
+    if let Some(node) = node {
+        let _ = opened.network.set(node);
+    }
     // `slicecache stats` asks this cache, so the direct counts of the storage go into it.
     let counted = early_misses.add_to(engine, direct);
     let engine = counted.cache();
@@ -453,6 +476,30 @@ fn end_within(
         });
     if let Err(e) = waits {
         tracing::warn!("the end of the server has no time limit: {e}");
+    }
+}
+
+/// Stop the network at the end of the server, as [`daemon::stop_network`] does, from sync code:
+/// the drop of the storage. That drop can run on a worker thread of the runtime, or in the drop
+/// of the runtime. So a thread of its own sends the order and waits for its end, while this
+/// thread waits for at most [`daemon::NETWORK_STOP_WAIT`]. From a worker thread, the wake of
+/// the node task could go into the local slot of this worker, which no other worker takes, and
+/// this worker runs no task while it waits here. When the runtime has dropped the node task,
+/// the wait ends at once.
+fn stop_network_now(node: Arc<Node>) {
+    let (done, stopped) = std::sync::mpsc::channel();
+    let helper = std::thread::Builder::new()
+        .name("stop of the network".into())
+        .spawn(move || {
+            let _ = node.stop().blocking_recv();
+            let _ = done.send(());
+        });
+    if let Err(e) = helper {
+        return tracing::warn!("the peers are not told that this server stops: {e}");
+    }
+    if stopped.recv_timeout(daemon::NETWORK_STOP_WAIT).is_err() {
+        let wait = daemon::NETWORK_STOP_WAIT;
+        tracing::warn!("the network did not stop in {wait:?}");
     }
 }
 

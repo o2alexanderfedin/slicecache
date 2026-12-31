@@ -5,12 +5,13 @@ use crate::lifetimes::{Lifetimes, MAX_OPEN_PEERS};
 use crate::proof::GroupKey;
 use crate::wire::{
     Answer, CHUNK_BYTES, PROTOCOL, Pipe, Request, Traffic, decode_answer, decode_request,
-    encode_answer, encode_request,
+    encode_answer, encode_request, is_refused,
 };
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures_util::StreamExt;
-use futures_util::future::join_all;
+use futures_util::future::{BoxFuture, join_all};
+use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt, StreamExt};
 use libp2p::core::ConnectedPoint;
 use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
@@ -64,6 +65,16 @@ const MAX_CONNECTIONS_OF_A_PEER: u32 = 4;
 /// ([`Task::close_older`]).
 const DIAL_RACE: Duration = Duration::from_secs(2);
 
+/// A request whose connection failed while the connection is still open waits this long for
+/// its close event, and is then sent again all the same: then only its stream broke, and the
+/// connection works ([`Task::again`]). A connection that the other side closed reports its
+/// close within milliseconds.
+const RESEND_WAIT: Duration = Duration::from_millis(100);
+
+/// A stop waits this long for the answers to its byes, and then closes all the same. A peer on
+/// the LAN answers in about a millisecond.
+const BYE_WAIT: Duration = Duration::from_millis(200);
+
 /// Established connections, to all machines. A hard limit against abuse: the cap of open member
 /// peers of the lifetime rules is the working limit, and it is far below this one.
 const MAX_ESTABLISHED: u32 = 256;
@@ -100,12 +111,25 @@ fn ping_closes(result: &std::result::Result<Duration, ping::Failure>) -> bool {
     }
 }
 
+/// True when a request that failed with `error` is sent again one time. A close is no fault of
+/// the peer, for example a close by the other side. A stream that broke is none either: when
+/// the other side closes, the stream of a request on QUIC breaks before the close event comes.
+/// Only a message that this protocol refused would come again in the same way.
+fn sent_again(error: &OutboundFailure) -> bool {
+    match error {
+        OutboundFailure::ConnectionClosed => true,
+        OutboundFailure::Io(e) => !is_refused(e),
+        _ => false,
+    }
+}
+
 /// This machine in the network, and its [`Transport`]. Without a [`Node`] nothing listens.
 pub struct Node {
     id: PeerId,
     group: GroupKey,
     clock: Arc<dyn Clock>,
     calls: mpsc::UnboundedSender<Call>,
+    commands: mpsc::UnboundedSender<Command>,
     rounds: mpsc::Sender<Vec<Target>>,
     members: watch::Receiver<Vec<api::PeerId>>,
     /// The members with an open connection.
@@ -116,6 +140,14 @@ pub struct Node {
     service: Service,
     traffic: Arc<Traffic>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// An order to the task that owns the connections.
+enum Command {
+    /// See [`Node::stop`].
+    Stop(oneshot::Sender<()>),
+    /// See [`Node::close_peer`].
+    Close(PeerId),
 }
 
 /// A request to a peer.
@@ -180,6 +212,7 @@ impl Node {
 
         let id = *swarm.local_peer_id();
         let (calls, called) = mpsc::unbounded_channel();
+        let (commands, ordered) = mpsc::unbounded_channel();
         let (rounds, targets) = mpsc::channel(1);
         let (answers, answered) = mpsc::unbounded_channel();
         let (members_tx, members) = watch::channel(Vec::new());
@@ -209,13 +242,17 @@ impl Node {
             lifetimes: Lifetimes::default(),
             open_peer_cap: open_peer_cap.subscribe(),
             since: HashMap::new(),
+            parked: HashMap::new(),
+            timers: FuturesUnordered::new(),
+            stopping: None,
         };
-        let task = tokio::spawn(task.run(called, answered, targets));
+        let task = tokio::spawn(task.run(called, ordered, answered, targets));
         Ok(Node {
             id,
             group,
             clock,
             calls,
+            commands,
             rounds,
             members,
             open,
@@ -253,6 +290,30 @@ impl Node {
     #[doc(hidden)]
     pub fn set_open_peer_cap(&self, cap: usize) {
         self.open_peer_cap.send_replace(cap);
+    }
+
+    /// Close all connections to `peer` here. For tests: the peer sees a close by the other side.
+    #[doc(hidden)]
+    pub fn close_peer(&self, peer: &api::PeerId) {
+        if let Ok(peer) = peer.0.parse() {
+            let _ = self.commands.send(Command::Close(peer)); // the task can be gone
+        }
+    }
+
+    /// Tell each member that this machine stops, then close all connections, and from then on
+    /// take no connection and dial nobody. A member that got the word does not ask this machine
+    /// any more, and does not dial it until a discovery finds it again. So a stop costs the
+    /// peers no find timeout, also when this process ends right after it. Without the word, a
+    /// peer keeps this machine as a member that its next ask dials, and that dial waits until
+    /// the QUIC handshake gives up (5 s). A request of this machine after the stop fails at once.
+    ///
+    /// The order goes to the task at this call. The receiver gets its value when all connections
+    /// are closed, and an error at once when the task is gone. A caller with a time limit gives
+    /// it to the wait.
+    pub fn stop(&self) -> oneshot::Receiver<()> {
+        let (done, stopped) = oneshot::channel();
+        let _ = self.commands.send(Command::Stop(done)); // the task can be gone
+        stopped
     }
 
     /// Answer the peers with `service`. Before this they get a miss.
@@ -351,9 +412,12 @@ impl Transport for Node {
 /// Who waits for the answer to a request.
 enum Waiting {
     Hello,
+    /// See [`Node::stop`].
+    Bye,
     Call {
         answer: oneshot::Sender<Result<Vec<u8>>>,
-        /// The request, to send it again one time if its connection closes. None after that.
+        /// The request, to send it again one time if its connection closes or its stream breaks
+        /// ([`sent_again`]). None after that.
         again: Option<Vec<u8>>,
     },
 }
@@ -366,6 +430,39 @@ struct Unproven {
 
 /// The peer that asked, and its answer.
 type Reply = (PeerId, ResponseChannel<Vec<u8>>, Vec<u8>);
+
+/// A connection, from its established event to its close event.
+struct Opened {
+    peer: PeerId,
+    at: Duration,
+    /// Closed here, and the close event has not come yet.
+    closing: bool,
+}
+
+/// A request that waits for the close of its failed connection ([`Task::again`]).
+struct Parked {
+    peer: PeerId,
+    request: Vec<u8>,
+    answer: oneshot::Sender<Result<Vec<u8>>>,
+}
+
+/// A time on the injected clock that has come.
+enum Timer {
+    /// Send the requests parked on this connection now.
+    Resend(ConnectionId),
+    /// See [`BYE_WAIT`].
+    ByeLate,
+}
+
+/// After [`Command::Stop`].
+struct Stopping {
+    /// The byes that have no answer yet.
+    byes: HashSet<OutboundRequestId>,
+    /// The connections are closing.
+    closing: bool,
+    /// Who waits for the end of the stop.
+    done: Vec<oneshot::Sender<()>>,
+}
 
 /// Owns the connections. It never waits for the store or for one peer.
 struct Task {
@@ -400,14 +497,19 @@ struct Task {
     /// When an open member is idle, and which one to close to make room.
     lifetimes: Lifetimes<PeerId>,
     open_peer_cap: watch::Receiver<usize>,
-    /// Each open connection: its peer, and when it opened.
-    since: HashMap<ConnectionId, (PeerId, Duration)>,
+    /// Each connection from its established event to its close event.
+    since: HashMap<ConnectionId, Opened>,
+    /// See [`Task::again`].
+    parked: HashMap<ConnectionId, Vec<Parked>>,
+    timers: FuturesUnordered<BoxFuture<'static, Timer>>,
+    stopping: Option<Stopping>,
 }
 
 impl Task {
     async fn run(
         mut self,
         mut called: mpsc::UnboundedReceiver<Call>,
+        mut ordered: mpsc::UnboundedReceiver<Command>,
         mut answered: mpsc::UnboundedReceiver<Reply>,
         mut targets: mpsc::Receiver<Vec<Target>>,
     ) {
@@ -415,12 +517,143 @@ impl Task {
             tokio::select! {
                 event = self.swarm.select_next_some() => self.on_event(event),
                 Some(call) = called.recv() => self.on_call(call),
+                Some(command) = ordered.recv() => self.on_command(command),
+                Some(timer) = self.timers.next(), if !self.timers.is_empty() => {
+                    self.on_timer(timer);
+                }
                 Some((peer, channel, answer)) = answered.recv() => {
                     self.lifetimes.ended(peer);
                     self.reply(channel, answer);
                 }
                 Some(targets) = targets.recv() => self.on_round(targets),
             }
+        }
+    }
+
+    fn on_command(&mut self, command: Command) {
+        match command {
+            Command::Stop(done) => self.stop(done),
+            Command::Close(peer) => self.close(&peer),
+        }
+    }
+
+    fn on_timer(&mut self, timer: Timer) {
+        match timer {
+            Timer::Resend(connection) => self.resend(connection),
+            Timer::ByeLate => self.close_all(),
+        }
+    }
+
+    fn after(&mut self, d: Duration, timer: Timer) {
+        self.timers
+            .push(self.clock.sleep(d).map(move |()| timer).boxed());
+    }
+
+    /// See [`Node::stop`]. A bye goes to each member on one of its connections.
+    fn stop(&mut self, done: oneshot::Sender<()>) {
+        if let Some(stopping) = &mut self.stopping {
+            stopping.done.push(done);
+            return self.stopped_if_closed();
+        }
+        let connected = self.swarm.connected_peers();
+        let members: Vec<PeerId> = connected
+            .filter(|peer| self.is_member(peer))
+            .copied()
+            .collect();
+        let me = *self.swarm.local_peer_id();
+        let mut byes = HashSet::new();
+        for peer in members {
+            let bye = encode_request(&Request::Bye, &self.group.proof(&me, &peer));
+            byes.insert(self.send(&peer, bye, Waiting::Bye));
+        }
+        tracing::info!("the network stops: {} peers are told", byes.len());
+        let none = byes.is_empty();
+        self.stopping = Some(Stopping {
+            byes,
+            closing: false,
+            done: vec![done],
+        });
+        if none {
+            self.close_all();
+        } else {
+            self.after(BYE_WAIT, Timer::ByeLate);
+        }
+    }
+
+    /// The bye `id` has its answer, or failed.
+    fn bye_done(&mut self, id: OutboundRequestId) {
+        let Some(stopping) = &mut self.stopping else {
+            return;
+        };
+        stopping.byes.remove(&id);
+        if stopping.byes.is_empty() {
+            self.close_all();
+        }
+    }
+
+    /// The second part of a stop: all connections close.
+    fn close_all(&mut self) {
+        let Some(stopping) = &mut self.stopping else {
+            return;
+        };
+        if std::mem::replace(&mut stopping.closing, true) {
+            return;
+        }
+        let connected: Vec<PeerId> = self.swarm.connected_peers().copied().collect();
+        for peer in connected {
+            self.close(&peer);
+        }
+        self.stopped_if_closed();
+    }
+
+    fn stopped_if_closed(&mut self) {
+        if let Some(stopping) = &mut self.stopping
+            && stopping.closing
+            && *self.connections.borrow() == 0
+        {
+            for done in stopping.done.drain(..) {
+                let _ = done.send(());
+            }
+        }
+    }
+
+    /// Send `request` again one time. Request-response picks the connection itself, and until
+    /// the close event of a connection it can still pick it. So while `connection` is open the
+    /// request waits for that event, or for [`RESEND_WAIT`] when the connection stays open.
+    fn again(
+        &mut self,
+        peer: PeerId,
+        connection: ConnectionId,
+        request: Vec<u8>,
+        answer: oneshot::Sender<Result<Vec<u8>>>,
+    ) {
+        if !self.since.contains_key(&connection) {
+            tracing::debug!("a request to {peer} is sent again: its connection closed");
+            return self.ask(peer, request, answer, None);
+        }
+        let parked = self.parked.entry(connection).or_default();
+        let first = parked.is_empty();
+        parked.push(Parked {
+            peer,
+            request,
+            answer,
+        });
+        if first {
+            self.after(RESEND_WAIT, Timer::Resend(connection));
+        }
+    }
+
+    /// Send the requests parked on `connection`.
+    fn resend(&mut self, connection: ConnectionId) {
+        let parked = self.parked.remove(&connection).unwrap_or_default();
+        for Parked {
+            peer,
+            request,
+            answer,
+        } in parked
+        {
+            tracing::debug!("a request to {peer} is sent again: its connection failed");
+            self.ask(peer, request, answer, None);
         }
     }
 
@@ -440,6 +673,11 @@ impl Task {
         answer: oneshot::Sender<Result<Vec<u8>>>,
         again: Option<Vec<u8>>,
     ) {
+        if self.stopping.is_some() {
+            let stopped = Error::Unavailable("the network has stopped".into());
+            let _ = answer.send(Err(stopped)); // the get can be over
+            return;
+        }
         let addresses = if self.swarm.is_connected(&peer) {
             Vec::new()
         } else if self.dormant.contains(&peer) {
@@ -456,16 +694,20 @@ impl Task {
         self.lifetimes.started(peer);
     }
 
-    fn send(&mut self, peer: &PeerId, request: Vec<u8>, waiting: Waiting) {
+    fn send(&mut self, peer: &PeerId, request: Vec<u8>, waiting: Waiting) -> OutboundRequestId {
         let id = self
             .swarm
             .behaviour_mut()
             .messages
             .send_request(peer, request);
         self.waiting.insert(id, waiting);
+        id
     }
 
     fn on_round(&mut self, targets: Vec<Target>) {
+        if self.stopping.is_some() {
+            return;
+        }
         let now = self.clock.now();
         self.strangers.retain(|_, until| *until > now);
         let late = self
@@ -579,20 +821,24 @@ impl Task {
     /// request-response sends every second request on it. The new process cannot reset it: it
     /// does not know the connection ids of the old process. A live process that opens one more
     /// connection says no hello, so nothing that it uses closes. A request of this machine on
-    /// a closed connection fails with a close, and is sent again one time.
+    /// a closed connection fails, and is sent again one time ([`Task::again`]).
     fn close_older(&mut self, peer: PeerId, hello: ConnectionId) {
-        let Some(&(_, new)) = self.since.get(&hello) else {
+        let Some(new) = self.since.get(&hello).map(|opened| opened.at) else {
             return; // it has closed
         };
-        let older = self
-            .since
-            .iter()
-            .filter(|(_, (one, opened))| *one == peer && new.saturating_sub(*opened) > DIAL_RACE);
-        for connection in older.map(|(id, _)| *id).collect::<Vec<_>>() {
+        // One that closes already is not closed again by a second hello.
+        let older = self.since.iter_mut().filter(|(_, opened)| {
+            !opened.closing && opened.peer == peer && new.saturating_sub(opened.at) > DIAL_RACE
+        });
+        let mut closing = Vec::new();
+        for (connection, opened) in older {
+            opened.closing = true;
+            closing.push(*connection);
+        }
+        for connection in closing {
             tracing::info!(
                 "an older connection to the peer {peer} closes: the peer said hello on a new one"
             );
-            self.since.remove(&connection); // so that a second hello does not close it again
             self.swarm.close_connection(connection);
         }
     }
@@ -671,14 +917,20 @@ impl Task {
                 let member = self.is_member(&peer_id);
                 let new = !member && !self.unproven.contains_key(&peer_id);
                 let strangers = self.unproven.values().filter(|one| one.inbound).count();
-                if num_established.get() > MAX_CONNECTIONS_OF_A_PEER
-                    || (new && inbound && strangers >= MAX_UNPROVEN)
-                {
+                let refused = self.stopping.is_some()
+                    || num_established.get() > MAX_CONNECTIONS_OF_A_PEER
+                    || (new && inbound && strangers >= MAX_UNPROVEN);
+                // Also a refused one, until its close event: request-response can pick it.
+                let opened = Opened {
+                    peer: peer_id,
+                    at: self.clock.now(),
+                    closing: refused,
+                };
+                self.since.insert(connection_id, opened);
+                if refused {
                     self.swarm.close_connection(connection_id);
                     return;
                 }
-                self.since
-                    .insert(connection_id, (peer_id, self.clock.now()));
                 let address = match endpoint {
                     ConnectedPoint::Dialer { address, .. } => address,
                     ConnectedPoint::Listener { send_back_addr, .. } => send_back_addr,
@@ -724,6 +976,9 @@ impl Task {
                 }
                 // After the change of the members, so that a test that sees the count sees it too.
                 self.connections.send_modify(|count| *count -= 1);
+                // After the change of the dormant members: the ask can dial.
+                self.resend(connection_id);
+                self.stopped_if_closed();
             }
             SwarmEvent::OutgoingConnectionError {
                 connection_id,
@@ -766,6 +1021,7 @@ impl Task {
                     response,
                 } => match self.waiting.remove(&request_id) {
                     Some(Waiting::Hello) => self.on_hello(peer, &response),
+                    Some(Waiting::Bye) => self.bye_done(request_id),
                     Some(Waiting::Call { answer, .. }) => {
                         self.lifetimes.ended(peer);
                         _ = answer.send(Ok(response));
@@ -775,9 +1031,9 @@ impl Task {
             },
             rr::Event::OutboundFailure {
                 peer,
+                connection_id,
                 request_id,
                 error,
-                ..
             } => {
                 match error {
                     OutboundFailure::UnsupportedProtocols => {
@@ -792,17 +1048,17 @@ impl Task {
                     }
                     _ => (),
                 }
-                let Some(Waiting::Call { answer, again }) = self.waiting.remove(&request_id) else {
-                    return;
+                let (answer, again) = match self.waiting.remove(&request_id) {
+                    Some(Waiting::Call { answer, again }) => (answer, again),
+                    Some(Waiting::Bye) => return self.bye_done(request_id),
+                    Some(Waiting::Hello) | None => return,
                 };
                 self.lifetimes.ended(peer);
-                match (error, again) {
-                    // A close is no fault of the peer, for example a close by the other side.
-                    (OutboundFailure::ConnectionClosed, Some(request)) => {
-                        tracing::debug!("a request to {peer} is sent again: its connection closed");
-                        self.ask(peer, request, answer, None);
+                match again {
+                    Some(request) if sent_again(&error) => {
+                        self.again(peer, connection_id, request, answer);
                     }
-                    (error, _) => {
+                    _ => {
                         let text = format!("a request to a peer failed: {error}");
                         let _ = answer.send(Err(Error::Unavailable(text))); // the get can be over
                     }
@@ -846,8 +1102,14 @@ impl Task {
             Some((request, proof)) if self.group.check(&proof, &peer, &me) => request,
             _ => return self.stranger(peer, "it has another group key"),
         };
-        if request == Request::Hello {
-            self.close_older(peer, connection);
+        // A bye gets the answer of a hello, as from a peer of an older version.
+        if matches!(request, Request::Hello | Request::Bye) {
+            if request == Request::Hello {
+                self.close_older(peer, connection);
+            } else {
+                tracing::info!("the peer {peer} stops: it is not asked any more");
+                self.forget(&peer);
+            }
             let answer = encode_answer(&Answer::Hello(self.group.proof(&me, &peer)));
             return self.reply(channel, answer.expect("a short answer"));
         }
@@ -881,7 +1143,7 @@ impl Task {
 
 async fn serve(service: &dyn PeerService, request: Request) -> Answer {
     let answer = match &request {
-        Request::Hello => unreachable!("it needs no service"),
+        Request::Hello | Request::Bye => unreachable!("it needs no service"),
         Request::Find(key) => {
             let offer = service.offer(key).await;
             offer.map(|offer| offer.map_or(Answer::Missing, Answer::Offer))
@@ -916,5 +1178,16 @@ mod tests {
         let error = Box::new(std::io::Error::other("the stream broke"));
         assert!(ping_closes(&Err(ping::Failure::Other { error })));
         assert!(!ping_closes(&Err(ping::Failure::Unsupported)));
+    }
+
+    #[test]
+    fn a_close_or_a_broken_stream_sends_again_and_a_refused_message_does_not() {
+        let broken = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        assert!(sent_again(&OutboundFailure::ConnectionClosed));
+        assert!(sent_again(&OutboundFailure::Io(broken)));
+        assert!(!sent_again(&OutboundFailure::Io(crate::wire::too_long())));
+        assert!(!sent_again(&OutboundFailure::Timeout));
+        assert!(!sent_again(&OutboundFailure::DialFailure));
+        assert!(!sent_again(&OutboundFailure::UnsupportedProtocols));
     }
 }

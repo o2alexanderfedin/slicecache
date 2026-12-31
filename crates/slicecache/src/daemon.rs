@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::FutureExt;
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, Either, select};
 use rustix::process::{Resource, getrlimit, setrlimit};
 use slicecache_api::{
     ChunkId, Clock, Discovery, EntryKey, Frontend, Offer, PeerCounters, PeerId, PeerLookup,
@@ -38,6 +38,11 @@ const COMMIT_WAIT: Duration = Duration::from_millis(10);
 /// The time that open requests have to end after a signal. A client that stalls must not hold
 /// up the stop.
 const STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// The time that the end of a daemon or of an sccache server gives the network to tell the peers
+/// that this machine stops, and to close the connections ([`Node::stop`]). It takes about a
+/// millisecond on a LAN, and a peer that does not answer costs 200 ms.
+pub const NETWORK_STOP_WAIT: Duration = Duration::from_millis(500);
 
 /// The cache gets smaller when the disk has less free space than this, or than a tenth of its
 /// size. A collection also needs some of it for copies.
@@ -92,19 +97,20 @@ pub fn raise_open_files() {
     }
 }
 
-/// Make the engine on an open store folder. Call it inside a tokio runtime. `timings` takes
-/// the stage record of each request (see [`timings`]). The engine counts peer faults in
-/// `peer_counters`.
 /// An open of the store that takes longer says so in the log, with the time of each part.
 const SLOW_OPEN: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Make the engine on an open store folder, and the node of the network when the settings have
+/// one and it starts. Call it inside a tokio runtime. `timings` takes the stage record of each
+/// request (see [`timings`]). The engine counts peer faults in `peer_counters`. At the end, stop
+/// the node before the engine ([`stop_network`]).
 pub fn engine(
     folder: &StoreFolder,
     config: &Config,
     clock: Arc<SystemClock>,
     timings: Option<Arc<dyn Timings>>,
     peer_counters: PeerCounters,
-) -> Result<Arc<Engine>> {
+) -> Result<(Arc<Engine>, Option<Arc<Node>>)> {
     let started = std::time::Instant::now();
     let store = SliceStore::open(folder, clock.clone())
         .with_context(|| format!("open the store {}", folder.chunks_dir().display()))?;
@@ -173,14 +179,24 @@ pub fn engine(
     let engine = Engine::start(parts, limits);
     let service: Arc<dyn PeerService> = engine.clone();
     local.serve(Arc::downgrade(&service));
-    if let (Some(node), Some(network)) = (node, network) {
+    if let (Some(node), Some(network)) = (&node, network) {
         // The node keeps only a Weak. The engine owns `local` as its peers part, so the Weak
         // lives as long as the engine.
         let service: Arc<dyn PeerService> = local;
         node.serve(Arc::downgrade(&service));
-        node.discover(discoveries(&node, network));
+        node.discover(discoveries(node, network));
     }
-    Ok(engine)
+    Ok((engine, node))
+}
+
+/// Tell the peers that this machine stops, and close the connections, for at most
+/// [`NETWORK_STOP_WAIT`]. Without it a peer does not see the end of this process before the
+/// QUIC idle time, and asks it until then. See [`Node::stop`].
+pub async fn stop_network(node: &Node, clock: &dyn Clock) {
+    let stopped = node.stop();
+    if let Either::Right(_) = select(stopped, clock.sleep(NETWORK_STOP_WAIT)).await {
+        tracing::warn!("the network did not stop in {NETWORK_STOP_WAIT:?}");
+    }
 }
 
 /// Keeps the entries of [`DIRECT_NAMESPACE`] on this machine (D-23): a local miss of one asks
@@ -292,7 +308,7 @@ async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
     let timings = config.timings.as_deref().and_then(timings);
     // One handle for the process; only the engine reads it here.
     let peer_counters = PeerCounters::default();
-    let engine = engine(folder, config, clock.clone(), timings, peer_counters)?;
+    let (engine, node) = engine(folder, config, clock.clone(), timings, peer_counters)?;
 
     let frontend = HttpFrontend::bind(&config.socket)?;
     let crsh_path = config::crsh_socket(&config.store);
@@ -335,6 +351,10 @@ async fn serve(folder: &StoreFolder, config: &Config) -> Result<()> {
             Ok(())
         }
     };
+    // First, so that the peers stop asking this machine at once.
+    if let Some(node) = &node {
+        stop_network(node, &*clock).await;
+    }
     // It removes the socket when it ends.
     ccache.abort();
     let _ = ccache.await;

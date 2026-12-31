@@ -165,6 +165,28 @@ fn a_daemon_goes_on_when_its_peer_is_killed_and_finds_it_again() {
     }
 }
 
+/// A daemon that stops (SIGTERM) tells its peer first. The peer then has no peer at once, well
+/// before the QUIC idle time (10 s) would show the end, and it does not ask the stopped daemon:
+/// its gets wait for no find deadline and count no peer timeout.
+#[test]
+fn a_daemon_that_stops_costs_its_peer_no_find_timeout() {
+    let sandbox = Sandbox::new();
+    let (a, b) = pair(&sandbox);
+    a.put("one", b"first");
+    assert_eq!(b.get("one").unwrap(), b"first");
+    a.terminate();
+    let start = Instant::now();
+    for key in 0..20 {
+        assert_eq!(b.get(&format!("unknown {key}")), None);
+    }
+    let took = start.elapsed();
+    let got = stats(&b.client);
+    let logs = b.client.logs();
+    assert_eq!(got["peer_timeouts"], 0, "{got}\n{logs}");
+    assert_eq!(got["peers"], 0, "{got}\n{logs}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
 /// A port probe of [`free_port`] must leave nothing on the port. Other test threads start
 /// processes at the same time, and a new process gets a copy of each socket of this one: until
 /// its exec, and for its whole life when the socket has no close-on-exec flag yet (on macOS

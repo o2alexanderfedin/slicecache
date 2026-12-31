@@ -30,13 +30,34 @@ const OTHER: &str = "ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1
 const LONG: Duration = Duration::from_secs(60);
 
 /// Has each key that starts with 'h', as one chunk with the bytes of the key. A key that starts
-/// with 'w' is there too, but its answer waits until the test calls `release`.
+/// with 'w' is there too, but its answer waits until the test calls `release`. A key that
+/// starts with 'g' is there too, and its answer waits until the test opens the gate.
 #[derive(Default)]
 struct Shop {
     calls: AtomicUsize,
     /// A find of a 'w' key has come.
     arrived: Notify,
     release: Notify,
+    gate: Gate,
+}
+
+/// Closed until [`Gate::open`].
+struct Gate(tokio::sync::Semaphore);
+
+impl Default for Gate {
+    fn default() -> Self {
+        Gate(tokio::sync::Semaphore::new(0))
+    }
+}
+
+impl Gate {
+    fn open(&self) {
+        self.0.close();
+    }
+
+    async fn pass(&self) {
+        let _ = self.0.acquire().await; // it fails at once when the gate is open
+    }
 }
 
 #[async_trait]
@@ -51,6 +72,13 @@ impl PeerService for Shop {
             b'd' => return Err(Error::Damaged("a chunk".into())),
             b'f' => return Err(Error::Unavailable("a fault".into())),
             b's' => std::future::pending().await,
+            b'g' => {
+                self.gate.pass().await;
+                Some(Offer {
+                    len: key.key().len() as u64,
+                    chunks: vec![ChunkId([7; 33])],
+                })
+            }
             b'w' => {
                 self.arrived.notify_one();
                 self.release.notified().await;
@@ -162,6 +190,14 @@ impl Machine {
 
     async fn find(&self, peer: &Machine, name: &str) -> Result<Option<Offer>> {
         self.node.find(&peer.id(), &key(name)).await
+    }
+
+    /// Stop the node. A stop takes milliseconds on loopback, and ends when all connections are
+    /// closed.
+    async fn stopped(&self) {
+        let stopped = timeout(Duration::from_secs(2), self.node.stop()).await;
+        assert!(matches!(stopped, Ok(Ok(()))), "{stopped:?}");
+        assert_eq!(*self.node.connections().borrow(), 0);
     }
 }
 
@@ -510,6 +546,13 @@ impl Process {
         self.machine.as_ref().unwrap()
     }
 
+    /// Stop the node, and then end at once as [`end`](Self::end) does: as a server that stops
+    /// and whose process ends.
+    async fn stop(self) {
+        self.machine().stopped().await;
+        self.end();
+    }
+
     /// End with no close, then free the sockets.
     fn end(mut self) {
         let _ = self.exit.take().unwrap().send(());
@@ -655,6 +698,140 @@ async fn connections_of_a_dial_at_the_same_moment_both_stay() {
     check_exchange(&b, &a).await;
     assert_eq!(*a.node.connections().borrow(), 2);
     assert_eq!(*b.node.connections().borrow(), 2);
+}
+
+/// a closes the connection that a find of b waits on: here by hand, but a close by a's own rules
+/// is the same to b. b gets an I/O error of the stream for the find, or a close. It must send
+/// the find again one time, after the close event: before it, request-response can still pick
+/// the connection that fails. So the find goes on a new connection, and gets its answer. The
+/// clock does not move, so only the close event can send the find again.
+async fn the_other_end_closes_while_a_find_waits(part: &str) {
+    let clock = VirtualClock::new();
+    let (a, b) = (machine_on(&clock), machine_on(&clock));
+    b.look_at(a.addresses(part).await);
+    advance(&clock, 2, ROUND).await;
+    a.has_members(&[&b]).await;
+    b.has_members(&[&a]).await;
+    let test = async {
+        timeout(LONG, a.shop.arrived.notified())
+            .await
+            .expect("the find comes");
+        a.node.close_peer(&b.id());
+        timeout(Duration::from_secs(10), a.shop.arrived.notified())
+            .await
+            .expect("the find comes again");
+        // The first one has nobody to answer now. The second one is the find sent again.
+        a.shop.release.notify_one();
+        a.shop.release.notify_one();
+    };
+    let (found, ()) = tokio::join!(timeout(LONG, b.find(&a, "wait")), test);
+    assert!(matches!(found, Ok(Ok(Some(_)))), "{found:?}");
+    assert_eq!(a.shop.calls.load(SeqCst), 2);
+    check_exchange(&a, &b).await;
+}
+
+/// b asks a 257 times at the same time over TCP, and a answers none until the gate opens. One
+/// connection has room for 256 requests, so one request fails with an I/O error at once, and
+/// the connection stays open. It is sent again after a short wait, and gets its answer. (Over
+/// QUIC the request waits for a stream instead.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_with_no_room_on_an_open_connection_is_sent_again_after_a_short_wait() {
+    let clock = VirtualClock::new();
+    let (a, b) = (machine_on(&clock), machine_on(&clock));
+    b.look_at(a.addresses("tcp").await);
+    advance(&clock, 2, ROUND).await;
+    a.has_members(&[&b]).await;
+    b.has_members(&[&a]).await;
+    let names: Vec<_> = (0..257).map(|i| format!("g{i}")).collect();
+    let finds = names.iter().map(|name| b.find(&a, name));
+    let mut finds: libp2p::futures::stream::FuturesUnordered<_> = finds.collect();
+    // The two discovery loops sleep, and the wait of the request with no room is the third.
+    tokio::select! {
+        found = finds.next() => panic!("a find ended before the gate opened: {found:?}"),
+        waits = timeout(LONG, clock.pending(3)) => waits.expect("a request waits"),
+    }
+    a.shop.gate.open();
+    for _ in 0..256 {
+        let found = timeout(LONG, finds.next()).await.unwrap().unwrap();
+        assert!(matches!(found, Ok(Some(_))), "{found:?}");
+    }
+    clock.advance(Duration::from_millis(100));
+    let found = timeout(LONG, finds.next()).await.unwrap().unwrap();
+    assert!(matches!(found, Ok(Some(_))), "{found:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_find_whose_quic_connection_the_other_end_closes_gets_its_answer() {
+    the_other_end_closes_while_a_find_waits("quic").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_find_whose_tcp_connection_the_other_end_closes_gets_its_answer() {
+    the_other_end_closes_while_a_find_waits("tcp").await;
+}
+
+/// a dialed b. a stops, and its process ends at once. b must see the close well before the QUIC
+/// idle time (10 s), and a find of b to a must fail at once: it must wait neither for a dial
+/// to the stopped a (5 s until the QUIC handshake gives up) nor for its deadline. The shortest
+/// find deadline of the engine is 250 ms.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_stops_costs_no_find_timeout() {
+    let b = machine(OURS);
+    let a = Process::start(
+        Keypair::generate_ed25519(),
+        free_port(),
+        b.addresses("quic").await,
+    );
+    a.machine().has_members(&[&b]).await;
+    b.has_members(&[a.machine()]).await;
+    check_exchange(a.machine(), &b).await;
+    let id = a.machine().id();
+    a.machine().stopped().await;
+    // It does not dial b again.
+    let after = timeout(Duration::from_millis(250), a.machine().find(&b, "here")).await;
+    let stopped = |why: &str| why.contains("the network has stopped");
+    assert!(
+        matches!(&after, Ok(Err(Error::Unavailable(why))) if stopped(why)),
+        "{after:?}"
+    );
+    a.end();
+    for i in 0..3 {
+        let name = key(&format!("here {i}"));
+        let found = timeout(Duration::from_millis(250), b.node.find(&id, &name)).await;
+        assert!(
+            matches!(found, Ok(Err(Error::Unavailable(_)))),
+            "find {i}: {found:?}"
+        );
+    }
+    timeout(Duration::from_secs(2), b.has_connections(0))
+        .await
+        .expect("b sees the close");
+    b.has_members(&[]).await;
+}
+
+/// a stops while a find of b waits there for its answer. The find fails at once: it is sent
+/// again after the close, and a, which said that it stops, is not dialed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_stops_while_a_find_waits_there_ends_the_find_at_once() {
+    let b = machine(OURS);
+    let a = Process::start(
+        Keypair::generate_ed25519(),
+        free_port(),
+        b.addresses("quic").await,
+    );
+    a.machine().has_members(&[&b]).await;
+    b.has_members(&[a.machine()]).await;
+    let id = a.machine().id();
+    let name = key("wait");
+    let find = b.node.find(&id, &name);
+    tokio::pin!(find);
+    tokio::select! {
+        found = &mut find => panic!("the find ended: {found:?}"),
+        () = a.machine().shop.arrived.notified() => (),
+    }
+    a.stop().await;
+    let found = timeout(Duration::from_millis(250), find).await;
+    assert!(matches!(found, Ok(Err(Error::Unavailable(_)))), "{found:?}");
 }
 
 #[test]
