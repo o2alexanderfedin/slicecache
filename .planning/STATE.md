@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 16
 current_phase_name: Direct Mode by Default and Speed Matrix
 status: planning
-stopped_at: Phase 15 complete, ready to plan Phase 16
-last_updated: "2026-12-31T20:25:15.562Z"
+stopped_at: Completed 16-01-PLAN.md
+last_updated: "2026-12-31T22:32:30.229Z"
 last_activity: 2026-12-31
 last_activity_desc: Phase 15 complete, transitioned to Phase 16
-state_head: fd3979eb3462e2e83ef9e06a29ebb80a55a2d5c6
+state_head: fbbc03290447688ea0d595ad38955b9ed2a1176f
 progress:
   total_phases: 7
   completed_phases: 5
-  total_plans: 47
-  completed_plans: 47
+  total_plans: 56
+  completed_plans: 49
   percent: 71
 ---
 
@@ -30,9 +30,9 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 16 of 17 (Direct Mode by Default and Speed Matrix)
-Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-31 — Phase 15 complete, transitioned to Phase 16
+Plan: 2 of 9 (16-01 and 16-02 complete)
+Status: In progress
+Last activity: 2026-12-31 — 16-01 complete (knobs, default-warm, step lists c-verify, c-rows, rust-rows)
 
 Progress: [███████░░░] 71%
 
@@ -116,6 +116,7 @@ Progress: [███████░░░] 71%
 | Phase 15 P11 | about 4 h | 3 tasks | 16 files |
 | Phase 15 P12 | 10min | 2 tasks | 1 files |
 | Phase 15 P14 | 57 min | 3 tasks | 6 files |
+| Phase 16 P01 | 20 min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -228,6 +229,8 @@ From v1.0:
 - [Phase 15]: 15-11: sccache socket renamed to <stem>-2.sock (request generation 2) so new clients never send jobserver descriptors to an older server; --stop-server also stops the server at the previous name
 - [Phase 15]: 15-12: the programs for the new SliceFS pairs (15-14) are in profile-15c with BIN_COMMIT a80da4b; profile-15 and profile-15b stay for their rows
 - [Phase 15]: 15-14: RUST-02 met with 2 SliceFS pairs: J 3.05 and 3.06 (limit 4.2), no rated stage shows a cause, combined G wall rest +3.5% (limit +5%); the one-job rule of 15-07 with the fd passing of 15-11 is the shipped design
+- [Phase 16]: 16-01: c-rows direct-hit check stops before the stock steps; the next call goes on with them (as after a row that is not valid)
+- [Phase 16]: 16-01: step_run writes .built only after exit 0 with rows; an inner gate refusal with no row removes .started
 
 ### Pending Todos
 
@@ -262,8 +265,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-31T18:40:20.746Z
-Stopped at: Phase 15 complete, ready to plan Phase 16
+Last session: 2026-12-31T22:32:29.588Z
+Stopped at: Completed 16-01-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
