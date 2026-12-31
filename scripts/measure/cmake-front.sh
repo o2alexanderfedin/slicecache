@@ -745,7 +745,9 @@ helper_row_facts() {
   hlog=$(find "${XDG_STATE_HOME:-$WORK/state}" "$WORK/ccache-home" -name ccache-storage-slicecache.log \
     2>/dev/null | sed -n 1p || true)
   since=$(cat "$T/build-t0" 2>/dev/null || echo 0)
-  helper_facts "$hlog" "$since" >"$T/helper-facts"
+  helper_facts "$hlog" "$since" >"$T/helper-facts.raw"
+  # The fault texts reach public rows too: no path of WORK, HOME or elsewhere (lib.sh fault_scrub).
+  fault_scrub "$T/helper-facts.raw" "$WORK" "$HOME" "$home" >"$T/helper-facts"
   helper_cpu "$T/helper-facts" >>"$T/helper-facts"
   if [ "$PROFILE" = 1 ] && [ -n "$RAW" ] && [ -n "$hlog" ]; then
     cat "$hlog.1" "$hlog" 2>/dev/null | awk -v s="$since" '$1 ~ /^[0-9]+$/ && $1 + 0 >= s + 0' \
@@ -763,7 +765,7 @@ row() {
   if [ "$PUBLIC" = 1 ]; then
     if [ "$bdir" = "$B2" ]; then sha=$(git -C "$M2" rev-parse HEAD); else sha=$(git -C "$SRC" rev-parse HEAD); fi
   fi
-  rm -f "${T:?}/helper-facts"
+  rm -f "${T:?}/helper-facts" "${T:?}/helper-facts.raw"
   if [ "$kind" = ccache-helper ]; then
     "$CCACHE_BIN" --print-stats >"$T/ccache-stats.txt"
     du -sk "$CCACHE_DIR" | awk '{print $1}' >"$T/ccache-kib.txt"
@@ -1110,7 +1112,8 @@ with open(rows, "a") as f:
 print("row", r["step"], r["label"], "rep", r["rep"], "n", r["n"], "hits", r["hits"],
       "misses", r["misses"], "wall", r["wall"], "cpu", r["cpu"], "valid", r["valid"], reasons)
 PY
-  rm -f "${T:?}/baseline.json" "${T:?}/smoke.json" "${T:?}/profile.json" "${T:?}/helper-facts"
+  rm -f "${T:?}/baseline.json" "${T:?}/smoke.json" "${T:?}/profile.json" "${T:?}/helper-facts" \
+    "${T:?}/helper-facts.raw"
   RAW=
   RAW_LOG=
   ROW_N=

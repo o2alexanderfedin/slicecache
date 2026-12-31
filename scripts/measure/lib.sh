@@ -756,6 +756,29 @@ helper_cpu() {
   if [ "${starts:-0}" -gt 0 ] && [ -z "$cpu" ]; then echo "cpu_partial=1"; else echo "cpu_partial=0"; fi
 }
 
+# fault_scrub FILE WORK HOME...: FILE (the output of helper_facts) to stdout, with the paths taken
+# out of the "fault: " lines: WORK becomes $WORK, each HOME (give the plain and the physical form)
+# becomes ~, and each other absolute path becomes <path> (for example a socket under
+# /var/folders). The other lines pass unchanged.
+fault_scrub() {
+  python3 -I - "$@" <<'PY'
+import re, sys
+src, work = sys.argv[1:3]
+homes = sorted((h for h in sys.argv[3:] if h and h != "/"), key=len, reverse=True)
+for line in open(src):
+    if line.startswith("fault: "):
+        t = line[len("fault: "):]
+        if work and work != "/":
+            t = t.replace(work, "$WORK")
+        for h in homes:
+            t = t.replace(h, "~")
+        # An absolute path that does not follow $WORK, ~ or a word character.
+        t = re.sub(r"(?<![\w$~./-])/[^\s,;:'\"()\[\]]+", "<path>", t)
+        line = "fault: " + t
+    sys.stdout.write(line)
+PY
+}
+
 # cputime_s TEXT: a `ps -o cputime=` value ([[dd-]hh:]mm:ss.ss) in seconds. Empty or bad text
 # prints nothing and returns 1.
 cputime_s() {

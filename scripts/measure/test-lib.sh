@@ -647,6 +647,19 @@ row "$V/dup.jsonl" 1 ab reference 100 100 false
 check "pair_verdict refuses a pair with one arm two times" 1 "has the arm reference two times" \
   pair_verdict "$V/dup.jsonl" cold-abseil
 
+# --- fault_scrub: no path in the fault texts of the helper (IN-04) ---
+printf '%s\n' "pid=7" "starts=1" "fault: cannot connect to /w/work/daemon.sock" \
+  "fault: open /Users/someone/x failed" "fault: open /hp/someone/y failed" \
+  "fault: no socket /var/folders/xy/T/crsh.sock, retry" "fault: read a/b and (/private/tmp/z)" >"$H/raw-facts"
+check "fault_scrub: WORK becomes \$WORK" 0 "fault: cannot connect to \$WORK/daemon.sock" \
+  fault_scrub "$H/raw-facts" /w/work /Users/someone /hp/someone
+line "fault_scrub: HOME becomes ~" "fault: open ~/x failed"
+line "fault_scrub: the physical HOME becomes ~" "fault: open ~/y failed"
+line "fault_scrub: another path becomes <path>" "fault: no socket <path>, retry"
+line "fault_scrub: a relative name stays, a path in parentheses goes" "fault: read a/b and (<path>)"
+line "fault_scrub: other lines pass unchanged" "pid=7"
+line "fault_scrub: other lines pass unchanged (starts)" "starts=1"
+
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
 # empty variable cannot make the path start at /.
