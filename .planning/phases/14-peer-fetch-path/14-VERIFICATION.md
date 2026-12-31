@@ -2,7 +2,7 @@
 phase: 14-peer-fetch-path
 verified: 2026-12-30T17:10:12Z
 status: human_needed
-score: 48/49 must-haves verified (3/3 roadmap criteria, 45/46 plan truths)
+score: 49/49 must-haves verified (3/3 roadmap criteria, 46/46 plan truths; the 14-02 resend by test since the re-check of 2026-12-30)
 covered_files:
   - .planning/phases/14-peer-fetch-path/14-01-PLAN.md
   - .planning/phases/14-peer-fetch-path/14-01-SUMMARY.md
@@ -69,7 +69,7 @@ covered_files:
   - docs/measurements/profile.md
   - docs/setup.md
 covered_digest: "v4:sha256:98c3e08b647104d3edf14da6aa82152991253b204cb5e46df15b28c6ec7be9ed"
-behavior_unverified: 1
+behavior_unverified: 0
 overrides_applied: 2
 overrides:
   - must_have: "crates/slicecache-net-libp2p/Cargo.toml provides libp2p feature ping"
@@ -77,18 +77,11 @@ overrides:
     accepted_by: "orchestrator under /gsd-autonomous (recommended option; owner did not object)"
     accepted_at: "2026-12-30"
   - must_have: "14-02: A request that fails because its connection closed is sent again one time before the caller gets an error"
-    reason: "Code present (node.rs Waiting::Call { again }); the ordering argument from libp2p-swarm 0.48 in 14-02-SUMMARY is accepted, since a loopback test cannot make a request race a close reliably"
-    accepted_by: "orchestrator under /gsd-autonomous (recommended option; owner did not object)"
+    reason: "Shown by tests (re-check of 2026-12-30): the other end closes a live connection while a find waits there, and the find gets its answer through the one resend: a_find_whose_quic_connection_the_other_end_closes_gets_its_answer (red before the fix: QUIC gives OutboundFailure::Io 'connection lost', not ConnectionClosed, so the source-reading argument of 14-02-SUMMARY did not hold for QUIC) and a_find_whose_tcp_connection_the_other_end_closes_gets_its_answer; a request that fails on a connection that stays open is sent again after 100 ms: a_request_with_no_room_on_an_open_connection_is_sent_again_after_a_short_wait; which failures are sent again: node.rs unit test a_close_or_a_broken_stream_sends_again_and_a_refused_message_does_not"
+    accepted_by: "orchestrator under /gsd-autonomous (recommended option; owner did not object); reason replaced by the tests on the coordinator's request"
     accepted_at: "2026-12-30"
-behavior_unverified_items:
-  - truth: "14-02: A request that fails because its connection closed is sent again one time before the caller gets an error"
-    test: "Make a find or fetch race a connection close (for example, close the connection from the other side while a request is in flight), or review the ordering argument in 14-02-SUMMARY 'No test shows the retry' against libp2p-swarm 0.48 and add a test if a way is found"
-    expected: "The request is sent one more time (log line 'a request to <peer> is sent again: its connection closed') and the caller gets the answer, not an error; a second close gives the error"
-    why_human: "Code is present (node.rs 758-761, Waiting::Call { again }), but no test exercises it: on loopback a request cannot be made to race a close reliably (14-02-SUMMARY). It depends on libp2p delivering SwarmEvent::ConnectionClosed before OutboundFailure::ConnectionClosed"
+behavior_unverified_items: []
 human_verification:
-  - test: "Decide on the 14-02 resend truth (see behavior_unverified_items): accept the source-reading argument as sufficient, or ask for a test"
-    expected: "Either an override with accepted_by/accepted_at in this frontmatter, or a test that makes a request race a close"
-    why_human: "A state transition on a network race that no test exercises; presence and wiring do not prove it"
   - test: "Confirm the 14-02 artifact deviation: crates/slicecache-net-libp2p/Cargo.toml has `libp2p-ping = \"0.48\"` (direct dependency), not the libp2p feature `\"ping\"` that the plan names"
     expected: "Record an override (suggested block in the report) if the owner chose 'direct' as 14-02-SUMMARY says"
     why_human: "verify.artifacts flags 'Missing pattern: \"ping\"'. The owner decision is recorded only in the SUMMARY; the verifier cannot accept an override for the owner"
@@ -123,7 +116,7 @@ Method:
 | Plan | Truths | Status | Evidence (tests run here unless marked) |
 |------|--------|--------|-----------------------------------------|
 | 14-01 | 4: FETCH_CEILING tracer; 4 stats keys and lines; counting rules; one PeerCounters handle at the composition root | 4 VERIFIED | `a_fetch_with_no_answer_ends_at_its_deadline`, `each_kind_of_peer_fault_is_counted`, `the_counters_of_the_parts_are_the_ones_counted`, `--test stats` 4/4. In `sccache_main.rs`, one `PeerCounters::default()` (line 346) goes to both `daemon::engine` and `SccacheStorage::new`, and the daemon path makes its own at line 294. No static state. |
-| 14-02 | 5: one duplex connection; ping close rule; dormant member dialed on demand, failed dial removes it; **one resend on a closed connection**; rounds do not dial dormant members | 4 VERIFIED, 1 PRESENT_BEHAVIOR_UNVERIFIED | `one_connection_carries_requests_both_ways`, `--lib ping` (`a_ping_timeout_or_error_closes_and_an_unknown_ping_does_not`), `a_member_that_cannot_be_dialed_again_is_removed`, `a_peer_that_restarts_is_connected_again_and_has_the_same_id` (0 connections after a round, then 1 after the ask). **Resend:** the code is at `node.rs` 758-761, but no test exercises it. 14-02-SUMMARY says so; it relies on a source reading of the libp2p-swarm event order. See Human Verification. |
+| 14-02 | 5: one duplex connection; ping close rule; dormant member dialed on demand, failed dial removes it; **one resend on a closed connection**; rounds do not dial dormant members | 5 VERIFIED | `one_connection_carries_requests_both_ways`, `--lib ping` (`a_ping_timeout_or_error_closes_and_an_unknown_ping_does_not`), `a_member_that_cannot_be_dialed_again_is_removed`, `a_peer_that_restarts_is_connected_again_and_has_the_same_id` (0 connections after a round, then 1 after the ask). **Resend (re-check of 2026-12-30):** `a_find_whose_quic_connection_the_other_end_closes_gets_its_answer` and `a_find_whose_tcp_connection_the_other_end_closes_gets_its_answer` (the other end closes the connection while a find waits there; the find gets its answer through the one resend, and the peer gets it 2 times). The QUIC test was red before the fix: QUIC gives `OutboundFailure::Io` "connection lost", which the source reading of 14-02-SUMMARY did not expect. Also `a_request_with_no_room_on_an_open_connection_is_sent_again_after_a_short_wait` and the unit test `a_close_or_a_broken_stream_sends_again_and_a_refused_message_does_not`. |
 | 14-03 | 5: `--show-stats` peer lines from the same handle; `--zero-stats` baseline; no lines for other storages; docs mapping table; fork commit on origin and pointer | 5 VERIFIED | Fork `--lib peer_stats` 4/4 (`peer_stats_are_printed_with_their_labels`, `peer_stats_count_from_the_last_zero`, `peer_stats_of_a_storage_with_no_peers_are_not_printed`, `peer_stats_since_subtracts_each_count`). `peer_stats_read_the_shared_counters` passes. The table is in docs/cpp.md 170-176. The submodule is at 5c9481ef, which is on `origin/slicecache-linked`. |
 | 14-04 | 5: idle close at 15 min, member stays dormant; LRU at 64; in-flight never closed; no-dial-back member not closed; hard limit 256 | 5 VERIFIED | `an_idle_member_is_closed_and_dialed_again_on_use`, `a_held_request_keeps_an_idle_connection_open`, `a_new_member_evicts_the_least_recently_used_idle_one`, `--lib lifetimes` unit tests, and `with_max_established(Some(256))` at `node.rs:140`. The no-dial-back rule is in the code. In practice every member has an address, so every member can be closed. The owner accepted that either side may close (14-CONTEXT; REVIEW IN-01, fixed in 9ed7fb0). |
 | 14-05 | 7: read once and link; fetched chunk hashed once and put once; damaged local chunk fetched; collection is a miss and no fault; SliceFS link kept or copy fails; lost link does not reopen; follow-up issue filed | 7 VERIFIED | The tests of truth 2. slicefs#894 is open, and its URL is in 14-05-SUMMARY. |
@@ -257,11 +250,9 @@ Debt-marker scan (`git diff --name-only -z develop...HEAD -- ':!.planning' ':!th
 
 ### Human Verification Required
 
-#### 1. The resend of a request whose connection closed (14-02)
+#### 1. The resend of a request whose connection closed (14-02): closed by tests
 
-**Test:** Accept the argument in 14-02-SUMMARY ("No test shows the retry", from a reading of the libp2p-swarm 0.48 source: `SwarmEvent::ConnectionClosed` comes before `OutboundFailure::ConnectionClosed`), or ask for a test where a request races a close.
-**Expected:** A request whose connection closes is sent again one time, and the caller gets the answer.
-**Why human:** This is a state transition on a network race. The code is present (`node.rs` 758-761), but no test exercises it.
+The re-check of 2026-12-30 replaced the source-reading argument with tests. `a_find_whose_quic_connection_the_other_end_closes_gets_its_answer` makes the other end close a live connection while a find waits there, and the find gets its answer through the one resend. Before the fix it failed: over QUIC the request fails with `OutboundFailure::Io` "connection lost", and only `ConnectionClosed` was sent again. The TCP variant and `a_request_with_no_room_on_an_open_connection_is_sent_again_after_a_short_wait` cover the other two paths. No human decision is open here.
 
 #### 2. The ping dependency of 14-02
 
@@ -279,7 +270,7 @@ No code gaps. The phase goal is met:
 - Per-peer deadlines, a 3-fault breaker with a doubling skip, and failover bound what a slow or frozen peer can cost. Virtual-clock tests show each bound.
 
 The status is `human_needed`, not `passed`, for two reasons. Neither is a code gap:
-1. One plan truth (the one-time resend on a closed connection) has code but no test.
+1. One plan truth (the one-time resend on a closed connection) had code but no test. Since the re-check of 2026-12-30 tests show it (see Human Verification 1), so this reason is closed.
 2. One plan artifact pattern differs because of an owner decision that only a SUMMARY records.
 
 Accepted residual: SliceFS `put` computes the id a second time (slicefs#894).

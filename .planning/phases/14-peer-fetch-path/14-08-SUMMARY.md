@@ -277,7 +277,7 @@ Other `--stop-server` times: 0.073 s (a) and 0.048 s (b) at the end. All are bel
 
 ### Step 5b with the fix of the new finding (50b7fe0)
 
-Date: 2026-12-31, 00:09 to 00:11 UTC. Machines: `slicecache-a` and `slicecache-b` only. Debug session: `.planning/debug/peer-reconnect-old-connection.md`.
+Date: 2026-12-31, 00:09 to 00:11 UTC. Machines: `slicecache-a` and `slicecache-b` only. Debug session: `.planning/debug/resolved/peer-reconnect-old-connection.md`.
 
 **Cause.** After a restart with no close, b kept the dead QUIC connection of the old a process next to the new connection. A clean stop sends no QUIC close: the sccache server drops its runtime, so no task runs after the stop. The new process cannot reset the old connection, because it does not know the old connection ids (quinn drops a packet whose id its own generator did not make, so it sends no stateless reset). So b sees the old connection dead only after the QUIC idle time (10 s) or the ping. libp2p request-response sends each request on connection (request id mod count), so every second request of b went to the dead connection and waited for the find deadline; three such faults opened the breaker. Step 5a passed because that connection was very probably TCP: the kernel closes TCP at a `kill -9`, and b logged "not connected" at 17:36:54, 2 s before the new a started.
 
@@ -299,3 +299,47 @@ At the first restart b had two connections to the old a (each machine lists the 
 **Not covered.** (1) If b dialed the old a and the new a does not dial b (no static peer and no mDNS for b on a), no hello comes; b's rounds do not dial a, so the dead connection stays until the QUIC idle time. (2) A restart less than 2 s after the old connection opened keeps the old one until the idle time. (3) A clean stop still sends no close, so a stop with no restart still costs finds until the idle time or the breaker; a close of the connections at a clean stop would help there. (4) Observation: when the other end closes a live connection, a request on it fails with an I/O error ("connection lost"), not with a close, so the one resend does not run.
 
 **Clean-up.** At the end both servers stopped (0.053 s on a, 0.051 s on b). No `sccache`, `slicecache`, `cargo` or `cmake` process and no stopped process on either machine. No `orb` process left on the host.
+
+### A clean stop tells the peers, and a broken stream is sent again (4ecb3b4, 3cadc53)
+
+Date: 2026-12-31, 01:42 to 02:26 UTC. Machines: `slicecache-a` and `slicecache-b` only. Debug session: `.planning/debug/resolved/peer-reconnect-old-connection.md`. Items (3) and (4) of "Not covered" above are fixed here.
+
+**Causes.**
+1. A clean stop sent no close. The daemon and the sccache server ended with no stop of the network: libp2p-quic's close returns before its packet goes out, and the sccache server drops its runtime. So b saw the end only after the QUIC idle time (10 s) or the ping, and each find in that time waited for its 1 s deadline.
+2. When the other end closes a live QUIC connection, a request on it fails with `OutboundFailure::Io` "connection lost", not with `ConnectionClosed`, so the one resend did not run. Over TCP the same close gives `ConnectionClosed`, and the resend ran.
+3. Found on the machines with the first build (4ecb3b4, N = 1601 and 1602): the sccache server still sent no bye. Step 5b passed through the hello rule (13 of 14), but a's log had no "the network stops" line and b's log no "stops" line. The stop ran at the drop of the late cache. The writer task of the direct entries keeps that cache until after the last service of the server has gone, and by then the server drops its runtime. A probe showed "the network stops: 1 peers are told", and 1 ms later the reply channel of the node task was dropped. The Mac test had passed one time by chance; it then failed 2 of 2 (12.9 s and 14.2 s).
+
+**Fix.**
+- `4ecb3b4 fix(net): a stop tells the peers, and a broken stream is sent again`:
+  - `Node::stop` sends a bye to each connected member. A bye is a hello with one more byte, so v0.6.0 and older read it as a hello. The node waits at most 200 ms for the answers, closes all connections, and answers when the last close event has come. It refuses new connections and new asks while it stops.
+  - A peer that gets a bye forgets the sender ("the peer … stops: it is not asked any more"), so its next find skips it.
+  - The daemon awaits `stop_network` (at most 500 ms) before the engine stop.
+  - A request that fails with an I/O error that is not a protocol refusal is sent again one time, as a closed one is. When its connection is still open, the resend waits for the close event of that connection or for 100 ms, so it does not go to the same dying connection.
+- `3cadc53 fix(sccache): the end of the server tells the peers before its runtime drops`: the end hook moved to the drop of the sccache storage. The last service drops its storage before the count that the server waits for, so the runtime stays whole until the bye and the close have ended. A stop result that comes back empty now logs a warning.
+
+**Tests** (red before the fix, green after):
+- Net crate: `a_find_whose_quic_connection_the_other_end_closes_gets_its_answer` (red 6 of 6), `a_find_whose_tcp_connection_the_other_end_closes_gets_its_answer` (green before: TCP gives a close), `a_request_with_no_room_on_an_open_connection_is_sent_again_after_a_short_wait`, `a_peer_that_stops_costs_no_find_timeout`, `a_peer_that_stops_while_a_find_waits_there_ends_the_find_at_once`, two wire tests of the bye, and the unit test of which failures are sent again.
+- Daemon: `a_daemon_that_stops_costs_its_peer_no_find_timeout` (red: 3 peer timeouts, 17 skips).
+- sccache: `a_server_that_stops_is_no_peer_of_the_other_server_at_once` (red at 4ecb3b4: 14.2 to 14.9 s, 5 of 5) and `a_server_that_ends_when_idle_is_no_peer_of_the_other_server_at_once`. At 3cadc53 both passed 20 of 20, at a host load of 70 to 96.
+- Mutants that the tests kill: no resend of an I/O error; no wait for the close event; no 100 ms timer; a refused message sent again; no bye; no forget; no close; no refusal while it stops; no check of the close count; at the sccache end, no stop call (both tests red) and the hook back on the late cache (stop test red 5 of 5).
+
+**Build and install.** On each machine a release build of `3cadc53` with `cargo build --release --locked -j 4` under `nice -n 15` (a: 40 s, b: 38 s, incremental). The two builds gave the same bytes (SHA-256 of `slicecache` `66d6fd3f…`, `sccache` `62bab9a6…`, `ccache-storage-slicecache` `5ac7c4d8…`); the installed files match. Tarball, unpack and `slicecache setup` as before; N = 1611 to 1614.
+
+| Step | What | Result |
+|------|------|--------|
+| 1 | Both servers up | pass: both `connected 1`, all four peer lines 0 |
+| 2 | N=1611 on a (5.62 s, 14 misses, 14 puts), then at once on b | pass: b 13 of 14 hits in 1.27 s; peer lines 0 |
+| new | `sccache --stop-server` on a (0.072 s, the old PID ended), no restart; at once N=1612 on b | **pass**: b had `connected 0` before its build and built locally: 14 misses and 14 puts in 4.78 s (a's local build of N=1611 took 5.62 s); `peer timeouts` 0 to 0, skips 0 to 0. At 02:25:26 a logged "the network stops: 1 peers are told" and b "the peer … stops: it is not asked any more" |
+| 5b | a started again and connected (02:25:47); `sccache --stop-server` on a (0.223 s), at once N=1613 on a (14 puts), then at once on b | **pass**: b 13 of 14 hits in 1.12 s; timeouts 0 to 0, skips 0 to 0. At 02:25:56 the bye on both sides, then the new connection of a. No "older connection closes" line: the bye had closed the old connection |
+| 5b again | stop (0.049 s), N=1614 on a, then at once on b | **pass**: b 13 of 14 hits in 1.06 s; timeouts 0, skips 0; the bye on both sides at 02:26:17; no "older connection" line |
+
+**Stop paths.** Covered: the daemon at SIGTERM and SIGINT (`serve` awaits the stop), and the sccache server at `--stop-server` and at the idle end (the drop of the storage, inside the 2 s end limit). Not covered:
+- SIGTERM to the sccache server: it has no handler, so this is not a clean stop (its pending puts are not synced either).
+- A sccache end after its 10 s wait for its clients: a client still has the storage, so the hook runs only in the drop of the runtime. The peers are then probably not told, and the warning "the network ended before the peers were told that it stops" says so.
+- A `kill -9` or a crash: no bye. The hello rule and the QUIC idle time apply as before.
+
+**Costs.** A stop takes longer by the round trip of the bye: at most 200 ms for a frozen member, and at most 500 ms in all. At the sccache end the 2 s limit now starts at the drop of the storage, so the drain of the pending puts can get up to 500 ms less of it.
+
+**Observation, not fixed.** With more than 256 requests in flight on one QUIC connection, some requests wait about 5 s for stream credit (seen in a test with 300 parallel finds). This is a delay, not a failure.
+
+**Clean-up.** At the end both servers stopped (0.049 s on a, 0.069 s on b; b logged "the network stops: 0 peers are told", because a had gone). No `sccache`, `slicecache`, `cargo` or `cmake` process and no stopped process on either machine. No `orb` process left on the host. The package of 4ecb3b4 was removed.
