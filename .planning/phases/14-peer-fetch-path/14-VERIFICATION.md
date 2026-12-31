@@ -1,8 +1,8 @@
 ---
 phase: 14-peer-fetch-path
-verified: 2026-12-30T17:10:12Z
-status: human_needed
-score: 49/49 must-haves verified (3/3 roadmap criteria, 46/46 plan truths; the 14-02 resend by test since the re-check of 2026-12-30)
+verified: 2026-12-31T02:49:39Z
+status: passed
+score: 49/49 must-haves verified (3/3 roadmap criteria, 46/46 plan truths; 2 through accepted overrides)
 covered_files:
   - .planning/phases/14-peer-fetch-path/14-01-PLAN.md
   - .planning/phases/14-peer-fetch-path/14-01-SUMMARY.md
@@ -40,6 +40,7 @@ covered_files:
   - crates/slicecache-net-libp2p/src/lib.rs
   - crates/slicecache-net-libp2p/src/lifetimes.rs
   - crates/slicecache-net-libp2p/src/node.rs
+  - crates/slicecache-net-libp2p/src/wire.rs
   - crates/slicecache-net-libp2p/tests/node.rs
   - crates/slicecache-sccache/src/lib.rs
   - crates/slicecache-store-slicefs/src/collect.rs
@@ -68,7 +69,7 @@ covered_files:
   - docs/durability.md
   - docs/measurements/profile.md
   - docs/setup.md
-covered_digest: "v4:sha256:98c3e08b647104d3edf14da6aa82152991253b204cb5e46df15b28c6ec7be9ed"
+covered_digest: "v4:sha256:511dbd9cf46b12dfaeb2014bada1d9856923f320e2cbb5322050f58ba3aef595"
 behavior_unverified: 0
 overrides_applied: 2
 overrides:
@@ -80,26 +81,28 @@ overrides:
     reason: "Shown by tests (re-check of 2026-12-30): the other end closes a live connection while a find waits there, and the find gets its answer through the one resend: a_find_whose_quic_connection_the_other_end_closes_gets_its_answer (red before the fix: QUIC gives OutboundFailure::Io 'connection lost', not ConnectionClosed, so the source-reading argument of 14-02-SUMMARY did not hold for QUIC) and a_find_whose_tcp_connection_the_other_end_closes_gets_its_answer; a request that fails on a connection that stays open is sent again after 100 ms: a_request_with_no_room_on_an_open_connection_is_sent_again_after_a_short_wait; which failures are sent again: node.rs unit test a_close_or_a_broken_stream_sends_again_and_a_refused_message_does_not"
     accepted_by: "orchestrator under /gsd-autonomous (recommended option; owner did not object); reason replaced by the tests on the coordinator's request"
     accepted_at: "2026-12-30"
+re_verification:
+  previous_status: human_needed
+  previous_score: 49/49
+  gaps_closed:
+    - "Human item: the ping dependency of 14-02 (now an accepted override in this frontmatter)"
+    - "Human item: the 14-02 resend (now shown by tests that exist and pass at 994bc27)"
+  gaps_remaining: []
+  regressions: []
 behavior_unverified_items: []
-human_verification:
-  - test: "Confirm the 14-02 artifact deviation: crates/slicecache-net-libp2p/Cargo.toml has `libp2p-ping = \"0.48\"` (direct dependency), not the libp2p feature `\"ping\"` that the plan names"
-    expected: "Record an override (suggested block in the report) if the owner chose 'direct' as 14-02-SUMMARY says"
-    why_human: "verify.artifacts flags 'Missing pattern: \"ping\"'. The owner decision is recorded only in the SUMMARY; the verifier cannot accept an override for the owner"
 ---
 
 # Phase 14: Peer Fetch Path Verification Report
 
 **Phase Goal:** A hit from a peer reaches the compiler fast, and a slow or frozen peer cannot hold up a build.
-**Verified:** 2026-12-30T17:10:12Z, at head a9a449f (branch feature/phase-14-peer-fetch-path)
-**Status:** human_needed. The goal is met. Two owner decisions were open, and neither is a code gap. Since the re-check of 2026-12-30 one is closed by tests (the 14-02 resend), and one is left (the ping dependency of 14-02).
-**Re-verification:** No. This is the first verification.
+**Verified:** 2026-12-31T02:49:39Z, at head 994bc27 (branch feature/phase-14-peer-fetch-path)
+**Status:** passed
+**Re-verification:** Yes. The report of a9a449f became stale, because the source changed after it: the hello rule (50b7fe0, 07bc23a), the bye at a clean stop and the resend of a broken stream (4ecb3b4), and the stop hook of the sccache server (3cadc53).
 
 Method:
-- I read `fetch.rs`, `engine.rs` (copy, serve and commit paths), `health.rs` (breaker), `push_chunk`/`local_len`/`push_known` of the SliceFS adapter, and the resend branch of `node.rs`.
-- For `lifetimes.rs`, `sccache_main.rs`, `late_cache.rs` and `setup.rs`, I checked constants and wiring by grep and ran their tests.
-- I ran the named tests below at a9a449f.
-- I ran `verify.artifacts` and `verify.key-links` on the 8 plans.
-- I did not run the full suite. The launcher reports the last full run at a9a449f as 871 passed and 0 failed. Tests that I cite but did not run are marked "(in the 871/0 run)".
+- I read the source diff a9a449f..994bc27 of `node.rs`, `wire.rs`, `daemon.rs`, `sccache_main.rs`, `late_cache.rs` and `slicecache-sccache/src/lib.rs`, and the new tests. `engine.rs`, `fetch.rs`, `health.rs`, the SliceFS adapter and `docs/` did not change after a9a449f, so their evidence from the last report still applies. I checked it again by the named tests below.
+- I ran `verify.artifacts` and `verify.key-links` on the 8 plans again.
+- I ran targeted tests at 994bc27 (list below). I did not run the full suite. The launcher reports the last full run, at 3cadc53 or later, as 886 passed, 0 failed and 1 ignored.
 
 ## Goal Achievement
 
@@ -107,65 +110,56 @@ Method:
 
 | # | Truth | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | A peer hit is given to the compiler before the local commit and sync end (PEER-01) | VERIFIED | **Lazy mode:** `commit_blob(.., Origin::Copy)` returns after `submit_lazy`. **Immediate mode:** the copy gets a `CopySlot`, and a spawned task awaits `GroupCommit::submit` (`engine.rs` 560-594). **Serve:** `get_from_peers` serves the copied `Blob` through `serve_copy`. It reads one window and checks the epoch before and after the open (`engine.rs` 396-427), with no full read. **Tests (all pass):** `a_lazy_peer_copy_is_a_hit_before_its_sync`; `an_immediate_peer_copy_is_a_hit_before_its_sync` (it holds the sync, gets the bytes, and the index has 0 entries); `a_copy_is_served_without_a_full_read`; `a_copy_of_an_old_epoch_is_not_served`; `a_failed_background_commit_is_counted`; `a_copy_whose_commit_runs_is_a_local_hit`; `a_copy_whose_commit_runs_is_not_read_after_a_reopen`; `a_put_during_the_commit_of_a_copy_is_found_after_its_ack`. |
-| 2 | A fetched chunk that the store already has is not written again. Each fetched chunk is checked by its hash one time. A bad chunk is still rejected and counted (PEER-02) | VERIFIED (with an accepted residual) | **Local chunks:** `copy` calls `local_len` once for each new id. A chunk that is here is linked with `push_known`, with no hash and no put. Only missing or damaged chunks are fetched (`fetch.rs` 276-374). **Fetched chunks:** in the SliceFS adapter, `push_chunk` compares the hash to the id once, before the chunk becomes part of the blob (`slicecache-store-slicefs/src/lib.rs` 455-473). **Bad chunks:** a `Damaged` push adds 1 to `bad_chunks`, and the copy goes on with the next peer from the same cursor. **Core tests (all pass):** `a_copy_reads_each_local_chunk_once_and_hashes_each_fetched_chunk_once` ((reads, hashes, links) = (local, fetched, local)); `only_chunks_that_are_not_here_are_fetched_and_each_one_time`; `a_damaged_local_chunk_is_fetched_in_the_same_get`; `a_wrong_chunk_in_the_first_or_last_batch_is_counted_and_fetched_again`; `wrong_answers_are_not_stored_and_the_next_peer_is_tried`; `a_collection_during_a_copy_is_a_miss_and_no_fault_of_the_peer`. **SliceFS tests (all pass):** `a_known_chunk_is_linked_not_put`; `a_linked_chunk_survives_a_collection_or_the_copy_fails`; `a_collected_chunk_is_fetched_not_linked`; `a_lost_link_does_not_reopen_the_store`; `a_damaged_chunk_is_not_found_by_local_len`; `the_slicefs_store_follows_the_contract`; `a_writer_goes_on_after_a_wrong_chunk_and_a_dropped_one_leaves_its_chunks`. **Residual:** the one-hash count is measured on MemStore. On SliceFS, `store.put(bytes)` computes the id again inside SliceFS: one more hash, but no second check. While a collection runs, `push_known` reads the chunk and puts it again. The owner accepted both before planning (14-CONTEXT "Hash once" and "Chunks already here"). The follow-up is slicefs#894, which is open. |
-| 3 | A slow or frozen peer adds at most its deadline to any build step. After repeated faults, a circuit breaker skips that peer for a time, and a test on the virtual clock shows it (PEER-03, closes RES-02) | VERIFIED | **Deadlines:** each find runs under `find_deadline` (at most `FIND_WAIT` = 1 s), and each fetch under `fetch_deadline` (at most `FETCH_CEILING` = 10 s). `COPY_WAIT` = 30 s caps the peer stage. **Breaker:** `PeerHealth` skips a peer after 3 faults in a row, with separate counts for finds and copies. The skip doubles from 30 s to `REST_CAP` = 10 min, and one probe follows each skip. `Missing` is never a fault. **Failover:** the finds are polled during a copy, every offer is kept, and the copy goes on from its cursor with the same writer. **Virtual-clock tests (all pass):** `peer_health_a_frozen_find_costs_its_deadline_only` (the clock is exactly `FIND_WAIT`, and with a good peer the hit comes at t=0); `peer_health_three_faults_skip_the_peer` (the 4th get takes 0 time, sends no find, and adds skipped=1); `peer_health_after_the_skip_one_get_tests_the_peer`; `peer_health_a_success_resets_the_count`; `peer_health_nothing_answers_do_not_hide_copies_that_fail`; `peer_health_a_timeout_makes_the_next_deadline_longer`; `peer_health_a_slow_fetch_is_no_fault`; `peer_health_a_stop_in_a_copy_goes_on_with_the_next_offer`; `peer_health_a_stop_on_the_first_batch_costs_the_ceiling`; `peer_health_a_slow_copy_ends_at_copy_wait`; `a_fetch_with_no_answer_ends_at_its_deadline`; `each_kind_of_peer_fault_is_counted`; `a_get_that_ends_in_local_work_is_no_fault_of_the_peer`; and 17 `health::` unit tests. **Meaning of "its deadline":** one find deadline when the peer freezes in a find, and one fetch deadline before failover when it freezes in a copy. A peer that sends each batch just inside its deadline is capped by `COPY_WAIT` (B4), which is the bound in 14-CONTEXT and docs/setup.md. |
+| 1 | A peer hit is given to the compiler before the local commit and sync end (PEER-01) | VERIFIED | No change after a9a449f. **Lazy mode:** `commit_blob(.., Origin::Copy)` (`engine.rs:525`) returns after `submit_lazy`. **Immediate mode:** the copy gets a `CopySlot`, and a spawned task awaits `GroupCommit::submit`. **Serve:** `get_from_peers` serves the copied `Blob` through `serve_copy` (`engine.rs:396`): one window, with an epoch check before and after the open. **Tests (pass at 994bc27, in the core `--test engine` filter of 40):** `a_lazy_peer_copy_is_a_hit_before_its_sync`, `an_immediate_peer_copy_is_a_hit_before_its_sync`, `a_copy_is_served_without_a_full_read`, `a_copy_of_an_old_epoch_is_not_served`, `a_failed_background_commit_is_counted`, `a_copy_whose_commit_runs_is_a_local_hit`. On real daemons: `a_lazy_put_goes_to_the_peers_before_its_sync` (`--test peers`). On two machines at 3cadc53: b got 13 of 14 hits in 1.27 s while a's puts waited for their sync (14-08-SUMMARY, last re-check, step 2). |
+| 2 | A fetched chunk that the store already has is not written again. Each fetched chunk is checked by its hash one time. A bad chunk is still rejected and counted (PEER-02) | VERIFIED (with an accepted residual) | No change after a9a449f. `copy` calls `local_len` once for each new id, and links a chunk that is here with `push_known`, with no hash and no put. `push_chunk` of the SliceFS adapter compares the hash to the id once. A `Damaged` push adds 1 to `bad_chunks`, and the copy goes on with the next peer. **Tests (pass at 994bc27):** `a_copy_reads_each_local_chunk_once_and_hashes_each_fetched_chunk_once`, `only_chunks_that_are_not_here_are_fetched_and_each_one_time`, `a_damaged_local_chunk_is_fetched_in_the_same_get`, `a_wrong_chunk_in_the_first_or_last_batch_is_counted_and_fetched_again`, `wrong_answers_are_not_stored_and_the_next_peer_is_tried`, `a_collection_during_a_copy_is_a_miss_and_no_fault_of_the_peer`; SliceFS: `a_known_chunk_is_linked_not_put`, `a_linked_chunk_survives_a_collection_or_the_copy_fails`, `a_collected_chunk_is_fetched_not_linked`, `a_lost_link_does_not_reopen_the_store`, `a_damaged_chunk_is_not_found_by_local_len`, `the_slicefs_store_follows_the_contract`, `a_writer_goes_on_after_a_wrong_chunk_and_a_dropped_one_leaves_its_chunks` (8 in all). **Residual:** on SliceFS, `store.put(bytes)` computes the id again inside SliceFS (one more hash, no second check), and `push_known` reads and puts again while a collection runs. The owner accepted both (14-CONTEXT "Hash once" and "Chunks already here"). Follow-up slicefs#894 is open. |
+| 3 | A slow or frozen peer adds at most its deadline to any build step. After repeated faults, a circuit breaker skips that peer for a time, and a test on the virtual clock shows it (PEER-03, closes RES-02) | VERIFIED | **Deadlines wrap the whole transport call:** `fetch.rs:168-169` puts `transport.find` inside `within(find_deadline)` (at most `FIND_WAIT` = 1 s), and `fetch.rs:385-391` puts `transport.fetch` inside `within(fetch_deadline)` (at most `FETCH_CEILING` = 10 s). `COPY_WAIT` = 30 s caps the peer stage. So the new waits inside the node (a resend parked for up to `RESEND_WAIT` = 100 ms, `node.rs:36`, or the about 5 s wait for QUIC stream credit of #165) stay inside the deadline of the engine; at the worst they become a timeout. **Breaker:** `PeerHealth` skips a peer after 3 faults in a row, the skip doubles from 30 s to 10 min, and one probe follows each skip. **Virtual-clock tests (pass at 994bc27):** `peer_health_a_frozen_find_costs_its_deadline_only`, `peer_health_three_faults_skip_the_peer`, `peer_health_after_the_skip_one_get_tests_the_peer`, `peer_health_a_success_resets_the_count`, `peer_health_a_stop_in_a_copy_goes_on_with_the_next_offer`, `peer_health_a_stop_on_the_first_batch_costs_the_ceiling`, `peer_health_a_slow_copy_ends_at_copy_wait`, `a_fetch_with_no_answer_ends_at_its_deadline`, `each_kind_of_peer_fault_is_counted`, and the 17 `health::` unit tests. **New code makes the bound smaller in practice, not larger:** a peer that restarts with no close is asked on its new connection at once (`a_peer_that_restarts_with_no_close_is_asked_on_its_new_connection`, `..._after_b_dialed_it_is_asked_at_once`), and a peer that stops cleanly costs no find timeout (`a_peer_that_stops_costs_no_find_timeout`, `a_peer_that_stops_while_a_find_waits_there_ends_the_find_at_once`, `a_daemon_that_stops_costs_its_peer_no_find_timeout`, `a_server_that_stops_is_no_peer_of_the_other_server_at_once`, `a_server_that_ends_when_idle_is_no_peer_of_the_other_server_at_once`). Two machines at 3cadc53: a paused peer cost 4.64 s with 5 timeouts and then skips (step 3, at a9a449f), and after the fixes a clean stop and restart gave 13 of 14 hits with 0 timeouts and 0 skips (steps "new" and 5b). |
 
 ### Observable Truths: PLAN frontmatter (46 truths)
 
-| Plan | Truths | Status | Evidence (tests run here unless marked) |
-|------|--------|--------|-----------------------------------------|
-| 14-01 | 4: FETCH_CEILING tracer; 4 stats keys and lines; counting rules; one PeerCounters handle at the composition root | 4 VERIFIED | `a_fetch_with_no_answer_ends_at_its_deadline`, `each_kind_of_peer_fault_is_counted`, `the_counters_of_the_parts_are_the_ones_counted`, `--test stats` 4/4. In `sccache_main.rs`, one `PeerCounters::default()` (line 346) goes to both `daemon::engine` and `SccacheStorage::new`, and the daemon path makes its own at line 294. No static state. |
-| 14-02 | 5: one duplex connection; ping close rule; dormant member dialed on demand, failed dial removes it; **one resend on a closed connection**; rounds do not dial dormant members | 5 VERIFIED | `one_connection_carries_requests_both_ways`, `--lib ping` (`a_ping_timeout_or_error_closes_and_an_unknown_ping_does_not`), `a_member_that_cannot_be_dialed_again_is_removed`, `a_peer_that_restarts_is_connected_again_and_has_the_same_id` (0 connections after a round, then 1 after the ask). **Resend (re-check of 2026-12-30):** `a_find_whose_quic_connection_the_other_end_closes_gets_its_answer` and `a_find_whose_tcp_connection_the_other_end_closes_gets_its_answer` (the other end closes the connection while a find waits there; the find gets its answer through the one resend, and the peer gets it 2 times). The QUIC test was red before the fix: QUIC gives `OutboundFailure::Io` "connection lost", which the source reading of 14-02-SUMMARY did not expect. Also `a_request_with_no_room_on_an_open_connection_is_sent_again_after_a_short_wait` and the unit test `a_close_or_a_broken_stream_sends_again_and_a_refused_message_does_not`. |
-| 14-03 | 5: `--show-stats` peer lines from the same handle; `--zero-stats` baseline; no lines for other storages; docs mapping table; fork commit on origin and pointer | 5 VERIFIED | Fork `--lib peer_stats` 4/4 (`peer_stats_are_printed_with_their_labels`, `peer_stats_count_from_the_last_zero`, `peer_stats_of_a_storage_with_no_peers_are_not_printed`, `peer_stats_since_subtracts_each_count`). `peer_stats_read_the_shared_counters` passes. The table is in docs/cpp.md 170-176. The submodule is at 5c9481ef, which is on `origin/slicecache-linked`. |
-| 14-04 | 5: idle close at 15 min, member stays dormant; LRU at 64; in-flight never closed; no-dial-back member not closed; hard limit 256 | 5 VERIFIED | `an_idle_member_is_closed_and_dialed_again_on_use`, `a_held_request_keeps_an_idle_connection_open`, `a_new_member_evicts_the_least_recently_used_idle_one`, `--lib lifetimes` unit tests, and `with_max_established(Some(256))` at `node.rs:140`. The no-dial-back rule is in the code. In practice every member has an address, so every member can be closed. The owner accepted that either side may close (14-CONTEXT; REVIEW IN-01, fixed in 9ed7fb0). |
-| 14-05 | 7: read once and link; fetched chunk hashed once and put once; damaged local chunk fetched; collection is a miss and no fault; SliceFS link kept or copy fails; lost link does not reopen; follow-up issue filed | 7 VERIFIED | The tests of truth 2. slicefs#894 is open, and its URL is in 14-05-SUMMARY. |
-| 14-06 | 6: served after one window; hit while the sync is held (both modes); background commit, failure counted, client put still waits; reopen means a miss; served root is the copied one; comment on `serve_copy` | 6 VERIFIED | The tests of truth 1. The comment is at `engine.rs` 385-395. A client put awaits `done` (`engine.rs` 568-575). |
-| 14-07 | 7: B1, B3, B5, B6, B7, B8 and docs | 7 VERIFIED | The `peer_health_*` tests, `a_peer_that_has_just_removed_the_entry_does_not_rest` (B8), and docs/setup.md line 57 and docs/cpp.md line 320. |
-| 14-08 | 7: B2; B4; offers kept; wrong chunk keeps the writer and is counted; another chunk list starts a new writer; direct namespace sends no find; docs | 7 VERIFIED | `peer_health_a_stop_in_a_copy_goes_on_with_the_next_offer`, `peer_health_a_stop_on_the_first_batch_costs_the_ceiling`, `peer_health_a_slow_copy_ends_at_copy_wait`, `an_offer_that_comes_during_a_copy_is_kept`, `a_wrong_chunk_in_the_first_or_last_batch_is_counted_and_fetched_again`, `an_offer_with_other_chunks_starts_a_new_writer` (in the 871/0 run), `a_direct_miss_sends_no_find_to_a_peer`, `direct_entries_stay_local`, and docs/setup.md lines 57-58 and docs/cpp.md line 176. |
+| Plan | Truths | Status | Evidence (tests run at 994bc27 unless marked) |
+|------|--------|--------|-----------------------------------------------|
+| 14-01 | 4: FETCH_CEILING tracer; 4 stats keys and lines; counting rules; one PeerCounters handle at the composition root | 4 VERIFIED | `a_fetch_with_no_answer_ends_at_its_deadline`, `each_kind_of_peer_fault_is_counted`, `the_counters_of_the_parts_are_the_ones_counted`, `--test stats` 4/4, `slicecache-sccache peer_stats` 1/1. One `PeerCounters::default()` at `sccache_main.rs:347` goes to `daemon::engine` and to `SccacheStorage::new`; the daemon makes its own at `daemon.rs:310`. No static state. |
+| 14-02 | 5: one duplex connection; ping close rule; dormant member dialed on demand, failed dial removes it; one resend on a closed connection; rounds do not dial dormant members | 5 VERIFIED (the resend through override 2) | `one_connection_carries_requests_both_ways`, `a_ping_timeout_or_error_closes_and_an_unknown_ping_does_not`, `a_member_that_cannot_be_dialed_again_is_removed`, `a_peer_that_restarts_is_connected_again_and_has_the_same_id`. **Resend:** the four tests named in override 2 exist (`tests/node.rs` 708-771 and the unit test at the end of `node.rs`) and pass at 994bc27. `sent_again` (`node.rs`) sends a `ConnectionClosed` or a stream `Io` error again one time, but not a message that the protocol refused (`wire::is_refused`), a timeout or a dial failure. **New: a bye.** A peer that says bye is forgotten (`forget`), not kept as dormant. The truth speaks of a close, and a close with no bye still keeps the member dormant (`a_peer_that_restarts_is_connected_again_and_has_the_same_id` passes). The bye is an explicit word that the peer stops, so this is a new rule beside the truth, not against it. |
+| 14-03 | 5: `--show-stats` peer lines from the same handle; `--zero-stats` baseline; no lines for other storages; docs mapping table; fork commit on origin and pointer | 5 VERIFIED | The fork pointer is still 5c9481ef (`git ls-tree HEAD third_party/sccache`), the same as at a9a449f, so the fork `--lib peer_stats` 4/4 result of the last report applies (not run again). `peer_stats_read_the_shared_counters` passes. The table is in docs/cpp.md 170-176. |
+| 14-04 | 5: idle close at 15 min, member stays dormant; LRU at 64; in-flight never closed; no-dial-back member not closed; hard limit 256 | 5 VERIFIED | `an_idle_member_is_closed_and_dialed_again_on_use`, `a_held_request_keeps_an_idle_connection_open`, `a_new_member_evicts_the_least_recently_used_idle_one`, the 6 `lifetimes::` unit tests, `with_max_established(Some(MAX_ESTABLISHED))` at `node.rs:178` (256). **New close paths:** `close_older` (a hello closes the connections of that peer that opened more than 2 s before) and `Node::stop` close connections that can have requests in flight. The truth is "never closed by the idle or the LRU rule", and these are neither. A request in flight on a closed connection is sent again one time (the resend above). `a_second_connection_of_a_live_peer_closes_nothing` and `connections_of_a_dial_at_the_same_moment_both_stay` show that a live peer loses no connection by the hello rule. |
+| 14-05 | 7: read once and link; fetched chunk hashed once and put once; damaged local chunk fetched; collection is a miss and no fault; SliceFS link kept or copy fails; lost link does not reopen; follow-up issue filed | 7 VERIFIED | The tests of truth 2. slicefs#894 is open. |
+| 14-06 | 6: served after one window; hit while the sync is held (both modes); background commit, failure counted, client put still waits; reopen means a miss; served root is the copied one; comment on `serve_copy` | 6 VERIFIED | The tests of truth 1. `engine.rs` did not change after a9a449f. |
+| 14-07 | 7: B1, B3, B5, B6, B7, B8 and docs | 7 VERIFIED | The `peer_health_*` tests, `a_peer_that_has_just_removed_the_entry_does_not_rest` (B8), docs/setup.md line 57 and docs/cpp.md line 320. |
+| 14-08 | 7: B2; B4; offers kept; wrong chunk keeps the writer and is counted; another chunk list starts a new writer; direct namespace sends no find; docs | 7 VERIFIED | `peer_health_a_stop_in_a_copy_goes_on_with_the_next_offer`, `peer_health_a_stop_on_the_first_batch_costs_the_ceiling`, `peer_health_a_slow_copy_ends_at_copy_wait`, `an_offer_that_comes_during_a_copy_is_kept`, `a_wrong_chunk_in_the_first_or_last_batch_is_counted_and_fetched_again`, `an_offer_with_other_chunks_starts_a_new_writer` (run by name with `an_offer_that_comes_during_a_copy_is_kept`, B8 and `the_counters_of_the_parts_are_the_ones_counted`: 4 passed), `a_direct_miss_sends_no_find_to_a_peer`, `direct_entries_stay_local`. The two-machine checkpoint passed again at 3cadc53 (see below). |
 
-The code changed after review in two places:
-- **14-02 key link "`Transport::connected` still names dormant members".** WR-05 (7c0ea20) split this. `connected` now counts only open connections, for the stats. The new `askable` lists every member, and `AskAllPeers` asks `askable` (`peers.rs:11`). So the intent holds: dormant members are asked and dialed (`a_member_with_no_connection_is_not_connected` passes).
-- **Breaker reset rules.** WR-02 and WR-03 changed these. The B6 truth ("a success resets the count") now has a narrower meaning: a "nothing" answer resets only find faults. `peer_health_a_success_resets_the_count` and `peer_health_nothing_answers_do_not_hide_copies_that_fail` cover both rules.
+Notes from the last report that still hold: WR-05 split `connected` (open connections only, for the stats) from `askable` (every member; `AskAllPeers` asks it), and WR-02/WR-03 narrowed the B6 reset rule; `peer_health_a_success_resets_the_count` and `peer_health_nothing_answers_do_not_hide_copies_that_fail` cover both rules.
 
-**Score:** 49/49 must-haves verified (3/3 roadmap criteria, 46/46 plan truths). At first it was 48/49: the 14-02 resend was present, but its behavior was not verified. Tests show it since the re-check of 2026-12-30.
+**Score:** 49/49 must-haves verified (3/3 roadmap criteria, 46/46 plan truths). Two of them pass through accepted overrides: the ping dependency (an artifact pattern of 14-02) and the 14-02 resend, whose override names four tests that exist and pass.
 
 ### Required Artifacts
 
-`verify.artifacts`: 29 of 30 pass. By plan: 14-01 4/4, 14-02 2/3, 14-03 4/4, 14-04 3/3, 14-05 5/5, 14-06 4/4, 14-07 4/4, 14-08 3/3.
+`verify.artifacts` at 994bc27: 29 of 30 pass. By plan: 14-01 4/4, 14-02 2/3, 14-03 4/4, 14-04 3/3, 14-05 5/5, 14-06 4/4, 14-07 4/4, 14-08 3/3.
 
 | Artifact | Expected | Status | Details |
 |----------|----------|--------|---------|
-| `crates/slicecache-core/src/fetch.rs` | copy loop with failover, per-peer deadlines, counts | VERIFIED | 591 lines; the engine get path calls `get_from_peers` |
-| `crates/slicecache-core/src/health.rs` | `PeerHealth` breaker and deadlines | VERIFIED | 576 lines; `Engine.health` is used by `fetch.rs` |
-| `crates/slicecache-core/src/engine.rs` | `serve_copy`, background copy commit, `Copies` slots | VERIFIED | Wired from `get_from_peers` and `find` |
-| `crates/slicecache-store-slicefs/src/lib.rs` | `local_len`, `push_known`, collection safety | VERIFIED | Contract tests pass on the real store |
-| `crates/slicecache-net-libp2p/src/{node,lifetimes}.rs` | ping, dormant members, idle close, LRU, hard limit | VERIFIED | The node tests pass |
-| `crates/slicecache-net-libp2p/Cargo.toml` | "libp2p feature ping" (pattern `"ping"`) | Tool flag "Missing pattern"; the substance is present | The plan's `"ping"` feature became a direct dependency, `libp2p-ping = "0.48"`. 14-02-SUMMARY deviation 1 says why: the feature adds 4 lock-only packages through `libp2p-metrics?/ping`, the plan said to stop, and the owner chose "direct". This decision is recorded only in that SUMMARY. Ping is in `Behaviour` and its close rule is tested, so this is a different way to do the same thing, not a stub. Because I cannot accept an override for the owner, this is listed under Human Verification. REVIEW IN-08 is the open note about keeping the version in step with libp2p. |
-| `third_party/sccache` (fork) | `--show-stats` peer lines | VERIFIED | Pointer 5c9481ef, which is on `origin/slicecache-linked`; fork tests 4/4 |
-
-Suggested override, if the owner confirms the "direct" decision:
-
-```yaml
-overrides:
-  - must_have: "crates/slicecache-net-libp2p/Cargo.toml provides libp2p feature ping"
-    reason: "libp2p-ping 0.48 is a direct dependency instead of the libp2p 'ping' feature; the feature adds four lock-only packages (libp2p-metrics?/ping). Same libp2p-ping 0.48.0 as libp2p 0.57 uses; ping close rule tested"
-    accepted_by: "<owner>"
-    accepted_at: "<ISO timestamp>"
-```
+| `crates/slicecache-core/src/fetch.rs` | copy loop with failover, per-peer deadlines, counts | VERIFIED | unchanged since a9a449f; called by the engine get path |
+| `crates/slicecache-core/src/health.rs` | `PeerHealth` breaker and deadlines | VERIFIED | unchanged; used by `fetch.rs` |
+| `crates/slicecache-core/src/engine.rs` | `serve_copy`, background copy commit, `Copies` slots | VERIFIED | unchanged |
+| `crates/slicecache-store-slicefs/src/lib.rs` | `local_len`, `push_known`, collection safety | VERIFIED | contract tests pass on the real store |
+| `crates/slicecache-net-libp2p/src/{node,lifetimes,wire}.rs` | ping, dormant members, idle close, LRU, hard limit; now also the hello rule, the bye, the resend of a broken stream | VERIFIED | `--test node` 26 passed, 1 ignored (mDNS, needs multicast); `--lib` 15 passed |
+| `crates/slicecache-net-libp2p/Cargo.toml` | "libp2p feature ping" (pattern `"ping"`) | PASSED (override 1) | `libp2p-ping = "0.48"` is a direct dependency. The tool still says "Missing pattern"; the override accepts it |
+| `third_party/sccache` (fork) | `--show-stats` peer lines | VERIFIED | pointer 5c9481ef, unchanged since a9a449f |
 
 ### Key Link Verification
 
-`verify.key-links`: 18 of 18 verified across the 8 plans. Manual checks:
+`verify.key-links` at 994bc27: 18 of 18 verified across the 8 plans. Manual checks, with line numbers at 994bc27:
 
 | From | To | Via | Status |
 |------|----|-----|--------|
-| `sccache_main.rs::storage` | `daemon::engine` and `SccacheStorage::new` | one `PeerCounters` (line 346); a clone goes to the opens closure, and the original goes to the storage | WIRED (one handle, so `--show-stats` and `slicecache stats` read the same counts) |
-| `daemon.rs` serve path | `Parts.peer_counters` | `PeerCounters::default()` at line 294 | WIRED |
+| `sccache_main.rs::storage` | `daemon::engine` and `SccacheStorage::new` | one `PeerCounters` (line 347) | WIRED |
+| `daemon.rs::serve` | `Parts.peer_counters` | `PeerCounters::default()` at line 310 | WIRED |
 | `fetch.rs` | `PeerCounters` | `add_timeout`, `add_fault`, `add_skipped`, `add_switch` | WIRED |
 | `fetch.rs::get_from_peers` | `Engine::serve_copy` | the copied `Blob`, with no new index lookup | WIRED |
-| `engine.rs::find` | `Copies` slot | read before the index, and used only when the index has no entry | WIRED (1143a8c) |
-| `LocalDirect::candidates` | `AskAllPeers` (`askable`) | the `sccache-direct` namespace gives no candidates | WIRED |
+| `daemon.rs::serve` (SIGTERM, SIGINT) | `Node::stop` | `stop_network` (line 195), awaited at line 356 before the engine stop, at most `NETWORK_STOP_WAIT` = 500 ms | WIRED (new) |
+| `SccacheStorage` drop | `Node::stop` | `at_end` hook (`slicecache-sccache/src/lib.rs` 342 and 398) set in `sccache_main.rs::storage`; it starts `end_within(END_OF_SERVER, ..)` and then `stop_network_now` (line 386 and 490) | WIRED (new; moved from `LateCache` in 3cadc53) |
+| `Task::on_request` Hello | `Task::close_older` | a hello closes the older connections of that peer | WIRED (new) |
+| `Task::on_request` Bye | `Task::forget` | the peer is no longer a member, so `askable` does not list it | WIRED (new) |
+| `rr::Event::OutboundFailure` | `Task::again` | `sent_again(&error)`; parked until the close event or `RESEND_WAIT` | WIRED (new) |
 
 ### Data-Flow Trace (Level 4)
 
@@ -175,20 +169,23 @@ overrides:
 | `sccache --show-stats` peer lines | `PeerStats` | `SccacheStorage::peer_stats` reads the same handle | yes | FLOWING |
 | Peer hit body | `Hit.body` | `serve_copy` opens the root of the copied blob | yes | FLOWING |
 
-### Behavioral Spot-Checks (targeted, at a9a449f)
+### Behavioral Spot-Checks (targeted, at 994bc27)
+
+All with `RUSTC_WRAPPER= CARGO_BUILD_JOBS=4 nice -n 15 cargo test --locked`.
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| Peer path, core | `cargo test -p slicecache-core --test engine -- peer copy fetch wrong_ collection_during each_kind counters_of_the_parts lazy_put_is_offered newest_pending lost_pending get_that_ends` | 42 passed | PASS |
-| Background commit fault | `... --test engine a_failed_background_commit_is_counted` | 1 passed | PASS |
-| Breaker unit tests | `cargo test -p slicecache-core --lib health::` | 17 passed | PASS |
-| SliceFS links and collection | `cargo test -p slicecache-store-slicefs -- linked collected lost_link known_chunk damaged_chunk follows_the_contract goes_on_after_a_wrong` | 8 passed | PASS |
-| Connections | `cargo test -p slicecache-net-libp2p --test node -- one_connection idle_member member_with_no_connection cannot_be_dialed restarts held_request evicts_the_least connections_stay_when_idle strangers_cannot`; `--lib -- ping lifetimes` | 9 passed; 7 passed | PASS |
-| Direct namespace stays local | `cargo test -p slicecache --lib a_direct_miss_sends_no_find_to_a_peer` | 1 passed | PASS |
-| Two real daemons (libp2p on loopback) | `cargo test -p slicecache --test peers` | 7 passed (36 s), including the port-probe test | PASS |
-| Stats lines | `-p slicecache --test stats`; `-p slicecache-sccache peer_stats`; fork `--lib peer_stats` | 4; 1; 4 passed | PASS |
-| Bounded stop and open budget | `cargo test -p slicecache --lib -- late_cache sccache_main` | 13 passed | PASS |
-| #159 eviction (outside the phase) | `... --test engine over_a_lower_limit`; `-p slicecache-store-slicefs --lib with_no_room` | 4; 1 passed | PASS |
+| Connections, hello rule, bye, resend | `-p slicecache-net-libp2p --test node` | 26 passed, 1 ignored (mDNS) | PASS |
+| Ping, lifetimes, resend choice, bye wire format | `-p slicecache-net-libp2p --lib` | 15 passed | PASS |
+| Peer path, core | `-p slicecache-core --test engine -- peer copy fetch wrong_ collection_during each_kind counters_of_the_parts lazy_put_is_offered get_that_ends failed_background` | 40 passed | PASS |
+| Breaker unit tests | `-p slicecache-core --lib health::` | 17 passed | PASS |
+| SliceFS links and collection | `-p slicecache-store-slicefs -- linked collected lost_link known_chunk damaged_chunk follows_the_contract goes_on_after_a_wrong` | 8 passed (1 + 4 + 3) | PASS |
+| Direct namespace, bounded stop, open budget | `-p slicecache --lib -- a_direct_miss_sends_no_find_to_a_peer late_cache sccache_main` | 14 passed | PASS |
+| Two real daemons (libp2p on loopback) | `-p slicecache --test peers` | 8 passed (40 s), including the new `a_daemon_that_stops_costs_its_peer_no_find_timeout` | PASS |
+| sccache server stop and idle end tell the peer | `-p slicecache --test sccache -- is_no_peer_of_the_other_server` | 2 passed | PASS |
+| Stats lines | `-p slicecache --test stats`; `-p slicecache-sccache peer_stats` | 4; 1 passed | PASS |
+
+The four tests of override 2 are in the first two rows by name: `a_find_whose_quic_connection_the_other_end_closes_gets_its_answer`, `a_find_whose_tcp_connection_the_other_end_closes_gets_its_answer`, `a_request_with_no_room_on_an_open_connection_is_sent_again_after_a_short_wait` and `node::tests::a_close_or_a_broken_stream_sends_again_and_a_refused_message_does_not`. All pass.
 
 ### Probe Execution
 
@@ -202,82 +199,64 @@ Step 7c: SKIPPED. The phase declares no `scripts/*/tests/probe-*.sh` probe.
 | PEER-02 | 14-05 | A fetched chunk that is here already is not written again; one hash check | SATISFIED (residual: slicefs#894) | Truth 2 |
 | PEER-03 | 14-01, 02, 03, 04, 07, 08 | Deadline and circuit breaker per peer (closes RES-02) | SATISFIED | Truth 3 |
 
-No orphaned requirements. REQUIREMENTS.md maps only PEER-01 to PEER-03 to Phase 14. PEER-04 is in Phase 17.
+No orphaned requirements. REQUIREMENTS.md maps only PEER-01 to PEER-03 to Phase 14. DUR-02 now carries the note on the 2 s end of the sccache server.
 
 ### Two-machine checkpoint (14-08 Task 3, manual)
 
-The owner approved it. Steps 1-5 passed after fixes 3075aab and 935bd8d (`.planning/debug/phase14-restart-stale-and-lock.md`, evidence at line 116):
-- Step 2: b got 13/14 hits while 14 puts on a waited for their sync.
-- Step 3: 3.96 s, with 5 timeouts.
-- Step 4: 3.65 s; skips went from 9 to 23.
-- Step 5: 13/14 hits after a restarted, and 13/14 in the reverse direction.
+Run again at 3cadc53 on `slicecache-a` and `slicecache-b` (14-08-SUMMARY, section "A clean stop tells the peers, and a broken stream is sent again"). Both release builds gave the same bytes. Results:
+- Step 2: b 13 of 14 hits in 1.27 s.
+- A clean `sccache --stop-server` on a with no restart: b had `connected 0` before its build and built locally, with 0 new timeouts and 0 new skips. Both logs show the bye.
+- Step 5b (stop, restart, build on a, then at once on b), two times: 13 of 14 hits in 1.12 s and 1.06 s, with 0 timeouts and 0 skips.
 
-**These results are from head 935bd8d.** These changes came after that run:
-- the peer-path fixes WR-02 to WR-05, 1143a8c and 00c956d;
-- the bounded stop (e11d700, fe4ae8c) and `GET_BUDGET` (28aadaa).
+The source changes after 3cadc53 are docs only (6e37851, 994bc27), so this run covers the code at 994bc27.
 
-The peer-path fixes rest on the named tests above and on `--test peers` (real libp2p daemons), and all of these pass at a9a449f. The bounded stop and `GET_BUDGET` were measured on `slicecache-a` alone (stop-measure and quiet-measure in the same debug note). The two-machine steps were not run again at a9a449f.
+### Docs against the new code
 
-### Post-execution fixes and doc consistency
+No file under `docs/` changed after a9a449f. I checked that no sentence became false:
 
-| Change | Code | Docs | Consistent |
-|--------|------|------|------------|
-| WR-01: wait also when the stop run fails | `sccache_main.rs` waits whenever it found the PID | n/a | yes (`a_failed_stop_run_still_waits_for_the_end_of_the_server`, in the 871/0 run) |
-| WR-02: a "nothing" answer does not reset copy faults | `health.rs` `nothing`, `copy_skip` | setup.md line 57 | yes |
-| WR-03: a timeout makes the deadline longer | `health.rs` `waited` | setup.md line 57 | yes |
-| WR-04: a local cancel is no peer fault | `FetchInFlight` in `fetch.rs` | cpp.md fault table | yes |
-| WR-05: "connected" counts open connections only | `connected` and `askable` | setup.md lines 83 and 220 | yes |
-| Bounded stop | `END_OF_SERVER` = 2 s, `END_LIMIT` = 4.5 s | setup.md line 36, durability.md line 56 | yes |
-| IN-02: setup showed nothing during the stop | `setup.rs:631` pipes the stderr of the stop (e11d700) | setup.md line 36 | yes; IN-02 is in effect fixed |
-| Store open budget | `GET_BUDGET` = 3 s, `BUSY_RETRIES` = 0.25 s, `LATER_RETRIES` = 10 s | cpp.md line 320, durability.md line 101, setup.md line 35 | yes |
-| A server with no usable config is not shared (3b17e0a) | `sccache_main.rs` | n/a (a test-isolation fix) | yes (`sccache.rs` test, in the 871/0 run) |
-| Copy in flight (1143a8c) | `Copies` slot read by `find`, not offered | durability.md line 118 | yes |
-| Test-port fixes (93ed461, 21001a4, be61ff3) | test support only (`tests/common/mod.rs`) | n/a | yes (`a_port_probe_leaves_no_copy_in_a_process_that_starts_at_the_same_time` passed) |
-| Deadlines and breaker | 1 s, 10 s, 30 s; floors 0.25 s and 1 s; ×4; 3 faults; 30 s doubling to 10 min | setup.md line 57, cpp.md line 320 | yes |
-| Connections | `IDLE_CLOSE` = 15 min, ping 15 s / 10 s, 64 / 256 | setup.md line 58 | yes |
-| #159 eviction | `is_well_over` = 5% over, `CHECK_EVERY` = 60 s | setup.md: "more than 5% over ... within about one minute" | yes |
+| Doc text | New code | Consistent |
+|----------|----------|------------|
+| setup.md line 36 and durability.md line 56: the server syncs for at most 2 s at its end, and the whole stop takes at most 5 s | `at_end` starts `end_within(END_OF_SERVER, ..)` first and then the network stop (at most 500 ms) inside that limit | yes. The 500 ms can come out of the 2 s of the sync; a put that is not synced is a miss, as the docs say |
+| setup.md line 58: connections stay open while used, idle close at 15 min, ping every 15 s | unchanged rules; the hello rule and the bye only add closes | yes (the new closes are not described: Info below) |
+| cpp.md 165-176: a closed connection or an error of the peer is a fault | a find in flight when the peer stops fails with `Unavailable` and is counted; a peer that said bye is not asked, so it is not counted | yes |
 
 ### Anti-Patterns Found
 
-Debt-marker scan (`git diff --name-only -z develop...HEAD -- ':!.planning' ':!third_party/sccache' | xargs -0 grep -nE '\b(TBD|FIXME|XXX|TODO|HACK)\b|todo!\(|unimplemented!'`, plus the added lines of fork 864067b9..5c9481ef): no matches.
+Debt-marker scan (`git diff --name-only -z develop...HEAD -- ':!.planning' ':!third_party/sccache' | xargs -0 grep -nE '\b(TBD|FIXME|XXX|TODO|HACK)\b|todo!\(|unimplemented!'`, 49 files): no matches.
 
 | File | Line | Pattern | Severity | Impact |
 |------|------|---------|----------|--------|
-| `.planning/REQUIREMENTS.md` DUR-02 and ROADMAP Phase 12 SC3 | — | "A graceful daemon stop (or restart) syncs every acknowledged put first" | Info (requirement text) | This still holds for the slicecache daemon. For the sccache server, the owner decision of 2026-12-30 ("the total stop must take at most 5 s; a lost pending put is only a miss", debug note line 121) bounds the end sync to 2 s. So `sccache --stop-server` and the idle end can lose acknowledged lazy puts as misses. docs/durability.md line 56 states this, so the code and the docs agree, but the requirement text and plan 12-05 claim more. Suggested: a note on DUR-02 that names this decision. |
-| `.planning/phases/14-peer-fetch-path/14-08-SUMMARY.md` | deviation 6 and the checkpoint table | "at most 30 minutes" | Info | The text is out of date. The code waits 4.5 s (e11d700, fe4ae8c). |
-| `.planning/phases/14-peer-fetch-path/14-REVIEW.md` | IN-02, IN-03 | built on the 30-minute `END_LIMIT` | Info | IN-02 is in effect fixed (stderr is piped). IN-03 can now cost at most 4.5 s. IN-04 to IN-08 are still open as info. |
-| `.planning/debug/phase14-restart-stale-and-lock.md` | frontmatter | `status: verifying` | Info | The owner approved the checkpoint. The note can be closed. |
+| `docs/setup.md` | 58 | The "Connections to peers" item does not say that a clean stop tells the peers (bye), or that a peer that restarts has its older connections closed at its hello | Info | New behavior with no user text; nothing in the docs is false |
+| `.planning/phases/14-peer-fetch-path/14-08-SUMMARY.md` | deviation 6 and the first checkpoint table | "at most 30 minutes" | Info | Out of date text (the code waits 4.5 s); the last report noted it too |
+| `.planning/phases/14-peer-fetch-path/14-REVIEW.md` | IN-03 to IN-08 | open info notes | Info | IN-02 is now marked fixed; the others stay info |
+
+### Known follow-ups (not phase gaps)
+
+| Issue | What | Why it is not a phase gap |
+|-------|------|---------------------------|
+| #164 (open) | SIGTERM to the sccache server is not a clean stop: no bye to the peers, and the pending puts are not synced | The phase criteria do not ask for a bye. With no bye, a peer pays what it paid before the fix: each find waits at most its find deadline (1 s), and the breaker then skips the peer (criterion 3 holds). A restart is still found at its hello. `--stop-server` and the idle end send the bye. |
+| #165 (open) | More than 256 requests in flight on one QUIC connection: some wait about 5 s for stream credit | A delay of the transport, not a failure. Each find and fetch is inside its deadline of the engine (`fetch.rs:168-169`, `385-391`), so such a request becomes a timeout at 1 s or 10 s, and the build step pays at most the deadline. `MAX_STREAMS` = 256 is from before a9a449f. |
+| slicefs#894 (open) | SliceFS `put` computes the id a second time | The residual of criterion 2 that the owner accepted. |
+
+Also open and named in 14-08-SUMMARY: a sccache end after its 10 s wait for its clients runs the hook only in the drop of the runtime, so the peers are probably not told (a warning says so); a `kill -9` sends no bye, and the hello rule and the QUIC idle time apply. Both cost at most the find deadline per find, then the breaker.
 
 ### Human Verification Required
 
-#### 1. The resend of a request whose connection closed (14-02): closed by tests
+None. The two items of the last report are closed: the ping dependency by override 1, and the resend by the tests of override 2. No PLAN of this phase has a `<human-check>` block.
 
-The re-check of 2026-12-30 replaced the source-reading argument with tests. `a_find_whose_quic_connection_the_other_end_closes_gets_its_answer` makes the other end close a live connection while a find waits there, and the find gets its answer through the one resend. Before the fix it failed: over QUIC the request fails with `OutboundFailure::Io` "connection lost", and only `ConnectionClosed` was sent again. The TCP variant and `a_request_with_no_room_on_an_open_connection_is_sent_again_after_a_short_wait` cover the other two paths. No human decision is open here.
-
-#### 2. The ping dependency of 14-02
-
-**Test:** Confirm that the owner chose `libp2p-ping = "0.48"` as a direct dependency instead of the libp2p `"ping"` feature.
-**Expected:** Add the suggested override block above to this frontmatter, with `accepted_by` and `accepted_at`.
-**Why human:** `verify.artifacts` flags the missing pattern, and the decision is recorded only in 14-02-SUMMARY.
-
-Optional, and not part of this status: run 14-08 steps 2-5 again on `slicecache-a` and `slicecache-b` with a build of a9a449f. WR-02 to WR-05, 1143a8c and the bounded stop came after the approved run.
+Outside this phase but on the branch: the #159 eviction fixes. The owner's check on a real large store is still open (`.planning/debug/evict-over-limit.md`). It is not a Phase 14 criterion.
 
 ### Gaps Summary
 
-No code gaps. The phase goal is met:
+No gaps. The phase goal is met:
 - Peer hits are served from the copied root before the commit and sync, in both modes.
 - Local chunks are read once and linked. Fetched chunks are hash-checked once before they become part of a blob, and bad chunks are counted.
-- Per-peer deadlines, a 3-fault breaker with a doubling skip, and failover bound what a slow or frozen peer can cost. Virtual-clock tests show each bound.
+- Per-peer deadlines that wrap the whole transport call, a 3-fault breaker with a doubling skip, and failover bound what a slow or frozen peer can cost. Virtual-clock tests show each bound.
+- The new code (hello rule, bye, resend of a broken stream) removes timeouts after a restart or a clean stop, and adds no wait outside the deadlines. Two machines confirmed it at 3cadc53.
 
-The status was `human_needed`, not `passed`, for two reasons. Neither is a code gap, and one is closed:
-1. One plan truth (the one-time resend on a closed connection) had code but no test. Since the re-check of 2026-12-30 tests show it (see Human Verification 1), so this reason is closed.
-2. One plan artifact pattern differs because of an owner decision that only a SUMMARY records.
-
-Accepted residual: SliceFS `put` computes the id a second time (slicefs#894).
-
-Outside this phase but on the branch: the #159 eviction fixes (763e1b3, af67fc5, 42a07b4). Their tests pass and docs/setup.md matches the code. The owner's check on a real large store is still open (`.planning/debug/evict-over-limit.md`, `status: awaiting_human_verify`). Issues #159, #160 and #161 are open.
+Accepted residual: SliceFS `put` computes the id a second time (slicefs#894). Known follow-ups: #164 and #165.
 
 ---
 
-_Verified: 2026-12-30T17:10:12Z_
+_Verified: 2026-12-31T02:49:39Z_
 _Verifier: Claude (gsd-verifier)_
