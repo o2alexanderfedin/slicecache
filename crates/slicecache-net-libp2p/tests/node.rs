@@ -535,8 +535,9 @@ const LATER: Duration = Duration::from_secs(60);
 /// a ends with no close (a crash, or the sccache server, which drops its runtime) and starts
 /// again with the same key and port. Both a's dialed b over QUIC. b cannot see that the old
 /// connection is dead before the QUIC idle time or a ping: the new process does not know the
-/// connection ids of the old one, so it sends no stateless reset. Each find of b must go to the
-/// new a at once, and the old connection must close.
+/// connection ids of the old one, so it sends no stateless reset. A find of b on the old
+/// connection must get its answer from the new a, each later find must go to the new a at
+/// once, and the old connection must close.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_peer_that_restarts_with_no_close_is_asked_on_its_new_connection() {
     let folder = tempfile::tempdir().unwrap();
@@ -551,9 +552,21 @@ async fn a_peer_that_restarts_with_no_close_is_asked_on_its_new_connection() {
     b.has_members(&[old.machine()]).await;
     check_exchange(old.machine(), &b).await;
     advance(&clock, 1, LATER).await;
+    let id = old.machine().id();
     old.end();
 
+    // This find waits on the dead connection when the hello of the new a closes it. It is sent
+    // again on the new connection. The bound is well under the QUIC idle time, which would
+    // also close the dead connection.
+    let name = key("here in flight");
+    let in_flight = timeout(Duration::from_secs(3), b.node.find(&id, &name));
+    tokio::pin!(in_flight);
+    assert!(libp2p::futures::poll!(&mut in_flight).is_pending());
+    sleep(Duration::from_millis(100)).await;
     let new = Process::start(identity(&file).unwrap(), port, to_b);
+    let found = in_flight.await;
+    assert!(matches!(found, Ok(Ok(Some(_)))), "{found:?}");
+    assert_eq!(new.machine().shop.calls.load(SeqCst), 1);
     asked_at_once(&b, new.machine()).await;
     new.end();
 }
