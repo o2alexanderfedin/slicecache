@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 15
 current_phase_name: Rust and Cold Build
 status: executing
-stopped_at: Completed 15-07-PLAN.md
-last_updated: "2026-12-31T09:46:41.949Z"
+stopped_at: Completed 15-08-PLAN.md
+last_updated: "2026-12-31T14:15:45.116Z"
 last_activity: 2026-12-31
 last_activity_desc: Phase 14 complete, transitioned to Phase 15
-state_head: 9562cea04aeee1e177c3ca13f9f2f72ba6192bdf
+state_head: 67d63c8893dfc45cf1d9a63343b19d2817bd247a
 progress:
   total_phases: 7
   completed_phases: 4
   total_plans: 43
-  completed_plans: 41
+  completed_plans: 42
   percent: 57
 ---
 
@@ -109,6 +109,7 @@ Progress: [██████░░░░] 57%
 | Phase 15 P06 | 20min | 2 tasks | 4 files |
 | Phase 15 P09 | 35 min | 3 tasks | 5 files |
 | Phase 15 P07 | 38min | 3 tasks | 5 files |
+| Phase 15 P08 | 12 min | 2 tasks | 1 files |
 
 ## Accumulated Context
 
@@ -214,6 +215,7 @@ From v1.0:
 - [Phase 15]: 15-09: COLD_RUST_ROWS is checked before the work folder; the gap-closure rules name the fork commit of 15-07 by role, not by sha
 - [Phase 15]: 15-07: a rustc compile that the sccache server runs gets a jobserver of its own with no free token (one job); the build caps concurrent compiles, so each build keeps its -j, also with several builds on one server
 - [Phase 15]: 15-07: the fork test reads free tokens with jobserver::Client::available (FIONREAD); try_acquire is Unsupported on a Client::new client in jobserver 0.1.35
+- [Phase 15]: 15-08: the programs for the new SliceFS pair (15-10) are in profile-15b with BIN_COMMIT 67d63c8; profile-15 and its bin.env (BIN_COMMIT 89b2258) stay for the old rows
 
 ### Pending Todos
 
@@ -248,8 +250,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-31T09:46:40.999Z
-Stopped at: Completed 15-07-PLAN.md
+Last session: 2026-12-31T14:15:44.171Z
+Stopped at: Completed 15-08-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
