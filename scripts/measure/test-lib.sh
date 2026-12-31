@@ -472,6 +472,33 @@ check "pair_run: pair_copy adds the pair fields" 0 "1 slicecache ab cold-ccache"
 check "pair_run: the reference row is second" 0 "1 reference" \
   field "$SD/sqlite-ccache-15.jsonl" 2 '"%s %s" % (r["pair_n"], r["pair_arm"])'
 
+# WR-01: a failed or overrun arm still leaves a pair that counts toward the 3.
+stub f1
+check "pair_run: first arm fails with no row: stops" 1 "the first arm (ccache-cold) stopped (exit 1) and wrote no row" \
+  env STUB_LOG="$SG" STUB_FAIL=ccache-cold STUB_NOROW=ccache-cold PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-ccache
+has "pair_run: first arm fails: the pair counts, next pair 2" "next: pair 2 ORDER=ba"
+check "pair_run: first arm fails: the second arm does not run" 1 "-" grep -v '^ccache-cold$' "$SG/arm-calls"
+check "pair_run: first arm fails: a placeholder row with the pair fields" 0 "1 slicecache False ['arm failed: no row (exit 1)', 'pair incomplete']" \
+  field "$SD/sqlite-ccache-15.jsonl" 1 '"%s %s %s %s" % (r["pair_n"], r["pair_arm"], r["valid"], r["invalid_reasons"])'
+check "pair_run: first arm fails: one row only" 0 "1" grep -c . "$SD/sqlite-ccache-15.jsonl"
+stub o1
+check "pair_run: first arm overrun: stops" 1 "the first arm (ccache-cold) stopped (exit 1) after it wrote its row" \
+  env STUB_LOG="$SG" STUB_OVERRUN=ccache-cold PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-ccache
+has "pair_run: first arm overrun: the pair counts, next pair 2" "next: pair 2 ORDER=ba"
+check "pair_run: first arm overrun: its row copied as 'pair incomplete'" 0 "ccache-cold 1 False ['pair incomplete']" \
+  field "$SD/sqlite-ccache-15.jsonl" 1 '"%s %s %s %s" % (r["step"], r["pair_n"], r["valid"], r["invalid_reasons"])'
+check "pair_run: first arm overrun: the second arm does not run" 1 "-" grep -v '^ccache-cold$' "$SG/arm-calls"
+stub o2
+check "pair_run: second arm overrun: stops" 1 "the second arm (ccache-ref-cold) wrote its row but stopped (exit 1); the pair is complete" \
+  env STUB_LOG="$SG" STUB_OVERRUN=ccache-ref-cold PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-ccache
+has "pair_run: second arm overrun: the complete pair is used" "verdict: the gap was noise"
+check "pair_run: second arm overrun: both rows valid" 0 "True True" \
+  python3 -I -c 'import json, sys; print(*[json.loads(l)["valid"] for l in open(sys.argv[1])])' "$SD/sqlite-ccache-15.jsonl"
+stub f2
+check "pair_run: second arm fails with no row: stops" 1 "the second arm (ccache-ref-cold) stopped (exit 1) and wrote no row; the first arm copied with 'pair incomplete'" \
+  env STUB_LOG="$SG" STUB_FAIL=ccache-ref-cold STUB_NOROW=ccache-ref-cold PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-ccache
+has "pair_run: second arm fails: the pair counts, next pair 2" "next: pair 2 ORDER=ba"
+
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
 # empty variable cannot make the path start at /.

@@ -33,6 +33,9 @@
 # Never more than 3 pairs. Each pair has its marker pairN.started in the work folder; the new row
 # of each arm stays as pairN-slicecache.json and pairN-reference.json, and the verdict after the
 # pair as verdict-pairN.txt. pair_copy appends the slicecache row first, then the reference row.
+# A pair whose gate refuses (the minutes of both arms) writes no marker and uses up no pair. When
+# the first arm fails or runs into the quiet hours, the second arm does not run; the pair is still
+# copied (an arm with no row gets a placeholder row, "arm failed: no row"), so it counts.
 #   cold-ccache  COLD-02: cmake-front.sh PROJECT=sqlite ccache-cold (ccache with slicecache as
 #                its remote storage) and ccache-ref-cold (stock ccache), EXPECT_SQLITE minutes
 #                each; rows to docs/measurements/profile/sqlite-ccache-15.jsonl.
@@ -160,7 +163,7 @@ call() {
 
 # The rows that a call appended: lines after the first N of FILE.
 lines_of() { if [ -e "$1" ]; then wc -l <"$1" | tr -d ' '; else echo 0; fi; }
-new_rows() { tail -n +"$(($2 + 1))" "$1"; } # file count
+new_rows() { [ ! -e "$1" ] || tail -n +"$(($2 + 1))" "$1"; } # file count (a missing file: no rows)
 
 # Run-once rule: the marker and the docs rows file of the mode.
 once() { # docs-file or ""
@@ -305,7 +308,7 @@ PY
 # and MIN_R their expected minutes. Only the pair that pair_verdict names runs.
 pair_run() {
   local vmode=$1 rows=$2 s=$3 wd=$4 script=$5 step_s=$6 min_s=$7 step_r=$8 min_r=$9
-  local out last n order first second min1 min2 arm1 arm2 n0 n1 rc=0
+  local out last n order first second min1 min2 arm1 arm2 n0 n1 f1 f2 rc1=0 rc2=0
   out=$(pair_verdict "$rows" "$vmode") || die "pair_verdict failed on $rows"
   last=$(printf '%s\n' "$out" | tail -n 1)
   case "$last" in
@@ -337,17 +340,39 @@ pair_run() {
   mkdir -p "$s"
   now_iso >"$s/pair$n.started"
   rm -f "${s:?}/pair$n-slicecache.json" "${s:?}/pair$n-reference.json"
+  f1=$s/pair$n-$arm1.json f2=$s/pair$n-$arm2.json
+  # Each arm in a subshell: a refusal, a failure or an overrun (call then stops) still copies
+  # what exists, so that the pair counts toward the 3 (profile.md: "A pair counts toward the 3
+  # also when it is incomplete"). The second arm runs only when the first arm completed.
   n0=$(lines_of "$wd/runs.jsonl")
-  call "$first" "$min1" "$wd" "$script" "$first" # a failure stops here and copies nothing
+  (call "$first" "$min1" "$wd" "$script" "$first") || rc1=$?
   n1=$(lines_of "$wd/runs.jsonl")
-  new_rows "$wd/runs.jsonl" "$n0" | sed -n 1p >"$s/pair$n-$arm1.json"
-  # The second arm in a subshell, so that a refusal or a failure still copies the first arm.
-  (call "$second" "$min2" "$wd" "$script" "$second") || rc=$?
-  [ "$rc" != 0 ] || DONE="$DONE $second"
-  new_rows "$wd/runs.jsonl" "$n1" | sed -n 1p >"$s/pair$n-$arm2.json"
+  new_rows "$wd/runs.jsonl" "$n0" | sed -n 1p >"$f1"
+  if [ "$rc1" = 0 ] || [ -s "$f1" ]; then DONE="$DONE $first"; fi
+  if [ ! -s "$f1" ]; then
+    # No row: a placeholder row, so that pair_verdict counts the pair.
+    printf '{"step": "%s", "valid": false, "invalid_reasons": ["arm failed: no row (exit %s)"]}\n' \
+      "$first" "$rc1" >"$f1"
+  fi
+  : >"$f2"
+  if [ "$rc1" = 0 ]; then
+    (call "$second" "$min2" "$wd" "$script" "$second") || rc2=$?
+    new_rows "$wd/runs.jsonl" "$n1" | sed -n 1p >"$f2"
+    if [ "$rc2" = 0 ] || [ -s "$f2" ]; then DONE="$DONE $second"; fi
+  fi
   pair_copy "$s/pair$n-slicecache.json" "$s/pair$n-reference.json" "$rows" "$vmode" "$n" "$order"
   pair_verdict "$rows" "$vmode" | tee "$s/verdict-pair$n.txt"
-  [ "$rc" = 0 ] || stop "the second arm ($second) did not complete; the first arm copied with 'pair incomplete'"
+  # The last message comes from the files, not from the exit status alone.
+  if [ "$rc1" != 0 ]; then
+    if grep -q '"arm failed: no row' "$f1"; then
+      stop "the first arm ($first) stopped (exit $rc1) and wrote no row; a placeholder row counts the pair; the second arm did not run"
+    fi
+    stop "the first arm ($first) stopped (exit $rc1) after it wrote its row; the row copied with 'pair incomplete'; the second arm did not run"
+  fi
+  if [ "$rc2" != 0 ]; then
+    [ -s "$f2" ] || stop "the second arm ($second) stopped (exit $rc2) and wrote no row; the first arm copied with 'pair incomplete'"
+    stop "the second arm ($second) wrote its row but stopped (exit $rc2); the pair is complete"
+  fi
 }
 
 mode_cold_ccache() {
