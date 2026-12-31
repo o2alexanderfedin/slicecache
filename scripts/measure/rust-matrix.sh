@@ -229,9 +229,23 @@ server_start() { # time-file: a fresh server in the foreground of /usr/bin/time
 }
 KEEP_SERVER=0
 EDIT_FILE= # the source file (relative to SRC) that the edit loop changed and did not revert yet
+EDIT_COPY=$WORK/tmp/edit-file.orig # its bytes before the edit, outside SRC
+# edit_save FILE: keep a copy of SRC/FILE before the edit loop changes it.
+edit_save() {
+  cp "$SRC/$1" "$EDIT_COPY" || die "could not copy $SRC/$1 before the edit"
+  EDIT_FILE=$1
+}
+# The revert writes back only the bytes of the copy, so other changes in the tree stay (a
+# `git checkout` would remove each uncommitted change in the file). The file gets a new mtime
+# on purpose: the target folder holds the outputs of the edit, so the next build there must
+# compile that crate again; with the old mtime cargo would take those outputs as fresh.
 edit_revert() {
   [ -n "$EDIT_FILE" ] || return 0
-  git -C "$SRC" checkout -- "$EDIT_FILE" || echo "warning: could not revert $SRC/$EDIT_FILE" >&2
+  if cp "$EDIT_COPY" "$SRC/$EDIT_FILE"; then
+    rm -f "$EDIT_COPY"
+  else
+    echo "warning: could not revert $SRC/$EDIT_FILE (its copy: $EDIT_COPY)" >&2
+  fi
   EDIT_FILE=
 }
 # Also on a failure: first the revert of an edit, then the server stop.
@@ -568,7 +582,7 @@ edit_rebuild() {
   [ -n "$full" ] && [ "$full" -gt 0 ] || die "no Compiling lines in the log of the full build $base"
   f=$(edit_file "$SRC") || die "edit_file found no source file to edit in $SRC"
   [ -f "$SRC/$f" ] || die "edit_file gave $f, which is not a file in $SRC"
-  EDIT_FILE=$f
+  edit_save "$f"
   printf '\n%s\n' "$EDIT_LINE" >>"$SRC/$f"
   KEEP_TARGET=1 build "$SRC" "$name"
   units=$(units_of "$LOGS/$name.log")
