@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 15
 current_phase_name: Rust and Cold Build
 status: verifying
-stopped_at: Completed 15-13-PLAN.md
-last_updated: "2026-12-31T16:21:30.526Z"
+stopped_at: Completed 15-11-PLAN.md
+last_updated: "2026-12-31T17:26:53.350Z"
 last_activity: 2026-12-31
 last_activity_desc: Phase 14 complete, transitioned to Phase 15
-state_head: fb72524d34b061bafd0349556c37308a82940dc0
+state_head: 42ad4671fc940bf96d95a4d84c9fb7b8d172b2ab
 progress:
   total_phases: 7
   completed_phases: 4
   total_plans: 47
-  completed_plans: 44
+  completed_plans: 45
   percent: 57
 ---
 
@@ -112,6 +112,7 @@ Progress: [██████░░░░] 57%
 | Phase 15 P08 | 12 min | 2 tasks | 1 files |
 | Phase 15 P10 | 50 min | 3 tasks | 5 files |
 | Phase 15 P13 | 15min | 3 tasks | 4 files |
+| Phase 15 P11 | about 4 h | 3 tasks | 16 files |
 
 ## Accumulated Context
 
@@ -221,6 +222,7 @@ From v1.0:
 - [Phase 15]: 15-10: RUST-02 stays Pending after the jobserver fix: condition 1 holds (J = 2.68), condition 2 fails (cache write 2.13% of the cold CPU), condition 3 fails (G wall rest +8.08%)
 - [Phase 15]: cold-rust-rest is an opt-in pair_verdict mode (COLD_RUST_STOP=rest); old rows keep pair_mode cold-rust and their verdict text
 - [Phase 15]: Round 2 runs pair 1 (ba), the edit loop, then pair 2 (ab) and pair 3 (ba) as the G wall rest rule names them
+- [Phase 15]: 15-11: sccache socket renamed to <stem>-2.sock (request generation 2) so new clients never send jobserver descriptors to an older server; --stop-server also stops the server at the previous name
 
 ### Pending Todos
 
@@ -255,8 +257,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-31T16:21:29.638Z
-Stopped at: Completed 15-13-PLAN.md
+Last session: 2026-12-31T17:26:52.325Z
+Stopped at: Completed 15-11-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
