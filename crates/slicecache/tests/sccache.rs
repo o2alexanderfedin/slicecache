@@ -588,6 +588,85 @@ fn a_crate_that_uses_a_proc_macro_with_an_out_dir_is_shared() {
     assert_eq!((&stats["misses"], &stats["puts"]), (&3.into(), &3.into()));
 }
 
+/// The pipe of the jobserver that `CARGO_MAKEFLAGS` names in this process, as `<dev>:<ino>` of
+/// its read end, or `none`. Code for a build script and a proc macro: cargo gives its jobserver
+/// to a build script, and a proc macro runs in the rustc that compiles the crate that uses it.
+#[cfg(unix)]
+const JOBSERVER_OF_CARGO: &str = r#"
+fn jobserver_of_cargo() -> String {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::io::FromRawFd;
+    let Ok(flags) = std::env::var("CARGO_MAKEFLAGS") else {
+        return "none".into();
+    };
+    let value = ["--jobserver-auth=", "--jobserver-fds="]
+        .iter()
+        .find_map(|name| flags.rsplit_once(name).map(|(_, value)| value))
+        .and_then(|value| value.split(' ').next());
+    let read = value
+        .and_then(|value| value.split_once(','))
+        .and_then(|(read, _)| read.parse::<i32>().ok())
+        .filter(|read| *read >= 0);
+    let Some(read) = read else {
+        return "none".into();
+    };
+    // The descriptor is not ours: it stays open.
+    let file = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(read) });
+    match file.metadata() {
+        Ok(data) => format!("{}:{}", data.dev(), data.ino()),
+        Err(_) => "none".into(),
+    }
+}
+"#;
+
+/// The rustc that the sccache server runs for a crate has the jobserver of cargo, the same pipe
+/// that a build script of that build gets. So it uses the free jobs of the build, as with no cache.
+#[cfg(unix)]
+#[test]
+fn a_rustc_of_the_server_uses_the_jobserver_of_cargo() {
+    let project = Project::new();
+    project.write(
+        "pm/Cargo.toml",
+        "[package]\nname = \"pm\"\nedition = \"2024\"\n[lib]\nproc-macro = true\n",
+    );
+    project.write(
+        "pm/src/lib.rs",
+        &format!(
+            "use proc_macro::TokenStream;
+            #[proc_macro] pub fn seen(_: TokenStream) -> TokenStream {{
+                format!(\"{{:?}}\", jobserver_of_cargo()).parse().unwrap()
+            }}
+            {JOBSERVER_OF_CARGO}"
+        ),
+    );
+    let cargo = "[dependencies]\npm = { path = \"../pm\" }\n";
+    let lib = "pub fn both() -> String { \
+               format!(\"{} {}\", env!(\"JOBSERVER_OF_CARGO\"), pm::seen!()) }";
+    project.add_library("six", cargo, lib, "six::both()");
+    project.write(
+        "six/build.rs",
+        &format!(
+            "fn main() {{ println!(\"cargo:rustc-env=JOBSERVER_OF_CARGO={{}}\", \
+             jobserver_of_cargo()) }}
+            {JOBSERVER_OF_CARGO}"
+        ),
+    );
+    let printed = project.clean_run();
+    let line = printed.lines().nth(1).unwrap_or_default();
+    let (build_script, rustc) = line.split_once(' ').unwrap_or((line, ""));
+    assert_ne!(
+        build_script, "none",
+        "cargo gave the build script no jobserver"
+    );
+    assert_eq!(
+        rustc, build_script,
+        "the rustc of the server has an other jobserver than cargo"
+    );
+    // The server compiled `six`, `one` and `two`; the client compiled the proc macro.
+    let stats = project.stats("puts", 3);
+    assert_eq!(stats["misses"], 3);
+}
+
 #[test]
 fn a_build_gets_the_libraries_from_the_server_of_another_machine() {
     let mut project = Project::new();
