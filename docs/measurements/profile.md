@@ -384,7 +384,7 @@ verdict: the gap was noise
 next: stop
 ```
 
-- **The gap is gone.** G for CPU is −3.6% and G for wall is −4.0%, both in the noise band, so the stop rule ran no second pair. The pair has the load flag (mean loads 47.51 and 55.64, a difference of 8.13, more than 8); the stop rule does not change for the flag.
+- **The gap is gone.** G for CPU is −3.6% and G for wall is −4.0%, both in the noise band, so the stop rule ran no second pair. The pair has the load flag (mean loads 47.51 and 55.64, a difference of 8.13, more than 8); the verdict uses the same G limits, and the stock arm ran second at the higher load, which helps slicecache.
 - The cause that MEAS-02 named, the immediate sync on the put path (71.8 s of 76.6 s of cache write in the Phase 11 pair), left the wall path with DUR-01: the `sync` stage now sums to 0.34 s over 437 puts with a median of 0.194 ms (Phase 11: 71.8 s, median 155.7 ms), and the cache write sums to 5.32 s (Phase 11: 76.6 s). "sync" includes the append to the pending log.
 - The server own CPU stays lower with slicecache (13.57 s against 47.55 s); 55% of the busy samples of stock sccache are in `key`.
 - Both arms used about 3.9 CPU seconds per wall second (slicecache 3.91, stock 3.89), so in this C/C++ build neither arm used more than the 4 jobs; the jobserver effect of the Rust cold arm (5.6, see RUST-02) does not show here.

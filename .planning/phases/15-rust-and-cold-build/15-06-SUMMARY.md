@@ -51,7 +51,7 @@ Pair 1, ORDER=ab, 2026-12-31 06:39:44Z to 06:54:17Z (22:39 to 22:54 PST): slicec
 | slicecache | 407.46 | 1,592.39 | 3.91 | 13.57 | 1,446.47 | 47.51 | 0.194 |
 | stock sccache 0.21.0 | 424.25 | 1,651.11 | 3.89 | 47.55 | 1,472.38 | 55.64 | – |
 
-The pair has the load flag (difference 8.13, more than 8). The stop rule does not change for the flag.
+The pair has the load flag (difference 8.13, more than 8). The verdict uses the same G limits; the stock arm ran second at the higher load, which helps slicecache.
 
 ### verdict-pair1.txt (as it is)
 
@@ -66,7 +66,7 @@ The verdict line in profile.md is the same line, `verdict: the gap was noise`. N
 
 ## Jobserver check (orchestrator request from 15-05)
 
-15-05 found that the fork server makes a jobserver with `num_cpus` tokens, and the Rust cold arm used 5.6 CPU seconds per wall second against 3.8 with no cache. In this C/C++ build both arms used about 3.9 CPU seconds per wall second (slicecache 1,592.39 / 407.46 = 3.91, stock 1,651.11 / 424.25 = 3.89). So the C/C++ arms do not show the effect: ninja gives the 4 jobs, and the server runs one compiler per job.
+15-05 found that the fork server makes a jobserver with `num_cpus` tokens, and the Rust cold arm used 5.6 CPU seconds per wall second against 3.8 with no cache. In this C/C++ build both arms used about 3.9 CPU seconds per wall second (slicecache 1,592.39 / 407.46 = 3.91, stock 1,651.11 / 424.25 = 3.89). So the C/C++ arms do not show the effect. The rows agree with 4 parallel compiles in each arm: key + compile elapsed is 1,506.7 s with slicecache (/ 4 = 377 s of 407 s wall) and 1,579.2 s with stock (/ 4 = 395 s of 424 s wall). A likely reason is that ninja gives the 4 jobs and each compile runs one compiler process; the rows do not show the mechanism.
 
 ## The put path
 
