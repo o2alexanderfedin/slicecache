@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 15
 current_phase_name: Rust and Cold Build
 status: planning
-stopped_at: Phase 14 complete, ready to plan Phase 15
-last_updated: "2026-12-31T02:57:28.361Z"
+stopped_at: Completed 15-01-PLAN.md
+last_updated: "2026-12-31T05:13:14.779Z"
 last_activity: 2026-12-30
 last_activity_desc: Phase 14 complete, transitioned to Phase 15
-state_head: 69cd9e88b04d6f3a8357ddf233ce7545e63b6c28
+state_head: 025b16402a1dec44b988139a0d9359875749f78d
 progress:
   total_phases: 7
   completed_phases: 4
-  total_plans: 33
-  completed_plans: 33
+  total_plans: 39
+  completed_plans: 34
   percent: 57
 ---
 
@@ -30,9 +30,9 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 15 of 17 (Rust and Cold Build)
-Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-30 — Phase 14 complete, transitioned to Phase 15
+Plan: 1 of 6
+Status: In progress
+Last activity: 2026-12-31 — Completed 15-01 (pair driver, stop rule, Phase 15 rules in profile.md)
 
 Progress: [██████░░░░] 57%
 
@@ -102,6 +102,7 @@ Progress: [██████░░░░] 57%
 | Phase 13 P08 | 3h | 2 tasks | 10 files |
 | Phase 13 P09 | 6h | 2 tasks | 14 files |
 | Phase 13 P10 | 65min | 3 tasks | 22 files |
+| Phase 15 P01 | 8min | 3 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -196,6 +197,8 @@ From v1.0:
 - [Phase 13]: Verify mode checks every found direct entry (D-02): the compile uses the key of the preprocessor output; verify_direct reaches the fork only with direct_mode on
 - [Phase 13]: A verify mismatch removes the direct entry with a one-byte tombstone on the ordered writer (the store has no delete), before the new entry; a remove also drops pending entries of its key
 - [Phase 13]: A failed preprocessor for a found entry counts as a verify mismatch; DirectCacheType::Verified { mismatch } is neither a direct hit nor a direct miss in sccache --show-stats
+- [Phase 15]: Phase 15 stop rule is pair_verdict in lib.sh: G below -5% is no gap (COLD-01, COLD-02); pairs 1/2/3 with one/mean/median, never more than 3; COLD-02 on wall G alone
+- [Phase 15]: Phase 15 rules committed in profile.md (025b164) before any timed build; RUST-02 measures SliceFS, one pair, no cache first; RUST-01 builds no digest cache
 
 ### Pending Todos
 
@@ -230,8 +233,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-29T14:28:31.474Z
-Stopped at: Phase 14 complete, ready to plan Phase 15
+Last session: 2026-12-31T05:13:13.791Z
+Stopped at: Completed 15-01-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
