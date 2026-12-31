@@ -24,6 +24,9 @@
 #                PROJECT=tiny (cold, sccache-ref-cold; needs SCCACHE_REF_BIN), cc = the
 #                cold-ccache shape with PROJECT=tiny (ccache-cold, ccache-ref-cold), rust = the
 #                cold-rust shape on the two-crate workspace of tiny-smoke (nocache, then cold).
+#                After the rust pair, rust-matrix.sh edit and nocache-edit (plan 15-09) run on the
+#                same workspace with WORK = the rust sub folder, so that the edit-loop code runs
+#                once on tiny projects before the timed runs; their rows stay in rust/runs.jsonl.
 #                EXPECT_SMOKE minutes per step, SAMPLE_AT=0 and SAMPLE_SECS=1. The sub folder
 #                names are short because the sockets of the arms are in them (the limit of a
 #                socket path is 103 bytes).
@@ -52,9 +55,18 @@
 #                before it makes the work folder. The pair markers are in the work folder, so a new
 #                rows file needs a new PROFILE_ROOT (the gap closure of RUST-02 uses
 #                $HOME/slicecache-measure/profile-15b with COLD_RUST_ROWS=slicefs-15b.jsonl).
+#   edit-rust    (plan 15-09) the edit loop, after a complete cold-rust pair of the same
+#                PROFILE_ROOT and COLD_RUST_ROWS (the marker cold-rust/pair1.started and 2 rows in
+#                the rows file; else it refuses): rust-matrix.sh edit (slicecache, in the target
+#                folder and store of the cold arm, EXPECT_SLICEFS_EDIT), then nocache-edit (a full
+#                no-cache base build, then the same edit, EXPECT_SLICEFS_NOCACHE_EDIT), each behind
+#                the gate, with WORK = PROFILE_ROOT/cold-rust/rust; the new rows go to
+#                docs/measurements/profile/<rows file without .jsonl>-edit.jsonl, also when a step
+#                fails or is refused (the mode then stops). It runs once. A dry run works too.
 # PROFILE_DOCS (default docs/measurements/profile) is the folder of the rows files.
-# PROFILE_DRY_RUN=1 (pair modes): print the pair that would run, its order, its steps and its rows
-# file, then exit 0 before any marker, gate or build. It writes nothing.
+# PROFILE_DRY_RUN=1 (pair modes and edit-rust): print the pair (or the edit steps) that would run,
+# its order, its steps and its rows file, then exit 0 before any marker, gate or build. It writes
+# nothing.
 # Work folder: ${PROFILE_ROOT:-$HOME/slicecache-measure/profile}/MODE. A mode runs once: the
 # marker MODE.started (or the docs rows file of the mode) makes a second call refuse, unless
 # FORCE=1. The driver never repeats a call: a gate refusal (gate-refused.txt) or a failed build
@@ -78,8 +90,8 @@ unset GATE_TEST # the test hooks of measure_gate are for test-lib.sh only
 
 MODE=${1:-}
 case "$MODE" in
-  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust | pair-smoke) ;;
-  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust|pair-smoke" ;;
+  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust | edit-rust | pair-smoke) ;;
+  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust|edit-rust|pair-smoke" ;;
 esac
 
 # Expected minutes per gated build (plan 11-05 interfaces).
@@ -96,14 +108,16 @@ EXPECT_HITS_WARM_ALL=${EXPECT_HITS_WARM_ALL:-40}
 EXPECT_SLICEFS_COLD=${EXPECT_SLICEFS_COLD:-30}
 EXPECT_SLICEFS_NOCACHE=${EXPECT_SLICEFS_NOCACHE:-20}
 EXPECT_SLICEFS_WARM=${EXPECT_SLICEFS_WARM:-10}
+EXPECT_SLICEFS_EDIT=${EXPECT_SLICEFS_EDIT:-10}
+EXPECT_SLICEFS_NOCACHE_EDIT=${EXPECT_SLICEFS_NOCACHE_EDIT:-25}
 EXPECT_SQLITE=${EXPECT_SQLITE:-5}
 DRY=${PROFILE_DRY_RUN:-0}
 case "$DRY:$MODE" in
-  1:cold-ccache | 1:cold-abseil | 1:cold-rust | 0:*) ;;
-  *) die "PROFILE_DRY_RUN=1 works only in the pair modes (cold-ccache, cold-abseil, cold-rust), not in $MODE" ;;
+  1:cold-ccache | 1:cold-abseil | 1:cold-rust | 1:edit-rust | 0:*) ;;
+  *) die "PROFILE_DRY_RUN=1 works only in the pair modes (cold-ccache, cold-abseil, cold-rust) and in edit-rust, not in $MODE" ;;
 esac
 
-# cold_rust_rows: the rows file name of cold-rust (COLD_RUST_ROWS, default slicefs-15.jsonl). It
+# cold_rust_rows: the rows file name of cold-rust and edit-rust (COLD_RUST_ROWS, default slicefs-15.jsonl). It
 # must end in .jsonl and hold only letters, digits, '.', '_' and '-', with no '/' and no '.' first.
 cold_rust_rows() {
   local n=${COLD_RUST_ROWS:-slicefs-15.jsonl}
@@ -117,7 +131,7 @@ cold_rust_rows() {
 }
 RUST_ROWS=""
 case "$MODE" in
-  cold-rust) RUST_ROWS=$(cold_rust_rows) || exit 1 ;; # before the work folder, a marker or a gate
+  cold-rust | edit-rust) RUST_ROWS=$(cold_rust_rows) || exit 1 ;; # before the work folder, a marker or a gate
 esac
 
 ROOT=${PROFILE_ROOT:-$HOME/slicecache-measure/profile}
@@ -422,6 +436,37 @@ mode_cold_rust() {
     cold "$EXPECT_SLICEFS_COLD" nocache "$EXPECT_SLICEFS_NOCACHE"
 }
 
+# The edit loop after the cold-rust pair (plan 15-09): edit, then nocache-edit, in the arm work
+# folder of cold-rust. Each step in a subshell, so that the rows that exist are appended also when
+# a step fails or is refused; nocache-edit runs only when edit completed.
+mode_edit_rust() {
+  local cw rows out pairs n0 rc=0
+  cw=$(phys_any "$ROOT/cold-rust")
+  rows=$cw/rust/runs.jsonl
+  out=$DOCS/${RUST_ROWS%.jsonl}-edit.jsonl
+  pairs=$(lines_of "$DOCS/$RUST_ROWS")
+  if [ ! -e "$cw/pair1.started" ] || [ "$pairs" != 2 ]; then
+    die "edit-rust runs after the cold-rust pair: it needs $cw/pair1.started and 2 rows in $DOCS/$RUST_ROWS (it has $pairs)"
+  fi
+  if [ "$DRY" = 1 ]; then
+    echo "dry run: edit-rust: edit then nocache-edit ($EXPECT_SLICEFS_EDIT + $EXPECT_SLICEFS_NOCACHE_EDIT min); work folder $cw/rust; rows to $out"
+    exit 0
+  fi
+  PLANNED="edit nocache-edit"
+  once "$out"
+  n0=$(lines_of "$rows")
+  (SAMPLE_SECS=0 call edit "$EXPECT_SLICEFS_EDIT" "$cw/rust" rust-matrix.sh edit) || rc=$?
+  if [ "$rc" = 0 ]; then
+    DONE="$DONE edit"
+    (SAMPLE_SECS=0 call nocache-edit "$EXPECT_SLICEFS_NOCACHE_EDIT" "$cw/rust" rust-matrix.sh nocache-edit) || rc=$?
+    [ "$rc" != 0 ] || DONE="$DONE nocache-edit"
+  fi
+  mkdir -p "$DOCS"
+  new_rows "$rows" "$n0" >>"$out"
+  echo "rows to $out"
+  [ "$rc" = 0 ] || stop "an edit-loop step failed or was refused (exit $rc); the rows that exist are in $out"
+}
+
 mode_c2r_hits() {
   local choice out=$DOCS/clang2rust.jsonl rows=$W/runs.jsonl n0
   choice=$(fill_choice)
@@ -482,7 +527,12 @@ mode_pair_smoke() {
     ccache-cold "$EXPECT_SMOKE" ccache-ref-cold "$EXPECT_SMOKE"
   SLICEFS_URL=$run/ws SLICEFS_TAG=smoke-1 pair_run cold-rust "$run/rust/rows.jsonl" "$run/rust" \
     "$run/rust" rust-matrix.sh cold "$EXPECT_SMOKE" nocache "$EXPECT_SMOKE"
-  echo "pair-smoke rows: $run/abs/rows.jsonl, $run/cc/rows.jsonl and $run/rust/rows.jsonl (not copied to docs)"
+  # The edit loop of edit-rust on the same workspace, after the cold arm (plan 15-09).
+  PLANNED="smoke-edit smoke-nocache-edit"
+  export SLICEFS_URL=$run/ws SLICEFS_TAG=smoke-1
+  SAMPLE_SECS=0 call smoke-edit "$EXPECT_SMOKE" "$run/rust" rust-matrix.sh edit
+  SAMPLE_SECS=0 call smoke-nocache-edit "$EXPECT_SMOKE" "$run/rust" rust-matrix.sh nocache-edit
+  echo "pair-smoke rows: $run/abs/rows.jsonl, $run/cc/rows.jsonl and $run/rust/rows.jsonl; edit rows (edit, nocache-base, nocache-edit): $run/rust/runs.jsonl (not copied to docs)"
 }
 
 case "$MODE" in
@@ -493,6 +543,7 @@ case "$MODE" in
   cold-ccache) mode_cold_ccache ;;
   cold-abseil) mode_cold_abseil ;;
   cold-rust) mode_cold_rust ;;
+  edit-rust) mode_edit_rust ;;
   pair-smoke) mode_pair_smoke ;;
 esac
 echo "profile.sh $MODE: done ($(now_iso)); steps:$DONE"

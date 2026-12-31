@@ -799,3 +799,50 @@ cputime_s() {
     }
     END { exit ok ? 0 : 1 }'
 }
+
+# edit_file_from_metadata WS: reads `cargo metadata` JSON on stdin and prints the source file of
+# the largest workspace member, relative to WS (plan 15-09, the edit loop of rust-matrix.sh). Of
+# each member it takes the first lib target (else the first bin target); the largest member is the
+# one whose folder of that src_path holds the most bytes of .rs files (recursive). Ties: the first
+# by package name. A failure prints a reason and returns 1.
+edit_file_from_metadata() {
+  python3 -I -c '
+import json, os, sys
+ws = os.path.realpath(sys.argv[1])
+try:
+    meta = json.load(sys.stdin)
+except ValueError as e:
+    sys.exit("edit_file: no cargo metadata JSON: %s" % e)
+members = set(meta.get("workspace_members") or [])
+libs = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+best = None
+for p in sorted(meta.get("packages") or [], key=lambda p: p.get("name", "")):
+    if p.get("id") not in members:
+        continue
+    ts = p.get("targets") or []
+    t = [x for x in ts if libs & set(x.get("kind") or [])] or [x for x in ts if "bin" in (x.get("kind") or [])]
+    if not t:
+        continue
+    src = os.path.realpath(t[0]["src_path"])
+    size = 0
+    for d, _, names in os.walk(os.path.dirname(src)):
+        for n in names:
+            if n.endswith(".rs"):
+                size += os.path.getsize(os.path.join(d, n))
+    if best is None or size > best[0]:
+        best = (size, src)
+if best is None:
+    sys.exit("edit_file: no workspace member with a lib or bin target")
+if not best[1].startswith(ws + os.sep):
+    sys.exit("edit_file: %s is not in the workspace %s" % (best[1], ws))
+print(os.path.relpath(best[1], ws))
+' "$1"
+}
+
+# edit_file WS: edit_file_from_metadata on `cargo metadata --no-deps --offline` of WS (no build).
+edit_file() {
+  local meta
+  meta=$(cd "$1" && cargo metadata --no-deps --format-version 1 --offline) ||
+    { echo "edit_file: cargo metadata failed in $1" >&2; return 1; }
+  printf '%s\n' "$meta" | edit_file_from_metadata "$1"
+}

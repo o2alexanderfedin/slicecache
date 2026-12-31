@@ -454,7 +454,9 @@ measure_gate() {
 EOF
 cat >"$ST/scripts/measure/cmake-front.sh" <<'EOF'
 step=$1
+mkdir -p "${WORK:?}"
 echo "$step" >>"${STUB_LOG:?}/arm-calls"
+echo "$step $WORK" >>"${STUB_LOG:?}/arm-work"
 case " ${STUB_NOROW:-} " in
   *" $step "*) ;;
   *) printf '{"step": "%s", "cpu": 100, "wall": 100, "valid": true, "load_mean": 1.0}\n' "$step" >>"${WORK:?}/runs.jsonl" ;;
@@ -463,6 +465,8 @@ case " ${STUB_OVERRUN:-} " in *" $step "*) echo "gate overrun: stub" >"${WORK:?}
 case " ${STUB_FAIL:-} " in *" $step "*) exit 1 ;; esac
 exit 0
 EOF
+# The stub of rust-matrix.sh is the same stub arm (cold-rust, edit-rust and pair-smoke use it).
+cp "$ST/scripts/measure/cmake-front.sh" "$ST/scripts/measure/rust-matrix.sh"
 # stub NAME: the root, docs and log folder of one stub case.
 stub() {
   SR="$T/sroot-$1"
@@ -529,6 +533,56 @@ stub f2
 check "pair_run: second arm fails with no row: stops" 1 "the second arm (ccache-ref-cold) stopped (exit 1) and wrote no row; the first arm copied with 'pair incomplete'" \
   env STUB_LOG="$SG" STUB_FAIL=ccache-ref-cold STUB_NOROW=ccache-ref-cold PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-ccache
 has "pair_run: second arm fails: the pair counts, next pair 2" "next: pair 2 ORDER=ba"
+
+# --- profile.sh edit-rust: the edit loop after the cold-rust pair (plan 15-09) ---
+check "profile.sh edit-rust dry run with no pair marker: refuses" 1 "edit-rust runs after the cold-rust pair" \
+  env PROFILE_DRY_RUN=1 COLD_RUST_ROWS=slicefs-15b.jsonl PROFILE_ROOT="$PR/root13" PROFILE_DOCS="$PR/docs13" \
+  "$BASH" "$HERE/profile.sh" edit-rust
+mkdir -p "$PR/root14/cold-rust" "$PR/docs14"
+: >"$PR/root14/cold-rust/pair1.started"
+sed -n 1p "$V/p11.jsonl" >"$PR/docs14/slicefs-15b.jsonl"
+check "profile.sh edit-rust dry run with one row of the pair: refuses" 1 "edit-rust runs after the cold-rust pair" \
+  env PROFILE_DRY_RUN=1 COLD_RUST_ROWS=slicefs-15b.jsonl PROFILE_ROOT="$PR/root14" PROFILE_DOCS="$PR/docs14" \
+  "$BASH" "$HERE/profile.sh" edit-rust
+check "profile.sh edit-rust refuses a bad COLD_RUST_ROWS" 1 "COLD_RUST_ROWS" \
+  env PROFILE_DRY_RUN=1 COLD_RUST_ROWS=x/slicefs-15b.jsonl PROFILE_ROOT="$PR/root14" PROFILE_DOCS="$PR/docs14" \
+  "$BASH" "$HERE/profile.sh" edit-rust
+mkdir -p "$PR/root15/cold-rust" "$PR/docs15"
+: >"$PR/root15/cold-rust/pair1.started"
+cp "$V/p11.jsonl" "$PR/docs15/slicefs-15b.jsonl"
+check "profile.sh edit-rust dry run after the pair: the two steps" 0 "edit then nocache-edit" \
+  env PROFILE_DRY_RUN=1 COLD_RUST_ROWS=slicefs-15b.jsonl PROFILE_ROOT="$PR/root15" PROFILE_DOCS="$PR/docs15" \
+  "$BASH" "$HERE/profile.sh" edit-rust
+has "profile.sh edit-rust dry run: the rows file" "slicefs-15b-edit.jsonl"
+hasnt "profile.sh edit-rust dry run writes no marker" "$PR/root15/edit-rust/edit-rust.started"
+hasnt "profile.sh edit-rust dry run writes no rows" "$PR/docs15/slicefs-15b-edit.jsonl"
+
+stub er
+check "edit-rust stub: the cold-rust pair to slicefs-15b.jsonl" 0 "rows to" \
+  env STUB_LOG="$SG" COLD_RUST_ROWS=slicefs-15b.jsonl PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-rust
+check "edit-rust stub: the edit loop" 0 "rows to $SD/slicefs-15b-edit.jsonl" \
+  env STUB_LOG="$SG" COLD_RUST_ROWS=slicefs-15b.jsonl PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" edit-rust
+check "edit-rust stub: the arm steps in order" 0 "nocache cold edit nocache-edit" paste -sd ' ' "$SG/arm-calls"
+SRP="$(cd "$SR" && pwd -P)"
+tail -n 2 "$SG/arm-work" >"$OUT"
+line "edit-rust stub: edit in the work folder of the cold arm" "edit $SRP/cold-rust/rust"
+line "edit-rust stub: nocache-edit in the work folder of the cold arm" "nocache-edit $SRP/cold-rust/rust"
+tail -n 2 "$SG/gate-calls" | paste -sd ' ' - >"$OUT"
+line "edit-rust stub: one gate per step (10 and 25 minutes)" "10 25"
+check "edit-rust stub: the rows of both steps, in order" 0 "edit nocache-edit" \
+  python3 -I -c 'import json, sys; print(*[json.loads(l)["step"] for l in open(sys.argv[1])])' "$SD/slicefs-15b-edit.jsonl"
+check "edit-rust stub: the rows of the pair are not changed" 0 "2" grep -c . "$SD/slicefs-15b.jsonl"
+check "edit-rust stub: a second run refuses" 1 "ran already" \
+  env STUB_LOG="$SG" COLD_RUST_ROWS=slicefs-15b.jsonl PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" edit-rust
+stub ef
+check "edit-rust stub, failed edit: the cold-rust pair" 0 "rows to" \
+  env STUB_LOG="$SG" COLD_RUST_ROWS=slicefs-15b.jsonl PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-rust
+check "edit-rust stub, failed edit: stops" 1 "an edit-loop step failed or was refused" \
+  env STUB_LOG="$SG" STUB_FAIL=edit COLD_RUST_ROWS=slicefs-15b.jsonl PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" edit-rust
+check "edit-rust stub, failed edit: nocache-edit does not run" 0 "nocache cold edit" paste -sd ' ' "$SG/arm-calls"
+check "edit-rust stub, failed edit: the row that exists is appended" 0 "edit" \
+  python3 -I -c 'import json, sys; print(*[json.loads(l)["step"] for l in open(sys.argv[1])])' "$SD/slicefs-15b-edit.jsonl"
+line "edit-rust stub, failed edit: only that row" "edit"
 
 # --- lib.sh sourced by hand from zsh, and paths with a space (WR-04) ---
 # zsh does not split an unquoted parameter, so lib.sh must not depend on word splitting.
@@ -713,6 +767,54 @@ check "profile.sh cold-abseil dry run with sccache 0.20.0" 1 "not 'sccache 0.21.
 check "profile.sh cold-abseil dry run without ABSEIL_COMMIT" 1 "needs ABSEIL_COMMIT" \
   env -u ABSEIL_COMMIT PROFILE_DRY_RUN=1 SCCACHE_REF_BIN="$T/stock-sccache" PROFILE_ROOT="$PR/root9" \
   PROFILE_DOCS="$PR/docs9" "$BASH" "$HERE/profile.sh" cold-abseil
+
+# --- edit_file: the source file of the largest workspace member (plan 15-09) ---
+# a has one lib.rs that is larger than the lib.rs of b; b has a second .rs file, so b has more
+# bytes of .rs in its src folder. The JSON is the shape of `cargo metadata --no-deps`.
+EW="$T/edit-ws"
+mkdir -p "$EW/a/src" "$EW/b/src/sub"
+printf '[workspace]\nmembers = ["a", "b"]\nresolver = "2"\n' >"$EW/Cargo.toml"
+printf '[package]\nname = "edit-a"\nversion = "0.1.0"\nedition = "2021"\n' >"$EW/a/Cargo.toml"
+printf '[package]\nname = "edit-b"\nversion = "0.1.0"\nedition = "2021"\n' >"$EW/b/Cargo.toml"
+awk 'BEGIN { for (i = 0; i < 20; i++) print "pub fn a" i "() {}" }' >"$EW/a/src/lib.rs"
+printf 'mod sub;\n' >"$EW/b/src/lib.rs"
+awk 'BEGIN { for (i = 0; i < 40; i++) print "pub fn b" i "() {}" }' >"$EW/b/src/sub/mod.rs"
+cat >"$T/edit-meta.json" <<EOF
+{"packages": [
+ {"name": "edit-b", "id": "edit-b 0.1.0", "targets": [{"kind": ["lib"], "name": "edit_b", "src_path": "$EW/b/src/lib.rs"}]},
+ {"name": "edit-a", "id": "edit-a 0.1.0", "targets": [{"kind": ["lib"], "name": "edit_a", "src_path": "$EW/a/src/lib.rs"}]}],
+ "workspace_members": ["edit-a 0.1.0", "edit-b 0.1.0"]}
+EOF
+check "edit_file_from_metadata: the member with the most bytes of .rs" 0 "b/src/lib.rs" \
+  "$BASH" -c '. "$1"; edit_file_from_metadata "$2" <"$3"' sh "$HERE/lib.sh" "$EW" "$T/edit-meta.json"
+line "edit_file_from_metadata: the path relative to the workspace" "b/src/lib.rs"
+check "edit_file_from_metadata: no JSON" 1 "edit_file" \
+  "$BASH" -c '. "$1"; echo nothing | edit_file_from_metadata "$2"' sh "$HERE/lib.sh" "$EW"
+if command -v cargo >/dev/null 2>&1; then
+  check "edit_file: cargo metadata of the fixture workspace (no build)" 0 "b/src/lib.rs" edit_file "$EW"
+else
+  N=$((N + 1))
+  echo "ok $N - edit_file: cargo metadata of the fixture workspace # skip: no cargo"
+fi
+
+# --- profile.sh pair-smoke runs the edit steps after its rust pair (plan 15-09) ---
+# A short root, because pair-smoke refuses a run folder that is too long for the socket paths, and
+# a stub cargo, because smoke_workspace makes a lock file (the stub arms build nothing).
+PSR="$(mktemp -d /tmp/sc-ps.XXXXXX)" || exit 1
+trap 'kill "$SLEEP_PID" "$HELPER_PID" 2>/dev/null; rm -rf "${T:?}" "${PSR:?}"' EXIT
+mkdir -p "$T/fakebin"
+printf '#!/bin/sh\n: >Cargo.lock\n' >"$T/fakebin/cargo"
+chmod +x "$T/fakebin/cargo"
+stub ps
+check "pair-smoke stub: ends with the edit rows" 0 "edit rows" \
+  env PATH="$T/fakebin:$PATH" STUB_LOG="$SG" SCCACHE_REF_BIN="$T/stock-sccache" PROFILE_ROOT="$PSR" \
+  PROFILE_DOCS="$SD" "$BASH" "$SP" pair-smoke
+check "pair-smoke stub: the edit steps after the rust pair" 0 "nocache cold edit nocache-edit" paste -sd ' ' "$SG/arm-calls"
+PSRUN="$(ls -d "$(cd "$PSR" && pwd -P)"/pair-smoke/run-* 2>/dev/null | sed -n 1p)"
+tail -n 2 "$SG/arm-work" >"$OUT"
+line "pair-smoke stub: edit in the rust folder of the run" "edit $PSRUN/rust"
+line "pair-smoke stub: nocache-edit in the rust folder of the run" "nocache-edit $PSRUN/rust"
+hasnt "pair-smoke stub: nothing in PROFILE_DOCS" "$SD"
 
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an

@@ -12,6 +12,15 @@
 #   default-cold, default-folder   stock sccache out of the box: as plain, but with no
 #                 SCCACHE_BASEDIRS and the default cache size; its own SCCACHE_DIR and socket
 #   serve, unserve, peer   two machines, through `cmake-peer.sh rust-peer` (as in cmake-front.sh)
+#   edit          (plan 15-09) after cold, in the slicecache arm, with the source, target folder
+#                 and store of cold (it removes neither): one fixed comment line is appended to the
+#                 source file of the largest workspace member (lib.sh edit_file), then a rebuild
+#                 and the revert of the line. The row has edit_file and compiled_units (the
+#                 "Compiling" lines of the log); the step fails when the rebuild compiled as many
+#                 units as the cold build, and when the store or the target folder is gone after it.
+#   nocache-edit  after edit: a full no-cache base build (row nocache-base), then the same edit,
+#                 rebuild, revert and check with no wrapper (row nocache-edit); then the target
+#                 folder is removed. Run edit first: this base build replaces the target of cold.
 #   toolchain     print the rustc and cargo versions as one line
 # Each build appends one JSON row to WORK/runs.jsonl. The CPU time is the build command plus the
 # cache server, which runs in the foreground of /usr/bin/time and starts fresh for each build.
@@ -52,7 +61,7 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/../.." && pwd -P)
 # shellcheck source=lib.sh
 . "$here/lib.sh"
-[ $# -gt 0 ] || die "usage: WORK=... $0 nocache cold warm folder plain-cold plain-warm plain-folder"
+[ $# -gt 0 ] || die "usage: WORK=... $0 nocache cold warm folder plain-cold plain-warm plain-folder edit nocache-edit"
 
 # ---------------------------------------------------------------- guards
 : "${WORK:?WORK must name the work folder}"
@@ -219,7 +228,14 @@ server_start() { # time-file: a fresh server in the foreground of /usr/bin/time
   fi
 }
 KEEP_SERVER=0
-trap '[ "$KEEP_SERVER" = 1 ] || server_stop' EXIT
+EDIT_FILE= # the source file (relative to SRC) that the edit loop changed and did not revert yet
+edit_revert() {
+  [ -n "$EDIT_FILE" ] || return 0
+  git -C "$SRC" checkout -- "$EDIT_FILE" || echo "warning: could not revert $SRC/$EDIT_FILE" >&2
+  EDIT_FILE=
+}
+# Also on a failure: first the revert of an edit, then the server stop.
+trap 'edit_revert; [ "$KEEP_SERVER" = 1 ] || server_stop' EXIT
 settle() { # slicecache: until the puts stay the same for 5 s
   local last=-1 now
   while :; do
@@ -256,12 +272,17 @@ toolchain_text() { { rustc -V; cargo -V; uname -sm; } | tr '\n' ';'; }
 
 # build DIR NAME: the timed build in DIR with its target folder DIR/target; then the stats of the
 # server, the server stopped (its time in $T/server-time) and the disk bytes of the cache.
+# KEEP_TARGET=1: the target folder stays (it must exist), for the rebuild of the edit loop.
 build() {
   local dir=$1 log=$LOGS/$2.log wrapper=$PROG sampler="" t0 hm0
   rm -f "${T:?}"/time "${T:?}"/server-time "${T:?}"/stats.json "${T:?}"/slicecache.json "${T:?}"/tests.json "${T:?}"/cache-kib
   rm -f "${T:?}"/profile.json "${T:?}"/raw.txt
   export CARGO_TARGET_DIR=$dir/target
-  safe_rm "$CARGO_TARGET_DIR"
+  if [ "${KEEP_TARGET:-0}" = 1 ]; then
+    [ -d "$CARGO_TARGET_DIR" ] || die "KEEP_TARGET=1 needs the target folder $CARGO_TARGET_DIR"
+  else
+    safe_rm "$CARGO_TARGET_DIR"
+  fi
   if [ "$ARM_LABEL" = sccache ]; then export SCCACHE_BASEDIRS=$dir; fi
   RAW=
   PROFILE_BUILD=0
@@ -474,6 +495,11 @@ if kv.get("x_no_tests") == "1":
     r["tests"] = None
 if kv.get("toolchain_peer"):
     r["toolchain_equal"] = kv["toolchain_peer"] == kv["toolchain"]
+# The edit loop (plan 15-09): the edited file and the count of "Compiling" lines of the build.
+if "edit_file" in kv:
+    r["edit_file"] = kv["edit_file"]
+if "compiled_units" in kv:
+    r["compiled_units"] = int(kv["compiled_units"]) if kv["compiled_units"].isdigit() else None
 for k, v in kv.items():
     if k.startswith("x_") and k != "x_no_tests":
         r[k[2:]] = int(v) if v.isdigit() else v
@@ -528,6 +554,47 @@ step_warm() { # arm
   fi
   safe_rm "$SRC/target"
 }
+# The edit loop (plan 15-09). units_of LOG: the count of "Compiling" lines (one per package that
+# cargo compiled); empty when LOG is missing.
+units_of() { if [ -e "$1" ]; then grep -c '^ *Compiling ' "$1" || true; fi; }
+EDIT_LINE='// slicecache edit-loop measurement'
+# edit_rebuild NAME STEP BASE_LOG: the fixed line appended to the source file of the largest
+# workspace member, a build NAME that keeps the target folder, the row STEP with edit_file and
+# compiled_units, the revert, and the check that the rebuild compiled fewer units than the full
+# build of BASE_LOG (a full rebuild would measure the wrong thing).
+edit_rebuild() {
+  local name=$1 step=$2 base=$3 full units f
+  full=$(units_of "$base")
+  [ -n "$full" ] && [ "$full" -gt 0 ] || die "no Compiling lines in the log of the full build $base"
+  f=$(edit_file "$SRC") || die "edit_file found no source file to edit in $SRC"
+  [ -f "$SRC/$f" ] || die "edit_file gave $f, which is not a file in $SRC"
+  EDIT_FILE=$f
+  printf '\n%s\n' "$EDIT_LINE" >>"$SRC/$f"
+  KEEP_TARGET=1 build "$SRC" "$name"
+  units=$(units_of "$LOGS/$name.log")
+  row "$step" "edit_file=$f" "compiled_units=$units"
+  edit_revert
+  [ "${units:-0}" -lt "$full" ] ||
+    die "the edit rebuild compiled every unit ($units of $full in $base): it measured a full build"
+}
+step_edit() { # after cold: the slicecache arm with the target folder and store of cold
+  arm_env slicecache
+  [ -d "$SRC/target" ] && [ -d "$WORK/store" ] || die "edit needs the target and store of a cold build"
+  src_prepare
+  edit_rebuild slicecache-edit edit "$LOGS/slicecache-cold.log"
+  [ -d "$WORK/store" ] && [ -d "$SRC/target" ] || die "edit lost the store or the target"
+}
+step_nocache_edit() { # after edit: a full base build with no wrapper, then the same edit
+  arm_env none
+  src_prepare
+  CUR_STEP=nocache-base
+  build "$SRC" nocache-base
+  row nocache-base "compiled_units=$(units_of "$LOGS/nocache-base.log")"
+  CUR_STEP=nocache-edit
+  edit_rebuild nocache-edit nocache-edit "$LOGS/nocache-base.log"
+  safe_rm "$SRC/target"
+}
+
 # path_gate DIR FIRST SECOND [MAX_MTIME]: of the rustc outputs in DIR/target/debug (rlib, rmeta,
 # dylib, so and programs, in deps/ and, with the build-dir layout of cargo 1.100, in build/*/*/out/;
 # not the .d, .o and .a files), the count that holds the path FIRST, the count that holds the path
@@ -632,6 +699,8 @@ for s in "$@"; do
     serve) step_serve ;;
     unserve) step_unserve ;;
     peer) step_peer ;;
+    edit) step_edit ;;
+    nocache-edit) step_nocache_edit ;;
     toolchain) toolchain_text && echo ;;
     *) die "unknown step '$s'" ;;
   esac
