@@ -14,7 +14,7 @@ findings:
   warning: 6
   info: 6
   total: 12
-  necessity: 1
+  necessity: 0
 status: issues_found
 ---
 
@@ -171,12 +171,15 @@ I ran the first three by hand and they are correct today. Without tests, a chang
 **Issue:** `mode_pair_smoke` repeats the `SCCACHE_REF_BIN` check and the `sccache 0.21.0` check of `need_stock_abseil`, without the ABSEIL_COMMIT line. If the version pin changes, both places must change.
 **Fix:** split the check into `need_stock_sccache` and call it from `need_stock_abseil` and from `mode_pair_smoke`.
 
-### IN-06: Impossible-state guard: the `XDG_STATE_HOME` fallback in `helper_row_facts`
+### IN-06: The helper finds no log after a reference step in the same call of cmake-front.sh
 
-**File:** `scripts/measure/cmake-front.sh:745`
-**Category:** necessity
-**Issue:** `${XDG_STATE_HOME:-$WORK/state}` guards against an unset `XDG_STATE_HOME`. That cannot happen here: `helper_row_facts` runs only for `kind = ccache-helper` (line 771). That kind needs `helper_setup`, which always does `export XDG_STATE_HOME=$WORK/state` (line 1759). The other direction is the risk: the form reads `XDG_STATE_HOME` from the environment. If a later change runs the function without `helper_setup`, `find` searches the user's own state folder, and the user's slicecache helper log could reach the row.
-**Fix:** use `"$WORK/state"` directly, so that only the sandbox is searched.
+**File:** `scripts/measure/cmake-front.sh:745` (with `ccache_setup`, line 1608, and `helper_setup`, line 1727)
+**Issue:** `helper_row_facts` looks for the log in `${XDG_STATE_HOME:-$WORK/state}`. The variable can be unset at that point. In one call such as `cmake-front.sh ccache-cold ccache-ref-cold ccache-warm`:
+- `ccache_setup` (line 1608) unsets `XDG_STATE_HOME`, `CCACHE_REMOTE_STORAGE`, `CCACHE_REMOTE_ONLY` and `CCACHE_NOCOMPRESS`, and sets `CCACHE_DIR`.
+- `helper_setup` then returns at once because `HELPER_READY=1` (line 1727), so it does not export these variables again.
+
+The later helper step then runs without its remote storage, and the helper (if any) logs outside WORK. The row gets `starts=0` and `cpu_s` null. The fallback keeps `set -u` from failing, but it hides the problem. This is older behavior, not in the diff. `pair_run` runs each arm in its own call of cmake-front.sh, so the Phase 15 pairs are not affected.
+**Fix:** split `helper_setup` into a part that runs once (`slicecache setup --ccache`) and a part that runs for each helper step (source `env.sh` again and export `CCACHE_DIR`, `CCACHE_CONFIGPATH` and `XDG_STATE_HOME`). Or refuse a call that has both helper steps and reference steps.
 
 ---
 
