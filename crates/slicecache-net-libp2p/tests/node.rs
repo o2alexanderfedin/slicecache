@@ -456,6 +456,194 @@ async fn a_peer_that_restarts_is_connected_again_and_has_the_same_id() {
     assert_eq!(*b.node.connections().borrow(), 1);
 }
 
+/// A machine with a runtime and a thread of its own, as a process of its own. Its end is the
+/// end of a process: no task runs after it, so no close goes to its peers.
+struct Process {
+    machine: Option<Machine>,
+    exit: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Process {
+    /// Listen on `port` with `identity`, and dial `targets` (addresses with no peer id) in the
+    /// first round.
+    fn start(identity: Keypair, port: u16, targets: Vec<String>) -> Process {
+        let (started, machine) = std::sync::mpsc::channel();
+        let (exit, exited) = tokio::sync::oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let group = GroupKey::parse(OURS).unwrap();
+                let clock = Arc::new(SystemClock::default());
+                let node = Node::start(identity, group, port, clock).unwrap();
+                let shop = Arc::new(Shop::default());
+                let weak: Weak<Shop> = Arc::downgrade(&shop);
+                node.serve(weak);
+                let target = Target {
+                    peer: None,
+                    addresses: targets,
+                };
+                let targets = Arc::new(MemDiscovery(vec![target].into()));
+                node.discover(vec![targets.clone()]);
+                let machine = Machine {
+                    node,
+                    shop,
+                    targets,
+                };
+                started.send(machine).unwrap();
+                let _ = exited.await;
+            });
+            // As at the end of a process: the tasks are dropped and never run again.
+            drop(runtime);
+        });
+        Process {
+            machine: Some(machine.recv().unwrap()),
+            exit: Some(exit),
+            thread: Some(thread),
+        }
+    }
+
+    fn machine(&self) -> &Machine {
+        self.machine.as_ref().unwrap()
+    }
+
+    /// End with no close, then free the sockets.
+    fn end(mut self) {
+        let _ = self.exit.take().unwrap().send(());
+        self.thread.take().unwrap().join().unwrap();
+        drop(self.machine.take());
+    }
+}
+
+/// A free port on loopback for both transports.
+fn free_port() -> u16 {
+    loop {
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        if std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
+/// Longer than two machines that dial each other at the same moment can take.
+const LATER: Duration = Duration::from_secs(60);
+
+/// a ends with no close (a crash, or the sccache server, which drops its runtime) and starts
+/// again with the same key and port. Both a's dialed b over QUIC. b cannot see that the old
+/// connection is dead before the QUIC idle time or a ping: the new process does not know the
+/// connection ids of the old one, so it sends no stateless reset. Each find of b must go to the
+/// new a at once, and the old connection must close.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_restarts_with_no_close_is_asked_on_its_new_connection() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("peer.key");
+    let port = free_port();
+    let clock = VirtualClock::new();
+    let b = machine_on(&clock); // it has no targets, so it dials nobody
+    let to_b = b.addresses("quic").await;
+
+    let old = Process::start(identity(&file).unwrap(), port, to_b.clone());
+    old.machine().has_members(&[&b]).await;
+    b.has_members(&[old.machine()]).await;
+    check_exchange(old.machine(), &b).await;
+    advance(&clock, 1, LATER).await;
+    old.end();
+
+    let new = Process::start(identity(&file).unwrap(), port, to_b);
+    asked_at_once(&b, new.machine()).await;
+    new.end();
+}
+
+/// The same when b dialed the old a. Then b is the QUIC client of the old connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_restarts_with_no_close_after_b_dialed_it_is_asked_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("peer.key");
+    let port = free_port();
+    let clock = VirtualClock::new();
+    let b = machine_on(&clock);
+
+    let old = Process::start(identity(&file).unwrap(), port, Vec::new());
+    b.look_at(vec![format!("/ip4/127.0.0.1/udp/{port}/quic-v1")]);
+    advance(&clock, 1, ROUND).await;
+    b.has_members(&[old.machine()]).await;
+    old.machine().has_members(&[&b]).await;
+    check_exchange(old.machine(), &b).await;
+    advance(&clock, 1, LATER).await;
+    old.end();
+
+    let new = Process::start(identity(&file).unwrap(), port, b.addresses("quic").await);
+    asked_at_once(&b, new.machine()).await;
+    new.end();
+}
+
+/// `a` has dialed `b` after a restart. Four finds of `b` in a row each get their answer in the
+/// longest find deadline of the engine (1 s), and the old connection closes well before the
+/// QUIC idle time (10 s).
+async fn asked_at_once(b: &Machine, a: &Machine) {
+    a.has_members(&[b]).await;
+    for i in 0..4 {
+        let found = timeout(Duration::from_secs(1), b.find(a, &format!("here {i}"))).await;
+        assert!(matches!(found, Ok(Ok(Some(_)))), "find {i}: {found:?}");
+    }
+    timeout(Duration::from_secs(3), b.has_connections(1))
+        .await
+        .expect("the old connection closes");
+    check_exchange(a, b).await;
+}
+
+/// b dialed a. One round later a dials b too, because it never dialed b's address: so a live
+/// peer opens a second connection while a find of b waits on the first one. a says no hello
+/// on it (b is its member), so nothing closes, and the find gets its answer with no resend.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_connection_of_a_live_peer_closes_nothing() {
+    let clock = VirtualClock::new();
+    let (a, b) = connected_on(&clock).await;
+    let test = async {
+        timeout(LONG, a.shop.arrived.notified())
+            .await
+            .expect("the find comes");
+        a.look_at(b.addresses("quic").await);
+        advance(&clock, 2, ROUND).await;
+        a.has_connections(2).await;
+        b.has_connections(2).await;
+        a.shop.release.notify_one();
+    };
+    let (found, ()) = tokio::join!(b.find(&a, "wait"), test);
+    assert!(matches!(found, Ok(Some(_))), "{found:?}");
+    assert_eq!(a.shop.calls.load(SeqCst), 1);
+    rounds_done(&clock, 2).await;
+    assert_eq!(*a.node.connections().borrow(), 2);
+    assert_eq!(*b.node.connections().borrow(), 2);
+    check_exchange(&a, &b).await;
+    check_exchange(&b, &a).await;
+}
+
+/// Two machines that dial each other at the same moment use both connections, and a later
+/// time closes neither: each one says hello on both, and they opened at the same time.
+#[tokio::test(flavor = "multi_thread")]
+async fn connections_of_a_dial_at_the_same_moment_both_stay() {
+    let clock = VirtualClock::new();
+    let (a, b) = (machine_on(&clock), machine_on(&clock));
+    a.look_at(b.addresses("quic").await);
+    b.look_at(a.addresses("quic").await);
+    advance(&clock, 2, ROUND).await;
+    a.has_connections(2).await;
+    b.has_connections(2).await;
+    a.has_members(&[&b]).await;
+    b.has_members(&[&a]).await;
+    advance(&clock, 2, LATER).await;
+    rounds_done(&clock, 2).await;
+    check_exchange(&a, &b).await;
+    check_exchange(&b, &a).await;
+    assert_eq!(*a.node.connections().borrow(), 2);
+    assert_eq!(*b.node.connections().borrow(), 2);
+}
+
 #[test]
 fn the_identity_is_private_and_a_damaged_one_is_replaced() {
     use std::os::unix::fs::PermissionsExt;

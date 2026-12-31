@@ -58,6 +58,12 @@ const MAX_STREAMS: usize = 256;
 /// Two machines can dial each other at the same time, and one can have restarted.
 const MAX_CONNECTIONS_OF_A_PEER: u32 = 4;
 
+/// Connections of one peer that open in this time can all be connections of its new process:
+/// it can dial twice at the same moment (a fixed list and mDNS), and its hello can come on
+/// either one. So a hello closes only the connections that are older than this
+/// ([`Task::close_older`]).
+const DIAL_RACE: Duration = Duration::from_secs(2);
+
 /// Established connections, to all machines. A hard limit against abuse: the cap of open member
 /// peers of the lifetime rules is the working limit, and it is far below this one.
 const MAX_ESTABLISHED: u32 = 256;
@@ -202,6 +208,7 @@ impl Node {
             dormant: HashSet::new(),
             lifetimes: Lifetimes::default(),
             open_peer_cap: open_peer_cap.subscribe(),
+            since: HashMap::new(),
         };
         let task = tokio::spawn(task.run(called, answered, targets));
         Ok(Node {
@@ -393,6 +400,8 @@ struct Task {
     /// When an open member is idle, and which one to close to make room.
     lifetimes: Lifetimes<PeerId>,
     open_peer_cap: watch::Receiver<usize>,
+    /// Each open connection: its peer, and when it opened.
+    since: HashMap<ConnectionId, (PeerId, Duration)>,
 }
 
 impl Task {
@@ -562,6 +571,32 @@ impl Task {
         let _ = self.swarm.disconnect_peer_id(*peer); // it can be gone already
     }
 
+    /// `peer` said hello on `hello`. Only a process that does not have this machine as a member
+    /// says hello: a process that started again, or one that forgot this machine after it lost
+    /// all its connections to it. So the connections of `peer` that opened more than
+    /// [`DIAL_RACE`] before `hello` are of no use to it, and close here. Without this, a dead
+    /// connection of an old process stays open until the QUIC idle time or a ping finds it, and
+    /// request-response sends every second request on it. The new process cannot reset it: it
+    /// does not know the connection ids of the old process. A live process that opens one more
+    /// connection says no hello, so nothing that it uses closes. A request of this machine on
+    /// a closed connection fails with a close, and is sent again one time.
+    fn close_older(&mut self, peer: PeerId, hello: ConnectionId) {
+        let Some(&(_, new)) = self.since.get(&hello) else {
+            return; // it has closed
+        };
+        let older = self
+            .since
+            .iter()
+            .filter(|(_, (one, opened))| *one == peer && new.saturating_sub(*opened) > DIAL_RACE);
+        for connection in older.map(|(id, _)| *id).collect::<Vec<_>>() {
+            tracing::info!(
+                "an older connection to the peer {peer} closes: the peer said hello on a new one"
+            );
+            self.since.remove(&connection); // so that a second hello does not close it again
+            self.swarm.close_connection(connection);
+        }
+    }
+
     fn stranger(&mut self, peer: PeerId, why: &str) {
         tracing::info!("{peer} is not in our group: {why}");
         self.strangers
@@ -642,6 +677,8 @@ impl Task {
                     self.swarm.close_connection(connection_id);
                     return;
                 }
+                self.since
+                    .insert(connection_id, (peer_id, self.clock.now()));
                 let address = match endpoint {
                     ConnectedPoint::Dialer { address, .. } => address,
                     ConnectedPoint::Listener { send_back_addr, .. } => send_back_addr,
@@ -664,9 +701,11 @@ impl Task {
             }
             SwarmEvent::ConnectionClosed {
                 peer_id,
+                connection_id,
                 num_established,
                 ..
             } => {
+                self.since.remove(&connection_id);
                 if num_established == 0 {
                     self.unproven.remove(&peer_id);
                     self.lifetimes.closed(peer_id);
@@ -714,10 +753,14 @@ impl Task {
 
     fn on_message(&mut self, event: rr::Event<Vec<u8>, Vec<u8>>) {
         match event {
-            rr::Event::Message { peer, message, .. } => match message {
+            rr::Event::Message {
+                peer,
+                connection_id,
+                message,
+            } => match message {
                 Message::Request {
                     request, channel, ..
-                } => self.on_request(peer, &request, channel),
+                } => self.on_request(peer, connection_id, &request, channel),
                 Message::Response {
                     request_id,
                     response,
@@ -789,14 +832,22 @@ impl Task {
         }
     }
 
-    /// The proof is checked before anything else is done with the request.
-    fn on_request(&mut self, peer: PeerId, request: &[u8], channel: ResponseChannel<Vec<u8>>) {
+    /// The proof is checked before anything else is done with the request. It came on
+    /// `connection`.
+    fn on_request(
+        &mut self,
+        peer: PeerId,
+        connection: ConnectionId,
+        request: &[u8],
+        channel: ResponseChannel<Vec<u8>>,
+    ) {
         let me = *self.swarm.local_peer_id();
         let request = match decode_request(request) {
             Some((request, proof)) if self.group.check(&proof, &peer, &me) => request,
             _ => return self.stranger(peer, "it has another group key"),
         };
         if request == Request::Hello {
+            self.close_older(peer, connection);
             let answer = encode_answer(&Answer::Hello(self.group.proof(&me, &peer)));
             return self.reply(channel, answer.expect("a short answer"));
         }
