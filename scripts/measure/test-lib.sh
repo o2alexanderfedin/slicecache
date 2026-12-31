@@ -281,4 +281,84 @@ cp "$V/noise.jsonl" "$PR/docs2/sqlite-ccache-15.jsonl"
 check "profile.sh cold-ccache dry run, decided pair: refuses" 1 "the stop rule says stop" \
   env PROFILE_DRY_RUN=1 PROFILE_ROOT="$PR/root2" PROFILE_DOCS="$PR/docs2" "$BASH" "$HERE/profile.sh" cold-ccache
 
+# --- pair_verdict: the edges of the stop rule (Task 2 of plan 15-01) ---
+row "$V/nogap.jsonl" 1 ab slicecache 102 92
+row "$V/nogap.jsonl" 1 ab reference 100 100
+check "pair_verdict cold-abseil G wall -8%: no gap" 0 "verdict: no gap" pair_verdict "$V/nogap.jsonl" cold-abseil
+has "pair_verdict cold-abseil no gap: next stop" "next: stop"
+row "$V/rep.jsonl" 1 ab slicecache 112 115
+row "$V/rep.jsonl" 1 ab reference 100 100
+check "pair_verdict cold-abseil +12% and +15%: the gap repeats" 0 "verdict: the gap repeats" pair_verdict "$V/rep.jsonl" cold-abseil
+has "pair_verdict cold-abseil repeats: next stop" "next: stop"
+for e in "105:+5.0% (noise)" "110:+10.0% (repeats)" "95:-5.0% (noise)" "94.9:-5.1% (no gap)"; do
+  s=${e%%:*}
+  f="$V/edge-$s.jsonl"
+  row "$f" 1 ab slicecache "$s" "$s"
+  row "$f" 1 ab reference 100 100
+  check "pair_verdict band edge $s against 100" 0 "G wall ${e#*:}" pair_verdict "$f" cold-abseil
+done
+cp "$V/p11.jsonl" "$V/two.jsonl"
+row "$V/two.jsonl" 2 ba reference 100 100
+row "$V/two.jsonl" 2 ba slicecache 101 102
+check "pair_verdict two pairs: mean" 0 "combined (2 usable, mean)" pair_verdict "$V/two.jsonl" cold-abseil
+has "pair_verdict two pairs: mean G wall in noise" "G wall +4.1% (noise)"
+has "pair_verdict two pairs: verdict noise" "verdict: the gap was noise"
+has "pair_verdict two pairs: next stop" "next: stop"
+cp "$V/p11.jsonl" "$V/three.jsonl"
+row "$V/three.jsonl" 2 ba reference 100 100
+row "$V/three.jsonl" 2 ba slicecache 101 108
+row "$V/three.jsonl" 3 ab slicecache 102 99
+row "$V/three.jsonl" 3 ab reference 100 100
+check "pair_verdict three pairs: median" 0 "combined (3 usable, median)" pair_verdict "$V/three.jsonl" cold-abseil
+has "pair_verdict three pairs: median G wall" "G wall +6.2% (cannot tell)"
+has "pair_verdict three pairs: verdict cannot tell" "verdict: cannot tell"
+has "pair_verdict three pairs: next stop" "next: stop"
+row "$V/inc.jsonl" 1 ab slicecache 100 100
+check "pair_verdict incomplete pair: not usable" 0 "not usable: incomplete" pair_verdict "$V/inc.jsonl" cold-abseil
+has "pair_verdict incomplete pair counts: next pair 2 ba" "next: pair 2 ORDER=ba"
+row "$V/inv.jsonl" 1 ab slicecache 100 100
+row "$V/inv.jsonl" 1 ab reference 100 100 false
+check "pair_verdict row not valid: not usable" 0 "not usable: row not valid" pair_verdict "$V/inv.jsonl" cold-abseil
+row "$V/cc.jsonl" 1 ab slicecache 120 101
+row "$V/cc.jsonl" 1 ab reference 100 100
+check "pair_verdict cold-ccache uses wall alone: noise" 0 "verdict: the gap was noise" pair_verdict "$V/cc.jsonl" cold-ccache
+has "pair_verdict cold-ccache wall noise: next stop" "next: stop"
+row "$V/helper.jsonl" 1 ab slicecache 50 100 true ', "helper": {"cpu_s": 10}'
+row "$V/helper.jsonl" 1 ab reference 50 100
+check "pair_verdict cold-ccache adds the helper CPU" 0 "G cpu +20.0%" pair_verdict "$V/helper.jsonl" cold-ccache
+row "$V/hnull.jsonl" 1 ab slicecache 50 100 true ', "helper": {"cpu_s": null}'
+row "$V/hnull.jsonl" 1 ab reference 50 100
+check "pair_verdict cold-ccache null helper CPU adds 0" 0 "G cpu +0.0%" pair_verdict "$V/hnull.jsonl" cold-ccache
+check "pair_verdict cold-rust no rows: pair 1 ba" 0 "next: pair 1 ORDER=ba" pair_verdict "$V/none.jsonl" cold-rust
+check "pair_verdict cold-rust one pair: verdict not used" 0 "verdict: not used (RUST-02 uses the stage rule)" \
+  pair_verdict "$V/p11.jsonl" cold-rust
+has "pair_verdict cold-rust one pair: next stop" "next: stop"
+check "pair_verdict other mode" 2 "usage" pair_verdict "$V/p11.jsonl" cold-other
+printf 'not json\n' >"$V/bad.jsonl"
+check "pair_verdict line not JSON" 1 "line 1" pair_verdict "$V/bad.jsonl" cold-abseil
+
+# --- profile.sh cold-abseil and cold-rust dry runs; the pair marker ---
+check "profile.sh cold-abseil dry run without SCCACHE_REF_BIN" 1 "SCCACHE_REF_BIN" \
+  env -u SCCACHE_REF_BIN PROFILE_DRY_RUN=1 ABSEIL_COMMIT=c0 PROFILE_ROOT="$PR/root3" PROFILE_DOCS="$PR/docs3" \
+  "$BASH" "$HERE/profile.sh" cold-abseil
+printf '#!/bin/sh\necho "sccache 0.21.0"\n' >"$T/stock-sccache"
+chmod +x "$T/stock-sccache"
+check "profile.sh cold-abseil dry run: pair 1 ab" 0 "pair 1 ORDER=ab" \
+  env PROFILE_DRY_RUN=1 SCCACHE_REF_BIN="$T/stock-sccache" ABSEIL_COMMIT=c0 PROFILE_ROOT="$PR/root3" \
+  PROFILE_DOCS="$PR/docs3" "$BASH" "$HERE/profile.sh" cold-abseil
+has "profile.sh cold-abseil dry run: run order" "cold then sccache-ref-cold"
+has "profile.sh cold-abseil dry run: rows file" "abseil-15.jsonl"
+check "profile.sh cold-rust dry run: pair 1 ba" 0 "pair 1 ORDER=ba" \
+  env PROFILE_DRY_RUN=1 PROFILE_ROOT="$PR/root4" PROFILE_DOCS="$PR/docs4" "$BASH" "$HERE/profile.sh" cold-rust
+has "profile.sh cold-rust dry run: run order" "nocache then cold"
+has "profile.sh cold-rust dry run: rows file" "slicefs-15.jsonl"
+mkdir -p "$PR/docs5"
+cp "$V/p11.jsonl" "$PR/docs5/slicefs-15.jsonl"
+check "profile.sh cold-rust dry run after one pair: refuses" 1 "the stop rule says stop" \
+  env PROFILE_DRY_RUN=1 PROFILE_ROOT="$PR/root5" PROFILE_DOCS="$PR/docs5" "$BASH" "$HERE/profile.sh" cold-rust
+mkdir -p "$PR/root6/cold-ccache"
+: >"$PR/root6/cold-ccache/pair1.started"
+check "profile.sh cold-ccache pair 1 marker: refuses" 1 "ran already" \
+  env PROFILE_DRY_RUN=1 PROFILE_ROOT="$PR/root6" PROFILE_DOCS="$PR/docs6" "$BASH" "$HERE/profile.sh" cold-ccache
+
 exit "$FAILED"
