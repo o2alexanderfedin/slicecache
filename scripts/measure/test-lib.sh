@@ -579,6 +579,42 @@ check "pair_verdict cold-ccache names a partial helper CPU" 0 "the helper CPU is
   pair_verdict "$V/hpart.jsonl" cold-ccache
 has "pair_verdict cold-ccache partial helper CPU: the wall decides" "verdict: the gap was noise"
 
+# --- the stop rule branches that decide whether a pair runs (WR-06) ---
+row "$V/cc-nogap.jsonl" 1 ab slicecache 130 90
+row "$V/cc-nogap.jsonl" 1 ab reference 100 100
+check "pair_verdict cold-ccache wall -10%: no gap" 0 "verdict: no gap" pair_verdict "$V/cc-nogap.jsonl" cold-ccache
+has "pair_verdict cold-ccache no gap: next stop" "next: stop"
+row "$V/cc-rep.jsonl" 1 ab slicecache 100 112
+row "$V/cc-rep.jsonl" 1 ab reference 100 100
+check "pair_verdict cold-ccache wall +12%: the gap repeats" 0 "verdict: the gap repeats" pair_verdict "$V/cc-rep.jsonl" cold-ccache
+has "pair_verdict cold-ccache repeats: next stop" "next: stop"
+row "$V/ab-mixed.jsonl" 1 ab slicecache 112 101
+row "$V/ab-mixed.jsonl" 1 ab reference 100 100
+check "pair_verdict cold-abseil cpu +12% and wall +1%: cannot tell" 0 "verdict: cannot tell" \
+  pair_verdict "$V/ab-mixed.jsonl" cold-abseil
+has "pair_verdict cold-abseil cpu and wall in different classes: next pair 2 ba" "next: pair 2 ORDER=ba"
+cp "$V/p11.jsonl" "$V/three-inc.jsonl"
+row "$V/three-inc.jsonl" 2 ba reference 100 100
+row "$V/three-inc.jsonl" 3 ab slicecache 101 102
+row "$V/three-inc.jsonl" 3 ab reference 100 100
+check "pair_verdict 3 pairs, pair 2 incomplete: not usable" 0 "pair 2 ORDER=ba: G cpu n/a, G wall n/a; not usable: incomplete" \
+  pair_verdict "$V/three-inc.jsonl" cold-abseil
+has "pair_verdict 3 pairs, pair 2 incomplete: mean of the 2 usable" "combined (2 usable, mean)"
+has "pair_verdict 3 pairs, pair 2 incomplete: mean G wall" "G wall +4.1% (noise)"
+has "pair_verdict 3 pairs, pair 2 incomplete: verdict" "verdict: the gap was noise"
+has "pair_verdict 3 pairs, pair 2 incomplete: next stop" "next: stop"
+# pair_copy with the pair fields when only the reference arm (B) wrote a row: pair 2, ORDER=ba,
+# the reference arm first, the slicecache arm fails with no row.
+stub ba
+mkdir -p "$SD"
+cp "$V/p11.jsonl" "$SD/sqlite-ccache-15.jsonl"
+check "pair_run pair 2 ba: the slicecache arm fails with no row" 1 "the second arm (ccache-cold) stopped (exit 1) and wrote no row" \
+  env STUB_LOG="$SG" STUB_FAIL=ccache-cold STUB_NOROW=ccache-cold PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-ccache
+check "pair_copy: only B: its row with the pair fields and 'pair incomplete'" 0 \
+  "ccache-ref-cold 2 ba reference cold-ccache False ['pair incomplete'] None" \
+  field "$SD/sqlite-ccache-15.jsonl" 3 '"%s %s %s %s %s %s %s %s" % (r["step"], r["pair_n"], r["pair_order"], r["pair_arm"], r["pair_mode"], r["valid"], r["invalid_reasons"], r["pair_load_diff"])'
+check "pair_copy: only B: one new row" 0 "3" grep -c . "$SD/sqlite-ccache-15.jsonl"
+
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
 # empty variable cannot make the path start at /.
