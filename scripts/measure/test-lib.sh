@@ -549,7 +549,10 @@ check "helper_facts: the exit of an older helper is not the last exit" 0 "last_e
 # A live process with a known name: sleep (its pid is killed at the end of the tests). It is
 # started from a command substitution, so it is not a job and its end prints no message.
 SLEEP_PID=$(sleep 300 >/dev/null 2>&1 & echo $!)
-trap 'kill "$SLEEP_PID" 2>/dev/null; rm -rf "${T:?}"' EXIT
+# A live process with the name of the helper: a link named ccache-storage-slicecache to sleep.
+ln -s "$(command -v sleep)" "$T/ccache-storage-slicecache"
+HELPER_PID=$("$T/ccache-storage-slicecache" 300 >/dev/null 2>&1 & echo $!)
+trap 'kill "$SLEEP_PID" "$HELPER_PID" 2>/dev/null; rm -rf "${T:?}"' EXIT
 sh -c 'exit 0' &
 DEAD_PID=$!
 wait "$DEAD_PID"
@@ -563,6 +566,12 @@ if grep -qE '^cpu_s=[0-9]' "$OUT"; then echo "ok $N - helper_cpu: one helper, al
 check "helper_cpu: a pid with another name (pid reuse): no CPU" 0 "cpu_s=" helper_cpu "$H/f-live"
 line "helper_cpu: a pid with another name: empty cpu_s" "cpu_s="
 line "helper_cpu: a pid with another name: partial" "cpu_partial=1"
+facts "$H/f-helper" "$HELPER_PID" 1 0
+check "helper_cpu: the default name ccache-storage-slicecache (longer than 15 characters)" 0 "cpu_partial=0" \
+  helper_cpu "$H/f-helper"
+N=$((N + 1))
+if grep -qE '^cpu_s=[0-9]' "$OUT"; then echo "ok $N - helper_cpu: the default name: cpu_s is a number"; else
+  echo "not ok $N - helper_cpu: the default name: cpu_s is a number"; sed 's/^/#   /' "$OUT"; FAILED=1; fi
 facts "$H/f-two" "$SLEEP_PID" 2 0
 check "helper_cpu: two starts: partial" 0 "cpu_partial=1" helper_cpu "$H/f-two" sleep
 line "helper_cpu: two starts: empty cpu_s" "cpu_s="

@@ -738,18 +738,21 @@ helper_facts() {
 
 # helper_cpu FACTS [NAME]: the CPU of the ccache helper, from FACTS (the output of helper_facts).
 # Prints cpu_s=<seconds, or empty> and cpu_partial=0|1. It reads the CPU (ps cputime) only when
-# exactly one helper started, that helper logged no exit, it still lives, and its command name
-# holds NAME (default ccache-storage-slicecache; a pid that the OS gave to another process does not
-# count). cpu_partial=1 when a helper ran but its whole CPU cannot be read; cpu_s is then empty.
+# exactly one helper started, that helper logged no exit, it still lives, and the file name of its
+# program is NAME (default ccache-storage-slicecache; a pid that the OS gave to another process
+# does not count). cpu_partial=1 when a helper ran but its whole CPU cannot be read; cpu_s is then empty.
 helper_cpu() {
-  local facts="${1:?}" name="${2:-ccache-storage-slicecache}" pid starts lastx comm cpu=""
+  local facts="${1:?}" name="${2:-ccache-storage-slicecache}" pid starts lastx cmd cpu=""
   pid=$(sed -n 's/^pid=//p' "$facts")
   starts=$(sed -n 's/^starts=//p' "$facts")
   lastx=$(sed -n 's/^last_exited=//p' "$facts")
   if [ "${starts:-0}" = 1 ] && [ "${lastx:-0}" = 0 ] && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-    comm=$(ps -o comm= -p "$pid" 2>/dev/null || true)
-    case "$comm" in
-      *"$name"*) cpu=$(cputime_s "$(ps -o cputime= -p "$pid" 2>/dev/null | tr -d ' ')") || cpu="" ;;
+    # The file name of the first word of the command line: ps -o comm= cuts the name to 15
+    # characters on Linux, so ccache-storage-slicecache would never match there.
+    cmd=$(ps -o args= -p "$pid" 2>/dev/null || true)
+    cmd=${cmd%% *}
+    case "${cmd##*/}" in
+      "$name") cpu=$(cputime_s "$(ps -o cputime= -p "$pid" 2>/dev/null | tr -d ' ')") || cpu="" ;;
     esac
   fi
   printf 'cpu_s=%s\n' "$cpu"
