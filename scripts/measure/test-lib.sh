@@ -364,6 +364,29 @@ check "profile.sh dry run of a mode with no pair refuses" 1 "PROFILE_DRY_RUN=1 w
   env PROFILE_DRY_RUN=1 PROFILE_ROOT="$PR/root7" PROFILE_DOCS="$PR/docs7" "$BASH" "$HERE/profile.sh" tiny-smoke
 hasnt "profile.sh refused dry run makes no work folder" "$PR/root7"
 
+# --- profile.sh cold-rust: the rows file COLD_RUST_ROWS (plan 15-09) ---
+mkdir -p "$PR/docs10"
+cp "$V/p11.jsonl" "$PR/docs10/slicefs-15.jsonl"
+check "profile.sh cold-rust COLD_RUST_ROWS=slicefs-15b.jsonl beside a finished pair: pair 1 ba" 0 "pair 1 ORDER=ba" \
+  env PROFILE_DRY_RUN=1 COLD_RUST_ROWS=slicefs-15b.jsonl PROFILE_ROOT="$PR/root10" PROFILE_DOCS="$PR/docs10" \
+  "$BASH" "$HERE/profile.sh" cold-rust
+has "profile.sh cold-rust COLD_RUST_ROWS: rows to the new file" "slicefs-15b.jsonl"
+check "profile.sh cold-rust COLD_RUST_ROWS: slicefs-15.jsonl is not changed" 0 - cmp "$V/p11.jsonl" "$PR/docs10/slicefs-15.jsonl"
+check "profile.sh cold-rust without COLD_RUST_ROWS: the default file, stop" 1 "the stop rule says stop" \
+  env -u COLD_RUST_ROWS PROFILE_DRY_RUN=1 PROFILE_ROOT="$PR/root10" PROFILE_DOCS="$PR/docs10" \
+  "$BASH" "$HERE/profile.sh" cold-rust
+for e in "../x.jsonl" "a/b.jsonl" "x.txt" ".x.jsonl" "a b.jsonl"; do
+  check "profile.sh cold-rust refuses COLD_RUST_ROWS='$e'" 1 "COLD_RUST_ROWS" \
+    env PROFILE_DRY_RUN=1 COLD_RUST_ROWS="$e" PROFILE_ROOT="$PR/root11" PROFILE_DOCS="$PR/docs11" \
+    "$BASH" "$HERE/profile.sh" cold-rust
+done
+hasnt "profile.sh cold-rust bad COLD_RUST_ROWS: no work folder" "$PR/root11"
+mkdir -p "$PR/root12/cold-rust"
+: >"$PR/root12/cold-rust/pair1.started"
+check "profile.sh cold-rust COLD_RUST_ROWS with an old pair 1 marker: refuses" 1 "ran already" \
+  env PROFILE_DRY_RUN=1 COLD_RUST_ROWS=slicefs-15b.jsonl PROFILE_ROOT="$PR/root12" PROFILE_DOCS="$PR/docs12" \
+  "$BASH" "$HERE/profile.sh" cold-rust
+
 # --- profile_needs_stats, helper_facts, cputime_s (plan 15-03) ---
 # line NAME TEXT: one more case that the last output has the line TEXT (whole line).
 line() {
@@ -452,6 +475,14 @@ field() {
   python3 -I -c 'import json, sys; r = [json.loads(l) for l in open(sys.argv[1])][int(sys.argv[2]) - 1]; print(eval(sys.argv[3]))' "$@"
 }
 SP="$ST/scripts/measure/profile.sh"
+
+# A run that is not a dry run refuses a bad COLD_RUST_ROWS before its work folder; the stub gate
+# refuses all minutes, so even a missing check cannot start an arm.
+stub badrows
+check "profile.sh cold-rust refuses a bad COLD_RUST_ROWS also in a real run" 1 "COLD_RUST_ROWS" \
+  env STUB_LOG="$SG" STUB_GATE_MAX=0 COLD_RUST_ROWS=../x.jsonl PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-rust
+hasnt "profile.sh cold-rust bad COLD_RUST_ROWS in a real run: no work folder" "$SR"
+hasnt "profile.sh cold-rust bad COLD_RUST_ROWS in a real run: no gate call" "$SG/gate-calls"
 
 stub gate
 check "pair_run: the gate refuses the pair (20 + 20 minutes) before the first arm" 1 "refused step pair 1" \

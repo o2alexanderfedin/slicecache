@@ -46,7 +46,12 @@
 #                docs/measurements/profile/abseil-15.jsonl.
 #   cold-rust    RUST-02: one pair only, no cache first: rust-matrix.sh nocache
 #                (EXPECT_SLICEFS_NOCACHE), then cold (slicecache, EXPECT_SLICEFS_COLD), with WORK =
-#                the work folder/rust; rows to docs/measurements/profile/slicefs-15.jsonl.
+#                the work folder/rust; rows to docs/measurements/profile/$COLD_RUST_ROWS.
+#                COLD_RUST_ROWS (plan 15-09) is a file name in PROFILE_DOCS that ends in .jsonl,
+#                with no folder part (default slicefs-15.jsonl); profile.sh refuses another value
+#                before it makes the work folder. The pair markers are in the work folder, so a new
+#                rows file needs a new PROFILE_ROOT (the gap closure of RUST-02 uses
+#                $HOME/slicecache-measure/profile-15b with COLD_RUST_ROWS=slicefs-15b.jsonl).
 # PROFILE_DOCS (default docs/measurements/profile) is the folder of the rows files.
 # PROFILE_DRY_RUN=1 (pair modes): print the pair that would run, its order, its steps and its rows
 # file, then exit 0 before any marker, gate or build. It writes nothing.
@@ -96,6 +101,23 @@ DRY=${PROFILE_DRY_RUN:-0}
 case "$DRY:$MODE" in
   1:cold-ccache | 1:cold-abseil | 1:cold-rust | 0:*) ;;
   *) die "PROFILE_DRY_RUN=1 works only in the pair modes (cold-ccache, cold-abseil, cold-rust), not in $MODE" ;;
+esac
+
+# cold_rust_rows: the rows file name of cold-rust (COLD_RUST_ROWS, default slicefs-15.jsonl). It
+# must end in .jsonl and hold only letters, digits, '.', '_' and '-', with no '/' and no '.' first.
+cold_rust_rows() {
+  local n=${COLD_RUST_ROWS:-slicefs-15.jsonl}
+  case "$n" in
+    .* | */* | *[!A-Za-z0-9._-]*) n="" ;;
+    ?*.jsonl) ;;
+    *) n="" ;;
+  esac
+  [ -n "$n" ] || die "COLD_RUST_ROWS must be a file name that ends in .jsonl, with no folder part: '${COLD_RUST_ROWS:-}'"
+  echo "$n"
+}
+RUST_ROWS=""
+case "$MODE" in
+  cold-rust) RUST_ROWS=$(cold_rust_rows) || exit 1 ;; # before the work folder, a marker or a gate
 esac
 
 ROOT=${PROFILE_ROOT:-$HOME/slicecache-measure/profile}
@@ -396,7 +418,7 @@ mode_cold_abseil() {
 # One pair, no cache first: pair_verdict in mode cold-rust gives ORDER=ba, then stop.
 mode_cold_rust() {
   export SAMPLE_AT=${SAMPLE_AT:-120} SAMPLE_SECS=${SAMPLE_SECS:-30}
-  pair_run cold-rust "$DOCS/slicefs-15.jsonl" "$W" "$W/rust" rust-matrix.sh \
+  pair_run cold-rust "$DOCS/$RUST_ROWS" "$W" "$W/rust" rust-matrix.sh \
     cold "$EXPECT_SLICEFS_COLD" nocache "$EXPECT_SLICEFS_NOCACHE"
 }
 
