@@ -308,6 +308,48 @@ These rules were written after the first SliceFS pair and before the gap-closure
   - The report gives, next to the pair: the wall, the CPU, the compiled units and (slicecache row) the hits and misses of both rebuilds, G wall and G cpu of the edit loop, and both loads.
   - The edit loop needs one more full no-cache build (the `nocache-base` setup row). It does not change the RUST-02 result.
 
+### Gap closure round 2 of RUST-02
+
+These rules were written after the pair of [profile/slicefs-15b.jsonl](profile/slicefs-15b.jsonl) and before any pair of round 2.
+
+- What changed: the fork commit of plan 15-11, which the `third_party/sccache` pointer names at the BIN_COMMIT of profile-15c. The sccache client sends the jobserver descriptors of cargo with the compile request (SCM_RIGHTS over the Unix socket), and the server gives them to that rustc. So the rustc uses the free jobs of the build. With no descriptors, the rustc gets one job, as after plan 15-07. All rustc runs of a build share the pool of cargo, so J must stay at or below 4.2.
+- Budget, one item each:
+  - One untimed release build (plan 15-12, `$HOME/slicecache-measure/profile-15c`).
+  - One `profile.sh pair-smoke` run before pair 1. It is a test of the harness, and its rows stay in the work folder.
+  - 1 to 3 SliceFS pairs, by the stop rule of condition 3 below.
+  - One edit loop, right after pair 1.
+  - No other build.
+- Pair command: `profile.sh cold-rust` with `PROFILE_ROOT=$HOME/slicecache-measure/profile-15c`, `COLD_RUST_ROWS=slicefs-15c.jsonl`, `COLD_RUST_STOP=rest`, `EXPECT_SLICEFS_NOCACHE=20`, `EXPECT_SLICEFS_COLD=30`, `SAMPLE_AT=60` and `SAMPLE_SECS=200`. The rows go to [profile/slicefs-15c.jsonl](profile/slicefs-15c.jsonl).
+- The shape is the same as before: SliceFS `v2.8.2`, `cargo build --locked --workspace --all-targets`, 4 jobs at nice 15, behind `measure_gate`, never from 00:00 to 06:00 local time (timed and untimed builds), at any load with the load recorded, in its own sandbox, never with the owner's slicecache or port 4226. slicefs-15.jsonl and the slicefs-15b files stay as they are.
+- Server sample: each cold arm samples the server from 60 s after the start, for 200 s, at 1 ms.
+  - This is the smallest window that gives 4,000 busy samples with a margin of two at the lowest rate seen (1,235 busy samples in 30 s in slicefs-15b.jsonl, about 41 per second).
+  - `sample` suspends the server at each interval, and only the slicecache arm has a server. So the sample can only make the slicecache wall longer: it biases condition 3 against slicecache, never toward a false pass.
+  - The window ends at 260 s, before the end of the shortest cold arm so far (341.55 s).
+  - The report gives the busy count of each sample.
+- Thin sample: a sample with fewer than 4,000 busy samples does not rate the server regions of its pair. The report gives them as "not rated, thin sample". No step runs again. If no pair has 4,000 busy samples, the server regions are not rated and condition 2 does not hold.
+- The bands, the splits and the stage rule of "Rules for Phase 15" apply without change, except for the points below.
+- Condition 1: J (the formula of "Gap closure of RUST-02") is at most 4.2 in each usable pair.
+- Condition 2: the stage rule rates the combined values of the usable pairs (pair 1 alone, the mean of 2, or the median of 3). It rates the server regions only from pairs with at least 4,000 busy samples. Condition 2 holds when no rated stage other than the dep-info run shows a cause.
+  - Reported only, as SliceFS store work: cache write, put write, put sync, and the server regions `store_write`, `sync` and `index`. These are the put of SliceFS. In slicefs-15b.jsonl, 327 of the 524 samples of `store_write` were zstd frames (the sampler counts each `ZSTD_`, `HUF_` and `FSE_` frame as `decode`, compression included). The owner makes the store faster upstream in SliceFS, and no slicecache fix is planned.
+  - The report gives their numbers and says for each one whether it passes the limits of the stage rule.
+  - If `store_write` or cache write passes the limits, the report names the one lever on the slicecache side: the zstd level that slicecache gives to SliceFS (`zstd_level` in `SliceStore::open`, crates/slicecache-store-slicefs/src/lib.rs, lines 138 to 141). This round makes no change to it.
+  - The dep-info run stays reported only (RUST-03, deferred).
+  - The rating when the extra rustc CPU is 0 or below stays as in "Gap closure of RUST-02".
+- Condition 3: G wall rest of each pair, as in "Gap closure of RUST-02" (E = (elapsed sum of `key` + elapsed sum of `cache_write`) / 4).
+  - Stop rule (`pair_verdict ROWS cold-rust-rest` in [lib.sh](../../scripts/measure/lib.sh)): pair 1 with no cache first (ba), pair 2 with slicecache first (ab), pair 3 with no cache first (ba).
+  - The usable pairs are combined: one pair as it is, the mean of 2, or the median of 3.
+  - A combined G wall rest of at most +5% (the noise band or "no gap"): condition 3 holds, stop.
+  - +10% or more: condition 3 fails, stop.
+  - Between: the next pair. After pair 3, a combined value above +5% and below +10% means that condition 3 does not hold ("cannot tell" is not a pass).
+  - A pair with a row that is not valid, or with no `key` or `cache_write` sum, counts toward the 3 and is not used.
+  - The report gives, for each pair, the raw G wall and G cpu (not used), E, the rest and both mean loads. The load flag stays report-only (owner's decision of 2026-12-27).
+- Edit loop (reported, not rated): `profile.sh edit-rust` with the same PROFILE_ROOT and COLD_RUST_ROWS, right after pair 1 and before any pair 2.
+  - Pair 1 ends with the slicecache cold arm, whose target folder and store the edit step uses. `edit-rust` needs exactly 2 rows, so it cannot run after pair 2.
+  - If pair 1 is not complete, the edit loop does not run, and the report says so.
+  - One run each, behind `measure_gate`. The rows go to [profile/slicefs-15c-edit.jsonl](profile/slicefs-15c-edit.jsonl).
+  - The report compares it with [profile/slicefs-15b-edit.jsonl](profile/slicefs-15b-edit.jsonl).
+- RUST-02 is met only when conditions 1, 2 and 3 all hold. Then the report says that the one-job rule of plan 15-07 with the fd passing of plan 15-11 is the shipped design (one job only when no descriptors come). Else RUST-02 stays Pending, and the report names each failed condition with its numbers. No fix is made or planned in this round.
+
 ## Results: SQLite ccache cold (COLD-02)
 
 One pair ran on 2026-12-31 from 06:07Z to 06:09Z: SQLite version-3.51.1 with `--disable-amalgamation` (102 compiles), 4 jobs at nice 15, slicecache 0.7.0 at `89b2258` with lazy puts against stock ccache 4.14.3; the rows are in [profile/sqlite-ccache-15.jsonl](profile/sqlite-ccache-15.jsonl).
