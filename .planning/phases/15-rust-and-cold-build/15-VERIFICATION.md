@@ -131,7 +131,7 @@ next: stop
 
 - Condition 2 holds: no rated stage other than the dep-info run shows a cause.
 - The `store_write` count is 3,370 in both pairs. This is a coincidence in the rows, not a copy: the `decode` kinds differ (1,995 and 2,031).
-- Edit loop (`slicefs-15c-edit.jsonl`, reported and not rated): edit 109.09 s / 443.00 s CPU against nocache-edit 98.29 s / 378.48 s. That is G wall +11.0% and G cpu +17.1% (round 1: +32.3% / +16.4%). The slicecache step ran at the higher mean load (104.44 against 67.55).
+- Edit loop (`slicefs-15c-edit.jsonl`, reported and not rated): edit 109.09 s / 443.00 s CPU against nocache-edit 98.29 s / 378.48 s. That is G wall +11.0% and G cpu +17.0% (round 1: +32.3% / +16.4%). The slicecache step ran at the higher mean load (104.44 against 67.55).
 - REQUIREMENTS.md has `[x] RUST-02` and traceability `Complete`, with a round-2 note that matches the numbers. `matrix/rust.md` links to `#rust-02-with-the-jobserver-of-cargo`, and that heading exists (profile.md line 513).
 
 **Honest notes (not blocking):**
@@ -161,6 +161,34 @@ WR-03 runs once per server start: `stop_old_servers_at_the_start` is called in `
 Judgment: the measurement stays valid for RUST-02. The changes after the pair do not change which jobserver the rustc of the server uses in a cargo build on macOS, and a test at HEAD shows this. A new pair on the HEAD programs would only confirm this. The rules give no budget for it, and I see no reason to ask for one.
 
 **Behaviour change (documented in docs/setup.md):** the server socket is now `<stem>-2.sock`. The first new server stops any server that listens on the previous socket name (and the 0.4.0 name) of the same store, and this includes an installed 0.7.0 release server. So a branch or dev build that runs with the default store stops the owner's installed server, and then takes the store. `sccache --stop-server` and `slicecache setup` stop such servers too. Tests run with sandbox stores and do not touch the installed server. Users who update should know this. It is intended, and it is not a gap.
+
+### Plan-level truths of 15-11 to 15-14
+
+No plan of 15-11 to 15-14 has `prohibitions:` or a `<human-check>` block.
+
+- 15-11:
+  - The end-to-end pipe identity test passed at HEAD (run here).
+  - `struct BuildJobserver` (jobserver.rs), `fn with_build_jobserver` (mock_command.rs), the log text `the compile uses the jobserver of the build` (server.rs) and the one-job fallback `jobserver::Client::new(0)` (jobserver.rs:258) are present.
+  - The fork commits `0fcace09..0be62467` have author and committer `77516945+o2alexanderfedin@users.noreply.github.com`.
+  - `0be62467` is on `origin/slicecache-linked`, and the submodule pointer names it.
+  - The setup note says "uses the jobserver of cargo".
+  - Claimed, not run again here: the request bytes do not change, the no-descriptor and old-client fallback tests, the fork tests on macOS and in Docker Linux, and the workspace test, clippy and fmt runs.
+- 15-12:
+  - The rows carry `bin_commit` `a80da4b`.
+  - Claimed, not run again here: the release build and `bin.env` in `$HOME/slicecache-measure/profile-15c`. These are outside the repo and were not read again here.
+- 15-13:
+  - `cold-rust-rest`, `COLD_RUST_STOP` and the stub-harness tests are present: test-lib.sh gives 341 ok.
+  - The rules subsection was in place before the pairs and has not changed since (see above).
+- 15-14:
+  - There are 2 pairs, with the slicecache row first in each and `pair_mode` `cold-rust-rest`.
+  - The edit-loop rows were committed (`006557b`) between the commits of the pair-1 rows (`61b52ed`) and the pair-2 rows (`f020378`).
+  - `slicefs-15.jsonl`, `slicefs-15b.jsonl` and `slicefs-15b-edit.jsonl` are unchanged since `608c4a4`.
+  - REQUIREMENTS.md and the matrix pointer are as the plan says.
+  - Claimed, not run again here: the sample window (SAMPLE_AT=60, SAMPLE_SECS=200) and the gate and quiet-hours conditions. The busy counts (11,593 and 12,428) agree with a window of 200 s.
+
+### Advisory (New Scope, Unevidenced)
+
+None.
 
 ### Required Artifacts
 
