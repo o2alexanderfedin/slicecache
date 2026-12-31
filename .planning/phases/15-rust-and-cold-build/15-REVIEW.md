@@ -1,0 +1,185 @@
+---
+phase: 15-rust-and-cold-build
+reviewed: 2026-12-31T07:11:18Z
+depth: standard
+files_reviewed: 5
+files_reviewed_list:
+  - scripts/measure/lib.sh
+  - scripts/measure/profile.sh
+  - scripts/measure/cmake-front.sh
+  - scripts/measure/rust-matrix.sh
+  - scripts/measure/test-lib.sh
+findings:
+  critical: 0
+  warning: 6
+  info: 6
+  total: 12
+  necessity: 1
+status: issues_found
+---
+
+# Phase 15: Code Review Report
+
+**Reviewed:** 2026-12-31T07:11:18Z
+**Depth:** standard
+**Files Reviewed:** 5
+**Status:** issues_found
+
+## Summary
+
+Scope: `git diff 8f35f11 -- scripts/` on `feature/phase-15-rust-cold-build`. The changes are measurement shell scripts only: `pair_verdict`, `profile_needs_stats`, `helper_facts` and `cputime_s` in lib.sh; the pair modes (`cold-ccache`, `cold-abseil`, `cold-rust`, `pair-smoke`) and `pair_run` in profile.sh; the facts of the ccache helper in cmake-front.sh; the wrapper for the no-cache arm in rust-matrix.sh; and the new tests.
+
+Tests: `bash scripts/measure/test-lib.sh` exits 0, with 148 of 148 cases ok. It also exits 0 under `/bin/bash` 3.2.57.
+
+The stop rule: `pair_verdict` matches docs/measurements/profile.md, "Rules for Phase 15". I checked these cases by hand:
+- The bands: −5 to +5 inclusive is noise, +10 or more is "repeats", below −5 is "no gap".
+- The rule never goes past 3 pairs.
+- Incomplete pairs and pairs with a row that is not valid count toward 3, but not toward the mean or the median.
+- Pair 1 is ab, pair 2 is ba, pair 3 is ab.
+- COLD-01 needs CPU and wall in the same class. COLD-02 uses the wall alone. RUST-02 has one pair.
+
+The cases that I ran by hand and that have no test:
+- 3 pairs where pair 2 is incomplete: mean of 2, then stop.
+- cold-abseil with CPU "repeats" and wall "noise": cannot tell, next pair 2.
+- cold-ccache with "no gap" and with "repeats": stop.
+
+They all give the result that the rule asks for. I found no Critical issue.
+
+The problems are in the paths around the rule:
+- An overrun or a failed first arm leaves a pair that the rule does not count.
+- A gate refusal of the second arm uses up one of the 3 pairs.
+- `rm` is used without `${VAR:?}`.
+- The unquoted `$qse` and `$files` split only in bash. In zsh they give wrong results and no error.
+- The helper CPU is the CPU of the last helper only.
+
+Safety: no line of the diff names `~/.local/share/slicecache`, `~/Library/Caches/slicecache`, `~/.config/slicecache` or port 4226. `slicecache setup --ccache` runs under `env -i HOME=$WORK/ccache-home`. The rust no-cache wrapper runs rustc or cc directly, not a real sccache, so no default server can start. The dry runs and the tests use only mktemp and PROFILE_ROOT folders.
+
+## Narrative Findings (AI reviewer)
+
+## Warnings
+
+### WR-01: An overrun or a failed first arm leaves a pair that the stop rule does not count, and the overrun message is wrong
+
+**File:** `scripts/measure/profile.sh:335-347` (with `call`, `profile.sh:140-160`)
+**Issue:** `call` exits through `stop` when the arm script fails, and also when the arm script succeeds but wrote `gate-overrun.txt` (the build ran into the quiet hours).
+- **First arm** (line 338): `stop` exits before line 340. The marker `pairN.started` exists, but no row reaches the docs rows file. An overrun row exists in `WORK/runs.jsonl` but is dropped. `pair_verdict` counts pairs from the rows file only (`counted = len(pairs)`, lib.sh:646), so the pair does not count toward the 3. The next call names the same pair N again. Only the marker stops it, and `FORCE=1` runs pair N again. So with FORCE there can be more than 3 pair attempts. profile.md says: "A pair counts toward the 3 also when it is incomplete".
+- **Second arm** (line 342): on an overrun, the subshell exits 1 after the build wrote its row. `rc=1`, so `DONE` does not get the step (line 343). Lines 344-346 then copy a complete pair, which can be valid. Line 347 then says "the second arm (...) did not complete; the first arm copied with 'pair incomplete'". That is false for the row that was just written to docs.
+
+**Fix:**
+- Copy what exists before you stop. Run the first arm in a subshell like the second, then always extract and `pair_copy` it.
+- If no row exists, append a placeholder row so that the pair counts, for example `{"pair_n": N, "pair_arm": "slicecache", "valid": false, "invalid_reasons": ["arm failed"]}`.
+- Pick the final message from the files, not from `rc`:
+```bash
+(call "$first" "$min1" "$wd" "$script" "$first") || rc1=$?
+new_rows "$wd/runs.jsonl" "$n0" | sed -n 1p >"$s/pair$n-$arm1.json"
+...
+if [ -s "$s/pair$n-$arm2.json" ]; then msg="the second arm wrote its row but stopped (rc $rc)"; else msg="the second arm wrote no row; the first arm copied with 'pair incomplete'"; fi
+```
+
+### WR-02: The gate checks each arm on its own, so a refusal of the second arm uses up one of the 3 pairs
+
+**File:** `scripts/measure/profile.sh:338,342`
+**Issue:** `call` gates each arm with its own minutes only (`gate "$min"`). A pair that starts at 23:20 with `cold-abseil` (25 + 25 min) passes the gate for arm 1. The gate then refuses arm 2 (quiet hours 00-06, or another measurement). Line 345 records the pair as "pair incomplete", and it counts toward the 3. You can see this in advance and it uses up the stop rule: two such refusals leave one usable pair at most, and the verdict becomes "cannot tell".
+**Fix:** before the marker, gate the whole pair once. Then a refusal leaves no marker and uses up no pair:
+```bash
+gate $((min1 + min2)) "pair $n"   # before: now_iso >"$s/pair$n.started"
+```
+
+### WR-03: `rm -f` with a variable path does not use the `${VAR:?}` form
+
+**File:** `scripts/measure/profile.sh:336`
+**Issue:** `rm -f "$s/pair$n-slicecache.json" "$s/pair$n-reference.json"` breaks the rule of the project for `rm` with variables. The other new `rm` lines use the form: cmake-front.sh `rm -f "${T:?}/helper-facts"`, and `call` uses `rm -f "${wd:?}/..."`. Today `s` is never empty (it is `$W` or a run sub folder). But an empty `s` would give `rm -f /pair1-slicecache.json`.
+**Fix:**
+```bash
+rm -f "${s:?}/pair$n-slicecache.json" "${s:?}/pair$n-reference.json"
+```
+
+### WR-04: The unquoted `$qse` and `$files` split only in bash; in zsh, lib.sh gives wrong results and no error
+
+**File:** `scripts/measure/lib.sh:441,482` (`$qse` in `measure_gate` and `measure_overrun`, older code that plan 15-02 hit), `scripts/measure/lib.sh:694` (`cat $files` in the new `helper_facts`)
+**Issue:** lib.sh says "Sourced, never run". Plan 15-02 sourced it from zsh, the shell of the tool. zsh does not split unquoted parameters, so `_gate_overlaps` gets `s="START END"` and an empty `e`. I checked it:
+- `MEASURE_QUIET_HOURS=22-06 measure_overrun 01:00 30` returns 1 (overrun) in bash, but returns **0 (no overrun)** in zsh. The window becomes 22:00-24:00 only.
+- With the default `00-06`, zsh reports an overrun for every time, as 15-02 saw.
+
+So in zsh the quiet-hours check can miss a real overrun. `helper_facts` has the same fault. In zsh, `cat $files` gets one name made of two paths and prints `starts=0` and an empty pid. In bash, a log path with a space splits in two (I checked a folder named `sp ace`). Both times the result is silently empty: `cpu_s` null and 0 starts.
+**Fix:** split in a way that works in both shells, and refuse other shells:
+```bash
+# top of lib.sh
+[ -n "${BASH_VERSION:-}" ] || { echo "lib.sh needs bash" >&2; return 1 2>/dev/null || exit 1; }
+# measure_gate / measure_overrun
+_gate_overlaps "$now" "$minutes" "${qse% *}" "${qse#* }"
+# helper_facts
+cat -- "$1.1" "$1" 2>/dev/null | awk ...
+```
+
+### WR-05: The helper CPU added to the cold-ccache CPU G is only the CPU of the last helper, and only if it still lives
+
+**File:** `scripts/measure/cmake-front.sh:743-757`, `scripts/measure/lib.sh:609-613`
+**Issue:** profile.md says: "Its CPU G adds the CPU of the ccache storage helper to the slicecache arm". `helper_row_facts` reads `ps -o cputime` of the pid of the **last** `start:` line, and only when `kill -0` succeeds. The understated or wrong cases:
+- A helper that started earlier in the build and exited (idle exit, or a restart: `starts` > 1).
+- A last helper that already logged `exit:` before `row()`.
+- A pid that the OS gave to another process after the helper exited. Then `ps` reads the CPU of an unrelated process.
+
+`pair_verdict` then adds nothing for a null `cpu_s`, and the report shows a CPU G that is too small. The verdict uses the wall alone, so the stop decision is not affected. The number in the report is.
+**Fix:**
+- Read the CPU only when the last start has no later `exit:` line for that pid.
+- Record `cpu_s` as null, not as a value, when `starts` > 1. Or log each helper's CPU in its `exit:` line (helper side) and add them.
+- When starts > 1, mark the row: `helper.cpu_partial = true`.
+
+### WR-06: Test gaps for the stop rule and for the pair path
+
+**File:** `scripts/measure/test-lib.sh:247-325`
+**Issue:** The tests pass. But some branches that decide whether a pair runs have no test:
+- cold-ccache with wall "no gap" (stop) and with wall "repeats" (stop).
+- cold-abseil with CPU and wall in different decisive classes (for example +12% and +1%, which must give cannot tell and pair 2).
+- 3 pairs where one is incomplete (it counts toward 3, mean of the 2 usable, stop).
+- `pair_copy` with the pair fields (`pair_n`, `pair_arm`, "pair incomplete" when only B exists, which is new behavior).
+- `helper_facts` with the rotated `LOG.1`.
+
+I ran the first three by hand and they are correct today. Without tests, a change to `band` or to the verdict branch can break the rule and no test fails.
+**Fix:** add fixture rows for each case (the `row` helper in test-lib.sh is enough). Add a `pair_copy` test with a temp OUT file that checks the fields with `python3 -c`. Add a `helper_facts` test that writes `one.log.1` with older lines.
+
+## Info
+
+### IN-01: The printed G and its band can disagree at the band edges
+
+**File:** `scripts/measure/lib.sh:584-594`
+**Issue:** `band` uses the exact G, but `fmt` prints it with one decimal. A wall G of +9.96% prints as `+10.0% (cannot tell)`, and +5.04% prints as `+5.0% (cannot tell)` (I checked with `pair_verdict` on 109.96 against 100). The decision is right ("+10% or more"). But the line seems to contradict itself in a report.
+**Fix:** print two decimals (`%+.2f%%`), or add a note that the band uses the value before it is rounded.
+
+### IN-02: The "N usable" label does not match the values used when more than 3 pairs exist
+
+**File:** `scripts/measure/lib.sh:641-643`
+**Issue:** With 4 usable pairs (rows edited by hand, or FORCE), the line says `combined (4 usable, median)`, but `usable[:3]` takes the median of the first 3 only (7.0 instead of 7.5 in my check). `pair_run` never names pair 4, so this happens only with rows edited by hand.
+**Fix:** print `min(k, 3)`, or make `pair_verdict` fail on more than 3 pair groups.
+
+### IN-03: `pair_verdict` joins rows by `pair_n` only
+
+**File:** `scripts/measure/lib.sh:566-601`
+**Issue:** The rows are not filtered by `pair_mode`. `arm.setdefault` keeps the **first** row of each arm. So two runs of the same `pair_n` in one file mix rows: an old row that is not valid, beside the new row of the other arm, gives "row not valid" for every later run. This can happen today only when a rows file is edited by hand (`pair_run` always names `counted + 1`).
+**Fix:** skip rows whose `pair_mode` is not MODE, and fail (exit 1) when an arm occurs twice in one pair.
+
+### IN-04: The fault texts of the helper are scrubbed only of WORK and HOME, also in public rows
+
+**File:** `scripts/measure/cmake-front.sh:1048-1053`
+**Issue:** Public rows (sqlite, abseil) skip the "/Users/" refusal at line 1108. A helper fault text that holds a path outside WORK and HOME reaches the docs rows file unchanged, for example a TMPDIR socket under `/var/folders/...` or `/private/...`.
+**Fix:** also replace `$T` and the physical form of WORK, or keep only the first words of each fault text.
+
+### IN-05: The version check of stock sccache is written twice
+
+**File:** `scripts/measure/profile.sh:415-417` (copy of `need_stock_abseil`, `profile.sh:227-232`)
+**Issue:** `mode_pair_smoke` repeats the `SCCACHE_REF_BIN` check and the `sccache 0.21.0` check of `need_stock_abseil`, without the ABSEIL_COMMIT line. If the version pin changes, both places must change.
+**Fix:** split the check into `need_stock_sccache` and call it from `need_stock_abseil` and from `mode_pair_smoke`.
+
+### IN-06: Impossible-state guard: the `XDG_STATE_HOME` fallback in `helper_row_facts`
+
+**File:** `scripts/measure/cmake-front.sh:745`
+**Category:** necessity
+**Issue:** `${XDG_STATE_HOME:-$WORK/state}` guards against an unset `XDG_STATE_HOME`. That cannot happen here: `helper_row_facts` runs only for `kind = ccache-helper` (line 771). That kind needs `helper_setup`, which always does `export XDG_STATE_HOME=$WORK/state` (line 1759). The other direction is the risk: the form reads `XDG_STATE_HOME` from the environment. If a later change runs the function without `helper_setup`, `find` searches the user's own state folder, and the user's slicecache helper log could reach the row.
+**Fix:** use `"$WORK/state"` directly, so that only the sandbox is searched.
+
+---
+
+_Reviewed: 2026-12-31T07:11:18Z_
+_Reviewer: Claude (gsd-code-reviewer)_
+_Depth: standard_
