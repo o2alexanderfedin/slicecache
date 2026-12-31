@@ -67,7 +67,7 @@ verdict: not used (RUST-02 uses the stage rule)
 next: stop
 ```
 
-Both rows have the pair load flag (mean loads differ by 41.81). The G wall of −19.9% is not a gain: the cold arm ran at almost twice the load. `rust-matrix.sh` runs itself under nice 15 (`exec nice -n ...` at line 49), so the server and the builds of both arms ran at nice 15; the wall difference has no cause in the rows.
+Both rows have the pair load flag (mean loads differ by 41.81). The G wall of −19.9% is not a gain: the cold arm ran at almost twice the load. `rust-matrix.sh` runs itself under nice 15 (`exec nice -n ...` at line 49), so the server and the builds of both arms ran at nice 15. The cold arm used 5.6 CPU seconds per wall second (1,911.69 / 341.55), no cache 3.8 (1,639.49 / 426.58), so `-j 4` did not limit the two arms in the same way: the fork server makes its own jobserver with `num_cpus` tokens (`third_party/sccache/src/jobserver.rs`, `Client::new`, line 85) and gives them to the rustc runs that it starts, while in the no-cache arm rustc gets the 4 tokens of cargo. This is a likely cause of the lower wall and of a part of the extra rustc CPU; the rows do not show how much.
 
 ## RUST-02 stage results
 
@@ -90,7 +90,8 @@ Split of the extra 272.20 s of CPU: server own 88.94 s, extra rustc 149.75 s (de
 
 1. **RUST-02: the file-names run.**
    - Numbers: n 496, elapsed sum 39.53 s, mean 79.7 ms, p90 97.1 ms; estimated CPU 43.42 s = 2.27% of the 1,911.69 s cold CPU (limit 2%); wall share 2.89% (limit 5%).
-   - Caveat: the estimate splits the extra rustc CPU (149.75 s) by elapsed sums, and that CPU is more than the elapsed sum of the dep-info and file-names runs (136.35 s). If each run uses one thread, part of the extra rustc CPU comes from the higher load of the cold arm (mean 94.08 against 52.27). By its elapsed sum alone, the file-names run is at most 2.07% of the cold CPU. The rule was set before the run, so the rating stays "yes".
+   - Caveat: the estimate splits the extra rustc CPU (149.75 s) by elapsed sums, and that CPU is more than the elapsed sum of the dep-info and file-names runs (136.35 s). If each run uses one thread, part of the extra rustc CPU comes from elsewhere: the higher load of the cold arm (mean 94.08 against 52.27) or the jobserver of the server (next item). By its elapsed sum alone, the file-names run is at most 2.07% of the cold CPU. The rule was set before the run, so the rating stays "yes".
+   - A second candidate for the excess: the jobserver of the server has `num_cpus` tokens, not the 4 of cargo, so the rustc runs of the cold arm can use more threads (see "The pair"). An after-fix row must take this into account.
    - Changes that research Q2 names (both not checked): have rustc print the file names in the dep-info run, or let the fork compute the output names itself, so the separate `rustc --print file-names` run goes away.
    - The fix needs an after-fix cold row of the same pair shape (`profile.sh cold-rust`: no cache, then slicecache cold, SliceFS v2.8.2, 4 jobs at nice 15) to show the effect.
    - The fix is in `third_party/sccache` (the fork), so it changes BIN_COMMIT and needs a new release build first.
@@ -137,6 +138,8 @@ No RUST-01 gap: the BLAKE3 share is 0.13%, below 2%.
 1. **The pair ran in 13 minutes, not 30 to 50.** No cache took about 7 minutes and slicecache cold about 6 minutes. No change to the plan.
 2. **The stage table rates the hashing CPU by a split.** The plan gives one estimate for extern and source hashing together (the `check` samples of the `key` region). I split the 2.44 s between them in proportion to their elapsed sums, the same method as the dep-info and file-names split. Both are far below the limit, so the ratings do not depend on it.
 3. **Put total is not a row of the stage table.** It is the same work as cache write (sum 32.12 s against 31.97 s) and has no separate CPU estimate.
+
+4. **The metadata commit b9a2794 has no `Co-Authored-By` line.** `gsd-tools query commit` did not add it. It was pushed before I saw it, and a force push of this branch is not allowed, so it stays. The later commit that names the jobserver has the line.
 
 ## Known Stubs
 
