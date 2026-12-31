@@ -625,6 +625,18 @@ for e in "109.96:+9.96% (cannot tell)" "105.04:+5.04% (cannot tell)" "94.96:-5.0
   check "pair_verdict prints G $s against 100 in its band" 0 "G wall ${e#*:}" pair_verdict "$f" cold-abseil
 done
 
+# --- pair_verdict: 4 usable pairs (rows edited by hand) use and name the first 3 (IN-02) ---
+: >"$V/four.jsonl"
+for e in 1:ab:105 2:ba:107 3:ab:109 4:ba:108; do
+  pn=${e%%:*}
+  po=${e#*:}
+  po=${po%%:*}
+  row "$V/four.jsonl" "$pn" "$po" slicecache 100 "${e##*:}"
+  row "$V/four.jsonl" "$pn" "$po" reference 100 100
+done
+check "pair_verdict 4 usable pairs: the label names 3" 0 "combined (3 usable, median)" pair_verdict "$V/four.jsonl" cold-abseil
+has "pair_verdict 4 usable pairs: the median of the first 3" "G wall +7.0% (cannot tell)"
+
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
 # empty variable cannot make the path start at /.

@@ -653,10 +653,13 @@ else:
         if len(v) == 2:
             return (v[0] + v[1]) / 2.0
         return sorted(v)[len(v) // 2]
-    how = {1: "one", 2: "mean"}.get(k, "median")
+    # Never more than 3 pairs: with more usable pairs (rows edited by hand), the first 3 are
+    # used, and the label names the 3.
+    k3 = min(k, 3)
+    how = {1: "one", 2: "mean"}.get(k3, "median")
     cc = comb([u[0] for u in usable[:3]])
     cw = comb([u[1] for u in usable[:3]])
-    print("combined (%d usable, %s): G cpu %s, G wall %s" % (k, how, fmt(cc), fmt(cw)))
+    print("combined (%d usable, %s): G cpu %s, G wall %s" % (k3, how, fmt(cc), fmt(cw)))
 
 counted = len(pairs)
 words = {"repeats": "the gap repeats", "noise": "the gap was noise", "no gap": "no gap"}
