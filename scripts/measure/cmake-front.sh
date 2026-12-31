@@ -1724,33 +1724,40 @@ ccache_folder() { # a worktree inside the first folder, as for slicecache
 HB1=$SRC${SUB:+/$SUB}/build-ccache-helper
 HB2=$M2${SUB:+/$SUB}/build-ccache-helper
 HELPER_READY=0
+HELPER_CCACHE_BIN=
+# helper_setup: the setup (slicecache setup --ccache) runs one time per call of this script; the
+# variables of the arm are set again before each helper step, because a reference step in the
+# same call (ccache_setup) unsets them and sets CCACHE_BIN and CCACHE_DIR to its own.
 helper_setup() {
-  [ "$HELPER_READY" = 0 ] || return 0
   local helper ver chome=$WORK/ccache-home envsh
-  helper=$(dirname "$SLICECACHE")/ccache-storage-slicecache
-  [ -x "$helper" ] || die "missing program $helper (it must be next to $SLICECACHE)"
-  CCACHE_BIN=${CCACHE_GIVEN:-$(command -v ccache)} || die "ccache is not on PATH (or set CCACHE_BIN)"
-  # Read first, then cut: head in a pipe can stop ccache before it writes all (pipefail).
-  ver=$("$CCACHE_BIN" --version 2>/dev/null) || ver=
-  ver=$(sed -n '1s/^ccache version \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' <<<"$ver")
-  [ -n "$ver" ] || die "cannot read the version of $CCACHE_BIN"
-  [ "${ver%%.*}" -gt 4 ] || { [ "${ver%%.*}" -eq 4 ] && [ "${ver#*.}" -ge 13 ]; } \
-    || die "$CCACHE_BIN is ccache $ver; the arm needs 4.13 or later"
-  # A server that the helper starts reads only the config file and the store of the URL (C9-03):
-  # give it the settings of the server of this script.
-  {
-    printf 'socket = "%s"\n' "$SLICECACHE_SOCKET"
-    printf 'max_store_bytes = %s\n' "$max_store"
-    grep -q '^mdns' "$WORK/config.toml" || printf 'mdns = false\n'
-  } >>"$WORK/config.toml"
-  mkdir -p "$chome" "$WORK/state"
-  env -i HOME="$chome" PATH="$PATH" SHELL=/bin/sh CARGO_HOME="$chome/.cargo" TMPDIR="$T" \
-    SLICECACHE_CONFIG="$WORK/config.toml" SLICECACHE_STORE="$WORK/store" \
-    "$SLICECACHE" setup --ccache >"$LOGS/setup-ccache.log" 2>&1 \
-    || { cat "$LOGS/setup-ccache.log"; die "slicecache setup --ccache failed"; }
   envsh=$chome/.local/share/slicecache/env.sh
-  [ -f "$envsh" ] || die "setup wrote no $envsh"
-  grep -q "@store=$WORK/store'" "$envsh" || die "$envsh does not name the store $WORK/store"
+  if [ "$HELPER_READY" = 0 ]; then
+    helper=$(dirname "$SLICECACHE")/ccache-storage-slicecache
+    [ -x "$helper" ] || die "missing program $helper (it must be next to $SLICECACHE)"
+    HELPER_CCACHE_BIN=${CCACHE_GIVEN:-$(command -v ccache)} || die "ccache is not on PATH (or set CCACHE_BIN)"
+    # Read first, then cut: head in a pipe can stop ccache before it writes all (pipefail).
+    ver=$("$HELPER_CCACHE_BIN" --version 2>/dev/null) || ver=
+    ver=$(sed -n '1s/^ccache version \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' <<<"$ver")
+    [ -n "$ver" ] || die "cannot read the version of $HELPER_CCACHE_BIN"
+    [ "${ver%%.*}" -gt 4 ] || { [ "${ver%%.*}" -eq 4 ] && [ "${ver#*.}" -ge 13 ]; } \
+      || die "$HELPER_CCACHE_BIN is ccache $ver; the arm needs 4.13 or later"
+    # A server that the helper starts reads only the config file and the store of the URL (C9-03):
+    # give it the settings of the server of this script.
+    {
+      printf 'socket = "%s"\n' "$SLICECACHE_SOCKET"
+      printf 'max_store_bytes = %s\n' "$max_store"
+      grep -q '^mdns' "$WORK/config.toml" || printf 'mdns = false\n'
+    } >>"$WORK/config.toml"
+    mkdir -p "$chome" "$WORK/state"
+    env -i HOME="$chome" PATH="$PATH" SHELL=/bin/sh CARGO_HOME="$chome/.cargo" TMPDIR="$T" \
+      SLICECACHE_CONFIG="$WORK/config.toml" SLICECACHE_STORE="$WORK/store" \
+      "$SLICECACHE" setup --ccache >"$LOGS/setup-ccache.log" 2>&1 \
+      || { cat "$LOGS/setup-ccache.log"; die "slicecache setup --ccache failed"; }
+    [ -f "$envsh" ] || die "setup wrote no $envsh"
+    grep -q "@store=$WORK/store'" "$envsh" || die "$envsh does not name the store $WORK/store"
+    HELPER_READY=1
+  fi
+  CCACHE_BIN=$HELPER_CCACHE_BIN
   # shellcheck disable=SC1090 # the file that setup wrote: the three ccache lines (C9-14)
   . "$envsh"
   [ -n "${CCACHE_REMOTE_STORAGE:-}" ] && [ "${CCACHE_REMOTE_ONLY:-}" = 1 ] && [ "${CCACHE_NOCOMPRESS:-}" = 1 ] \
@@ -1760,7 +1767,6 @@ helper_setup() {
   export XDG_STATE_HOME=$WORK/state # the log of the helper; it has the HOME of the build
   : >"$CCACHE_CONFIGPATH"
   HELPERS_ON=1
-  HELPER_READY=1
 }
 
 helper_conf() { # the ccache settings in force, as JSON; paths of WORK as $WORK
