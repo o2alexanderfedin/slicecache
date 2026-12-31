@@ -573,9 +573,10 @@ step_warm() { # arm
 units_of() { if [ -e "$1" ]; then grep -c '^ *Compiling ' "$1" || true; fi; }
 EDIT_LINE='// slicecache edit-loop measurement'
 # edit_rebuild NAME STEP BASE_LOG: the fixed line appended to the source file of the largest
-# workspace member, a build NAME that keeps the target folder, the row STEP with edit_file and
-# compiled_units, the revert, and the check that the rebuild compiled fewer units than the full
-# build of BASE_LOG (a full rebuild would measure the wrong thing).
+# workspace member, a build NAME that keeps the target folder, the revert, the check that the
+# rebuild compiled at least one unit and fewer units than the full build of BASE_LOG (a full
+# rebuild would measure the wrong thing), and then the row STEP with edit_file and
+# compiled_units.
 edit_rebuild() {
   local name=$1 step=$2 base=$3 full units f
   full=$(units_of "$base")
@@ -586,10 +587,14 @@ edit_rebuild() {
   printf '\n%s\n' "$EDIT_LINE" >>"$SRC/$f"
   KEEP_TARGET=1 build "$SRC" "$name"
   units=$(units_of "$LOGS/$name.log")
-  row "$step" "edit_file=$f" "compiled_units=$units"
   edit_revert
-  [ "${units:-0}" -lt "$full" ] ||
+  # Before the row: a rebuild of 0 units (the edited file is not in the build) or with no log is
+  # no edit measurement, and neither is a full rebuild.
+  [ -n "$units" ] || die "no log of the edit rebuild $LOGS/$name.log"
+  [ "$units" -ge 1 ] || die "the edit rebuild compiled no unit: $f is not in the build"
+  [ "$units" -lt "$full" ] ||
     die "the edit rebuild compiled every unit ($units of $full in $base): it measured a full build"
+  row "$step" "edit_file=$f" "compiled_units=$units"
 }
 step_edit() { # after cold: the slicecache arm with the target folder and store of cold
   arm_env slicecache
