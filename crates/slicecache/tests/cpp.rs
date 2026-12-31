@@ -856,43 +856,99 @@ fn a_server_that_loses_the_socket_never_opens_the_store() {
     );
 }
 
+/// A fake server of an older release on `socket`: it takes each connection and closes it, and
+/// counts them.
+struct OldServer {
+    socket: PathBuf,
+    count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    accepts: Option<std::thread::JoinHandle<()>>,
+}
+
+impl OldServer {
+    fn new(socket: PathBuf) -> OldServer {
+        use std::sync::atomic::Ordering;
+        let folder = socket.parent().unwrap();
+        let _ = std::fs::DirBuilder::new().mode(0o700).create(folder); // it can exist
+        let _ = std::fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let count = std::sync::Arc::<std::sync::atomic::AtomicUsize>::default();
+        let stop = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+        let accepts = {
+            let (count, stop) = (std::sync::Arc::clone(&count), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok(_) => {
+                            count.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    }
+                }
+            })
+        };
+        OldServer {
+            socket,
+            count,
+            stop,
+            accepts: Some(accepts),
+        }
+    }
+
+    /// How many connections came.
+    fn connections(&self) -> usize {
+        self.count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Drop for OldServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(accepts) = self.accepts.take() {
+            let _ = accepts.join();
+        }
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
 /// Up to 0.4.0 the server socket had another name. A server of such a release keeps the lock
 /// of the store after an update, so `sccache --stop-server` (which setup runs) stops it too.
 #[test]
 fn stop_server_also_stops_a_server_under_the_old_socket_name() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let cache = CppSandbox::new();
     let old = slicecache::old_sccache_socket(&cache.store());
     assert_ne!(old, cache.server_socket());
-    let folder = old.parent().unwrap();
-    let _ = std::fs::DirBuilder::new().mode(0o700).create(folder); // it can exist
-    let _ = std::fs::remove_file(&old);
-    let listener = std::os::unix::net::UnixListener::bind(&old).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    // A fake old server: it takes each connection and closes it.
-    let (count, stop) = (
-        std::sync::Arc::new(AtomicUsize::new(0)),
-        std::sync::Arc::new(AtomicBool::new(false)),
-    );
-    let accepts = {
-        let (count, stop) = (count.clone(), stop.clone());
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok(_) => {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    }
-                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
-                }
-            }
-        })
-    };
+    let old = OldServer::new(old);
     let _ = cache.sccache(&["--stop-server"]);
-    stop.store(true, Ordering::SeqCst);
-    accepts.join().unwrap();
-    std::fs::remove_file(&old).unwrap();
     // One connection checks that it runs, the next asks it to stop.
-    assert!(count.load(Ordering::SeqCst) >= 2, "{count:?}");
+    assert!(old.connections() >= 2, "{}", old.connections());
+}
+
+/// Before generation 2 of the requests (the client sends the jobserver of the build with a
+/// compile), the socket had no generation in its name. A new client never connects to a server
+/// of such a release: on macOS that server would keep the descriptors of each compile open
+/// until it ends. `sccache --stop-server` stops it, as setup does after an update.
+#[test]
+fn a_new_client_never_uses_a_server_under_the_previous_socket_name() {
+    let cache = CppSandbox::new();
+    let previous = slicecache::previous_sccache_socket(&cache.store());
+    assert_ne!(previous, cache.server_socket());
+    let previous = OldServer::new(previous);
+    let stats = cache.sccache(&["--show-stats"]);
+    assert!(
+        stats.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stats.stderr)
+    );
+    assert_eq!(
+        previous.connections(),
+        0,
+        "a new client used the old server"
+    );
+    let _ = cache.sccache(&["--stop-server"]);
+    // One connection finds it, the next asks it to stop.
+    assert!(previous.connections() >= 2, "{}", previous.connections());
 }
 
 /// A C file that does not use the macro `ROOT`.

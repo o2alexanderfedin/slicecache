@@ -81,8 +81,8 @@ pub fn sccache_main() {
         .with_file_roots(roots.unwrap_or_default());
     let old_server = std::env::var_os(OLD_SERVER).map(PathBuf::from);
     if old_server.is_none() && std::env::args_os().skip(1).eq(["--stop-server"]) {
-        stop_old_server();
-        stop_and_wait_for_the_end(start);
+        let old = stop_old_servers(start);
+        stop_and_wait_for_the_end(start, old);
     }
     let socket = usable(old_server.unwrap_or_else(server_socket));
     let shares = config.is_some_and(|config| config.network.is_some());
@@ -174,7 +174,7 @@ fn no_config_socket(error: &str) -> PathBuf {
         bytes.extend(value.as_encoded_bytes());
     }
     let stem = config::socket_stem(&bytes);
-    config::sockets_folder().join(format!("{stem}.sock"))
+    config::sockets_folder().join(config::sccache_socket_name(&stem))
 }
 
 /// A socket path on which nobody can listen or connect: a connect fails at once with an error
@@ -212,26 +212,59 @@ fn own_private_dir(folder: &Path) -> Result<(), String> {
     made.map_err(|e| e.to_string())
 }
 
-/// Up to 0.4.0 the socket had another name. A server of such a release still keeps the lock of
-/// the store after an update, and then the new server has no cache. `slicecache setup` stops
-/// the server with the new program, so this stops the old one too. Best effort.
-fn stop_old_server() {
-    let Ok(config) = config::from_environment() else {
-        return;
-    };
-    let old = config::old_sccache_socket(&config.store);
-    let runs = std::os::unix::net::UnixStream::connect(&old).is_ok();
-    if !runs || old == config::sccache_socket(&config.store) {
-        return;
-    }
-    if let Ok(program) = std::env::current_exe() {
-        let _ = std::process::Command::new(program)
+/// Servers of older releases listen on other names: up to 0.4.0 the socket had another hash,
+/// and up to generation 2 of the requests it had no generation (see
+/// `config::previous_sccache_socket`). A new client never connects to them. Such a server still
+/// keeps the lock of the store after an update, and then the new server has no cache.
+/// `slicecache setup` stops the server with the new program, so this stops the old ones too,
+/// within the same time limit ([`END_LIMIT`] after `start`). Returns the process of the last
+/// old server that got a stop. Best effort.
+fn stop_old_servers(start: Instant) -> Option<Pid> {
+    let config = config::from_environment().ok()?;
+    let program = std::env::current_exe().ok()?;
+    let current = config::sccache_socket(&config.store);
+    let old = [
+        config::old_sccache_socket(&config.store),
+        config::previous_sccache_socket(&config.store),
+    ];
+    let mut stopped = None;
+    for socket in old.into_iter().filter(|socket| *socket != current) {
+        // Never connect to a socket in a folder that another user can use (see `usable`).
+        let private = socket.parent().is_some_and(|f| own_private_dir(f).is_ok());
+        let Some(pid) = private.then(|| listener(&socket)).flatten() else {
+            continue;
+        };
+        let stop = std::process::Command::new(&program)
             .arg("--stop-server")
-            .env(OLD_SERVER, &old)
+            .env(OLD_SERVER, &socket)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status();
+            .spawn();
+        if let Ok(mut stop) = stop {
+            wait_for_the_run(&mut stop, start);
+            stopped = Some(pid);
+        }
+    }
+    stopped
+}
+
+/// The exit code of the run `stop` that sends a stop. It waits for the reply of the server,
+/// which a busy server can give late, so it has the time limit of the stop: at [`END_LIMIT`]
+/// after `start` it is killed, and the code is 1.
+fn wait_for_the_run(stop: &mut std::process::Child, start: Instant) -> i32 {
+    loop {
+        match stop.try_wait() {
+            Ok(Some(status)) => return status.code().unwrap_or(1),
+            Ok(None) if start.elapsed() < END_LIMIT => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = stop.kill();
+                let _ = stop.wait();
+                return 1;
+            }
+        }
     }
 }
 
@@ -241,8 +274,9 @@ fn stop_old_server() {
 /// has ended. A server that a build starts before that has no store for this time: its compiles
 /// are misses, and are not stored. A second run of this program sends the stop, so sccache gives
 /// its output and its exit code as before. The wait comes also when that run fails. Returns
-/// without a stop when no server runs: then sccache says so.
-fn stop_and_wait_for_the_end(start: Instant) {
+/// without a stop when no server runs: then sccache says so, after a wait for the end of `old`,
+/// an old server that got a stop (see [`stop_old_servers`]).
+fn stop_and_wait_for_the_end(start: Instant, old: Option<Pid>) {
     let Ok(config) = config::from_environment() else {
         return;
     };
@@ -250,6 +284,9 @@ fn stop_and_wait_for_the_end(start: Instant) {
     // Never connect to a socket in a folder that another user can use (see `usable`).
     let private = socket.parent().is_some_and(|f| own_private_dir(f).is_ok());
     let Some(pid) = private.then(|| listener(&socket)).flatten() else {
+        if let Some(old) = old {
+            wait_for_the_end(old, &config.store, start);
+        }
         return;
     };
     let Ok(program) = std::env::current_exe() else {
@@ -262,21 +299,7 @@ fn stop_and_wait_for_the_end(start: Instant) {
     let Ok(mut stop) = stop else {
         return;
     };
-    // The run that sends the stop waits for the reply of the server, which a busy server can
-    // give late: it has the same time limit.
-    let code = loop {
-        match stop.try_wait() {
-            Ok(Some(status)) => break status.code().unwrap_or(1),
-            Ok(None) if start.elapsed() < END_LIMIT => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                let _ = stop.kill();
-                let _ = stop.wait();
-                break 1;
-            }
-        }
-    };
+    let code = wait_for_the_run(&mut stop, start);
     // Also after a failed run: the server can have the stop and go on to its end when its
     // reply cannot be read, for example the reply of a server of another release.
     wait_for_the_end(pid, &config.store, start);
