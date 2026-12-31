@@ -199,3 +199,88 @@ The sampled shares of the server itself (one `sample`, 30 s from 10 s after the 
 In profile mode the `cc` crate does not send C compiles through the wrapper, because the file name of the wrapper is `client-time.sh`, not `sccache`. This is the most likely cause of 494 hits in the SliceFS warm build against 565 in the matrix, and the time per hit in this report is not the same measure as the time per hit in the matrix.
 
 The harness is fixed for later runs: `rust-matrix.sh` now uses a link named `sccache` to `client-time.sh` (`RAW/bin/sccache`) as `RUSTC_WRAPPER`. The SliceFS build was not run again, so the numbers above keep this limit.
+
+## Rules for Phase 15
+
+These rules were written before the first timed build of Phase 15.
+
+### Bands and G
+
+- G is the same as in MEAS-02: (slicecache − reference arm) / reference arm, for the CPU and for the wall time.
+- G of +10% or more: "the gap repeats".
+- G from −5% to +5%: "the gap was noise".
+- G below −5%: "no gap" (slicecache used less). For COLD-01 (orchestrator decision of 2026-12-30) and for COLD-02 (the same reason: both ask only if slicecache is slower), it counts with the noise band and starts no further pair.
+- Any other G: "cannot tell".
+
+### Stop rule (COLD-01 and COLD-02)
+
+- Pair 1 runs with slicecache first.
+- If pair 1 does not decide, pair 2 runs with the reference arm first. The verdict uses the mean of the per-pair G values.
+- If pair 2 does not decide, pair 3 runs with slicecache first. The verdict uses the median of the per-pair G values.
+- Never more than 3 pairs. After pair 3, "cannot tell" is an accepted result.
+- A pair counts toward the 3 also when it is incomplete or has a row that is not valid. Such a pair is not used for the mean and the median.
+- COLD-01 is decided when the CPU G and the wall G are in the same decisive class: both "the gap repeats", or both in the noise band or "no gap".
+- COLD-02 is decided by the wall G alone, because the gap of the requirement is wall time. Its CPU G adds the CPU of the ccache storage helper to the slicecache arm, and the report shows it.
+- The load flag of a pair (the mean loads differ by more than 8) stays as in MEAS-02.
+- `pair_verdict` in [lib.sh](../../scripts/measure/lib.sh) is this rule. `profile.sh` (modes `cold-ccache` and `cold-abseil`) runs only the pair that `pair_verdict` names, in the order that it names, and refuses when it says stop.
+
+### RUST-02
+
+- One pair of SliceFS `v2.8.2`: no cache first, then slicecache cold (`profile.sh cold-rust`). No second pair.
+- Both arms use the same wrapper link named `sccache` to `client-time.sh`.
+- The "+26% CPU on 41 small crates" of the requirement came from a generated workspace that no longer exists (.planning/research/ARCHITECTURE.md, section 3.6). So this phase measures SliceFS, as the phase context decides.
+- The CPU of the overhead comes from subtraction only: (total CPU of slicecache cold) − (total CPU of no cache). It is split into the server own CPU, the extra rustc CPU, the client CPU and build other. The extra rustc CPU is the compiler CPU of the cold arm minus the client CPU of the no-cache arm (there, the client CPU is the rustc CPU).
+- The extra rustc CPU is split between the dep-info runs and the file-names runs in proportion to their elapsed sums. This split is an estimate.
+- The server own CPU is split by the `sample` regions.
+
+### Stage rule
+
+- It applies to RUST-02 always, and to COLD-01 and COLD-02 only when the gap remains.
+- The rule rates only what slicecache adds over the reference arm.
+- A stage shows a cause when its added estimated CPU is at least 2% of the CPU of the slicecache row, or when its added elapsed sum divided by the 4 jobs is at least 5% of the wall time of that row.
+- What slicecache adds, for a stage that only the slicecache arm has: its whole value. These stages are the put records (write, sync and put total), the CPU of the ccache storage helper, and in RUST-02 (against no cache) the dep-info run, the file-names run, extern hashing, source hashing, cache write and the server own CPU by `sample` region.
+- What slicecache adds, for a stage that both arms log: slicecache minus the reference arm. In COLD-01 these stages are key, compile, cache write, extract, and the server own CPU by `sample` region.
+- In RUST-02 the `compile` and `key` stages are shown and not rated. The compile runs in both arms (its extra CPU is in the extra rustc CPU), and the key only wraps its parallel stages.
+- A stage with no CPU estimate is rated by the wall limit only.
+- A stage below both limits is reported and not changed.
+- A dep-info run that shows a cause is reported only. Stock sccache does the same run, and the only known fix, a persisted memo, is RUST-03 (deferred).
+- A stage that shows a cause, and that a change in this project can reach, becomes a gap for a gap-closure plan of Phase 15, with its numbers. That plan measures again after its fix.
+
+### RUST-01
+
+- No digest cache is built.
+- The report gives the MEAS-04 numbers: the key waits for the longest of its parallel stages, the dep-info run, so a digest cache gives about zero wall gain. Extern hashing is about 4.8% of the CPU of the warm build.
+- The new cold row is checked one time: if the BLAKE3 samples (`check`) of the `key` region, times the server own CPU, are 2% or more of the cold CPU, the report says "revisit" and the phase gets a gap. The phase builds no cache.
+
+### Lazy check
+
+- Lazy durability is the default, and the rows do not record the mode.
+- The report shows, next to each slicecache row, the median put sync (`profile.stages.all.sync.p50_ms`). Below 1 ms means a lazy put (Phase 12: 0.183 ms lazy against 165.9 ms immediate).
+
+### Build budget of Phase 15
+
+- One release build of slicecache 0.7.0 and one offline build of stock sccache 0.21.0 with symbols. These builds are not timed.
+- One pair smoke run on tiny projects. It is a test of the harness, not a measurement, and its rows stay in the work folder.
+- SQLite ccache cold pairs: 1 to 3, by the stop rule.
+- One SliceFS pair.
+- abseil cold pairs: 1 to 3, by the stop rule.
+- No other build.
+- Each timed build runs behind `measure_gate EXPECT_MIN --no-wait`, with 4 jobs at nice 15, at any load (the arms in turn, the load recorded).
+- No timed build runs from 00:00 to 06:00 local time.
+- Each timed build runs in its own sandbox, never with the owner's slicecache, store, config or port 4226.
+
+## Results: SQLite ccache cold (COLD-02)
+
+Phase 15: not measured yet.
+
+## Results: Rust cold build of SliceFS (RUST-02)
+
+Phase 15: not measured yet.
+
+## Results: Rust input digests (RUST-01)
+
+Phase 15: not measured yet.
+
+## Results: abseil cold pairs (COLD-01)
+
+Phase 15: not measured yet.
