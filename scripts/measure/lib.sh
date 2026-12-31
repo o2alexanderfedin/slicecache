@@ -625,6 +625,9 @@ for n in sorted(pairs):
         elif gc is None or gw is None:
             why = "no cpu or wall"
     line = "pair %d ORDER=%s: G cpu %s, G wall %s" % (n, order, fmt(gc), fmt(gw))
+    h = s.get("helper") if s is not None else None
+    if mode == "cold-ccache" and isinstance(h, dict) and h.get("cpu_partial") is True:
+        line += "; the helper CPU is partial (not in G cpu)"
     if why:
         line += "; not usable: " + why
     else:
@@ -687,7 +690,8 @@ profile_needs_stats() {
 
 # helper_facts LOG SINCE: the facts of the ccache helper log (`<unix seconds> pid <pid>: <text>`)
 # from SINCE (unix seconds) on, also in LOG.1 after a rotation. Prints pid=<pid of the last start
-# line, or empty>, starts=N, exits=N, faults=N, then the first 5 faults as "fault: <text>". A line
+# line, or empty>, starts=N, exits=N, faults=N, last_exited=1 when the pid of the last start line
+# logged an "exit:" line after it (else 0), then the first 5 faults as "fault: <text>". A line
 # whose text does not start with "start:" or "exit:" is a fault. A missing log is not an error.
 helper_facts() {
   local log="${1:-}" since="${2:-0}"
@@ -701,14 +705,35 @@ helper_facts() {
       i = index($0, ": ")
       if (i == 0) next
       text = substr($0, i + 2)
-      if (index(text, "start:") == 1) { starts++; pid = $3; sub(/:$/, "", pid) }
-      else if (index(text, "exit:") == 1) exits++
+      p = $3; sub(/:$/, "", p)
+      if (index(text, "start:") == 1) { starts++; pid = p; lastx = 0 }
+      else if (index(text, "exit:") == 1) { exits++; if (p == pid) lastx = 1 }
       else { faults++; if (faults <= 5) ft[faults] = text }
     }
     END {
-      printf "pid=%s\nstarts=%d\nexits=%d\nfaults=%d\n", pid, starts, exits, faults
+      printf "pid=%s\nstarts=%d\nexits=%d\nfaults=%d\nlast_exited=%d\n", pid, starts, exits, faults, lastx
       for (k = 1; k <= faults && k <= 5; k++) printf "fault: %s\n", ft[k]
     }'
+}
+
+# helper_cpu FACTS [NAME]: the CPU of the ccache helper, from FACTS (the output of helper_facts).
+# Prints cpu_s=<seconds, or empty> and cpu_partial=0|1. It reads the CPU (ps cputime) only when
+# exactly one helper started, that helper logged no exit, it still lives, and its command name
+# holds NAME (default ccache-storage-slicecache; a pid that the OS gave to another process does not
+# count). cpu_partial=1 when a helper ran but its whole CPU cannot be read; cpu_s is then empty.
+helper_cpu() {
+  local facts="${1:?}" name="${2:-ccache-storage-slicecache}" pid starts lastx comm cpu=""
+  pid=$(sed -n 's/^pid=//p' "$facts")
+  starts=$(sed -n 's/^starts=//p' "$facts")
+  lastx=$(sed -n 's/^last_exited=//p' "$facts")
+  if [ "${starts:-0}" = 1 ] && [ "${lastx:-0}" = 0 ] && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    comm=$(ps -o comm= -p "$pid" 2>/dev/null || true)
+    case "$comm" in
+      *"$name"*) cpu=$(cputime_s "$(ps -o cputime= -p "$pid" 2>/dev/null | tr -d ' ')") || cpu="" ;;
+    esac
+  fi
+  printf 'cpu_s=%s\n' "$cpu"
+  if [ "${starts:-0}" -gt 0 ] && [ -z "$cpu" ]; then echo "cpu_partial=1"; else echo "cpu_partial=0"; fi
 }
 
 # cputime_s TEXT: a `ps -o cputime=` value ([[dd-]hh:]mm:ss.ss) in seconds. Empty or bad text

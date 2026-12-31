@@ -540,6 +540,45 @@ check "measure_root refuses a data root in the repo (bash, other folder)" 1 "lie
 zcheck "zsh: measure_root refuses a data root in the repo (other folder)" 1 "lies inside the repo" \
   "cd '$T'; SLICECACHE_MEASURE_ROOT='$REPO_TOP/README.md/x' measure_root"
 
+# --- helper_facts last_exited and helper_cpu (WR-05) ---
+check "helper_facts: the last helper logged its exit" 0 "last_exited=1" helper_facts "$H/one.log" 1000
+check "helper_facts: the last helper logged no exit" 0 "last_exited=0" helper_facts "$H/two.log" 1000
+printf '%s\n' "1000 pid 10: start: a" "1001 pid 11: start: b" "1002 pid 10: exit: idle" >"$H/other-exit.log"
+check "helper_facts: the exit of an older helper is not the last exit" 0 "last_exited=0" \
+  helper_facts "$H/other-exit.log" 1000
+# A live process with a known name: sleep (its pid is killed at the end of the tests). It is
+# started from a command substitution, so it is not a job and its end prints no message.
+SLEEP_PID=$(sleep 300 >/dev/null 2>&1 & echo $!)
+trap 'kill "$SLEEP_PID" 2>/dev/null; rm -rf "${T:?}"' EXIT
+sh -c 'exit 0' &
+DEAD_PID=$!
+wait "$DEAD_PID"
+# facts FILE PID STARTS LAST_EXITED: a helper_facts output.
+facts() { printf 'pid=%s\nstarts=%s\nexits=0\nfaults=0\nlast_exited=%s\n' "$2" "$3" "$4" >"$1"; }
+facts "$H/f-live" "$SLEEP_PID" 1 0
+check "helper_cpu: one helper, alive, its name: reads the CPU" 0 "cpu_partial=0" helper_cpu "$H/f-live" sleep
+N=$((N + 1))
+if grep -qE '^cpu_s=[0-9]' "$OUT"; then echo "ok $N - helper_cpu: one helper, alive: cpu_s is a number"; else
+  echo "not ok $N - helper_cpu: one helper, alive: cpu_s is a number"; sed 's/^/#   /' "$OUT"; FAILED=1; fi
+check "helper_cpu: a pid with another name (pid reuse): no CPU" 0 "cpu_s=" helper_cpu "$H/f-live"
+line "helper_cpu: a pid with another name: empty cpu_s" "cpu_s="
+line "helper_cpu: a pid with another name: partial" "cpu_partial=1"
+facts "$H/f-two" "$SLEEP_PID" 2 0
+check "helper_cpu: two starts: partial" 0 "cpu_partial=1" helper_cpu "$H/f-two" sleep
+line "helper_cpu: two starts: empty cpu_s" "cpu_s="
+facts "$H/f-exited" "$SLEEP_PID" 1 1
+check "helper_cpu: the helper logged its exit: partial" 0 "cpu_partial=1" helper_cpu "$H/f-exited" sleep
+facts "$H/f-dead" "$DEAD_PID" 1 0
+check "helper_cpu: the helper is gone: partial" 0 "cpu_partial=1" helper_cpu "$H/f-dead" sh
+facts "$H/f-none" "" 0 0
+check "helper_cpu: no helper: not partial" 0 "cpu_partial=0" helper_cpu "$H/f-none"
+line "helper_cpu: no helper: empty cpu_s" "cpu_s="
+row "$V/hpart.jsonl" 1 ab slicecache 50 100 true ', "helper": {"cpu_s": null, "cpu_partial": true}'
+row "$V/hpart.jsonl" 1 ab reference 50 100
+check "pair_verdict cold-ccache names a partial helper CPU" 0 "the helper CPU is partial (not in G cpu)" \
+  pair_verdict "$V/hpart.jsonl" cold-ccache
+has "pair_verdict cold-ccache partial helper CPU: the wall decides" "verdict: the gap was noise"
+
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
 # empty variable cannot make the path start at /.

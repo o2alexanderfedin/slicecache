@@ -736,21 +736,17 @@ compiler_id() { # GCC names itself only as "c++ (Ubuntu ...)" in its first line
 ident_key() { printf '%s|%s\n' "$(commit_of 1)" "$(compiler_id)"; }
 
 # helper_row_facts: the facts of the ccache helper for the row of this build, into
-# $T/helper-facts (lib.sh helper_facts, then cpu_s=): its log lines since the build started, and
-# the CPU of the last helper that started (ps cputime), read while it lives. In profile mode the
-# log lines of this build go to RAW/helper.log. The row gets counts and fault texts, no pid and
-# no path.
+# $T/helper-facts (lib.sh helper_facts, then helper_cpu): its log lines since the build started,
+# and the CPU of the helper (ps cputime) when exactly one helper started and it still lives
+# (else cpu_s is empty and cpu_partial=1). In profile mode the log lines of this build go to
+# RAW/helper.log. The row gets counts and fault texts, no pid and no path.
 helper_row_facts() {
-  local hlog since pid cpu=""
+  local hlog since
   hlog=$(find "${XDG_STATE_HOME:-$WORK/state}" "$WORK/ccache-home" -name ccache-storage-slicecache.log \
     2>/dev/null | sed -n 1p || true)
   since=$(cat "$T/build-t0" 2>/dev/null || echo 0)
   helper_facts "$hlog" "$since" >"$T/helper-facts"
-  pid=$(sed -n 's/^pid=//p' "$T/helper-facts")
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-    cpu=$(cputime_s "$(ps -o cputime= -p "$pid" 2>/dev/null | tr -d ' ')") || cpu=""
-  fi
-  printf 'cpu_s=%s\n' "$cpu" >>"$T/helper-facts"
+  helper_cpu "$T/helper-facts" >>"$T/helper-facts"
   if [ "$PROFILE" = 1 ] && [ -n "$RAW" ] && [ -n "$hlog" ]; then
     cat "$hlog.1" "$hlog" 2>/dev/null | awk -v s="$since" '$1 ~ /^[0-9]+$/ && $1 + 0 >= s + 0' \
       >"$RAW/helper.log" || true
@@ -1042,8 +1038,8 @@ elif kv["kind"] == "ccache-helper":
             reasons.append("no peer")
     # The helper of this build (plan 15-03): counts, CPU and fault texts; no pid, no path. The
     # faults are numbers for the report, not a valid rule.
-    h = {"pid_found": False, "cpu_s": None, "starts": 0, "exits": 0, "faults": 0,
-         "fault_texts": []}
+    h = {"pid_found": False, "cpu_s": None, "cpu_partial": False, "starts": 0, "exits": 0,
+         "faults": 0, "fault_texts": []}
     hp = os.path.join(tmp, "helper-facts")
     if os.path.exists(hp):
         for hl in open(hp).read().splitlines():
@@ -1056,6 +1052,8 @@ elif kv["kind"] == "ccache-helper":
                 h["pid_found"] = val != ""
             elif key == "cpu_s":
                 h["cpu_s"] = float(val) if val else None
+            elif key == "cpu_partial":
+                h["cpu_partial"] = val == "1"
             elif key in ("starts", "exits", "faults"):
                 h[key] = int(val)
     r["helper"] = h
