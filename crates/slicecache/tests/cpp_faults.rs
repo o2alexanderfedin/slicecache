@@ -170,10 +170,10 @@ fn a_store_that_slicecache_daemon_has_does_not_stop_a_compile() {
     assert!(!stderr.contains("did not end"), "{stderr}");
 }
 
-/// A server of the store of a sandbox that the test plays: it holds the lock of the store. The
-/// first connection only finds the server, and stays open; the second one sends the stop, which
-/// the server closes with no reply, and the end of the server comes `end_after` that. Later
-/// connections are closed with no reply too.
+/// A server of the store of a sandbox that the test plays: it holds the lock of the store. A stop
+/// comes as two connections: the first only finds the server, and stays open; the second one
+/// sends the stop, which the server closes with no reply. So each odd connection stays open, and
+/// each even one is a stop. The end of the server comes `end_after` the last stop.
 struct FakeServer {
     socket: std::path::PathBuf,
     done: Arc<AtomicBool>,
@@ -191,9 +191,14 @@ struct Times {
 }
 
 impl FakeServer {
+    /// A fake server on the socket of the current release.
     fn start(cache: &CppSandbox, end_after: Duration) -> FakeServer {
+        FakeServer::start_on(cache, cache.server_socket(), end_after)
+    }
+
+    /// A fake server on `socket`, for example the socket name of an older release.
+    fn start_on(cache: &CppSandbox, socket: PathBuf, end_after: Duration) -> FakeServer {
         use std::os::unix::fs::DirBuilderExt;
-        let socket = cache.server_socket();
         for folder in [cache.store(), socket.parent().unwrap().to_owned()] {
             let mut builder = std::fs::DirBuilder::new();
             builder.recursive(true).mode(0o700).create(folder).unwrap();
@@ -207,18 +212,19 @@ impl FakeServer {
             let done = done.clone();
             std::thread::spawn(move || {
                 let (mut connections, mut stop_at, mut lock) = (0, None, Some(lock));
-                let (mut first, mut released, mut kept) = (None, None, None);
+                let (mut first, mut released, mut kept) = (None, None, vec![]);
                 while !done.load(SeqCst) {
                     if let Ok((stream, _)) = listener.accept() {
                         connections += 1;
                         if connections == 1 {
                             first = Some(Instant::now());
+                        }
+                        if connections % 2 == 1 {
                             // The stop run reads the process of the server from this one. A
                             // real server keeps a connection until its request comes; after a
                             // close the kernel no longer gives the process (macOS: ENOTCONN).
-                            kept = Some(stream);
-                        }
-                        if connections == 2 {
+                            kept.push(stream);
+                        } else {
                             stop_at = Some(Instant::now());
                         }
                     }
@@ -294,6 +300,27 @@ fn the_stop_waits_at_most_5_s_for_the_end_of_the_server() {
         "{stderr}"
     );
     assert!(stderr.contains("did not end in 4.5 s"), "{stderr}");
+}
+
+/// After an update, a server of the previous release can still have the store while the
+/// current server runs with no store. `--stop-server` stops both and returns only when each has
+/// ended or the store is free. Before, it waited only for the current server, which ends at once
+/// because it never had the store, and returned while the old server still had it.
+///
+/// The fake old server gives back the store 2 s after the last stop.
+#[test]
+fn the_stop_waits_for_an_old_server_that_still_has_the_store() {
+    let cache = CppSandbox::new();
+    let previous = slicecache::previous_sccache_socket(&cache.store());
+    let old = FakeServer::start_on(&cache, previous, Duration::from_secs(2));
+    cache.start_server();
+    let stopped = cache.sccache(&["--stop-server"]);
+    let returned = Instant::now();
+    let released = old.end().released;
+    let stderr = String::from_utf8_lossy(&stopped.stderr);
+    assert!(stopped.status.success(), "{stderr}");
+    let released = released.expect("the stop returned while the old server had the store");
+    assert!(returned >= released, "{stderr}");
 }
 
 /// The open of the store of a sandbox waits on its pending log, a named pipe, until

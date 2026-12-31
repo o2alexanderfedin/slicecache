@@ -81,8 +81,7 @@ pub fn sccache_main() {
         .with_file_roots(roots.unwrap_or_default());
     let old_server = std::env::var_os(OLD_SERVER).map(PathBuf::from);
     if old_server.is_none() && std::env::args_os().skip(1).eq(["--stop-server"]) {
-        let old = stop_old_servers(start);
-        stop_and_wait_for_the_end(start, old);
+        stop_and_wait_for_the_end(start);
     }
     let socket = usable(old_server.unwrap_or_else(server_socket));
     let shares = config.is_some_and(|config| config.network.is_some());
@@ -212,98 +211,111 @@ fn own_private_dir(folder: &Path) -> Result<(), String> {
     made.map_err(|e| e.to_string())
 }
 
+/// A run of this program that sends a stop to the server `pid`.
+struct StopRun {
+    pid: Pid,
+    run: std::process::Child,
+}
+
+/// Start a run of `program` that sends a stop to the server that listens on `socket`, if one
+/// does there and the socket folder is private: never connect to a socket in a folder that
+/// another user can use (see `usable`). With `quiet`, the run gives no output. It does not
+/// wait for the run.
+fn start_stop(program: &Path, socket: &Path, quiet: bool) -> Option<StopRun> {
+    let private = socket.parent().is_some_and(|f| own_private_dir(f).is_ok());
+    let pid = private.then(|| listener(socket)).flatten()?;
+    let mut stop = std::process::Command::new(program);
+    stop.arg("--stop-server")
+        .env(OLD_SERVER, socket)
+        // A server that starts the stop has these: the run would start a server.
+        .env_remove("SCCACHE_START_SERVER")
+        .env_remove("SCCACHE_STARTUP_NOTIFY");
+    if quiet {
+        use std::process::Stdio;
+        stop.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    }
+    let run = stop.spawn().ok()?;
+    Some(StopRun { pid, run })
+}
+
 /// Servers of older releases listen on other names: up to 0.4.0 the socket had another hash,
 /// and up to generation 2 of the requests it had no generation (see
 /// `config::previous_sccache_socket`). A new client never connects to them. Such a server still
-/// keeps the lock of the store after an update, and then the new server has no cache.
-/// `slicecache setup` stops the server with the new program, so this stops the old ones too,
-/// within the same time limit ([`END_LIMIT`] after `start`). Returns the process of the last
-/// old server that got a stop. Best effort.
-fn stop_old_servers(start: Instant) -> Option<Pid> {
-    let config = config::from_environment().ok()?;
-    let program = std::env::current_exe().ok()?;
-    let current = config::sccache_socket(&config.store);
+/// keeps the lock of the store after an update, and then the new server has no cache. This
+/// starts a quiet stop run for each one that listens, and does not wait for the runs.
+fn start_old_stops(store: &Path, program: &Path) -> Vec<StopRun> {
+    let current = config::sccache_socket(store);
     let old = [
-        config::old_sccache_socket(&config.store),
-        config::previous_sccache_socket(&config.store),
+        config::old_sccache_socket(store),
+        config::previous_sccache_socket(store),
     ];
-    let mut stopped = None;
-    for socket in old.into_iter().filter(|socket| *socket != current) {
-        // Never connect to a socket in a folder that another user can use (see `usable`).
-        let private = socket.parent().is_some_and(|f| own_private_dir(f).is_ok());
-        let Some(pid) = private.then(|| listener(&socket)).flatten() else {
-            continue;
-        };
-        let stop = std::process::Command::new(&program)
-            .arg("--stop-server")
-            .env(OLD_SERVER, &socket)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        if let Ok(mut stop) = stop {
-            wait_for_the_run(&mut stop, start);
-            stopped = Some(pid);
-        }
-    }
-    stopped
+    old.into_iter()
+        .filter(|socket| *socket != current)
+        .filter_map(|socket| start_stop(program, &socket, true))
+        .collect()
 }
 
-/// The exit code of the run `stop` that sends a stop. It waits for the reply of the server,
-/// which a busy server can give late, so it has the time limit of the stop: at [`END_LIMIT`]
-/// after `start` it is killed, and the code is 1.
-fn wait_for_the_run(stop: &mut std::process::Child, start: Instant) -> i32 {
-    loop {
-        match stop.try_wait() {
-            Ok(Some(status)) => return status.code().unwrap_or(1),
-            Ok(None) if start.elapsed() < END_LIMIT => {
-                std::thread::sleep(Duration::from_millis(20));
+/// The exit codes of the stop runs `runs`, in their order. Each run waits for the reply of its
+/// server, which a busy server can give late, so all runs share the time limit of the stop: at
+/// [`END_LIMIT`] after `start` each run that still runs is killed, and its code is 1. The runs
+/// run at the same time, so one slow server does not take the time of the others.
+fn wait_for_the_runs(runs: &mut [StopRun], start: Instant) -> Vec<i32> {
+    let mut codes = vec![None; runs.len()];
+    while codes.iter().any(Option::is_none) {
+        let late = start.elapsed() >= END_LIMIT;
+        for (stop, code) in runs.iter_mut().zip(&mut codes) {
+            if code.is_some() {
+                continue;
             }
-            _ => {
-                let _ = stop.kill();
-                let _ = stop.wait();
-                return 1;
+            match stop.run.try_wait() {
+                Ok(Some(status)) => *code = Some(status.code().unwrap_or(1)),
+                Ok(None) if !late => {}
+                _ => {
+                    let _ = stop.run.kill();
+                    let _ = stop.run.wait();
+                    *code = Some(1);
+                }
             }
         }
+        if codes.iter().any(Option::is_none) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
+    codes.into_iter().map(|code| code.unwrap_or(1)).collect()
 }
 
-/// Stop the server of the store, and return only when it has ended or has given back the store,
-/// at most [`END_LIMIT`] after the start of this run. At its end the server syncs the lazy puts
-/// that wait, for at most [`END_OF_SERVER`], and it keeps the lock of the store until its process
-/// has ended. A server that a build starts before that has no store for this time: its compiles
-/// are misses, and are not stored. A second run of this program sends the stop, so sccache gives
-/// its output and its exit code as before. The wait comes also when that run fails. Returns
-/// without a stop when no server runs: then sccache says so, after a wait for the end of `old`,
-/// an old server that got a stop (see [`stop_old_servers`]).
-fn stop_and_wait_for_the_end(start: Instant, old: Option<Pid>) {
+/// Stop the servers of the store: the server on the current socket and the servers of older
+/// releases (see [`start_old_stops`]). All stop runs start first and share one time limit; then
+/// this returns only when each of these servers has ended or the store is free, at most
+/// [`END_LIMIT`] after the start of this run. At its end a server syncs the lazy puts that wait,
+/// for at most [`END_OF_SERVER`], and it keeps the lock of the store until its process has
+/// ended. A server that a build starts before that has no store for this time: its compiles are
+/// misses, and are not stored. A second run of this program sends the stop to the current
+/// server, so sccache gives its output and its exit code as before. The wait comes also when a
+/// run fails. When no server runs on the current socket, this returns after the wait, and
+/// sccache then says that no server runs.
+fn stop_and_wait_for_the_end(start: Instant) {
     let Ok(config) = config::from_environment() else {
-        return;
-    };
-    let socket = config::sccache_socket(&config.store);
-    // Never connect to a socket in a folder that another user can use (see `usable`).
-    let private = socket.parent().is_some_and(|f| own_private_dir(f).is_ok());
-    let Some(pid) = private.then(|| listener(&socket)).flatten() else {
-        if let Some(old) = old {
-            wait_for_the_end(old, &config.store, start);
-        }
         return;
     };
     let Ok(program) = std::env::current_exe() else {
         return;
     };
-    let stop = std::process::Command::new(program)
-        .arg("--stop-server")
-        .env(OLD_SERVER, &socket)
-        .spawn();
-    let Ok(mut stop) = stop else {
-        return;
-    };
-    let code = wait_for_the_run(&mut stop, start);
+    let mut runs = start_old_stops(&config.store, &program);
+    let socket = config::sccache_socket(&config.store);
+    let current = start_stop(&program, &socket, false);
+    let has_current = current.is_some();
+    runs.extend(current);
+    let codes = wait_for_the_runs(&mut runs, start);
     // Also after a failed run: the server can have the stop and go on to its end when its
     // reply cannot be read, for example the reply of a server of another release.
-    wait_for_the_end(pid, &config.store, start);
-    std::process::exit(code);
+    let pids: Vec<Pid> = runs.iter().map(|stop| stop.pid).collect();
+    wait_for_the_end(&pids, &config.store, start);
+    if has_current {
+        std::process::exit(codes.last().copied().unwrap_or(1));
+    }
 }
 
 /// The process that listens on `socket`. The kernel gives the peer of a connection.
@@ -320,12 +332,16 @@ fn listener(socket: &Path) -> Option<Pid> {
     Pid::from_raw(pid)
 }
 
-/// Wait until the process `pid` has ended or no process has the store, until [`END_LIMIT`]
+/// Wait until each process of `pids` has ended or no process has the store, until [`END_LIMIT`]
 /// after `start`. A server that never had the store ends soon, also when another daemon has
 /// the store.
-fn wait_for_the_end(pid: Pid, store: &Path, start: Instant) {
+fn wait_for_the_end(pids: &[Pid], store: &Path, start: Instant) {
     let mut told = false;
-    while rustix::process::test_kill_process(pid).is_ok() && StoreFolder::in_use(store) {
+    while pids
+        .iter()
+        .any(|pid| rustix::process::test_kill_process(*pid).is_ok())
+        && StoreFolder::in_use(store)
+    {
         let waited = start.elapsed();
         if waited >= END_LIMIT {
             eprintln!(
