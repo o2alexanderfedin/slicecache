@@ -8,8 +8,9 @@ use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -200,6 +201,18 @@ pub trait BlobWriter: Send {
     /// this is [`Error::Damaged`], and nothing of them is stored.
     fn push_chunk(&mut self, id: &ChunkId, bytes: &[u8]) -> Result<()>;
 
+    /// The length of the chunk `id` when this store has a good copy of it. It reads the chunk
+    /// through the opening of this writer, and the read checks the hash. `None` when the chunk
+    /// is missing or damaged here: then fetch it and use [`push_chunk`](Self::push_chunk).
+    fn local_len(&mut self, id: &ChunkId) -> Result<Option<u64>>;
+
+    /// Append the chunk `id` of `len` bytes that [`local_len`](Self::local_len) found, or that
+    /// this writer took before. It is not hashed or written again. The bytes written before it
+    /// are cut first, as for [`push_chunk`](Self::push_chunk). When the store lost the chunk
+    /// since then (a collection), this is [`Error::Unavailable`], nothing is appended, and the
+    /// writer must be dropped.
+    fn push_known(&mut self, id: &ChunkId, len: u64) -> Result<()>;
+
     fn finish(self: Box<Self>) -> Result<Blob>;
 }
 
@@ -236,6 +249,14 @@ pub trait ActionCache: Send + Sync {
     fn by_last_use(&self) -> Result<Vec<(EntryKey, Entry)>>;
 
     fn totals(&self) -> Result<Totals>;
+
+    /// Note in one durable commit that a collection of the store begins (`true`) or came to its
+    /// end (`false`). The note stays across a restart.
+    fn note_collection(&self, begins: bool) -> Result<()>;
+
+    /// True when the last note is that a collection began. Then it did not come to its end, and
+    /// the entries that it removed can still have their data on the disk. False with no note.
+    fn collection_did_not_end(&self) -> Result<bool>;
 }
 
 /// What an index holds now.
@@ -256,6 +277,13 @@ pub trait EvictionPolicy: Send + Sync {
     /// The same limit when the disk does not have to keep free space. It counts when the free
     /// space of the disk cannot be trusted.
     fn size_limit(&self, used: u64, volume: &Volume) -> u64;
+
+    /// The same limit when only the free space of the disk counts, and not the size. The copies
+    /// of a collection of a cache that is well over its size limit can use the space up to it.
+    /// By default the limit itself, so such copies get no more space.
+    fn disk_limit(&self, used: u64, volume: &Volume) -> u64 {
+        self.limit(used, volume)
+    }
 
     /// How many entries must go, so that the cache is well below `limit`. `lens` has the length of each entry, the least recently used
     /// first, and they go in this order. Entries share chunks, so nobody knows how much disk
@@ -391,8 +419,16 @@ pub struct Offer {
 /// Talks to the peers. A call can take for ever, so the caller has the deadline.
 #[async_trait]
 pub trait Transport: Send + Sync {
-    /// The peers that can be asked now. Each one has shown that it is in our group.
+    /// The peers with an open connection now. Each one has shown that it is in our group. The
+    /// stats count them as connected.
     fn connected(&self) -> Vec<PeerId>;
+
+    /// The peers that a get can ask: the connected ones, and the members whose connection
+    /// closed, which the transport dials again on the next ask. The default is
+    /// [`connected`](Self::connected).
+    fn askable(&self) -> Vec<PeerId> {
+        self.connected()
+    }
 
     /// `None` when the peer does not have the entry.
     async fn find(&self, peer: &PeerId, key: &EntryKey) -> Result<Option<Offer>>;
@@ -442,7 +478,8 @@ pub struct Stats {
     /// Since the start: puts that were acknowledged.
     pub puts: u64,
     /// Since the start: puts that a fault stopped, gets that a fault made a miss, failed
-    /// maintenance runs, and failed reads and writes of the pending log.
+    /// maintenance runs, failed reads and writes of the pending log, and failed background
+    /// commits of copies from peers.
     pub errors: u64,
     /// Since the start: entries that were removed to keep the size limit.
     pub evicted: u64,
@@ -458,7 +495,8 @@ pub struct Stats {
     pub bytes_sent: u64,
     /// Since the start: chunks of peers that were not what they should be.
     pub bad_chunks: u64,
-    /// Now: the peers that can be asked.
+    /// Now: the peers with an open connection. A member whose connection closed is not counted,
+    /// though the next ask dials it again.
     pub peers: u64,
     /// The time since the start.
     pub uptime_seconds: u64,
@@ -476,6 +514,128 @@ pub struct Stats {
     /// Now: acknowledged puts that wait for their sync.
     #[serde(default)]
     pub pending_puts: u64,
+    /// Since the start: C/C++ direct entries that the store took (sccache server only).
+    #[serde(default)]
+    pub direct_puts: u64,
+    /// Since the start: C/C++ direct entries that were never stored, because their result was
+    /// not stored, the writer had too many, the entry was longer than a get reads, or it did
+    /// not have exactly one result (sccache server only).
+    #[serde(default)]
+    pub direct_dropped: u64,
+    /// Since the start: removals of a wrong direct entry (verify mode) that the store did not
+    /// take (sccache server only). The server answers a get of such a key with no entry until
+    /// a new entry of the key is stored; after a restart the wrong entry can be found again.
+    #[serde(default)]
+    pub direct_remove_failed: u64,
+    /// Since the start: C/C++ compiles whose direct entry gave the result (sccache server
+    /// only). Each compile with direct mode on counts in one of `direct_hits` and the four
+    /// `direct_misses_*`; with verify mode on, a found entry counts in `verify_checks` instead
+    /// of `direct_hits`.
+    #[serde(default)]
+    pub direct_hits: u64,
+    /// Since the start: C/C++ compiles that found no direct entry, or one that cannot be read.
+    #[serde(default)]
+    pub direct_misses_no_entry: u64,
+    /// Since the start: C/C++ compiles whose direct entry names an include that changed.
+    #[serde(default)]
+    pub direct_misses_changed: u64,
+    /// Since the start: C/C++ compiles that a rule kept from direct mode before the lookup
+    /// (a flag, a time macro, ...); see `direct_not_allowed`.
+    #[serde(default)]
+    pub direct_misses_not_allowed: u64,
+    /// Since the start: C/C++ compiles whose direct get had a fault (a miss, never a failed
+    /// build).
+    #[serde(default)]
+    pub direct_misses_fault: u64,
+    /// Since the start: the refusals of direct mode per rule, before the lookup and after the
+    /// preprocessor (when a rule kept a compile from writing its direct entry).
+    #[serde(default)]
+    pub direct_not_allowed: BTreeMap<String, u64>,
+    /// Since the start: C/C++ compiles whose found direct entry verify mode checked against
+    /// the preprocessor (sccache server only). Such a compile is not a direct hit.
+    #[serde(default)]
+    pub verify_checks: u64,
+    /// Since the start: the verify checks whose direct entry gave another result than the
+    /// preprocessor, with no input changed during the compile (a real key difference); each
+    /// such entry was removed, and the compile used the preprocessor's.
+    #[serde(default)]
+    pub verify_mismatches: u64,
+    /// Since the start: the verify checks that gave no answer: the preprocessor failed (an
+    /// exit code, a signal, or it did not start), or an input changed during the compile.
+    #[serde(default)]
+    pub verify_failed: u64,
+    /// Since the start: asks of a peer (a find, or a batch of chunks) with no answer within the
+    /// deadline of that peer.
+    #[serde(default)]
+    pub peer_timeouts: u64,
+    /// Since the start: other faults of peers: an error answer, wrong chunks, a wrong number of
+    /// chunks, or a copy that its get dropped while it waited for chunks of the peer. A get
+    /// that ends while its copy does local work is no fault. An entry that the peer has just
+    /// removed is no fault.
+    #[serde(default)]
+    pub peer_faults: u64,
+    /// Since the start: peers that a get did not ask, because they failed too often.
+    #[serde(default)]
+    pub peers_skipped: u64,
+    /// Since the start: copies that went on with another peer after a peer fault.
+    #[serde(default)]
+    pub peer_switches: u64,
+}
+
+/// The counts of peer faults: see the `peer_*` fields of [`Stats`]. A clone counts in the same
+/// place.
+///
+/// The composition root makes one handle for each process and gives it to the engine, which
+/// adds to it. `slicecache stats` reads it through the stats of the engine, and the sccache
+/// server reads it through its storage. It is here, not in the core, because the sccache front
+/// end knows only this crate.
+#[derive(Clone, Debug, Default)]
+pub struct PeerCounters(Arc<PeerCounts>);
+
+#[derive(Debug, Default)]
+struct PeerCounts {
+    timeouts: AtomicU64,
+    faults: AtomicU64,
+    skipped: AtomicU64,
+    switches: AtomicU64,
+}
+
+impl PeerCounters {
+    /// A peer did not answer within its deadline.
+    pub fn add_timeout(&self) {
+        self.0.timeouts.fetch_add(1, Relaxed);
+    }
+
+    /// A peer had another fault: see [`Stats::peer_faults`].
+    pub fn add_fault(&self) {
+        self.0.faults.fetch_add(1, Relaxed);
+    }
+
+    /// A get did not ask a peer, because it failed too often.
+    pub fn add_skipped(&self) {
+        self.0.skipped.fetch_add(1, Relaxed);
+    }
+
+    /// A copy went on with another peer after a peer fault.
+    pub fn add_switch(&self) {
+        self.0.switches.fetch_add(1, Relaxed);
+    }
+
+    pub fn timeouts(&self) -> u64 {
+        self.0.timeouts.load(Relaxed)
+    }
+
+    pub fn faults(&self) -> u64 {
+        self.0.faults.load(Relaxed)
+    }
+
+    pub fn skipped(&self) -> u64 {
+        self.0.skipped.load(Relaxed)
+    }
+
+    pub fn switches(&self) -> u64 {
+        self.0.switches.load(Relaxed)
+    }
 }
 
 /// The cache as a front end sees it.

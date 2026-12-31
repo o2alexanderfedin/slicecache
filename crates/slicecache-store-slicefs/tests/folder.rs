@@ -56,6 +56,22 @@ fn a_new_folder_gets_a_header() {
 }
 
 #[test]
+fn a_folder_is_in_use_while_it_is_open() {
+    let sandbox = Sandbox::new();
+    assert!(!StoreFolder::in_use(&sandbox.store()), "no folder yet");
+    let folder = StoreFolder::open(&sandbox.store()).unwrap();
+    assert!(StoreFolder::in_use(&sandbox.store()));
+    assert!(
+        StoreFolder::in_use(&sandbox.store()),
+        "the check keeps no lock"
+    );
+    drop(folder);
+    assert!(!StoreFolder::in_use(&sandbox.store()));
+    // The check gave the lock back.
+    drop(StoreFolder::open(&sandbox.store()).unwrap());
+}
+
+#[test]
 fn another_format_is_refused_and_the_folder_is_not_changed() {
     // The second one has a field that this build does not know.
     for rest in [

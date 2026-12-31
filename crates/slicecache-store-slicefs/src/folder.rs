@@ -88,6 +88,24 @@ impl StoreFolder {
         self.path.join("peer.key")
     }
 
+    /// True when a process has the store folder `path`: it holds the lock until it ends. False
+    /// also when the lock file cannot be read.
+    pub fn in_use(path: &Path) -> bool {
+        let Ok(file) = File::open(path.join(LOCK)) else {
+            return false;
+        };
+        match file.try_lock() {
+            // Give it back at once: a process that another thread starts now could keep a
+            // copy of the open file, and with it the lock, until its exec.
+            Ok(()) => {
+                let _ = file.unlock();
+                false
+            }
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Error(_)) => false,
+        }
+    }
+
     /// The socket of the daemon on the store folder `path`. A client calls it too, so it
     /// needs no open folder.
     pub fn default_socket(path: &Path) -> PathBuf {

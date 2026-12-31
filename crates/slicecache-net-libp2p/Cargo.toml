@@ -11,6 +11,7 @@ blake3         = "1"
 bytes          = "1"
 futures-util   = "0.3"
 libp2p         = { version = "0.57", features = ["ed25519", "macros", "mdns", "noise", "quic", "request-response", "tcp", "tokio", "yamux"] }
+libp2p-ping    = "0.48"
 slicecache-api = { path = "../slicecache-api" }
 tokio          = { version = "1", features = ["net", "rt", "sync"] }
 tracing        = { version = "0.1", default-features = false, features = ["std"] }

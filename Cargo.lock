@@ -2025,6 +2025,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "libp2p-ping"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f4d4bdcf67cf2c71d092b9ffe851d1769e69b97091f37cffd1e596f3763ee9d"
+dependencies = [
+ "futures",
+ "futures-timer",
+ "libp2p-core",
+ "libp2p-identity",
+ "libp2p-swarm",
+ "rand 0.10.5",
+ "tracing",
+ "web-time",
+]
+
+[[package]]
 name = "libp2p-quic"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3352,7 +3368,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slicecache"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3455,6 +3471,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "libp2p",
+ "libp2p-ping",
  "slicecache-api",
  "slicecache-core",
  "tempfile",
@@ -3474,7 +3491,9 @@ dependencies = [
  "sccache",
  "slicecache-api",
  "slicecache-core",
+ "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -2,20 +2,20 @@
 gsd_state_version: "1.0"
 milestone: v1.2
 milestone_name: Speed
-current_phase: 13
-current_phase_name: Local Direct Mode
+current_phase: 15
+current_phase_name: Rust and Cold Build
 status: planning
-stopped_at: Phase 12 complete, ready to plan Phase 13
-last_updated: "2026-12-28T23:23:00.773Z"
-last_activity: 2026-12-28
-last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: 2b32620372f61402ea7a6f5612a2e98fd638e358
+stopped_at: Phase 14 complete, ready to plan Phase 15
+last_updated: "2026-12-31T02:57:28.361Z"
+last_activity: 2026-12-30
+last_activity_desc: Phase 14 complete, transitioned to Phase 15
+state_head: 69cd9e88b04d6f3a8357ddf233ce7545e63b6c28
 progress:
   total_phases: 7
-  completed_phases: 2
-  total_plans: 14
-  completed_plans: 14
-  percent: 29
+  completed_phases: 4
+  total_plans: 33
+  completed_plans: 33
+  percent: 57
 ---
 
 # Project State
@@ -29,17 +29,17 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 
 ## Current Position
 
-Phase: 13 of 17 (Local Direct Mode)
+Phase: 15 of 17 (Rust and Cold Build)
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-28 — Phase 12 complete, transitioned to Phase 13
+Last activity: 2026-12-30 — Phase 14 complete, transitioned to Phase 15
 
-Progress: [███░░░░░░░] 29%
+Progress: [██████░░░░] 57%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 44
+- Total plans completed: 63
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -58,6 +58,8 @@ Progress: [███░░░░░░░] 29%
 | 9 | 6 | - | - |
 | 11 | 7 | - | - |
 | 12 | 7 | - | - |
+| 13 | 11 | - | - |
+| 14 | 8 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -89,6 +91,17 @@ Progress: [███░░░░░░░] 29%
 | Phase 10 P03 | 45min | 3 tasks | 6 files |
 | Phase 08 P03 | 73min | 4 tasks | 8 files |
 | Phase 09 P06 | 50min | 3 tasks | 6 files |
+| Phase 13 P01 | 38min | 2 tasks | 20 files |
+| Phase 13 P03 | 30min | 2 tasks | 2 files |
+| Phase 13 P02 | 75min | 3 tasks | 12 files |
+| Phase 13 P04 | 60min | 2 tasks | 6 files |
+| Phase 13 P05 | 45min | 2 tasks | 12 files |
+| Phase 13 P06 | 75 min | 2 tasks | 20 files |
+| Phase 13 P07 | about 70 min | 2 tasks | 7 files |
+| Phase 13 P11 | 45 min | 2 tasks | 12 files |
+| Phase 13 P08 | 3h | 2 tasks | 10 files |
+| Phase 13 P09 | 6h | 2 tasks | 14 files |
+| Phase 13 P10 | 65min | 3 tasks | 22 files |
 
 ## Accumulated Context
 
@@ -151,6 +164,38 @@ From v1.0:
 - [Phase 08]: clang2rust on Linux (D-28) not measured, by the time rule of the 08-03 run; Linux stays abseil only
 - [Phase 09]: 09-06: the ccache arm follows docs/cpp.md (base_dir plus -ffile-prefix-map, hash_dir at its default), not CCACHE_NOHASHDIR
 - [Phase 09]: 09-06: ccache-cold/-warm/-folder run ccache with slicecache storage; the stock ccache single steps are ccache-ref-cold/-warm/-folder
+- [Phase 13]: direct_mode is a no-flag setting read by the sccache server at start; it is in SERVER_SETTINGS
+- [Phase 13]: Direct counters live in slicecache-sccache and reach slicecache stats through the Counted wrapper
+- [Phase 13]: A direct entry waits in a bounded pending map (1024) until its result is stored or found; one ordered writer stores it
+- [Phase 13]: 13-03: LocalDirect at the composition root keeps sccache-direct local (no peer candidates, no offer); the engine owns it, it keeps a Weak of the engine
+- [Phase 13]: 13-02: the -MQ target of a restored .d is quoted as Clang and GCC quote it, not as ccache escapes it, so a hit writes the bytes the compiler writes on a miss
+- [Phase 13]: 13-02: the implicit .d (-MD without -MF) is an output for GCC and Clang only
+- [Phase 13]: 13-02: an output fault on a direct hit is a miss; a missing object stays a DecompressionFailure, and nothing is written before every object is known
+- [Phase 13]: 13-04: dependency flags in the direct key come from the command line the compiler gets; -MD and -MD -MT x.o share a key
+- [Phase 13]: 13-04: the working folder enters the direct key through strip_basedirs_from_arg, so clones and out-of-tree build folders keep one key
+- [Phase 13]: 13-04: PreprocessorCacheEntry::read refuses a result key that is not 64 lowercase hex digits; any read error is a miss
+- [Phase 13]: 13-05: the file digest memo is an owned FileDigests (bound MAX_FILE_DIGESTS, injected FileClock) made in sccache_main::storage and read by the fork through PreprocessorCacheStorage::file_digests; the clock is read before the file
+- [Phase 13]: 13-06: DirectOutcome has EntryRefused(rule) for a refusal after the preprocessor; NotAllowed(rule) is only the refusal before the lookup
+- [Phase 13]: 13-06: a compile refused before the lookup preprocesses as with direct mode off (-P), so its result key equals the direct-off key
+- [Phase 13]: 13-06: direct mode is for GCC and Clang and the languages C, C++, ObjC, ObjC++, assembler-with-cpp only; the allow list is a sorted const table where the longest match wins
+- [Phase 13]: 13-07: one scan of the whole text of each file (source and includes, system headers too) refuses direct mode for a time macro, #embed/__has_embed on a directive line, or a non-literal __has_include; the scan is kept with each remembered digest
+- [Phase 13]: 13-07: the date and timestamp digest adjustment is gone; all three time macros refuse (only ignore_time_macros, never set by slicecache, turns the time rule off)
+- [Phase 13]: 13-07: __has_include or __has_embed in an argument refuses direct mode; ccache's .incbin rule and a quote-or-backslash .include rule run on the preprocessed text
+- [Phase 13]: 13-11: BuiltinFolders keeps the -iquote block apart from the angle block; the list holds the user folders that exist, so 13-08 takes user folders from the arguments
+- [Phase 13]: 13-11: the -E -v probe gets the preprocessor, common and arch arguments through without_output_files, so it cannot overwrite a .d or diagnostics file
+- [Phase 13]: 13-11: a failed -E -v run gives None and is not kept in SearchListMemo; the caller writes no direct entry
+- [Phase 13]: 13-11: SccacheStorage::new takes FileDigests and SearchListMemo together as DirectMemos
+- [Phase 13]: 13-08: the shadow check takes splits from line markers and from the literal includes of each file, because an include that a guard skips leaves no marker
+- [Phase 13]: 13-08: the fallback split matches the normalized and the resolved (canonicalize) folder, because the client's working folder is /private/tmp where -I says /tmp
+- [Phase 13]: 13-08: an include outside every basedir that a marker spells relative pins its result to its tree (fixes the 13-04 item)
+- [Phase 13]: 13-08: FORMAT_VERSION 4; absent candidates per include, folders stored relative to the working folder, the tree root, or absolute
+- [Phase 13]: 13-09: a literal __has_include probe records its folders and answers and is rechecked on every hit (system headers too, FORMAT_VERSION 5)
+- [Phase 13]: 13-09: an angle probe in a #define body is recorded only when no identifier of its name can be a macro (parameters, #define names, -D/-U names, -dM predefined macros); quoted, include_next, alias and pasted probe names are rule probe
+- [Phase 13]: 13-09: computed includes are read from -dI lines; their digest goes into the result key
+- [Phase 13]: 13-09: a header build (PCH) preprocesses with -dD so a macro edit changes the key (bug also in 0.6.0, GCC PCH normal mode)
+- [Phase 13]: Verify mode checks every found direct entry (D-02): the compile uses the key of the preprocessor output; verify_direct reaches the fork only with direct_mode on
+- [Phase 13]: A verify mismatch removes the direct entry with a one-byte tombstone on the ordered writer (the store has no delete), before the new entry; a remove also drops pending entries of its key
+- [Phase 13]: A failed preprocessor for a found entry counts as a verify mismatch; DirectCacheType::Verified { mismatch } is neither a direct hit nor a direct miss in sccache --show-stats
 
 ### Pending Todos
 
@@ -185,8 +230,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25
-Stopped at: Phase 12 complete, ready to plan Phase 13
+Last session: 2026-12-29T14:28:31.474Z
+Stopped at: Phase 14 complete, ready to plan Phase 15
 Resume file: None
 
 ### Quick Tasks Completed

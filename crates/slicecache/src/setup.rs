@@ -620,14 +620,28 @@ fn run_for(mut c: Command, limit: Duration, output: bool) -> Option<(ExitStatus,
     Some((status, out))
 }
 
-/// It fails when no server runs, and then there is nothing to do.
+/// It fails when no server runs, and then there is nothing to do. The output of sccache is not
+/// shown, but the lines of slicecache are, when they come: the stop can wait some seconds for
+/// the end of the old server, and it says so.
 fn stop_server(sccache: &Path) {
-    let _ = Command::new(sccache)
+    let child = Command::new(sccache)
         .arg("--stop-server")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .stderr(Stdio::piped())
+        .spawn();
+    let Ok(mut child) = child else {
+        return;
+    };
+    if let Some(stderr) = child.stderr.take() {
+        let lines = std::io::BufRead::lines(std::io::BufReader::new(stderr));
+        for line in lines.map_while(Result::ok) {
+            if line.starts_with("slicecache: ") {
+                eprintln!("{line}");
+            }
+        }
+    }
+    let _ = child.wait();
 }
 
 struct NewKey {

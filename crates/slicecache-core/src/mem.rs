@@ -38,6 +38,8 @@ struct Shared {
     state: Mutex<StoreState>,
     syncs: Gate,
     reads: Gate,
+    chunk_reads: Gate,
+    local_lens: Gate,
     collections: Gate,
 }
 
@@ -50,17 +52,28 @@ struct StoreState {
     accepted_bytes: u64,
     read_bytes: u64,
     fail_next_sync: bool,
+    reopen_at_next_open: bool,
     fail_reads: usize,
     maintain_every: Option<Duration>,
     maintains: usize,
     fail_next_maintain: bool,
     collects: usize,
+    /// The space that each collection got for its copies, in their order.
+    rooms: Vec<u64>,
     /// The size of the disk, and what other programs use of it.
     disk: Option<(u64, u64)>,
     /// Deleted data keeps its disk space. It has the most that was in use.
     held_space: Option<u64>,
+    /// Each chunk takes this part of its length on the disk. 0 is 1.
+    shared: u64,
     fail_next_collect: bool,
     next_root: Option<Root>,
+    chunk_reads: u64,
+    hashes: u64,
+    links: u64,
+    /// The chunks that writers took with `push_chunk`. As in SliceFS, they stay in the store
+    /// when their writer is dropped, until the store opens again. They have no disk space here.
+    loose: HashMap<ChunkId, Chunk>,
 }
 
 struct MemBlob {
@@ -89,6 +102,13 @@ impl MemStore {
         let mut state = self.state();
         state.epoch += 1;
         state.blobs.retain(|_, blob| blob.durable);
+        state.loose.clear();
+    }
+
+    /// For tests: the next [`ChunkStore::open`] first opens the store again, as
+    /// [`reopen`](Self::reopen) does (a new epoch; blobs that are not durable are gone).
+    pub fn reopen_at_next_open(&self) {
+        self.state().reopen_at_next_open = true;
     }
 
     pub fn lose_chunk(&self, root: &Root, i: usize) {
@@ -140,6 +160,36 @@ impl MemStore {
         self.0.reads.started(n).await;
     }
 
+    /// For tests: each [`ChunkStore::read_chunk`] waits at its start until
+    /// [`release_chunk_reads`](Self::release_chunk_reads).
+    pub fn hold_chunk_reads(&self) {
+        self.0.chunk_reads.hold();
+    }
+
+    pub fn release_chunk_reads(&self) {
+        self.0.chunk_reads.release();
+    }
+
+    /// Wait until `n` calls of [`ChunkStore::read_chunk`] have started since the store was made.
+    pub async fn chunk_read_started(&self, n: usize) {
+        self.0.chunk_reads.started(n).await;
+    }
+
+    /// For tests: each [`BlobWriter::local_len`] waits at its start until
+    /// [`release_local_lens`](Self::release_local_lens).
+    pub fn hold_local_lens(&self) {
+        self.0.local_lens.hold();
+    }
+
+    pub fn release_local_lens(&self) {
+        self.0.local_lens.release();
+    }
+
+    /// Wait until `n` calls of [`BlobWriter::local_len`] have started since the store was made.
+    pub async fn local_len_started(&self, n: usize) {
+        self.0.local_lens.started(n).await;
+    }
+
     /// The number of syncs that have started.
     pub fn syncs(&self) -> usize {
         *self.0.syncs.started.borrow()
@@ -167,6 +217,12 @@ impl MemStore {
     /// The store is on a disk of this size, and other programs use `others` of it.
     pub fn set_disk(&self, total: u64, others: u64) {
         self.state().disk = Some((total, others));
+    }
+
+    /// From now on each chunk takes 1/`times` of its length on the disk, as if `times` entries
+    /// had it.
+    pub fn share_chunks(&self, times: u64) {
+        self.state().shared = times;
     }
 
     /// From now on a delete does not make the disk more free.
@@ -203,9 +259,37 @@ impl MemStore {
         self.state().collects
     }
 
+    /// The space that each collection got for its copies, the first one first.
+    pub fn rooms(&self) -> Vec<u64> {
+        self.state().rooms.clone()
+    }
+
     /// The number of `maintain` calls.
     pub fn maintains(&self) -> usize {
         self.state().maintains
+    }
+
+    /// For tests: the reads of single chunks that found a good one (`read_chunk` and
+    /// `BlobWriter::local_len`).
+    pub fn chunk_reads(&self) -> u64 {
+        self.state().chunk_reads
+    }
+
+    /// For tests: the hashes of chunks of other stores (`BlobWriter::push_chunk`).
+    pub fn hashes(&self) -> u64 {
+        self.state().hashes
+    }
+
+    /// For tests: the chunks that were linked by id (`BlobWriter::push_known`).
+    pub fn links(&self) -> u64 {
+        self.state().links
+    }
+
+    /// The first good chunk with this id in any blob, or a chunk that a writer took.
+    fn good_chunk(state: &StoreState, id: &ChunkId) -> Option<Chunk> {
+        let mut chunks = state.blobs.values().flat_map(|blob| &blob.chunks);
+        let found = chunks.find(|chunk| chunk.fault.is_none() && chunk.id == *id);
+        found.or_else(|| state.loose.get(id)).cloned()
     }
 
     pub fn chunk_lens(&self, root: &Root) -> Vec<usize> {
@@ -251,7 +335,14 @@ impl ChunkStore for MemStore {
     }
 
     fn open(&self, root: &Root) -> Result<Box<dyn BlobReader>> {
-        let len = self.state().blobs.get(root).ok_or(Error::Missing)?.len;
+        let mut state = self.state();
+        if std::mem::take(&mut state.reopen_at_next_open) {
+            state.epoch += 1;
+            state.blobs.retain(|_, blob| blob.durable);
+            state.loose.clear();
+        }
+        let len = state.blobs.get(root).ok_or(Error::Missing)?.len;
+        drop(state);
         Ok(Box::new(Reader {
             store: self.clone(),
             root: *root,
@@ -266,17 +357,19 @@ impl ChunkStore for MemStore {
     }
 
     fn read_chunk(&self, id: &ChunkId) -> Result<Bytes> {
-        let state = self.state();
-        let mut chunks = state.blobs.values().flat_map(|blob| &blob.chunks);
-        let same = |chunk: &&Chunk| chunk.fault.is_none() && chunk.id == *id;
-        Ok(chunks.find(same).ok_or(Error::Missing)?.bytes.clone())
+        self.0.chunk_reads.pass();
+        let mut state = self.state();
+        let chunk = MemStore::good_chunk(&state, id).ok_or(Error::Missing)?;
+        state.chunk_reads += 1;
+        Ok(chunk.bytes)
     }
 
-    /// The sum of the lengths of all chunks.
+    /// The sum of the lengths of all chunks, or a part: see [`share_chunks`](Self::share_chunks).
     fn disk_bytes(&self) -> Result<u64> {
         let state = self.state();
         let chunks = state.blobs.values().flat_map(|blob| &blob.chunks);
-        Ok(chunks.map(|chunk| chunk.bytes.len() as u64).sum())
+        let bytes: u64 = chunks.map(|chunk| chunk.bytes.len() as u64).sum();
+        Ok(bytes / state.shared.max(1))
     }
 
     fn volume(&self) -> Result<Volume> {
@@ -329,8 +422,9 @@ struct MemCollection {
 }
 
 impl Collection for MemCollection {
-    fn run(self: Box<Self>, live: &[Root], _: u64, stop: &Arc<AtomicBool>) -> Result<Vec<Root>> {
+    fn run(self: Box<Self>, live: &[Root], room: u64, stop: &Arc<AtomicBool>) -> Result<Vec<Root>> {
         let mut state = self.store.state();
+        state.rooms.push(room);
         if std::mem::take(&mut state.fail_next_collect) || stop.load(SeqCst) {
             return Err(Error::Unavailable("the collection stopped".into()));
         }
@@ -383,17 +477,54 @@ impl BlobWriter for Writer {
     }
 
     fn push_chunk(&mut self, id: &ChunkId, bytes: &[u8]) -> Result<()> {
+        self.store.state().hashes += 1;
         if bytes.is_empty() || chunk_id(bytes) != *id {
             return Err(Error::Damaged("a chunk with another hash".into()));
         }
         self.cut(true);
-        let bytes = Bytes::copy_from_slice(bytes);
-        self.store.state().accepted_bytes += bytes.len() as u64;
-        self.chunks.push(Chunk {
+        let chunk = Chunk {
             id: *id,
-            bytes,
+            bytes: Bytes::copy_from_slice(bytes),
             fault: None,
-        });
+        };
+        let mut state = self.store.state();
+        state.accepted_bytes += chunk.bytes.len() as u64;
+        if state.epoch == self.epoch {
+            state.loose.insert(*id, chunk.clone());
+        }
+        drop(state);
+        self.chunks.push(chunk);
+        Ok(())
+    }
+
+    /// A read in memory checks no hash: a chunk with a fault is not found.
+    fn local_len(&mut self, id: &ChunkId) -> Result<Option<u64>> {
+        self.store.0.local_lens.pass();
+        let mut state = self.store.state();
+        let Some(chunk) = MemStore::good_chunk(&state, id) else {
+            return Ok(None);
+        };
+        state.chunk_reads += 1;
+        Ok(Some(chunk.bytes.len() as u64))
+    }
+
+    /// A new epoch since the begin stands for a collection: the chunk may be gone.
+    fn push_known(&mut self, id: &ChunkId, len: u64) -> Result<()> {
+        let gone = || Error::Unavailable("a chunk went away during the copy".into());
+        self.cut(true);
+        let own = self.chunks.iter().find(|chunk| chunk.id == *id).cloned();
+        let chunk = {
+            let mut state = self.store.state();
+            if state.epoch != self.epoch {
+                return Err(gone());
+            }
+            let chunk = own.or_else(|| MemStore::good_chunk(&state, id));
+            let chunk = chunk.filter(|chunk| chunk.bytes.len() as u64 == len);
+            let chunk = chunk.ok_or_else(gone)?;
+            state.links += 1;
+            chunk
+        };
+        self.chunks.push(chunk);
         Ok(())
     }
 
@@ -506,6 +637,8 @@ struct IndexState {
     commits: usize,
     fail_next_commit: bool,
     fail_next_get: bool,
+    /// The note of [`ActionCache::note_collection`].
+    collection_did_not_end: bool,
 }
 
 impl MemIndex {
@@ -609,6 +742,15 @@ impl ActionCache for MemIndex {
             disk_bytes: 0,
         })
     }
+
+    fn note_collection(&self, begins: bool) -> Result<()> {
+        self.state().collection_did_not_end = begins;
+        Ok(())
+    }
+
+    fn collection_did_not_end(&self) -> Result<bool> {
+        Ok(self.state().collection_did_not_end)
+    }
 }
 
 /// [`Timings`] that keeps each record in memory.
@@ -694,6 +836,10 @@ struct TransportState {
     peers: Vec<(PeerId, Arc<dyn PeerService>)>,
     finds: usize,
     fetched: Vec<ChunkId>,
+    /// The `find` calls to each peer.
+    finds_by: HashMap<PeerId, usize>,
+    /// The chunks that came from each peer.
+    fetched_by: HashMap<PeerId, Vec<ChunkId>>,
     received: u64,
 }
 
@@ -719,6 +865,17 @@ impl MemTransport {
         self.state().fetched.clone()
     }
 
+    /// The number of `find` calls to `peer`.
+    pub fn finds_of(&self, peer: &PeerId) -> usize {
+        self.state().finds_by.get(peer).copied().unwrap_or(0)
+    }
+
+    /// The chunks that came from `peer`.
+    pub fn fetched_of(&self, peer: &PeerId) -> Vec<ChunkId> {
+        let state = self.state();
+        state.fetched_by.get(peer).cloned().unwrap_or_default()
+    }
+
     fn peer(&self, peer: &PeerId) -> Result<Arc<dyn PeerService>> {
         let state = self.state();
         let found = state.peers.iter().find(|(id, _)| id == peer);
@@ -738,14 +895,21 @@ impl Transport for MemTransport {
     }
 
     async fn find(&self, peer: &PeerId, key: &EntryKey) -> Result<Option<Offer>> {
-        self.state().finds += 1;
+        {
+            let mut state = self.state();
+            state.finds += 1;
+            *state.finds_by.entry(peer.clone()).or_default() += 1;
+        }
         self.peer(peer)?.offer(key).await
     }
 
     async fn fetch(&self, peer: &PeerId, ids: &[ChunkId]) -> Result<Vec<Bytes>> {
         let chunks = self.peer(peer)?.chunks(ids, MEM_FETCH_BYTES).await?;
         let mut state = self.state();
-        state.fetched.extend(ids.iter().take(chunks.len()));
+        let came = &ids[..chunks.len().min(ids.len())];
+        state.fetched.extend(came);
+        let of_peer = state.fetched_by.entry(peer.clone()).or_default();
+        of_peer.extend(came);
         state.received += chunks.iter().map(|chunk| chunk.len() as u64).sum::<u64>();
         Ok(chunks)
     }
@@ -798,6 +962,59 @@ mod tests {
 
     fn key(name: &str) -> EntryKey {
         EntryKey::new(Namespace::parse("test").unwrap(), name.into()).unwrap()
+    }
+
+    /// A synced blob of three chunks of 4 bytes, and its root.
+    fn three_chunks(store: &MemStore) -> Root {
+        let mut writer = store.begin(Arc::new(FixedChunker(4))).unwrap();
+        writer.write(b"aaaabbbbcccc").unwrap();
+        let blob = writer.finish().unwrap();
+        store.sync().unwrap();
+        blob.root
+    }
+
+    #[test]
+    fn local_len_reads_and_push_known_links_with_no_hash() {
+        let store = MemStore::default();
+        let root = three_chunks(&store);
+        let ids = store.chunks(&root).unwrap();
+        let mut writer = store.begin(Arc::new(FixedChunker(4))).unwrap();
+        let counts = || (store.chunk_reads(), store.hashes(), store.links());
+        assert_eq!(writer.local_len(&ids[0]), Ok(Some(4)));
+        assert_eq!(counts(), (1, 0, 0), "one read, no hash");
+        writer.push_known(&ids[0], 4).unwrap();
+        assert_eq!(counts(), (1, 0, 1), "one link");
+        writer.push_chunk(&ids[1], b"bbbb").unwrap();
+        assert_eq!(counts(), (1, 1, 1), "one hash");
+        let blob = writer.finish().unwrap();
+        assert_eq!(blob.len, 8);
+    }
+
+    #[test]
+    fn local_len_does_not_find_a_lost_or_damaged_chunk() {
+        let store = MemStore::default();
+        let root = three_chunks(&store);
+        let ids = store.chunks(&root).unwrap();
+        store.lose_chunk(&root, 0);
+        store.damage_chunk(&root, 1);
+        let mut writer = store.begin(Arc::new(FixedChunker(4))).unwrap();
+        assert_eq!(writer.local_len(&ids[0]), Ok(None));
+        assert_eq!(writer.local_len(&ids[1]), Ok(None));
+        assert_eq!(writer.local_len(&ids[2]), Ok(Some(4)));
+        assert_eq!(store.chunk_reads(), 1, "only a found chunk counts");
+    }
+
+    #[test]
+    fn push_known_after_a_new_epoch_is_unavailable() {
+        let store = MemStore::default();
+        let root = three_chunks(&store);
+        let ids = store.chunks(&root).unwrap();
+        let mut writer = store.begin(Arc::new(FixedChunker(4))).unwrap();
+        assert_eq!(writer.local_len(&ids[0]), Ok(Some(4)));
+        store.reopen();
+        let linked = writer.push_known(&ids[0], 4);
+        assert!(matches!(linked, Err(Error::Unavailable(_))), "{linked:?}");
+        assert_eq!(store.links(), 0);
     }
 
     #[test]

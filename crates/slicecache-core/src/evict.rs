@@ -1,13 +1,19 @@
 //! Keeps the cache below its size limit, and the disk from being full.
 //!
 //! The least recently used entries go from the index, and then the store frees the chunks that
-//! no entry needs. Before each eviction comes a collection that evicts nothing. If not, data that
-//! is garbage already would count, and when collections fail again and again the cache would
-//! become empty.
+//! no entry needs. Before an eviction comes a collection that evicts nothing, at most once an
+//! hour. If not, data that is garbage already would count, and when collections fail again and
+//! again the cache would become empty.
+//!
+//! A cache well over its size limit, with entries that are larger than the limit, has no such
+//! first collection: puts stop below the limit, so a lower limit brought it there, and not
+//! garbage. On a large store this first collection takes long. But after a collection that did
+//! not come to its end, also before a restart, the data of the entries that it removed can still
+//! be on the disk, so a collection comes first then.
 
 use crate::commit::{IndexWrites, Lazy, commit_pending_locked};
 use crate::engine::{Counters, add, blocking};
-use crate::room::{Room, start_of_eviction};
+use crate::room::{Room, is_well_over, start_of_eviction};
 use futures_util::future::select;
 use slicecache_api::{
     ActionCache, ChunkStore, Clock, Entry, EntryKey, Error, EvictionPolicy, Result, Root, Volume,
@@ -71,14 +77,18 @@ pub struct LruLimit {
 
 impl EvictionPolicy for LruLimit {
     fn limit(&self, used: u64, volume: &Volume) -> u64 {
-        let keep_free = self.free_bytes.min(volume.total / 10);
-        let room = used.saturating_add(volume.free).saturating_sub(keep_free);
-        self.size_limit(used, volume)
-            .min(room.max(self.floor_bytes))
+        let size_limit = self.size_limit(used, volume);
+        size_limit.min(self.disk_limit(used, volume))
     }
 
     fn size_limit(&self, used: u64, volume: &Volume) -> u64 {
         self.size.bytes(used, volume)
+    }
+
+    fn disk_limit(&self, used: u64, volume: &Volume) -> u64 {
+        let keep_free = self.free_bytes.min(volume.total / 10);
+        let room = used.saturating_add(volume.free).saturating_sub(keep_free);
+        room.max(self.floor_bytes)
     }
 
     /// The estimate is that each byte of an entry needs the same disk space. When it is wrong,
@@ -218,7 +228,7 @@ impl Evictor {
         let last = *self.collected.lock().unwrap();
         let has_garbage = last.is_none_or(|last| self.clock.now() - last >= KEEP_FOR);
         let mut now = before;
-        if has_garbage {
+        if has_garbage && !self.is_over_a_lower_limit(before)? {
             self.collect(None)?;
             now = self.usage(blind, refused)?;
         }
@@ -245,6 +255,16 @@ impl Evictor {
         Ok(given == 0 || seen > given / 2)
     }
 
+    /// Well over the size limit, with entries that alone are larger than it. A first collection
+    /// cannot bring such a cache below the limit. When the entries are smaller than the limit,
+    /// garbage brought the cache there.
+    fn is_over_a_lower_limit(&self, now: Usage) -> Result<bool> {
+        let size_limit = self.policy.size_limit(now.used, &now.volume);
+        Ok(is_well_over(now.used, size_limit)
+            && self.index.totals()?.entry_bytes > size_limit
+            && !self.index.collection_did_not_end()?)
+    }
+
     fn usage(&self, blind: bool, refused: bool) -> Result<Usage> {
         let (used, volume) = self.room.measure()?;
         let limit = match blind {
@@ -265,7 +285,7 @@ impl Evictor {
     fn to_evict(&self, entries: &[(EntryKey, Entry)], now: Usage) -> usize {
         let lens: Vec<u64> = entries.iter().map(|(_, entry)| entry.len).collect();
         let count = self.policy.evict(&lens, now.used, now.limit);
-        if now.used > now.limit.saturating_add(now.limit / 20) {
+        if is_well_over(now.used, now.limit) {
             return count;
         }
         count.min(self.uses.not_recent(entries, self.clock.now()))
@@ -274,6 +294,7 @@ impl Evictor {
     /// Free what no entry needs. With `evict`, entries go first.
     fn collect(&self, evict: Option<Usage>) -> Result<()> {
         *self.collected.lock().unwrap() = None;
+        self.index.note_collection(true)?;
         let (collection, kept, evicted, writes) = self.writes.between_puts(|| {
             // The reopen of the collection drops the blobs that have no sync. Under the same
             // lock, each pending put gets its sync and index entry first. When that fails, no
@@ -311,6 +332,10 @@ impl Evictor {
                 })?;
         }
         *self.collected.lock().unwrap() = Some(self.clock.now());
+        if let Err(e) = self.index.note_collection(false) {
+            // It costs only a collection that evicts nothing before the next eviction.
+            tracing::warn!("the end of the collection is not noted: {e}");
+        }
         tracing::info!("the cache was collected, and {evicted} old entries are removed");
         Ok(())
     }

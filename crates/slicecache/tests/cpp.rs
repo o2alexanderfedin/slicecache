@@ -3,7 +3,7 @@
 mod common;
 
 use common::cpp::{
-    CppSandbox, connects, copy_tree, holds, prefix_maps, required, wait_for_listener, warm_up,
+    CppSandbox, connects, copy_tree, holds, poll, prefix_maps, required, wait_for_listener, warm_up,
 };
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -704,7 +704,10 @@ fn direct_mode_stays_off() {
 }
 
 /// As `ninja -j` at the start of a build: many compiles at once, and no server runs yet. So
-/// several clients start a server, and one of them wins. Each entry must be stored.
+/// several clients start a server, and one of them wins. Each entry must be stored, or counted
+/// as a lost put: a put never waits for the open of the store, so a compile that ends before it
+/// has its put lost (late_cache.rs). sccache counts each such put as a write
+/// error, and no other write error may come.
 ///
 /// A smoke test: on a machine with no other load it passed also before the fixes that it
 /// checks. Under load (three copies of this test binary at once) it lost each put until a
@@ -715,7 +718,7 @@ fn direct_mode_stays_off() {
 /// s) and then compiles without the cache, by design. A busy machine can make the start longer
 /// (load 550: 12 to 19 s). So the test counts only the compiles that reached the server.
 #[test]
-fn a_parallel_build_from_a_cold_start_stores_each_entry() {
+fn a_parallel_build_from_a_cold_start_stores_or_counts_each_entry() {
     const FILES: usize = 16;
     const SLOW_START: &str = "compiling locally instead: Timed out waiting for server startup";
     let cache = CppSandbox::new();
@@ -741,10 +744,23 @@ fn a_parallel_build_from_a_cold_start_stores_each_entry() {
             reached += 1;
         }
     }
-    cache.wait_for("puts", reached);
+    let mut stats = serde_json::Value::Null;
+    let count = |stats: &serde_json::Value, name: &str| stats[name].as_u64().unwrap_or_default();
+    poll(
+        Duration::from_secs(60),
+        "not each put is stored or lost",
+        || {
+            stats = cache.stats();
+            count(&stats, "puts") + count(&stats, "lost_puts") == reached
+        },
+    );
     let shown = cache.show_stats();
     let errors = shown.lines().find(|l| l.starts_with("Cache write errors"));
-    assert!(errors.unwrap().ends_with(" 0"), "{shown}");
+    let lost = count(&stats, "lost_puts");
+    assert!(
+        errors.unwrap().ends_with(&format!(" {lost}")),
+        "{stats}\n{shown}"
+    );
 }
 
 /// The client of a compile waits `server_startup_timeout_ms` (10 s) for the start notice of the

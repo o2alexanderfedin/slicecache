@@ -149,7 +149,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 fn stats_text(stats: &Stats) -> String {
-    let line = |label: &str, number: u64| format!("  {label:<24}{number}\n");
+    // A label longer than the column still gets a blank before its number.
+    let line = |label: &str, number: u64| format!("  {label:<23} {number}\n");
+    let rules = stats.direct_not_allowed.iter();
+    let rules = rules.map(|(rule, n)| line(&format!("direct not allowed: {rule}"), *n));
     [
         format!("Since the daemon started ({} s)\n", stats.uptime_seconds),
         line("hits", stats.hits),
@@ -157,6 +160,24 @@ fn stats_text(stats: &Stats) -> String {
         line("puts", stats.puts),
         line("errors", stats.errors),
         line("lost puts", stats.lost_puts),
+        line("direct puts", stats.direct_puts),
+        line("direct entries dropped", stats.direct_dropped),
+        line("direct removals lost", stats.direct_remove_failed),
+        line("direct hits", stats.direct_hits),
+        line("direct misses, no entry", stats.direct_misses_no_entry),
+        line("direct misses, changed", stats.direct_misses_changed),
+        line(
+            "direct misses, not allowed",
+            stats.direct_misses_not_allowed,
+        ),
+        line("direct misses, fault", stats.direct_misses_fault),
+        line("direct verify checks", stats.verify_checks),
+        line("direct verify mismatches", stats.verify_mismatches),
+        line("direct verify failed", stats.verify_failed),
+    ]
+    .into_iter()
+    .chain(rules)
+    .chain([
         line("evicted entries", stats.evicted),
         line("not stored (full)", stats.refused),
         line("served from local store", stats.bytes_served_local),
@@ -164,6 +185,10 @@ fn stats_text(stats: &Stats) -> String {
         line("received from peers", stats.bytes_received),
         line("sent to peers", stats.bytes_sent),
         line("wrong chunks of peers", stats.bad_chunks),
+        line("peer timeouts", stats.peer_timeouts),
+        line("other peer faults", stats.peer_faults),
+        line("peers skipped by breaker", stats.peers_skipped),
+        line("switched to another peer", stats.peer_switches),
         "Peers\n".to_owned(),
         line("connected", stats.peers),
         "Store\n".to_owned(),
@@ -171,6 +196,7 @@ fn stats_text(stats: &Stats) -> String {
         line("entry bytes", stats.entry_bytes),
         line("bytes on disk", stats.disk_bytes),
         line("pending puts", stats.pending_puts),
-    ]
+    ])
+    .collect::<Vec<_>>()
     .concat()
 }

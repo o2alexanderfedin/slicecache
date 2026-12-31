@@ -46,8 +46,9 @@ pub struct SliceStore {
     options: Options,
     clock: Arc<dyn Clock>,
     current: RwLock<Arc<Handle>>,
-    /// The handles that opened since the begin of the collection that runs.
-    collecting: Mutex<Weak<collect::Handles>>,
+    /// The handles that opened since the begin of the collection that runs. Each writer has a
+    /// clone, so it knows when a collection runs.
+    collecting: Arc<Mutex<Weak<collect::Handles>>>,
     damaged: Arc<Damaged>,
     /// Runs one time in the next sync, between the choice of the handle and the flush.
     #[cfg(test)]
@@ -75,6 +76,23 @@ impl Handle {
             let e = error(e);
             self.make_stale(&e);
             e
+        })
+    }
+
+    /// A call that writes for a writer that linked chunks by id. A node put pins each link, and
+    /// the pin of a chunk that a collection removed is `Missing`. That is no fault of this
+    /// handle: the handle does not get stale, so the unsynced puts of its epoch stay. Each other
+    /// error follows the rule of [`write`](Self::write).
+    fn write_links<T>(&self, call: impl FnOnce(&SliceFs) -> chunk_store::Result<T>) -> Result<T> {
+        call(&self.store).map_err(|e| match e {
+            chunk_store::Error::Missing(_) => {
+                Error::Unavailable("a chunk went away during the copy".into())
+            }
+            e => {
+                let e = error(e);
+                self.make_stale(&e);
+                e
+            }
         })
     }
 
@@ -126,18 +144,25 @@ impl SliceStore {
             ..Options::default()
         };
         let chunks_dir = folder.chunks_dir();
+        let started = clock.now();
         collect::clean_up_after_a_kill(&chunks_dir, &options, &clock)?;
+        let cleaned = clock.now().saturating_sub(started);
         let first = Handle {
             store: open_slicefs(&chunks_dir, &options, &clock)?,
             epoch: 1,
             stale: Mutex::default(),
         };
+        let all = clock.now().saturating_sub(started);
+        tracing::debug!(
+            "the chunk store opened in {all:?}: clean-up {cleaned:?}, open {:?}",
+            all.saturating_sub(cleaned)
+        );
         Ok(SliceStore {
             chunks_dir,
             options,
             clock,
             current: RwLock::new(Arc::new(first)),
-            collecting: Mutex::default(),
+            collecting: Arc::default(),
             damaged: Arc::default(),
             #[cfg(test)]
             before_flush: Mutex::default(),
@@ -234,6 +259,8 @@ impl ChunkStore for SliceStore {
             chunker,
             uncut: Vec::new(),
             file: FileWriter::new(),
+            linked: false,
+            collecting: self.collecting.clone(),
         }))
     }
 
@@ -379,6 +406,22 @@ struct Writer {
     uncut: Vec<u8>,
     /// The manifest of the chunks so far.
     file: FileWriter,
+    /// True after the first chunk that was linked by id.
+    linked: bool,
+    /// See [`SliceStore::collecting`].
+    collecting: Arc<Mutex<Weak<collect::Handles>>>,
+}
+
+/// A write of the manifest of a writer through its handle: see [`Handle::write_links`].
+fn write<T>(
+    handle: &Handle,
+    linked: bool,
+    call: impl FnOnce(&SliceFs) -> chunk_store::Result<T>,
+) -> Result<T> {
+    match linked {
+        true => handle.write_links(call),
+        false => handle.write(call),
+    }
 }
 
 impl Writer {
@@ -392,7 +435,7 @@ impl Writer {
             let len = self.chunker.first_len(&self.uncut[start..end]);
             let chunk = &self.uncut[start..start + len];
             let file = &mut self.file;
-            self.handle.write(|store| {
+            write(&self.handle, self.linked, |store| {
                 let id = store.put(chunk)?;
                 file.push_chunk(store, id, len as u64)
             })?;
@@ -423,17 +466,65 @@ impl BlobWriter for Writer {
         }
         self.cut(true)?;
         let file = &mut self.file;
-        self.handle.write(|store| {
+        write(&self.handle, self.linked, |store| {
             let id = store.put(bytes)?;
             file.push_chunk(store, id, bytes.len() as u64)
+        })
+    }
+
+    /// One read through the handle of this writer: SliceFS checks the hash of what it reads.
+    /// Each error means "fetch it". The read does not go through [`Handle::write`], so a
+    /// failed read makes no handle stale.
+    fn local_len(&mut self, id: &ChunkId) -> Result<Option<u64>> {
+        let read = self.handle.store.read(&ObjectId(id.0));
+        Ok(read.ok().map(|bytes| bytes.len() as u64))
+    }
+
+    /// A link with `FileWriter::push_chunk`: no hash and no put. The node put that holds the
+    /// link pins the chunk, so a collection keeps it from then on.
+    ///
+    /// While a collection runs, a pin can come too late: after a round chose the pack of the
+    /// chunk, the pin is `Missing`. So then the chunk is read and put again, as a write does,
+    /// and the put stores a new copy when the old pack is to go.
+    ///
+    /// The check of the collection and `begin_collect` do not share a lock, so a collection can
+    /// begin just after the check said "none". That is safe: `begin_collect` puts a new handle
+    /// in place, so the blob of this writer has an old epoch and its commit refuses it. And a
+    /// pin that comes after a round chose the pack is `Missing`, so the copy is a miss. In no
+    /// case is a blob made that reads other bytes.
+    fn push_known(&mut self, id: &ChunkId, len: u64) -> Result<()> {
+        self.cut(true)?;
+        self.linked = true;
+        let id = ObjectId(id.0);
+        // The lock only for the clone: the last drop of the handles can flush them.
+        let collecting = self.collecting.lock().unwrap().clone();
+        let collecting = collecting.upgrade().is_some();
+        let file = &mut self.file;
+        if !collecting {
+            return write(&self.handle, true, |store| file.push_chunk(store, id, len));
+        }
+        let gone = || Error::Unavailable("a chunk went away during the copy".into());
+        // Not through `Handle::write`: a failed read makes no handle stale.
+        let bytes = self.handle.store.read(&id).map_err(|_| gone())?;
+        if bytes.len() as u64 != len {
+            return Err(gone());
+        }
+        write(&self.handle, true, |store| {
+            let id = store.put(&bytes)?;
+            file.push_chunk(store, id, len)
         })
     }
 
     fn finish(mut self: Box<Self>) -> Result<Blob> {
         self.cut(true)?;
         let len = self.file.len();
-        let Writer { handle, file, .. } = *self;
-        let root = handle.write(|store| file.finish(store))?;
+        let Writer {
+            handle,
+            file,
+            linked,
+            ..
+        } = *self;
+        let root = write(&handle, linked, |store| file.finish(store))?;
         Ok(Blob {
             root: Root(root.0),
             len,
@@ -554,6 +645,38 @@ mod tests {
         }
         assert_eq!(run.join().unwrap(), Ok(vec![]));
         assert!(s.store.open(&blob.root).is_ok());
+    }
+
+    /// A linked chunk is not put again: only the nodes of the manifest are.
+    #[test]
+    fn a_known_chunk_is_linked_not_put() {
+        let s = setup();
+        let bytes = &data()[..200 << 10];
+        let blob = put(&s.store, bytes);
+        s.store.sync().unwrap();
+        let ids = s.store.chunks(&blob.root).unwrap();
+        let put_bytes = || s.store.current().store.put_counts().bytes;
+
+        let before = put_bytes();
+        let mut writer = s.store.begin(Arc::new(FastCdcChunker::default())).unwrap();
+        let mut smallest = u64::MAX;
+        for id in &ids {
+            let len = writer.local_len(id).unwrap().expect("the chunk is here");
+            smallest = smallest.min(len);
+            writer.push_known(id, len).unwrap();
+        }
+        let linked = writer.finish().unwrap();
+        assert_eq!((linked.root, linked.len), (blob.root, blob.len));
+        let grown = put_bytes() - before;
+        assert!(
+            grown < smallest,
+            "{grown} bytes put, a chunk has {smallest}"
+        );
+
+        let before = put_bytes();
+        put(&s.store, bytes);
+        let grown = put_bytes() - before;
+        assert!(grown >= bytes.len() as u64, "a write puts each chunk");
     }
 
     #[test]

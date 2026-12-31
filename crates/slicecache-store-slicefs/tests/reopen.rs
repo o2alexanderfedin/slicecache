@@ -5,7 +5,9 @@ mod common;
 use bytes::Bytes;
 use common::{Opened, Sandbox, change_a_byte, files, open, put, read, xorshift};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use slicecache_api::{BodyStream, Cache, ChunkStore, EntryKey, Error, Namespace, Result};
+use slicecache_api::{
+    BodyStream, Cache, ChunkStore, EntryKey, Error, Namespace, PeerCounters, Result,
+};
 use slicecache_core::{
     AskAllPeers, Chunkers, Durability, Engine, Limits, MemIndex, MemPendingLog, MemTransport, Parts,
 };
@@ -44,6 +46,7 @@ fn setup() -> Setup {
         eviction: None,
         timings: None,
         pending_log: Arc::new(MemPendingLog::default()),
+        peer_counters: PeerCounters::default(),
     };
     let limits = Limits {
         max_entry_bytes: u64::MAX,

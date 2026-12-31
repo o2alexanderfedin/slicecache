@@ -27,10 +27,16 @@ const ZSTD_LEVEL: i32 = 1;
 
 const ID: usize = size_of::<ChunkId>();
 
+/// The byte after the proof of a hello that makes it a [`Request::Bye`].
+const BYE: u8 = 1;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Request {
     /// The answer proves that the peer has the group key.
     Hello,
+    /// The sender stops. It is a hello with one more byte: a peer of an older version (0.6.0
+    /// too) reads a hello, answers it, and does all else as before.
+    Bye,
     Find(EntryKey),
     Fetch(Vec<ChunkId>),
 }
@@ -49,13 +55,14 @@ pub(crate) enum Answer {
 pub(crate) fn encode_request(request: &Request, proof: &Proof) -> Vec<u8> {
     let mut out = Vec::new();
     out.push(match request {
-        Request::Hello => 0,
+        Request::Hello | Request::Bye => 0,
         Request::Find(_) => 1,
         Request::Fetch(_) => 2,
     });
     out.extend(proof);
     match request {
         Request::Hello => (),
+        Request::Bye => out.push(BYE),
         Request::Find(key) => {
             let ns = key.namespace().as_str();
             out.push(ns.len() as u8); // at most 32
@@ -72,15 +79,17 @@ pub(crate) fn decode_request(mut bytes: &[u8]) -> Option<(Request, Proof)> {
     let kind = bytes.try_get_u8().ok()?;
     let mut proof = Proof::default();
     bytes.try_copy_to_slice(&mut proof).ok()?;
-    let request = match kind {
-        0 => Request::Hello,
-        1 => {
+    let request = match (kind, bytes) {
+        // Other bytes after a hello are for later versions.
+        (0, [BYE]) => Request::Bye,
+        (0, _) => Request::Hello,
+        (1, _) => {
             let len = bytes.try_get_u8().ok()?;
             let (ns, key) = bytes.split_at_checked(len.into())?;
             let ns = Namespace::parse(std::str::from_utf8(ns).ok()?).ok()?;
             Request::Find(EntryKey::new(ns, key.to_vec()).ok()?)
         }
-        2 => Request::Fetch(get_ids(bytes)?),
+        (2, _) => Request::Fetch(get_ids(bytes)?),
         _ => return None,
     };
     Some((request, proof))
@@ -156,8 +165,27 @@ fn get_ids(bytes: &[u8]) -> Option<Vec<ChunkId>> {
         .then(|| ids.iter().map(|id| ChunkId(*id)).collect())
 }
 
-fn too_long() -> Error {
-    Error::new(ErrorKind::InvalidData, "the message is too long")
+pub(crate) fn too_long() -> Error {
+    Error::new(ErrorKind::InvalidData, Refused("the message is too long"))
+}
+
+/// A message that breaks a rule of this protocol. The same request to the same peer gets the
+/// same message, so a request that fails with it is not sent again.
+#[derive(Debug)]
+struct Refused(&'static str);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// True when this protocol refused the message: see [`Refused`]. Other errors are errors of
+/// the stream or of its connection.
+pub(crate) fn is_refused(error: &Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Refused>())
 }
 
 /// Bytes of messages since the start.
@@ -251,6 +279,7 @@ mod tests {
         let ids = vec![ChunkId([1; 33]), ChunkId([2; 33])];
         let requests = [
             Request::Hello,
+            Request::Bye,
             Request::Find(key()),
             Request::Fetch(ids.clone()),
         ];
@@ -302,5 +331,27 @@ mod tests {
         let bomb = zstd::bulk::compress(&vec![1; MAX_ANSWER + 1], 1).unwrap();
         assert!(bomb.len() < 10_000);
         assert_eq!(decode_answer(&bomb), None);
+    }
+
+    /// A peer of an older version reads each request of kind 0 as a hello, whatever comes after
+    /// the proof (0.6.0 does too). So a bye is a hello there, and its answer is the same.
+    #[test]
+    fn a_bye_is_a_hello_with_one_more_byte() {
+        let hello = encode_request(&Request::Hello, &[9; 32]);
+        let bye = encode_request(&Request::Bye, &[9; 32]);
+        assert_eq!(
+            (bye.len(), &bye[..hello.len()]),
+            (hello.len() + 1, &hello[..])
+        );
+        let mut later = hello.clone();
+        later.extend([BYE, 0]);
+        assert_eq!(decode_request(&later), Some((Request::Hello, [9; 32])));
+    }
+
+    #[test]
+    fn only_a_message_that_breaks_the_protocol_is_refused() {
+        assert!(is_refused(&too_long()));
+        assert!(!is_refused(&Error::new(ErrorKind::InvalidData, "other")));
+        assert!(!is_refused(&Error::from(ErrorKind::ConnectionReset)));
     }
 }

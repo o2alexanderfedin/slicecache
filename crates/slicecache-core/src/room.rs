@@ -26,6 +26,12 @@ fn end_of_puts(limit: u64) -> u64 {
     limit - limit / 50
 }
 
+/// More than 5% over the limit. Puts stop below it, so only other programs that fill the disk,
+/// or a lower limit, bring the cache there.
+pub(crate) fn is_well_over(used: u64, limit: u64) -> bool {
+    used > limit.saturating_add(limit / 20)
+}
+
 pub(crate) struct Room {
     store: Arc<dyn ChunkStore>,
     index: Arc<dyn ActionCache>,
@@ -40,6 +46,8 @@ pub(crate) struct Room {
 #[derive(Default)]
 struct State {
     limit: u64,
+    /// The copies of a collection stay below this.
+    copies_limit: u64,
     /// The last measurement, and all that ended puts took since it began. Chunks are shared and
     /// compressed, so the real number is lower.
     used: u64,
@@ -88,6 +96,14 @@ impl Room {
         let volume = self.store.volume()?;
         let mut state = self.state();
         state.limit = self.policy.limit(used, &volume);
+        // A cache well over its size limit has no space under it. With no space, a collection
+        // copies a few packs in each round, and each round looks at the whole store. So then
+        // the copies can use the space that the disk gives, for the time of one round.
+        let size_limit = self.policy.size_limit(used, &volume);
+        state.copies_limit = match is_well_over(used, size_limit) {
+            true => self.policy.disk_limit(used, &volume),
+            false => state.limit,
+        };
         state.used = used + (state.settled - settled);
         state.measurements += 1;
         Ok((used, volume))
@@ -113,7 +129,7 @@ impl Room {
     pub fn for_collection(self: &Arc<Self>) -> Held {
         let mut state = self.state();
         let taken = state.used + state.held;
-        let bytes = end_of_puts(state.limit).saturating_sub(taken) / 2;
+        let bytes = end_of_puts(state.copies_limit).saturating_sub(taken) / 2;
         state.held += bytes;
         Held {
             room: self.clone(),
