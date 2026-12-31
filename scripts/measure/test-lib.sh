@@ -668,6 +668,49 @@ check "edit-rust stub, failed edit: the row that exists is appended" 0 "edit" \
   python3 -I -c 'import json, sys; print(*[json.loads(l)["step"] for l in open(sys.argv[1])])' "$SD/slicefs-15b-edit.jsonl"
 line "edit-rust stub, failed edit: only that row" "edit"
 
+# --- round 2 of RUST-02 in the stub tree (plan 15-13): pair 1, the edit loop, pair 2, pair 3 ---
+# The stub rows have no stage sums, so each pair is not usable and the rule goes on to pair 3.
+stub round2
+SRP="$(mkdir -p "$SR" && cd "$SR" && pwd -P)"
+rpairs() { # FILE: "pair_n pair_order pair_mode" of each row
+  python3 -I -c 'import json, sys; print(*["%s %s %s" % (r["pair_n"], r["pair_order"], r["pair_mode"]) for r in map(json.loads, open(sys.argv[1]))], sep="; ")' "$1"
+}
+check "round 2 stub: cold-rust call 1 runs pair 1, then names pair 2 ab" 0 "next: pair 2 ORDER=ab" \
+  env STUB_LOG="$SG" COLD_RUST_STOP=rest COLD_RUST_ROWS=slicefs-15c.jsonl PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-rust
+has "round 2 stub: pair 1 has no stage sums" "not usable: no stage sums"
+check "round 2 stub: pair 1 is nocache then cold (ba)" 0 "nocache cold" paste -sd ' ' "$SG/arm-calls"
+check "round 2 stub: the rows of pair 1" 0 "1 ba cold-rust-rest; 1 ba cold-rust-rest" rpairs "$SD/slicefs-15c.jsonl"
+check "round 2 stub: edit-rust right after pair 1" 0 "rows to $SD/slicefs-15c-edit.jsonl" \
+  env STUB_LOG="$SG" COLD_RUST_STOP=rest COLD_RUST_ROWS=slicefs-15c.jsonl PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" edit-rust
+tail -n 2 "$SG/arm-work" >"$OUT"
+line "round 2 stub: edit in the work folder of pair 1" "edit $SRP/cold-rust/rust"
+line "round 2 stub: nocache-edit in the work folder of pair 1" "nocache-edit $SRP/cold-rust/rust"
+check "round 2 stub: the edit rows" 0 "edit nocache-edit" \
+  python3 -I -c 'import json, sys; print(*[json.loads(l)["step"] for l in open(sys.argv[1])])' "$SD/slicefs-15c-edit.jsonl"
+check "round 2 stub: cold-rust call 2 runs pair 2, then names pair 3 ba" 0 "next: pair 3 ORDER=ba" \
+  env STUB_LOG="$SG" COLD_RUST_STOP=rest COLD_RUST_ROWS=slicefs-15c.jsonl PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-rust
+check "round 2 stub: the rows of pair 1 and pair 2" 0 "1 ba cold-rust-rest; 1 ba cold-rust-rest; 2 ab cold-rust-rest; 2 ab cold-rust-rest" \
+  rpairs "$SD/slicefs-15c.jsonl"
+check "round 2 stub: edit-rust after pair 2 refuses (4 rows)" 1 "it has 4" \
+  env STUB_LOG="$SG" COLD_RUST_STOP=rest COLD_RUST_ROWS=slicefs-15c.jsonl PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" edit-rust
+check "round 2 stub: cold-rust call 3 runs pair 3, then stop" 0 "next: stop" \
+  env STUB_LOG="$SG" COLD_RUST_STOP=rest COLD_RUST_ROWS=slicefs-15c.jsonl PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-rust
+has "round 2 stub: after 3 pairs with no usable pair: cannot tell" "verdict: cannot tell"
+check "round 2 stub: 6 rows, pair 3 is ba" 0 "2 ab cold-rust-rest; 3 ba cold-rust-rest; 3 ba cold-rust-rest" rpairs "$SD/slicefs-15c.jsonl"
+check "round 2 stub: cold-rust call 4 refuses" 1 "the stop rule says stop" \
+  env STUB_LOG="$SG" COLD_RUST_STOP=rest COLD_RUST_ROWS=slicefs-15c.jsonl PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-rust
+check "round 2 stub: the arm steps of the whole round, in order" 0 "nocache cold edit nocache-edit cold nocache nocache cold" \
+  paste -sd ' ' "$SG/arm-calls"
+check "round 2 stub: the edit rows are not changed" 0 "2" grep -c . "$SD/slicefs-15c-edit.jsonl"
+
+# A wrong COLD_RUST_STOP in a real run starts nothing: no work folder, no gate call.
+stub badstop
+check "profile.sh cold-rust refuses COLD_RUST_STOP=bad in a real run" 1 "COLD_RUST_STOP" \
+  env STUB_LOG="$SG" STUB_GATE_MAX=0 COLD_RUST_STOP=bad COLD_RUST_ROWS=slicefs-15c.jsonl PROFILE_ROOT="$SR" \
+  PROFILE_DOCS="$SD" "$BASH" "$SP" cold-rust
+hasnt "profile.sh cold-rust COLD_RUST_STOP=bad in a real run: no work folder" "$SR"
+hasnt "profile.sh cold-rust COLD_RUST_STOP=bad in a real run: no gate call" "$SG/gate-calls"
+
 # --- lib.sh sourced by hand from zsh, and paths with a space (WR-04) ---
 # zsh does not split an unquoted parameter, so lib.sh must not depend on word splitting.
 ZSH_BIN="$(command -v zsh || true)"

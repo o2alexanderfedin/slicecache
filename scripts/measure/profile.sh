@@ -72,6 +72,9 @@
 #                the gate, with WORK = PROFILE_ROOT/cold-rust/rust; the new rows go to
 #                docs/measurements/profile/<rows file without .jsonl>-edit.jsonl, also when a step
 #                fails or is refused (the mode then stops). It runs once. A dry run works too.
+#                In round 2 (COLD_RUST_STOP=rest, plan 15-13) it runs right after pair 1: a ba pair
+#                ends with the slicecache cold arm, whose target folder and store it needs. It
+#                cannot run after pair 2, because it needs exactly 2 rows in the rows file.
 # PROFILE_DOCS (default docs/measurements/profile) is the folder of the rows files.
 # PROFILE_DRY_RUN=1 (pair modes and edit-rust): print the pair (or the edit steps) that would run,
 # its order, its steps and its rows file, then exit 0 before any marker, gate or build. It writes
