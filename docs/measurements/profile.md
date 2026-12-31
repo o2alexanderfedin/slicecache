@@ -271,7 +271,33 @@ These rules were written before the first timed build of Phase 15.
 
 ## Results: SQLite ccache cold (COLD-02)
 
-Phase 15: not measured yet.
+One pair ran on 2026-12-31 from 06:07Z to 06:09Z: SQLite version-3.51.1 with `--disable-amalgamation` (102 compiles), 4 jobs at nice 15, slicecache 0.7.0 at `89b2258` with lazy puts against stock ccache 4.14.3; the rows are in [profile/sqlite-ccache-15.jsonl](profile/sqlite-ccache-15.jsonl).
+
+| Pair | Arm | Wall s | CPU s | Helper CPU s | Server own s | Load before / after | Mean load | Pair load difference | Valid | Median put sync ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 (ab) | ccache + slicecache | 31.59 | 65.20 | 0.13 | 0.38 | 44.29 / 41.12 | 42.70 | 4.08 (no flag) | yes | 0.15 |
+| 1 (ab) | stock ccache | 31.00 | 65.57 | – | – | 39.88 / 53.68 | 46.78 | 4.08 (no flag) | yes | – |
+
+The `pair_verdict` output (its CPU G adds the 0.13 s of the helper to the slicecache arm):
+
+```text
+pair 1 ORDER=ab: G cpu -0.4% (noise), G wall +1.9% (noise)
+combined (1 usable, one): G cpu -0.4% (noise), G wall +1.9% (noise)
+verdict: the gap was noise
+next: stop
+```
+
+| # | Hypothesis (research Q3) | Number in these rows | Result |
+|---|---|---|---|
+| H1 | The immediate put sync was on the wall path | Median put sync 0.15 ms (lazy), G wall +1.9% | confirmed |
+| H2 | The 8 s put limit fired | 0 errors, 0 timeouts, 0 helper fault lines, maximum `write` 15.3 ms | refuted |
+| H3 | The helper started more than one time | 1 helper start | refuted |
+| H4 | The two socket hops cost time | No gap remains; time in the engine outside write and sync: 0.06 s for 204 puts; no hop time recorded | refuted (no gap to explain) |
+| H5 | A store sync blocks the writes of other puts | `write` p50 0.157 ms, p90 1.56 ms, maximum 15.3 ms | refuted |
+| H6 | The helper is slow | Helper CPU 0.13 s; server samples: other 79%, store_write 11%, sync 8%, index 2% (no sample of the helper) | refuted |
+| H7 | Something outside slicecache (load, order) | Mean loads 42.7 and 46.8 (difference 4.08, no flag); one pair, slicecache first | refuted (order not tested) |
+
+No cause remains. The 2026-12-24 gap (59.1 s against 29.6 s) came from the immediate put (H1), which DUR-01 removed. On the CRSH put path the rows show no deadline fault, no error, one helper start and 0.13 s of helper CPU; they do not show a hop time. The "sync" stage counts all of `commit_blob`, which in lazy mode includes the append to the pending log: its p90 is 7.35 ms and its maximum 37.0 ms, but all puts together took 0.60 s, at most 0.15 s of wall over 4 jobs (0.47%), so it is below the stage limits.
 
 ## Results: Rust cold build of SliceFS (RUST-02)
 

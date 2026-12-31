@@ -52,7 +52,7 @@ Steps of each arm: **cold** (empty cache), **warm** (the same build again in the
 - A warm build used 12 to 15 s of CPU with ccache, stock sccache and ccache + slicecache, and 23 s with slicecache (54.5 s with no cache). In the second folder: 16 to 19 s, and 28 s with slicecache. For each hit, slicecache runs the preprocessor (9.8 s in its server). Stock sccache got 94 of its 102 hits from its preprocessor cache mode (1.2 s in its server), and ccache got all 102 from its direct mode.
 - The cache on disk: 3.2 MiB with slicecache, 5.7 MiB with stock sccache, 10.7 MiB with ccache + slicecache (the store is 4.0 MiB of it), and 11.2 MiB with stock ccache. For a project this small, the fixed files of the ccache folder (6.7 MiB) are most of the ccache figures.
 - Machine B got all compiles from A in 13.8 s and 16.1 s of CPU (slicecache), against 27.8 s and 55.6 s with no cache. It received 3.4 MiB over the network for 8.9 MiB of entries, with 0 bad chunks (ccache + slicecache: 3.7 MiB for 9.6 MiB, 0 bad chunks).
-- The cold build of ccache + slicecache took 59.1 s of wall time, about two times the other cold builds, with about the same CPU time (56.7 s). This run does not show the cause.
+- The cold build of ccache + slicecache took 59.1 s of wall time, about two times the other cold builds, with about the same CPU time (56.7 s). This run does not show the cause. Phase 15 measured it again with lazy puts: see [profile.md](../profile.md#results-sqlite-ccache-cold-cold-02).
 
 ## abseil-cpp (C++)
 
