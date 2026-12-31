@@ -101,6 +101,31 @@
 #                EXPECT_ABSEIL_FOLDER; EXPECT_C2R_COLD, EXPECT_C2R_WARM and EXPECT_C2R_FOLDER. The
 #                clang2rust rows stay in WORK/private/step-NAME.jsonl and reach a docs file only
 #                after privacy_scan (WORK/private/shas.txt; an empty no-hits.txt when it is missing).
+#   c-rows       MEAS-05 (D5, D7): after c-verify of the same PROJECT and PROFILE_ROOT (it needs
+#                the three .copied markers of c-verify), in the same work folder. Needs
+#                SCCACHE_REF_BIN (stock sccache 0.21.0), `ccache --version` with the first line
+#                `ccache version 4.14.3` (the stock ccache arm uses the ccache of PATH), and
+#                ABSEIL_COMMIT for abseil; these checks also run in a dry run. With REF_DEFAULT=1
+#                (each stock arm out of the box), WARM_RUNS=1, STORE_LIMIT=default and PROFILE=0.
+#                sqlite and clang2rust: warm (slicecache, at the default of the binary: DIRECT is
+#                empty), sccache-ref-cold, ccache-ref-cold, sccache-ref-warm, ccache-ref-warm.
+#                abseil: sccache-ref-cold, ccache-ref-cold, ccache-ref-warm (its slicecache warm and
+#                stock sccache warm are the DIR-08 pairs of plan 16-03). Before warm: the fill row
+#                (the last row with driver_step cold in the matrix rows file) must have
+#                slicecache.direct_puts above 0. After warm: its direct_hits must be at least 90% of
+#                the direct_puts of the fill, and direct_misses_changed + direct_misses_fault must
+#                be 0, else the mode stops before the stock steps (misses with no entry are by
+#                design). The next call goes on with the stock steps, as after a row that is not
+#                valid. Minutes: the cold minutes of the project for the stock colds (abseil
+#                EXPECT_ABSEIL_REF), the warm minutes for the warms. Rows to the matrix rows file
+#                of the project (as in c-verify).
+#   rust-rows    MEAS-05 (D7): needs SCCACHE_REF_BIN (also in a dry run). rust-matrix.sh in the work
+#                folder PROFILE_ROOT/rust-rows/rust, with PLAIN_SCCACHE=SCCACHE_REF_BIN,
+#                STORE_LIMIT=default, NO_TESTS=1 and PROFILE=0: cold (slicecache, DIRECT empty,
+#                EXPECT_SLICEFS_COLD), default-cold (stock sccache out of the box,
+#                EXPECT_SLICEFS_REF), warm (slicecache, EXPECT_SLICEFS_WARM), default-warm
+#                (EXPECT_SLICEFS_WARM). SLICEFS_TAG is the default of rust-matrix.sh. Rows to
+#                PROFILE_MATRIX_DOCS/rust-slicefs-16.jsonl.
 # PROFILE_DOCS (default docs/measurements/profile) is the folder of the rows files.
 # PROFILE_MATRIX_DOCS (default docs/measurements/matrix) is the folder of the matrix rows files.
 # PROFILE_DRY_RUN=1 (pair modes, edit-rust and the step lists): print the pair (or the steps) that would run,
@@ -129,8 +154,8 @@ unset GATE_TEST # the test hooks of measure_gate are for test-lib.sh only
 
 MODE=${1:-}
 case "$MODE" in
-  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust | edit-rust | pair-smoke | c-verify) ;;
-  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust|edit-rust|pair-smoke|c-verify" ;;
+  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust | edit-rust | pair-smoke | c-verify | c-rows | rust-rows) ;;
+  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust|edit-rust|pair-smoke|c-verify|c-rows|rust-rows" ;;
 esac
 # The knobs of the arm scripts (plan 16-01): only the step lists of Phase 16 set them, per step.
 unset DIRECT VERIFY STORE_LIMIT
@@ -160,8 +185,8 @@ EXPECT_C2R_FOLDER=${EXPECT_C2R_FOLDER:-40}
 EXPECT_SLICEFS_REF=${EXPECT_SLICEFS_REF:-30}
 DRY=${PROFILE_DRY_RUN:-0}
 case "$DRY:$MODE" in
-  1:cold-ccache | 1:cold-abseil | 1:cold-rust | 1:edit-rust | 1:c-verify | 0:*) ;;
-  *) die "PROFILE_DRY_RUN=1 works only in the pair modes (cold-ccache, cold-abseil, cold-rust), in edit-rust and in the step lists (c-verify), not in $MODE" ;;
+  1:cold-ccache | 1:cold-abseil | 1:cold-rust | 1:edit-rust | 1:c-verify | 1:c-rows | 1:rust-rows | 0:*) ;;
+  *) die "PROFILE_DRY_RUN=1 works only in the pair modes (cold-ccache, cold-abseil, cold-rust), in edit-rust and in the step lists (c-verify, c-rows, rust-rows), not in $MODE" ;;
 esac
 
 # cold_rust_rows: the rows file name of cold-rust and edit-rust (COLD_RUST_ROWS, default slicefs-15.jsonl). It
@@ -195,7 +220,7 @@ fi
 # The C/C++ step lists (plan 16-01): PROJECT sqlite, abseil or clang2rust; clang2rust only with
 # C2R_TESTS=OFF. Checked before the work folder, a marker or a gate.
 case "$MODE" in
-  c-verify)
+  c-verify | c-rows)
     case "${PROJECT:-}" in
       sqlite | abseil) ;;
       clang2rust)
@@ -213,7 +238,7 @@ esac
 
 ROOT=${PROFILE_ROOT:-$HOME/slicecache-measure/profile}
 case "$MODE" in
-  c-verify) W=$(phys_any "$ROOT/c-$PROJECT") ;; # one work folder per project for all its steps (D2)
+  c-verify | c-rows) W=$(phys_any "$ROOT/c-$PROJECT") ;; # one work folder per project for all its steps (D2)
   *) W=$(phys_any "$ROOT/$MODE") ;;
 esac
 [ -n "$W" ] && [ "$W" != / ] || die "empty work folder"
@@ -764,6 +789,114 @@ mode_c_verify() {
   flow_c_verify "$W" "$W" "$MDOCS/$(c_rows_file)" "$DOCS/verify-16.jsonl"
 }
 
+# direct_fill_check MROWS: the fill row (the last row with driver_step cold) wrote direct entries.
+direct_fill_check() {
+  local msg
+  msg=$(python3 -I -c '
+import json, os, sys
+fill = None
+if os.path.exists(sys.argv[1]):
+    for line in open(sys.argv[1]):
+        r = json.loads(line)
+        if r.get("driver_step") == "cold":
+            fill = r
+if fill is None:
+    sys.exit("no fill row (driver_step cold) in " + sys.argv[1])
+if not ((fill.get("slicecache") or {}).get("direct_puts") or 0) > 0:
+    sys.exit("the fill wrote no direct entry (slicecache.direct_puts is 0 or missing in its row)")
+' "$1" 2>&1) || stop "$msg"
+}
+
+# direct_hit_check MROWS: the slicecache warm row (the last row with driver_step warm) against the
+# fill row: direct_hits at least 90% of the direct_puts of the fill, and no changed or fault miss.
+# Misses with no entry do not count: a compile whose entry a rule refused is such a miss in each
+# warm build, by design.
+direct_hit_check() {
+  local msg
+  msg=$(python3 -I -c '
+import json, sys
+fill = warm = None
+for line in open(sys.argv[1]):
+    r = json.loads(line)
+    if r.get("driver_step") == "cold":
+        fill = r
+    elif r.get("driver_step") == "warm":
+        warm = r
+if fill is None or warm is None:
+    sys.exit("no fill row or no warm row in " + sys.argv[1])
+puts = (fill.get("slicecache") or {}).get("direct_puts") or 0
+s = warm.get("slicecache") or {}
+hits = s.get("direct_hits") or 0
+changed = s.get("direct_misses_changed") or 0
+fault = s.get("direct_misses_fault") or 0
+bad = []
+if hits * 10 < puts * 9:
+    bad.append("the warm build got %d direct hits for %d direct entries of the fill (below 90%%)" % (hits, puts))
+if changed + fault:
+    bad.append("the warm build has changed or fault misses (direct_misses_changed %d, direct_misses_fault %d)" % (changed, fault))
+if bad:
+    sys.exit("; ".join(bad) + "; the binary or the store is not what the rules say: read the warm row first")
+' "$1" 2>&1) || stop "$msg"
+}
+
+# flow_c_rows S WD MROWS DIRECTVAL: the steps of c-rows (see the header). DIRECTVAL is the DIRECT of
+# the slicecache warm step (the modes pass an empty value: the default of the binary).
+flow_c_rows() {
+  local s=$1 wd=$2 mrows=$3 directval=$4 mref mw
+  mref=$(c_min ref)
+  mw=$(c_min warm)
+  export REF_DEFAULT=1 WARM_RUNS=1 STORE_LIMIT=default PROFILE=0 SAMPLE_SECS=0
+  unset VERIFY
+  if [ "$PROJECT" = abseil ]; then
+    PLANNED="sccache-ref-cold ccache-ref-cold ccache-ref-warm"
+  else
+    PLANNED="warm sccache-ref-cold ccache-ref-cold sccache-ref-warm ccache-ref-warm"
+    if [ "$DRY" != 1 ] && [ ! -e "$s/step-warm.copied" ]; then direct_fill_check "$mrows"; fi
+    DIRECT=$directval step_run "$s" "$wd" cmake-front.sh warm "$mw" warm "$mrows"
+    case " $DONE " in *" warm "*) direct_hit_check "$mrows" ;; esac
+  fi
+  step_run "$s" "$wd" cmake-front.sh sccache-ref-cold "$mref" sccache-ref-cold "$mrows"
+  step_run "$s" "$wd" cmake-front.sh ccache-ref-cold "$mref" ccache-ref-cold "$mrows"
+  if [ "$PROJECT" != abseil ]; then
+    step_run "$s" "$wd" cmake-front.sh sccache-ref-warm "$mw" sccache-ref-warm "$mrows"
+  fi
+  step_run "$s" "$wd" cmake-front.sh ccache-ref-warm "$mw" ccache-ref-warm "$mrows"
+}
+
+mode_c_rows() {
+  local f v
+  for f in step-cold.copied step-verify-warm.copied step-verify-folder.copied; do
+    [ -e "$W/$f" ] || die "c-rows runs after c-verify of $PROJECT: $W/$f is missing"
+  done
+  need_stock_sccache
+  if [ "$PROJECT" = abseil ]; then
+    [ -n "${ABSEIL_COMMIT:-}" ] || die "$MODE of abseil needs ABSEIL_COMMIT (the abseil pin)"
+    export ABSEIL_COMMIT
+  fi
+  command -v ccache >/dev/null 2>&1 || die "$MODE needs ccache 4.14.3 on PATH (the stock ccache arm)"
+  v=$(ccache --version 2>/dev/null | sed -n 1p)
+  [ "$v" = "ccache version 4.14.3" ] || die "the ccache of PATH prints '$v', not 'ccache version 4.14.3'"
+  flow_c_rows "$W" "$W" "$MDOCS/$(c_rows_file)" ""
+}
+
+# flow_rust_rows S WD ROWS DIRECTVAL: the steps of rust-rows (see the header). DIRECTVAL is the
+# DIRECT of the slicecache steps (the mode passes an empty value).
+flow_rust_rows() {
+  local s=$1 wd=$2 rows=$3 directval=$4
+  export PLAIN_SCCACHE=$SCCACHE_REF_BIN STORE_LIMIT=default NO_TESTS=1 PROFILE=0 SAMPLE_SECS=0
+  unset VERIFY
+  PLANNED="cold default-cold warm default-warm"
+  DIRECT=$directval step_run "$s" "$wd" rust-matrix.sh cold "$EXPECT_SLICEFS_COLD" cold "$rows"
+  step_run "$s" "$wd" rust-matrix.sh default-cold "$EXPECT_SLICEFS_REF" default-cold "$rows"
+  DIRECT=$directval step_run "$s" "$wd" rust-matrix.sh warm "$EXPECT_SLICEFS_WARM" warm "$rows"
+  step_run "$s" "$wd" rust-matrix.sh default-warm "$EXPECT_SLICEFS_WARM" default-warm "$rows"
+}
+
+mode_rust_rows() {
+  need_stock_sccache
+  flow_rust_rows "$W" "$W/rust" "$MDOCS/rust-slicefs-16.jsonl" ""
+}
+
 case "$MODE" in
   tiny-smoke) mode_tiny_smoke ;;
   abseil-pair) mode_abseil_pair ;;
@@ -775,5 +908,7 @@ case "$MODE" in
   edit-rust) mode_edit_rust ;;
   pair-smoke) mode_pair_smoke ;;
   c-verify) mode_c_verify ;;
+  c-rows) mode_c_rows ;;
+  rust-rows) mode_rust_rows ;;
 esac
 echo "profile.sh $MODE: done ($(now_iso)); steps:$DONE"

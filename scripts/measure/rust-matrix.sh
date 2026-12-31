@@ -9,8 +9,8 @@
 #   folder        slicecache: a git worktree of the same commit at another path; then the tests
 #   plain-cold, plain-warm, plain-folder   the same with stock sccache: SCCACHE_DIR, an empty
 #                 SCCACHE_CONF and SCCACHE_SERVER_UDS in WORK, SCCACHE_BASEDIRS = the folder root
-#   default-cold, default-folder   stock sccache out of the box: as plain, but with no
-#                 SCCACHE_BASEDIRS and the default cache size; its own SCCACHE_DIR and socket
+#   default-cold, default-warm, default-folder   stock sccache out of the box: as plain, but with
+#                 no SCCACHE_BASEDIRS and the default cache size; its own SCCACHE_DIR and socket
 #   serve, unserve, peer   two machines, through `cmake-peer.sh rust-peer` (as in cmake-front.sh)
 #   edit          (plan 15-09) after cold, in the slicecache arm, with the source, target folder
 #                 and store of cold (it removes neither): one fixed comment line is appended to the
@@ -50,6 +50,12 @@
 # just before each timed build; a refusal writes WORK/gate-refused.txt and stops the script.
 # After the build, measure_overrun checks the clock again (WORK/gate-overrun.txt, no further
 # build).
+# Knobs of plan 16-01 (D8), as in cmake-front.sh, checked before any folder is made: DIRECT (empty,
+# true or false) writes `direct_mode = <value>` into WORK/config.toml, VERIFY (empty or true; true
+# needs DIRECT=true) writes `verify_direct = true`, STORE_LIMIT (empty or default) with default
+# leaves SLICECACHE_MAX_STORE_BYTES of the slicecache arm unset (the store limit of the binary;
+# empty: 200 GiB). Each row of the slicecache arm records direct_setting ("default", "true" or
+# "false"), verify_direct (true or false) and store_limit (bytes, or "default").
 set -euo pipefail
 JOBS=${JOBS:-4}
 NICE=${NICE:-15}
@@ -61,7 +67,7 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/../.." && pwd -P)
 # shellcheck source=lib.sh
 . "$here/lib.sh"
-[ $# -gt 0 ] || die "usage: WORK=... $0 nocache cold warm folder plain-cold plain-warm plain-folder edit nocache-edit"
+[ $# -gt 0 ] || die "usage: WORK=... $0 nocache cold warm folder plain-cold plain-warm plain-folder default-cold default-warm default-folder edit nocache-edit"
 
 # ---------------------------------------------------------------- guards
 : "${WORK:?WORK must name the work folder}"
@@ -73,6 +79,15 @@ for owner in "$HOME/projects" "$HOME/Library/Caches" "$HOME/.local/share/sliceca
   o=$(phys_any "$owner")
   path_within "$WORK" "$o" && die "WORK $WORK lies in $o, which belongs to the owner"
 done
+# ---------------------------------------------------------------- knobs (plan 16-01, D8)
+DIRECT=${DIRECT:-}
+VERIFY=${VERIFY:-}
+STORE_LIMIT=${STORE_LIMIT:-}
+case "$DIRECT" in "" | true | false) ;; *) die "DIRECT must be empty, true or false, not '$DIRECT'" ;; esac
+case "$VERIFY" in "" | true) ;; *) die "VERIFY must be empty or true, not '$VERIFY'" ;; esac
+[ "$VERIFY" != true ] || [ "$DIRECT" = true ] ||
+  die "VERIFY=true needs DIRECT=true (verify mode does nothing without direct mode)"
+case "$STORE_LIMIT" in "" | default) ;; *) die "STORE_LIMIT must be empty or default, not '$STORE_LIMIT'" ;; esac
 mkdir -p "$WORK/tmp" "$WORK/logs"
 chmod 700 "$WORK"
 safe_rm() { # a strict descendant of WORK, or nothing
@@ -140,6 +155,13 @@ if [ -n "${PEER_KEY_FILE:-}" ]; then
     } >"$WORK/config.toml"
   )
 fi
+# The knobs, after the peer block (which writes the file again); fixed text only.
+case "$DIRECT" in
+  true) echo 'direct_mode = true' >>"$WORK/config.toml" ;;
+  false) echo 'direct_mode = false' >>"$WORK/config.toml" ;;
+esac
+[ "$VERIFY" != true ] || echo 'verify_direct = true' >>"$WORK/config.toml"
+if [ -z "$STORE_LIMIT" ]; then STORE_LIMIT_ROW=214748364800; else STORE_LIMIT_ROW=default; fi
 
 ARM=none
 ARM_LABEL=none # the arm in the rows
@@ -154,7 +176,12 @@ arm_env() { # none | slicecache | sccache | sccache-default: the variables of on
       need_slicecache
       PROG=$SCCACHE
       export SLICECACHE_STORE=$WORK/store SLICECACHE_SOCKET=$WORK/daemon.sock
-      export SLICECACHE_CONFIG=$WORK/config.toml SLICECACHE_MAX_STORE_BYTES=214748364800
+      export SLICECACHE_CONFIG=$WORK/config.toml
+      if [ -z "$STORE_LIMIT" ]; then
+        export SLICECACHE_MAX_STORE_BYTES=214748364800
+      else
+        unset SLICECACHE_MAX_STORE_BYTES # the store limit of the binary
+      fi
       if [ -n "${PEER_KEY_FILE:-}" ]; then export SLICECACHE_MDNS=true; else export SLICECACHE_MDNS=false; fi
       # Our sccache sets SCCACHE_BASEDIRS for each compile; it never reads these two.
       export SCCACHE_CONF=$WORK/none.toml SCCACHE_DIR=$WORK/fork-unused SCCACHE_IDLE_TIMEOUT=0
@@ -451,7 +478,8 @@ row() {
     "platform=$(uname -s) $(uname -m)" "toolchain=$(toolchain_text)" "toolchain_peer=${TOOLCHAIN_PEER:-}" \
     "slicefs_tag=$SLICEFS_TAG" "slicefs_commit=$(git -C "$SRC" rev-parse HEAD)" \
     "slicecache_sha=$SLICECACHE_SHA" "program=$([ -z "$PROG" ] || "$PROG" --version)" \
-    "time_utc=$(now_iso)" "jobs=$JOBS" "nice=$(ps -o nice= -p $$ | tr -d ' ')" "$@" <<'PY'
+    "time_utc=$(now_iso)" "jobs=$JOBS" "nice=$(ps -o nice= -p $$ | tr -d ' ')" \
+    "direct_setting=${DIRECT:-default}" "verify_direct=${VERIFY:-false}" "store_limit=$STORE_LIMIT_ROW" "$@" <<'PY'
 import json, os, sys
 rows, tmp = sys.argv[1:3]
 kv = dict(a.split("=", 1) for a in sys.argv[3:])
@@ -472,6 +500,12 @@ r = {k: kv[k] for k in ("step", "arm", "machine", "platform", "toolchain", "slic
                         "slicefs_commit", "slicecache_sha", "program", "time_utc")}
 r["jobs"] = int(kv["jobs"])
 r["nice"] = int(kv["nice"]) if kv["nice"].lstrip("-").isdigit() else None
+# The knobs of plan 16-01: rows of the slicecache arm only.
+if kv["arm"] == "slicecache":
+    r["direct_setting"] = kv.get("direct_setting") or "default"
+    r["verify_direct"] = kv.get("verify_direct") == "true"
+    sl = kv.get("store_limit", "")
+    r["store_limit"] = int(sl) if sl.isdigit() else sl
 b, s = times("time"), times("server-time")
 r["wall"] = b.get("real")
 r["cpu_build"] = round(b.get("user", 0) + b.get("sys", 0), 2)
@@ -714,7 +748,7 @@ for s in "$@"; do
     nocache) step_nocache ;;
     cold | warm | folder) "step_$s" slicecache ;;
     plain-cold | plain-warm | plain-folder) "step_${s#plain-}" sccache ;;
-    default-cold | default-folder) "step_${s#default-}" sccache-default ;;
+    default-cold | default-warm | default-folder) "step_${s#default-}" sccache-default ;;
     serve) step_serve ;;
     unserve) step_unserve ;;
     peer) step_peer ;;
