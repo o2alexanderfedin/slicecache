@@ -17,6 +17,16 @@
 #                docs/measurements/profile/clang2rust.jsonl.
 #   rust-warm    needs fill-choice.txt; rust-matrix.sh cold (the fill), then warm with NO_TESTS=1
 #                and a sample; both rows go to docs/measurements/profile/slicefs.jsonl.
+#   pair-smoke   (plan 15-03) a test of the pair path on tiny projects, not a measurement: each
+#                call makes a new run folder WORK/run-<UTC time> and runs pair_run three times, each
+#                with its own sub folder as state folder, arm work folder and rows file
+#                (<sub>/rows.jsonl, never in PROFILE_DOCS): abs = the cold-abseil shape with
+#                PROJECT=tiny (cold, sccache-ref-cold; needs SCCACHE_REF_BIN), cc = the
+#                cold-ccache shape with PROJECT=tiny (ccache-cold, ccache-ref-cold), rust = the
+#                cold-rust shape on the two-crate workspace of tiny-smoke (nocache, then cold).
+#                EXPECT_SMOKE minutes per step, SAMPLE_AT=0 and SAMPLE_SECS=1. The sub folder
+#                names are short because the sockets of the arms are in them (the limit of a
+#                socket path is 103 bytes).
 # Pair modes of Phase 15 (profile.md, "Rules for Phase 15"). Each call runs one pair: the pair
 # that pair_verdict (lib.sh) names next, in the order that it names (ab: the slicecache arm
 # first; ba: the reference arm first). When pair_verdict says "next: stop", the call refuses.
@@ -60,8 +70,8 @@ unset GATE_TEST # the test hooks of measure_gate are for test-lib.sh only
 
 MODE=${1:-}
 case "$MODE" in
-  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust) ;;
-  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust" ;;
+  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust | pair-smoke) ;;
+  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust|pair-smoke" ;;
 esac
 
 # Expected minutes per gated build (plan 11-05 interfaces).
@@ -172,6 +182,25 @@ fill_choice() {
   esac
 }
 
+# smoke_workspace WS: a two-crate cargo workspace in WS (b uses a, both libs, no other
+# dependency), committed and tagged smoke-1. An existing one is kept.
+smoke_workspace() {
+  local ws=$1
+  [ ! -d "$ws/.git" ] || return 0
+  mkdir -p "$ws/a/src" "$ws/b/src"
+  printf '[workspace]\nmembers = ["a", "b"]\nresolver = "2"\n' >"$ws/Cargo.toml"
+  printf '[package]\nname = "smoke-a"\nversion = "0.1.0"\nedition = "2021"\n' >"$ws/a/Cargo.toml"
+  printf 'pub fn add(x: u64, y: u64) -> u64 {\n    x + y\n}\n' >"$ws/a/src/lib.rs"
+  printf '[package]\nname = "smoke-b"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nsmoke-a = { path = "../a" }\n' >"$ws/b/Cargo.toml"
+  printf 'pub fn twice(x: u64) -> u64 {\n    smoke_a::add(x, x)\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn twice() {\n        assert_eq!(super::twice(2), 4);\n    }\n}\n' >"$ws/b/src/lib.rs"
+  printf 'target/\n' >"$ws/.gitignore"
+  (cd "$ws" && RUSTC_WRAPPER= cargo generate-lockfile -q)
+  git -C "$ws" init -q
+  git -C "$ws" add -A
+  git -c user.name=measure -c user.email=measure@invalid -c commit.gpgsign=false -C "$ws" commit -qm smoke
+  git -C "$ws" tag smoke-1
+}
+
 # ---------------------------------------------------------------- modes
 mode_tiny_smoke() {
   local ws=$W/smoke-ws cw=$W/cmake rw=$W/rust
@@ -187,21 +216,7 @@ mode_tiny_smoke() {
   if [ -n "${SCCACHE_REF_BIN:-}" ]; then
     SAMPLE_AT=0 SAMPLE_SECS=1 call cmake-sccache-ref-cold "$EXPECT_SMOKE" "$cw" cmake-front.sh sccache-ref-cold
   fi
-  # A two-crate cargo workspace (b uses a, both libs, no other dependency), committed and tagged.
-  if [ ! -d "$ws/.git" ]; then
-    mkdir -p "$ws/a/src" "$ws/b/src"
-    printf '[workspace]\nmembers = ["a", "b"]\nresolver = "2"\n' >"$ws/Cargo.toml"
-    printf '[package]\nname = "smoke-a"\nversion = "0.1.0"\nedition = "2021"\n' >"$ws/a/Cargo.toml"
-    printf 'pub fn add(x: u64, y: u64) -> u64 {\n    x + y\n}\n' >"$ws/a/src/lib.rs"
-    printf '[package]\nname = "smoke-b"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nsmoke-a = { path = "../a" }\n' >"$ws/b/Cargo.toml"
-    printf 'pub fn twice(x: u64) -> u64 {\n    smoke_a::add(x, x)\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn twice() {\n        assert_eq!(super::twice(2), 4);\n    }\n}\n' >"$ws/b/src/lib.rs"
-    printf 'target/\n' >"$ws/.gitignore"
-    (cd "$ws" && RUSTC_WRAPPER= cargo generate-lockfile -q)
-    git -C "$ws" init -q
-    git -C "$ws" add -A
-    git -c user.name=measure -c user.email=measure@invalid -c commit.gpgsign=false -C "$ws" commit -qm smoke
-    git -C "$ws" tag smoke-1
-  fi
+  smoke_workspace "$ws"
   export SLICEFS_URL=$ws SLICEFS_TAG=smoke-1
   SAMPLE_AT=0 SAMPLE_SECS=1 call rust-cold "$EXPECT_SMOKE" "$rw" rust-matrix.sh cold
   SAMPLE_SECS=0 NO_TESTS=1 call rust-warm "$EXPECT_SMOKE" "$rw" rust-matrix.sh warm
@@ -393,6 +408,30 @@ mode_rust_warm() {
   echo "rows to $out (the cold row is the fill)"
 }
 
+# The pair path once on tiny projects (plan 15-03): the three pair shapes through pair_run, each
+# in its own sub folder of a new run folder. A failed step stops the mode (no retry).
+mode_pair_smoke() {
+  local run v
+  [ -n "${SCCACHE_REF_BIN:-}" ] && [ -x "$SCCACHE_REF_BIN" ] || die "pair-smoke needs SCCACHE_REF_BIN (stock sccache 0.21.0)"
+  v=$("$SCCACHE_REF_BIN" --version 2>/dev/null | sed -n 1p)
+  [ "$v" = "sccache 0.21.0" ] || die "SCCACHE_REF_BIN prints '$v', not 'sccache 0.21.0'"
+  run=$W/run-$(date -u +%y%m%d-%H%M%S)
+  [ ! -e "$run" ] || die "the run folder $run exists already"
+  # The longest socket path: abs/sccache-ref.sock of the stock server (limit 103 bytes).
+  [ $((${#run} + 21)) -le 103 ] || die "the run folder $run is too long for the socket paths"
+  mkdir -p "$run"
+  echo "pair-smoke run folder: $run"
+  smoke_workspace "$run/ws"
+  export SAMPLE_AT=0 SAMPLE_SECS=1
+  PROJECT=tiny pair_run cold-abseil "$run/abs/rows.jsonl" "$run/abs" "$run/abs" cmake-front.sh \
+    cold "$EXPECT_SMOKE" sccache-ref-cold "$EXPECT_SMOKE"
+  PROJECT=tiny pair_run cold-ccache "$run/cc/rows.jsonl" "$run/cc" "$run/cc" cmake-front.sh \
+    ccache-cold "$EXPECT_SMOKE" ccache-ref-cold "$EXPECT_SMOKE"
+  SLICEFS_URL=$run/ws SLICEFS_TAG=smoke-1 pair_run cold-rust "$run/rust/rows.jsonl" "$run/rust" \
+    "$run/rust" rust-matrix.sh cold "$EXPECT_SMOKE" nocache "$EXPECT_SMOKE"
+  echo "pair-smoke rows: $run/abs/rows.jsonl, $run/cc/rows.jsonl and $run/rust/rows.jsonl (not copied to docs)"
+}
+
 case "$MODE" in
   tiny-smoke) mode_tiny_smoke ;;
   abseil-pair) mode_abseil_pair ;;
@@ -401,5 +440,6 @@ case "$MODE" in
   cold-ccache) mode_cold_ccache ;;
   cold-abseil) mode_cold_abseil ;;
   cold-rust) mode_cold_rust ;;
+  pair-smoke) mode_pair_smoke ;;
 esac
 echo "profile.sh $MODE: done ($(now_iso)); steps:$DONE"
