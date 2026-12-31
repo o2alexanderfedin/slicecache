@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 15
 current_phase_name: Rust and Cold Build
 status: executing
-stopped_at: Completed 15-06-PLAN.md
-last_updated: "2026-12-31T06:56:26.120Z"
+stopped_at: Completed 15-09-PLAN.md
+last_updated: "2026-12-31T09:25:07.064Z"
 last_activity: 2026-12-31
 last_activity_desc: Phase 14 complete, transitioned to Phase 15
-state_head: 21e654ad1892d8e343366c828b5338e51469b0be
+state_head: d12b82c1c76efa679f0fd4e0845eb6f38e2cdfb8
 progress:
   total_phases: 7
   completed_phases: 4
-  total_plans: 39
-  completed_plans: 39
+  total_plans: 43
+  completed_plans: 40
   percent: 57
 ---
 
@@ -107,6 +107,7 @@ Progress: [██████░░░░] 57%
 | Phase 15 P04 | 25 min | 2 tasks | 3 files |
 | Phase 15 P05 | 18 min | 3 tasks | 4 files |
 | Phase 15 P06 | 20min | 2 tasks | 4 files |
+| Phase 15 P09 | 35 min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -209,6 +210,7 @@ From v1.0:
 - [Phase 15]: RUST-02: dep-info run (5.56% CPU) reported only; file-names run (2.27% estimated CPU) is a gap; RUST-02 stays open
 - [Phase 15]: RUST-01: no digest cache; BLAKE3 in the key of the cold row is 0.13% of the CPU
 - [Phase 15]: COLD-01: the abseil cold gap was noise (one pair, G cpu -3.6%, G wall -4.0%); the put sync left the wall path with DUR-01
+- [Phase 15]: 15-09: COLD_RUST_ROWS is checked before the work folder; the gap-closure rules name the fork commit of 15-07 by role, not by sha
 
 ### Pending Todos
 
@@ -243,8 +245,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-31T06:56:25.303Z
-Stopped at: Completed 15-06-PLAN.md
+Last session: 2026-12-31T09:25:06.227Z
+Stopped at: Completed 15-09-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
