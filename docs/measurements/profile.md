@@ -301,7 +301,53 @@ No cause remains. The 2026-12-24 gap (59.1 s against 29.6 s) came from the immed
 
 ## Results: Rust cold build of SliceFS (RUST-02)
 
-Phase 15: not measured yet.
+One pair ran on 2026-12-31 from 06:17Z to 06:31Z (no cache ended at 06:24:59Z, slicecache cold at 06:30:52Z): SliceFS `v2.8.2`, `cargo build --locked --workspace --all-targets`, Rust 1.100.1, 4 jobs at nice 15, slicecache 0.7.0 at `89b2258` with lazy puts; the rows are in [profile/slicefs-15.jsonl](profile/slicefs-15.jsonl). The "+26% CPU on 41 small crates" of the requirement came from a generated workspace that no longer exists (.planning/research/ARCHITECTURE.md, section 3.6), so this phase measured SliceFS.
+
+| Arm | Wall s | CPU s | Build other s | Client s | Server own s | Compiler s | Load before / after | Mean load | Pair load difference | Valid | Median put sync ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| no cache (first) | 426.58 | 1,639.49 | 28.08 | 1,611.41 (the rustc runs) | – | – | 28.96 / 75.58 | 52.27 | 41.81 (flag) | yes | – |
+| slicecache cold | 341.55 | 1,911.69 | 31.00 | 30.59 | 88.94 | 1,761.16 | 72.57 / 115.59 | 94.08 | 41.81 (flag) | yes | 0.243 |
+
+Split of the extra CPU (subtraction only):
+
+| Part | CPU s | Share of the cold CPU |
+|---|---|---|
+| Total difference (1,911.69 − 1,639.49) | 272.20 | 14.24% |
+| Server own CPU | 88.94 | 4.65% |
+| Extra rustc CPU (compiler 1,761.16 − no-cache client 1,611.41) | 149.75 | 7.83% |
+| – of it dep-info runs (estimate, by elapsed sum 96.82 of 136.35 s) | 106.33 | 5.56% |
+| – of it file-names runs (estimate, by elapsed sum 39.53 of 136.35 s) | 43.42 | 2.27% |
+| Client CPU of the cold arm | 30.59 | 1.60% |
+| Build other difference (31.00 − 28.08) | 2.92 | 0.15% |
+
+Stages that only slicecache has (limits: estimated CPU at least 2% of 1,911.69 s, or elapsed sum / 4 at least 5% of 341.55 s):
+
+| Stage | n | Elapsed sum s | Mean ms | p90 ms | Estimated CPU s | Share of the cold CPU | Elapsed sum / 4, share of the cold wall | Shows a cause |
+|---|---|---|---|---|---|---|---|---|
+| Dep-info run | 496 | 96.82 | 195.2 | 329.9 | 106.33 | 5.56% | 7.09% | yes |
+| File-names run | 496 | 39.53 | 79.7 | 97.1 | 43.42 | 2.27% | 2.89% | yes |
+| Extern hashing | 496 | 11.32 | 22.8 | 49.0 | 2.32 | 0.12% | 0.83% | no |
+| Source hashing | 496 | 0.60 | 1.2 | 1.1 | 0.12 | 0.01% | 0.04% | no |
+| Cache write | 565 | 31.97 | 56.6 | 141.0 | 18.35 | 0.96% | 2.34% | no |
+| Put write | 565 | 26.97 | 47.7 | 119.4 | 14.40 | 0.75% | 1.97% | no |
+| Put sync | 565 | 0.81 | 1.4 | 2.3 | 3.76 | 0.20% | 0.06% | no |
+| Server own: `key` region | 2,002 samples | – | – | – | 37.30 | 1.95% | – | no |
+| Server own: `other` region | 1,787 samples | – | – | – | 33.29 | 1.74% | – | no |
+| Server own: `store_write` region | 773 samples | – | – | – | 14.40 | 0.75% | – | no |
+| Server own: `sync` region | 202 samples | – | – | – | 3.76 | 0.20% | – | no |
+| Server own: `index` region | 10 samples | – | – | – | 0.19 | 0.01% | – | no |
+| Compile | 565 | 1,036.63 | 1,834.7 | 3,590.0 | – | – | – | not rated |
+| Key | 567 | 109.54 | 193.2 | 309.0 | – | – | – | not rated |
+
+Notes to the stage table: the hashing CPU is the 131 BLAKE3 (`check`) samples of the `key` region out of 4,774 busy samples, times the server own CPU (2.44 s), split by the elapsed sums; cache write is the `store_write`, `sync` and `index` regions together, put write the `store_write` region and put sync the `sync` region; the `extract`, `store_read` and `disk_cache` regions have 0 samples; the sample covers 30 s from 120 s after the start.
+
+- `verdict-pair1.txt` gives G cpu +16.6% and G wall −19.9%; the G wall is not a gain of slicecache, because the cold arm ran at almost twice the mean load (94.08 against 52.27, pair flag), both arms and the server ran at nice 15, and RUST-02 does not use the verdict.
+- The median put sync is 0.243 ms, so the puts were lazy ("sync" includes the pending-log append), against a median of 470.4 ms and a sum of 866.8 s in the Phase 11 cold row with immediate puts; the cache write sum fell from 906.3 s to 31.97 s.
+- This row has 565 misses against 494 in Phase 11, because the C compiles of the `cc` crate now go through the wrapper link named `sccache`; they have no Rust stages, so the Rust stages have n 496.
+- The extra rustc CPU (149.75 s) is more than the elapsed sum of the dep-info and file-names runs (136.35 s), so a part of it most likely comes from the higher load of the cold arm; by its elapsed sum the file-names run is at most 2.07% of the cold CPU.
+- Dep-info run, shows a cause (5.56% of the CPU, 7.09% of the wall): reported only, because stock sccache does the same run, a cold build cannot use the in-memory memo, and a persisted memo is RUST-03 (deferred).
+- File-names run, shows a cause (estimated 43.42 s, 2.27% of the CPU, just above the 2% limit): it goes to the gap list of Phase 15 for a gap-closure plan, which needs an after-fix cold row of the same pair shape.
+- All other stages and server regions are below both limits; the largest is the `key` region of the server own CPU (37.30 s, 1.95%).
 
 ## Results: Rust input digests (RUST-01)
 

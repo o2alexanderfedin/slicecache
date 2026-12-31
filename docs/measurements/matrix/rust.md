@@ -58,7 +58,7 @@ On Linux sccache does not cache links, so 318 entries are cacheable (565 on macO
 - Same folder again: slicecache got all 565 entries from the cache, the compiles and (from the counters) 245 linked programs. Plain sccache got all 320 compiles, but linked the programs itself. So the warm build used 233 s of CPU with slicecache and 1,214 s with plain sccache (1,599 s with no cache). A split of a warm hit is in [profile.md](../profile.md#results-rust-warm-build-of-slicefs).
 - Second folder: slicecache got 530 of 565 entries (35 misses), and plain sccache 309 of 320 (11 misses) with `SCCACHE_BASEDIRS`. The CPU time was 334 s against 1,433 s.
 - Disk: the slicecache store is about 4 times larger than the plain sccache folder (1,028 MiB against 264 MiB after cold). It also keeps the linked programs (3,845 MB of entries in total, with the compiles), and plain sccache keeps no programs. So this table does not compare the same content.
-- Cold: both caches used a little more CPU than no cache (1,726 s and 1,773 s against 1,599 s). The wall times changed with the load of the Mac (20 to 67), so they do not show which cache is faster.
+- Cold: both caches used a little more CPU than no cache (1,726 s and 1,773 s against 1,599 s). The wall times changed with the load of the Mac (20 to 67), so they do not show which cache is faster. Phase 15 split the cold overhead of slicecache by stage: see [profile.md](../profile.md#results-rust-cold-build-of-slicefs-rust-02).
 - Peer: machine B with an empty store got all 318 entries from machine A, in a folder at another path. It received 227 MB for 1,474 MB of entries, with 0 bad chunks. The build took 169 s and 926 s of CPU, against 345 s and 1,244 s with no cache on B.
 
 ## Out of the box
