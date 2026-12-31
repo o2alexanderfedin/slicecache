@@ -269,6 +269,45 @@ These rules were written before the first timed build of Phase 15.
 - No timed build runs from 00:00 to 06:00 local time.
 - Each timed build runs in its own sandbox, never with the owner's slicecache, store, config or port 4226.
 
+### Gap closure of RUST-02
+
+These rules were written after the first SliceFS pair and before the gap-closure pair and the edit loop.
+
+- Likely cause, found by the verification (J below is the test): the sccache server gave each rustc compile that it started its own pool of one token per CPU (32 on this Mac). So `cargo -j 4` did not limit the cold arm: it used 5.6 CPU s per wall s, against 3.8 with no cache.
+- The fix: the fork commit of plan 15-07, which the `third_party/sccache` pointer names at BIN_COMMIT, gives each such rustc a jobserver of its own with no free token. The -j of cargo caps how many compiles run at the same time.
+- The risk of the fix is wall time. A crate that compiles alone no longer uses free jobs of the build for code generation (plain `cargo -j 4` lets it use up to 4). This shows at the end of a cold build, and more in the rebuild of one large crate after an edit. Keeping to -j is the intended behaviour.
+- The fix does not change the compiles that the client runs itself (not cached, for example proc macros). Their CPU is in the client CPU, and J does not count it.
+- Budget, one item each:
+  - One more release build that is not timed. Its BIN_COMMIT is a slicecache commit that contains the new submodule pointer.
+  - One `profile.sh pair-smoke` run on tiny projects before the pair, with the new edit steps. It is a test of the harness, not a measurement, and its rows stay in the work folder.
+  - One more SliceFS pair of the same shape as the first: `v2.8.2`, no cache first, then slicecache cold, 4 jobs at nice 15, behind `measure_gate`, never from 00:00 to 06:00 local time, at any load with the load recorded, in its own sandbox. Command: `profile.sh cold-rust` with `PROFILE_ROOT=$HOME/slicecache-measure/profile-15b` and `COLD_RUST_ROWS=slicefs-15b.jsonl`. The rows go to [profile/slicefs-15b.jsonl](profile/slicefs-15b.jsonl).
+  - The edit loop below.
+  - No other build. slicefs-15.jsonl stays as it is.
+- The bands, the splits and the stage rule above apply to the new row without change.
+- Condition 1, jobserver check: J = (compiler CPU − elapsed sum of the dep-info runs − elapsed sum of the file-names runs) / wall, of the slicecache row, is at most 4.2 (4 jobs plus 5%). The fields are `profile.cpu.compiler_s`, `profile.stages.all.dep_info.sum_s`, `profile.stages.all.file_names.sum_s` and `wall`. The first pair had J = 4.76 ((1,761.16 − 96.82 − 39.53) / 341.55). The report also gives the CPU s per wall s of both arms.
+- Condition 2, stage rule: no stage other than the dep-info run shows a cause.
+  - If the extra rustc CPU (the compiler CPU of the cold row minus the client CPU of the no-cache row) is 0 or below, the dep-info and file-names runs have no CPU estimate. The wall limit alone rates them. The report also gives the elapsed sum of each as a share of the cold CPU (a note, not a rating).
+  - The dep-info run stays reported only: stock sccache does the same run, and a persisted memo is RUST-03 (deferred).
+- Condition 3, wall rule on the rest (orchestrator decision of 2026-12-31). The wall rule catches the wall cost of the one-job design; condition 2 already rates the stages that only slicecache has. So the report splits the wall difference (slicecache wall − no-cache wall) into two parts:
+  - The explained part E = (elapsed sum of `key` + elapsed sum of `cache_write`) / 4. The key wraps the dep-info run, the file-names run and the hashing, which run at the same time.
+  - The rest. G wall rest = (slicecache wall − no-cache wall − E) / no-cache wall must be at most +5% (the noise band or better).
+  - In the first row, E was (109.54 + 31.97) / 4 = 35.4 s, 8.3% of the no-cache wall. The dep-info run alone was 96.82 / 4 = 24.2 s, 5.7%.
+  - The report gives first the raw G wall of the pair (from `pair_verdict`), then G wall rest, E in seconds and as a share of the no-cache wall, and both mean loads. The load flag stays report-only (owner's decision of 2026-12-27).
+- RUST-02 is met only when conditions 1, 2 and 3 all hold. Else RUST-02 stays Pending, and the report names each failed condition as a remaining gap:
+  - Condition 1: the jobserver fix did not hold.
+  - Condition 2: each stage that shows a cause, with its numbers. This gap closure makes no fix.
+  - Condition 3: G wall rest is the wall cost of the one-job rule, and the report names the fallback design below.
+- Fallback design (named, not built): give each rustc of the server a share of the jobserver of cargo, so that it gets free jobs of the build as it does with no cache. The client and the server of slicecache always talk over a Unix socket (`/tmp/slicecache-<uid>/<hash>.sock`; SCCACHE_SERVER_UDS is always set). So two ways are open:
+  - (a) SCM_RIGHTS: the client sends the jobserver descriptors of cargo (from `CARGO_MAKEFLAGS --jobserver-auth=R,W`) to the server with the compile request. The server gives them to that rustc and closes them when the compile ends.
+  - (b) A token proxy: before it sends the compile, the client takes up to k free tokens of the jobserver of cargo without a block, and sends k. The server gives that rustc a private pool of k tokens. The client writes the k tokens back after the answer.
+  - Check before either is planned: for (a), a server that reads the request without `recvmsg` must drop the descriptors safely. For (b), the jobserver crate cannot take a token without a block from inherited pipe descriptors (`try_acquire` returns Unsupported); tokens that the client holds but rustc does not use are lost to the other jobs of cargo for that compile; and a client that is killed loses its k tokens.
+- Edit loop (reported, not rated): after the pair, `profile.sh edit-rust` with the same PROFILE_ROOT and COLD_RUST_ROWS.
+  - Step 1, slicecache: one fixed comment line is appended to the source file of the largest workspace member (the most bytes of `.rs` under its src folder). Then a rebuild runs in the target folder and store of the cold arm.
+  - Step 2, no cache: a full base build of the same tag (row `nocache-base`, a setup row), then the same edit and a rebuild.
+  - One run each, behind `measure_gate`, 4 jobs at nice 15, never from 00:00 to 06:00. The rows go to [profile/slicefs-15b-edit.jsonl](profile/slicefs-15b-edit.jsonl).
+  - The report gives, next to the pair: the wall, the CPU, the compiled units and (slicecache row) the hits and misses of both rebuilds, G wall and G cpu of the edit loop, and both loads.
+  - The edit loop needs one more full no-cache build (the `nocache-base` setup row). It does not change the RUST-02 result.
+
 ## Results: SQLite ccache cold (COLD-02)
 
 One pair ran on 2026-12-31 from 06:07Z to 06:09Z: SQLite version-3.51.1 with `--disable-amalgamation` (102 compiles), 4 jobs at nice 15, slicecache 0.7.0 at `89b2258` with lazy puts against stock ccache 4.14.3; the rows are in [profile/sqlite-ccache-15.jsonl](profile/sqlite-ccache-15.jsonl).
