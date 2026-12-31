@@ -5,13 +5,13 @@
 #
 # Run it in the folder with the slicecache-*.tar.gz package and install.sh; the arguments go
 # to install.sh (they must include --ccache). It needs ccache 4.13 or later and the toolchain
-# 1.100.1. TRY_TMP is the folder for the home, the projects and the caches
+# 1.101.0. TRY_TMP is the folder for the home, the projects and the caches
 # (default: $RUNNER_TEMP). All of the user's files stay in TMP/home.
 set -eu
 
 tmp=${TRY_TMP:-$RUNNER_TEMP}
 RUSTUP_HOME="$(rustup show home)" # before HOME changes
-export RUSTUP_HOME RUSTUP_TOOLCHAIN=1.100.1 SLICECACHE_DOWNLOAD="file://$PWD"
+export RUSTUP_HOME RUSTUP_TOOLCHAIN=1.101.0 SLICECACHE_DOWNLOAD="file://$PWD"
 export HOME="$tmp/home" CARGO_HOME="$tmp/home/.cargo"
 unset ZDOTDIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
 mkdir "$HOME"
