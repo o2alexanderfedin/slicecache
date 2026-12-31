@@ -368,4 +368,24 @@ MEAS-04 numbers (the warm SliceFS build of Phase 11, 494 hits; "Results: Rust wa
 
 ## Results: abseil cold pairs (COLD-01)
 
-Phase 15: not measured yet.
+One pair ran on 2026-12-31 from 06:39Z to 06:54Z (slicecache ended at 06:47:00Z, stock sccache at 06:54:17Z): abseil `0421b82` (pin c74b5ee), 4 jobs at nice 15, in each arm 439 compiles, 2 hits and 437 misses, slicecache 0.7.0 at `89b2258` with lazy puts against stock sccache 0.21.0 (offline build with symbols); the rows are in [profile/abseil-15.jsonl](profile/abseil-15.jsonl). Since the Phase 11 pair, lazy durability is the default (DUR-01), and the store is SliceFS v2.9.2.
+
+| Pair | Order | Arm | Wall s | CPU s | Build other s | Client s | Server own s | Compiler s | Load before / after | Mean load | Pair load difference | Valid | Median put sync ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | ab | slicecache | 407.46 | 1,592.39 | 132.35 | 0.00 (below the resolution) | 13.57 | 1,446.47 | 40.98 / 54.04 | 47.51 | 8.13 (flag) | yes | 0.194 |
+| 1 | ab | stock sccache 0.21.0 | 424.25 | 1,651.11 | 131.18 | 0.00 (below the resolution) | 47.55 | 1,472.38 | 52.22 / 59.07 | 55.64 | 8.13 (flag) | yes | – |
+
+The `pair_verdict` output:
+
+```text
+pair 1 ORDER=ab: G cpu -3.6% (noise), G wall -4.0% (noise)
+combined (1 usable, one): G cpu -3.6% (noise), G wall -4.0% (noise)
+verdict: the gap was noise
+next: stop
+```
+
+- **The gap is gone.** G for CPU is −3.6% and G for wall is −4.0%, both in the noise band, so the stop rule ran no second pair. The pair has the load flag (mean loads 47.51 and 55.64, a difference of 8.13, more than 8); the stop rule does not change for the flag.
+- The cause that MEAS-02 named, the immediate sync on the put path (71.8 s of 76.6 s of cache write in the Phase 11 pair), left the wall path with DUR-01: the `sync` stage now sums to 0.34 s over 437 puts with a median of 0.194 ms (Phase 11: 71.8 s, median 155.7 ms), and the cache write sums to 5.32 s (Phase 11: 76.6 s). "sync" includes the append to the pending log.
+- The server own CPU stays lower with slicecache (13.57 s against 47.55 s); 55% of the busy samples of stock sccache are in `key`.
+- Both arms used about 3.9 CPU seconds per wall second (slicecache 3.91, stock 3.89), so in this C/C++ build neither arm used more than the 4 jobs; the jobserver effect of the Rust cold arm (5.6, see RUST-02) does not show here.
+- COLD-01 is met.
