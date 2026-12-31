@@ -47,7 +47,7 @@ The cases that I ran by hand and that have no test:
 
 They all give the result that the rule asks for. I found no Critical issue.
 
-**Fix status (2026-12-31):** all 12 findings are fixed, one commit each (`fix(15): WR-0N ...` and `fix(15): IN-0N ...`). Each finding below has its own "Fix status" line. After the fixes, `bash scripts/measure/test-lib.sh` exits 0 with 238 of 238 cases ok, also under `/bin/bash` 3.2.57. The zsh cases run under `zsh -f`. The verdicts of the three docs rows files (abseil-15, slicefs-15, sqlite-ccache-15) did not change. No build ran. WR-05, IN-04 and IN-06 change code in cmake-front.sh that no test reaches (only `bash -n`), so they need a human check.
+**Fix status (2026-12-31):** all 12 findings are fixed, one commit each (`fix(15): WR-0N ...` and `fix(15): IN-0N ...`). Each finding below has its own "Fix status" line. After the fixes, `bash scripts/measure/test-lib.sh` exits 0 with 240 of 240 cases ok, also under `/bin/bash` 3.2.57. The zsh cases run under `zsh -f`. The verdicts of the three docs rows files (abseil-15, slicefs-15, sqlite-ccache-15) did not change. No build ran. WR-05, IN-04 and IN-06 change code in cmake-front.sh that no test reaches (only `bash -n`), so they need a human check.
 
 The problems are in the paths around the rule:
 - An overrun or a failed first arm leaves a pair that the rule does not count.
@@ -138,7 +138,7 @@ cat -- "$1.1" "$1" 2>/dev/null | awk ...
 - Record `cpu_s` as null, not as a value, when `starts` > 1. Or log each helper's CPU in its `exit:` line (helper side) and add them.
 - When starts > 1, mark the row: `helper.cpu_partial = true`.
 
-**Fix status:** fixed in c75b68e (requires human verification: the cmake-front.sh part is only checked with `bash -n`). `helper_facts` prints `last_exited`. The new `helper_cpu` (lib.sh) reads the CPU only when exactly one helper started, it logged no exit, it still lives, and its command name is ccache-storage-slicecache. Else `cpu_s` is null and `helper.cpu_partial` is true. `pair_verdict` adds "the helper CPU is partial (not in G cpu)" to the pair line. Logging the CPU on the helper side is not done (out of scope: only scripts change).
+**Fix status:** fixed in c75b68e and ade8f96 (requires human verification: the cmake-front.sh part is only checked with `bash -n`). `helper_facts` prints `last_exited`. The new `helper_cpu` (lib.sh) reads the CPU only when exactly one helper started, it logged no exit, it still lives, and the file name of its program (first word of `ps -o args=`) is ccache-storage-slicecache. `ps -o comm=` is not used: Linux cuts it to 15 characters (ade8f96). Else `cpu_s` is null and `helper.cpu_partial` is true. `pair_verdict` adds "the helper CPU is partial (not in G cpu)" to the pair line. Logging the CPU on the helper side is not done (out of scope: only scripts change).
 
 ### WR-06: Test gaps for the stop rule and for the pair path
 
