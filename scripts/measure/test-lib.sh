@@ -524,6 +524,9 @@ check "cputime_s bad text" 1 "-" cputime_s abc
 # measure_gate (it refuses more than STUB_GATE_MAX minutes and logs each call), and its
 # cmake-front.sh is a stub arm. The stub arm appends a row for its step unless STUB_NOROW names
 # the step, writes gate-overrun.txt when STUB_OVERRUN names it, and exits 1 when STUB_FAIL names it.
+# It also logs its step and the knobs of its environment to STUB_LOG/arm-env (plan 16-01). Its row
+# has "full_hits": true and a "slicecache" object (the JSON text of STUB_SLICECACHE); a step that
+# STUB_INVALID names gets "valid": false; STUB_EXTRA is JSON text added at the end of each row.
 ST="$T/stub"
 SL="$T/stub-log"
 mkdir -p "$ST/scripts/measure" "$SL"
@@ -541,9 +544,15 @@ step=$1
 mkdir -p "${WORK:?}"
 echo "$step" >>"${STUB_LOG:?}/arm-calls"
 echo "$step $WORK" >>"${STUB_LOG:?}/arm-work"
+echo "$step DIRECT=${DIRECT-unset} VERIFY=${VERIFY-unset} STORE_LIMIT=${STORE_LIMIT-unset} REF_DEFAULT=${REF_DEFAULT-unset} WARM_RUNS=${WARM_RUNS-unset} PROFILE=${PROFILE-unset} PROJECT=${PROJECT-unset} C2R_TESTS=${C2R_TESTS-unset} NO_TESTS=${NO_TESTS-unset} PLAIN_SCCACHE=${PLAIN_SCCACHE:+set}" >>"${STUB_LOG:?}/arm-env"
+valid=true reasons=""
+case " ${STUB_INVALID:-} " in *" $step "*) valid=false reasons='"stub: not valid"' ;; esac
+sc=${STUB_SLICECACHE:-}
+[ -n "$sc" ] || sc='{"direct_puts": 1, "direct_hits": 1}'
 case " ${STUB_NOROW:-} " in
   *" $step "*) ;;
-  *) printf '{"step": "%s", "cpu": 100, "wall": 100, "valid": true, "load_mean": 1.0}\n' "$step" >>"${WORK:?}/runs.jsonl" ;;
+  *) printf '{"step": "%s", "cpu": 100, "wall": 100, "valid": %s, "invalid_reasons": [%s], "load_mean": 1.0, "full_hits": true, "slicecache": %s%s}\n' \
+    "$step" "$valid" "$reasons" "$sc" "${STUB_EXTRA:-}" >>"${WORK:?}/runs.jsonl" ;;
 esac
 case " ${STUB_OVERRUN:-} " in *" $step "*) echo "gate overrun: stub" >"${WORK:?}/gate-overrun.txt" ;; esac
 case " ${STUB_FAIL:-} " in *" $step "*) exit 1 ;; esac
@@ -942,6 +951,124 @@ tail -n 2 "$SG/arm-work" >"$OUT"
 line "pair-smoke stub: edit in the rust folder of the run" "edit $PSRUN/rust"
 line "pair-smoke stub: nocache-edit in the rust folder of the run" "nocache-edit $PSRUN/rust"
 hasnt "pair-smoke stub: nothing in PROFILE_DOCS" "$SD"
+
+# --- plan 16-01: the knobs DIRECT, VERIFY and STORE_LIMIT of cmake-front.sh ---
+# The real arm script with stub programs and only the step toolchain, which builds nothing and calls
+# no gate. SLICECACHE_BIN is /usr/bin/false, so no server of an earlier run seems to be alive.
+KW="$T/knob"
+mkdir -p "$KW"
+CFENV="env -u DIRECT -u VERIFY -u STORE_LIMIT PROJECT=tiny SCCACHE_BIN=/usr/bin/true SLICECACHE_BIN=/usr/bin/false MEASURE_BIN=/usr/bin/true"
+check "cmake-front.sh toolchain with DIRECT=true VERIFY=true" 0 "== done" \
+  $CFENV WORK="$KW/a" DIRECT=true VERIFY=true "$BASH" "$HERE/cmake-front.sh" toolchain
+cp "$KW/a/config.toml" "$OUT"
+line "DIRECT=true: config.toml has direct_mode = true" "direct_mode = true"
+line "VERIFY=true: config.toml has verify_direct = true" "verify_direct = true"
+check "cmake-front.sh toolchain with DIRECT=false" 0 "== done" \
+  $CFENV WORK="$KW/b" DIRECT=false "$BASH" "$HERE/cmake-front.sh" toolchain
+cp "$KW/b/config.toml" "$OUT"
+line "DIRECT=false: config.toml has direct_mode = false" "direct_mode = false"
+check "DIRECT=false and no VERIFY: no verify line" 1 - grep verify_direct "$KW/b/config.toml"
+check "cmake-front.sh toolchain with no knobs" 0 "== done" \
+  $CFENV WORK="$KW/c" "$BASH" "$HERE/cmake-front.sh" toolchain
+check "no knobs: config.toml is empty" 1 - test -s "$KW/c/config.toml"
+check "cmake-front.sh toolchain with STORE_LIMIT=default" 0 "== done" \
+  $CFENV WORK="$KW/c2" STORE_LIMIT=default "$BASH" "$HERE/cmake-front.sh" toolchain
+check "cmake-front.sh refuses DIRECT=yes" 1 "DIRECT" $CFENV WORK="$KW/d" DIRECT=yes "$BASH" "$HERE/cmake-front.sh" toolchain
+hasnt "cmake-front.sh DIRECT=yes: no WORK" "$KW/d"
+check "cmake-front.sh refuses VERIFY=false" 1 "VERIFY" $CFENV WORK="$KW/e" DIRECT=true VERIFY=false "$BASH" "$HERE/cmake-front.sh" toolchain
+hasnt "cmake-front.sh VERIFY=false: no WORK" "$KW/e"
+check "cmake-front.sh refuses VERIFY=true with no DIRECT" 1 "VERIFY=true needs DIRECT=true" \
+  $CFENV WORK="$KW/f" VERIFY=true "$BASH" "$HERE/cmake-front.sh" toolchain
+hasnt "cmake-front.sh VERIFY=true with no DIRECT: no WORK" "$KW/f"
+check "cmake-front.sh refuses STORE_LIMIT=10G" 1 "STORE_LIMIT" $CFENV WORK="$KW/g" STORE_LIMIT=10G "$BASH" "$HERE/cmake-front.sh" toolchain
+hasnt "cmake-front.sh STORE_LIMIT=10G: no WORK" "$KW/g"
+
+# --- plan 16-01: profile.sh c-verify in the stub tree ---
+# PENV: no knob of the caller reaches a stub case; the rows of the matrix go to a temp folder.
+PENV="env -u DIRECT -u VERIFY -u STORE_LIMIT -u REF_DEFAULT -u WARM_RUNS -u C2R_TESTS -u NO_TESTS -u PLAIN_SCCACHE -u PROJECT -u BIN_COMMIT"
+stub cv
+check "c-verify stub sqlite: the three steps" 0 "steps: cold verify-warm verify-folder" \
+  $PENV STUB_LOG="$SG" PROJECT=sqlite BIN_COMMIT=b16 PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+check "c-verify stub sqlite: the arm steps in order" 0 "cold warm folder" paste -sd ' ' "$SG/arm-calls"
+line "c-verify stub sqlite: only these steps" "cold warm folder"
+cp "$SG/arm-env" "$OUT"
+line "c-verify stub sqlite: the env of cold" "cold DIRECT=true VERIFY=unset STORE_LIMIT=default REF_DEFAULT=unset WARM_RUNS=1 PROFILE=0 PROJECT=sqlite C2R_TESTS=unset NO_TESTS=unset PLAIN_SCCACHE="
+line "c-verify stub sqlite: the env of the verify warm" "warm DIRECT=true VERIFY=true STORE_LIMIT=default REF_DEFAULT=unset WARM_RUNS=1 PROFILE=1 PROJECT=sqlite C2R_TESTS=unset NO_TESTS=unset PLAIN_SCCACHE="
+line "c-verify stub sqlite: the env of the verify folder" "folder DIRECT=true VERIFY=true STORE_LIMIT=default REF_DEFAULT=unset WARM_RUNS=1 PROFILE=0 PROJECT=sqlite C2R_TESTS=unset NO_TESTS=unset PLAIN_SCCACHE="
+check "c-verify stub sqlite: one matrix row" 0 "1" grep -c . "$SD/m/c-sqlite-16.jsonl"
+check "c-verify stub sqlite: the matrix row is the cold row, with bin_commit" 0 "cold b16" \
+  field "$SD/m/c-sqlite-16.jsonl" 1 '"%s %s" % (r["driver_step"], r["bin_commit"])'
+check "c-verify stub sqlite: two verify rows" 0 "2" grep -c . "$SD/verify-16.jsonl"
+check "c-verify stub sqlite: verify row 1" 0 "verify-warm b16" field "$SD/verify-16.jsonl" 1 '"%s %s" % (r["driver_step"], r["bin_commit"])'
+check "c-verify stub sqlite: verify row 2" 0 "verify-folder b16" field "$SD/verify-16.jsonl" 2 '"%s %s" % (r["driver_step"], r["bin_commit"])'
+check "c-verify stub sqlite: a second call runs nothing" 0 "step verify-folder: done" \
+  $PENV STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+check "c-verify stub sqlite: a second call: no arm call" 0 "3" grep -c . "$SG/arm-calls"
+check "c-verify stub sqlite: a second call: no new row" 0 "2" grep -c . "$SD/verify-16.jsonl"
+check "c-verify dry run: the step list" 0 "dry run: step cold: cmake-front.sh cold (5 min); rows to" \
+  $PENV PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR-dry" PROFILE_DOCS="$SD-dry" PROFILE_MATRIX_DOCS="$SD-dry/m" "$BASH" "$SP" c-verify
+has "c-verify dry run: the verify folder step" "dry run: step verify-folder: cmake-front.sh folder (5 min); rows to"
+hasnt "c-verify dry run: no work folder" "$SR-dry"
+hasnt "c-verify dry run: no rows" "$SD-dry"
+
+stub cvg
+check "c-verify stub: the gate refuses the second step" 1 "measure_gate refused step verify-warm" \
+  $PENV STUB_LOG="$SG" STUB_GATE_MAX=10 PROJECT=abseil ABSEIL_COMMIT=c0 EXPECT_ABSEIL_COLD=5 EXPECT_ABSEIL_WARM=20 \
+  EXPECT_ABSEIL_FOLDER=5 PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+check "c-verify gate refusal: the cold row is copied" 0 "cold" field "$SD/m/cpp-abseil-16.jsonl" 1 'r["driver_step"]'
+hasnt "c-verify gate refusal: no marker of verify-warm" "$SR/c-abseil/step-verify-warm.started"
+check "c-verify gate refusal: a new call with a higher gate" 0 "steps: verify-warm verify-folder" \
+  $PENV STUB_LOG="$SG" STUB_GATE_MAX=100 PROJECT=abseil ABSEIL_COMMIT=c0 EXPECT_ABSEIL_COLD=5 EXPECT_ABSEIL_WARM=20 \
+  EXPECT_ABSEIL_FOLDER=5 PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+check "c-verify gate refusal: the new call runs only warm and folder" 0 "cold warm folder" paste -sd ' ' "$SG/arm-calls"
+check "c-verify abseil needs ABSEIL_COMMIT" 1 "ABSEIL_COMMIT" \
+  $PENV -u ABSEIL_COMMIT PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROJECT=abseil PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+
+stub cvf
+check "c-verify stub: verify-warm fails" 1 "step verify-warm failed" \
+  $PENV STUB_LOG="$SG" STUB_FAIL=warm STUB_NOROW=warm PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+check "c-verify stub: after a failed step, a new call refuses" 1 "step verify-warm ran already and did not finish" \
+  $PENV STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+check "c-verify stub: after a failed step: no arm call" 0 "cold warm" paste -sd ' ' "$SG/arm-calls"
+line "c-verify stub: after a failed step: only the two calls of the first run" "cold warm"
+
+stub cvi
+check "c-verify stub: a cold row that is not valid stops the mode" 1 "step cold wrote a row that is not valid" \
+  $PENV STUB_LOG="$SG" STUB_INVALID=cold PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+check "c-verify stub: the row that is not valid is copied" 0 "cold False" field "$SD/m/c-sqlite-16.jsonl" 1 '"%s %s" % (r["driver_step"], r["valid"])'
+check "c-verify stub: after a row that is not valid, warm did not run" 0 "cold" paste -sd ' ' "$SG/arm-calls"
+line "c-verify stub: after a row that is not valid: only cold" "cold"
+
+stub cvp
+check "c-verify refuses PROJECT=tiny" 1 "PROJECT" \
+  $PENV STUB_LOG="$SG" STUB_GATE_MAX=0 PROJECT=tiny PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+check "c-verify refuses no PROJECT" 1 "PROJECT" \
+  $PENV STUB_LOG="$SG" STUB_GATE_MAX=0 PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+check "c-verify refuses clang2rust with C2R_TESTS=ON" 1 "C2R_TESTS=OFF" \
+  $PENV STUB_LOG="$SG" STUB_GATE_MAX=0 PROJECT=clang2rust C2R_TESTS=ON PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+hasnt "c-verify bad PROJECT or C2R_TESTS: no work folder" "$SR"
+hasnt "c-verify bad PROJECT or C2R_TESTS: no gate call" "$SG/gate-calls"
+
+# clang2rust: the rows reach the docs only after privacy_scan (the real one of lib.sh).
+stub cvc
+mkdir -p "$SR/c-clang2rust/private"
+printf '%s\n' 0123456789abcdef0123456789abcdef01234567 0123456 >"$SR/c-clang2rust/private/shas.txt"
+check "c-verify clang2rust: a row with a SHA of the clone is refused" 1 "the clang2rust rows of step cold hold private text" \
+  $PENV STUB_LOG="$SG" STUB_EXTRA=', "note": "at 0123456789abcdef0123456789abcdef01234567"' PROJECT=clang2rust \
+  PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+hasnt "c-verify clang2rust refused: nothing copied" "$SD/m/cpp-clang2rust-16.jsonl"
+check "c-verify clang2rust refused: the build marker exists" 0 - test -e "$SR/c-clang2rust/step-cold.built"
+check "c-verify clang2rust: C2R_TESTS=OFF reaches the arm" 0 "C2R_TESTS=OFF" cat "$SG/arm-env"
+perl -pi -e 's/at 0123456789abcdef0123456789abcdef01234567/at x/' "$SR/c-clang2rust/private/step-cold.jsonl"
+check "c-verify clang2rust: a new call copies the kept rows with no gate and no build" 1 "measure_gate refused step verify-warm" \
+  $PENV STUB_LOG="$SG" STUB_GATE_MAX=0 PROJECT=clang2rust PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+check "c-verify clang2rust: the copied row" 0 "cold" field "$SD/m/cpp-clang2rust-16.jsonl" 1 'r["driver_step"]'
+check "c-verify clang2rust: the copy ran no arm" 0 "cold" paste -sd ' ' "$SG/arm-calls"
+line "c-verify clang2rust: only the cold build of the first call" "cold"
+check "c-verify clang2rust: the next call runs the verify steps" 0 "steps: verify-warm verify-folder" \
+  $PENV STUB_LOG="$SG" PROJECT=clang2rust PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+check "c-verify clang2rust: C2R_TESTS=OFF for each step" 0 "3" grep -c 'C2R_TESTS=OFF' "$SG/arm-env"
+check "c-verify clang2rust: two verify rows" 0 "2" grep -c . "$SD/verify-16.jsonl"
 
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
