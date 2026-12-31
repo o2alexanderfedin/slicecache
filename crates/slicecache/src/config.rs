@@ -449,8 +449,9 @@ pub fn sccache_socket_name(stem: &str) -> String {
 }
 
 /// The socket of the sccache server of `store` in the releases after 0.4.0 that come before
-/// [`SERVER_GENERATION`] 2. Only `sccache --stop-server` uses it, to stop such a server after
-/// an update: else it keeps the lock of the store.
+/// [`SERVER_GENERATION`] 2. Only the stop of old servers uses it (`sccache --stop-server`, and a
+/// new server at its start), to stop such a server after an update: else it keeps the lock of
+/// the store.
 pub fn previous_sccache_socket(store: &Path) -> PathBuf {
     sockets_folder().join(format!(
         "{}.sock",
@@ -466,8 +467,9 @@ pub fn socket_stem(bytes: &[u8]) -> String {
 }
 
 /// The socket of the sccache server of `store` in releases up to 0.4.0, which named it with
-/// `DefaultHasher`. Only `sccache --stop-server` uses it, to stop such a server after an
-/// update: else it keeps the lock of the store. Remove it a few releases later.
+/// `DefaultHasher`. Only the stop of old servers uses it (`sccache --stop-server`, and a new
+/// server at its start), to stop such a server after an update: else it keeps the lock of the
+/// store. Remove it a few releases later.
 pub fn old_sccache_socket(store: &Path) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     store.hash(&mut hasher);

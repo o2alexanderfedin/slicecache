@@ -856,11 +856,15 @@ fn a_server_that_loses_the_socket_never_opens_the_store() {
     );
 }
 
-/// A fake server of an older release on `socket`: it takes each connection and closes it, and
-/// counts them.
+/// The variant number of `Request::Shutdown` of sccache in its bincode frame: the stop.
+const SHUTDOWN: u32 = 3;
+
+/// A fake server of an older release on `socket`: it takes each connection, reads the variant
+/// number of its request (if one comes), and closes it. It counts the connections.
 struct OldServer {
     socket: PathBuf,
     count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     accepts: Option<std::thread::JoinHandle<()>>,
 }
@@ -874,14 +878,19 @@ impl OldServer {
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
         let count = std::sync::Arc::<std::sync::atomic::AtomicUsize>::default();
+        let requests = std::sync::Arc::<std::sync::Mutex<Vec<u32>>>::default();
         let stop = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
         let accepts = {
             let (count, stop) = (std::sync::Arc::clone(&count), stop.clone());
+            let requests = requests.clone();
             std::thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     match listener.accept() {
-                        Ok(_) => {
+                        Ok((stream, _)) => {
                             count.fetch_add(1, Ordering::SeqCst);
+                            if let Some(request) = request_of(stream) {
+                                requests.lock().unwrap().push(request);
+                            }
                         }
                         Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
                     }
@@ -891,6 +900,7 @@ impl OldServer {
         OldServer {
             socket,
             count,
+            requests,
             stop,
             accepts: Some(accepts),
         }
@@ -900,6 +910,23 @@ impl OldServer {
     fn connections(&self) -> usize {
         self.count.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    /// The variant numbers of the requests that came.
+    fn requests(&self) -> Vec<u32> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+/// The variant number of the request on `stream`: a frame of sccache is a 4-byte length and
+/// then the bincode of the request, whose first 4 bytes are the variant number. `None` when the
+/// peer closes first, as a probe for the process of the server does, or sends nothing in 2 s.
+fn request_of(mut stream: std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::io::Read;
+    stream.set_nonblocking(false).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    let mut head = [0; 8];
+    stream.read_exact(&mut head).ok()?;
+    Some(u32::from_le_bytes(head[4..].try_into().unwrap()))
 }
 
 impl Drop for OldServer {
@@ -926,9 +953,10 @@ fn stop_server_also_stops_a_server_under_the_old_socket_name() {
 }
 
 /// Before generation 2 of the requests (the client sends the jobserver of the build with a
-/// compile), the socket had no generation in its name. A new client never connects to a server
-/// of such a release: on macOS that server would keep the descriptors of each compile open
-/// until it ends. `sccache --stop-server` stops it, as setup does after an update.
+/// compile), the socket had no generation in its name. A new client never sends a request to a
+/// server of such a release: on macOS that server would keep the descriptors of each compile
+/// open until it ends. A new server stops it when it starts, so that it gets the store: the
+/// stop is the only request that the old server gets.
 #[test]
 fn a_new_client_never_uses_a_server_under_the_previous_socket_name() {
     let cache = CppSandbox::new();
@@ -946,9 +974,17 @@ fn a_new_client_never_uses_a_server_under_the_previous_socket_name() {
         0,
         "a new client used the old server"
     );
-    let _ = cache.sccache(&["--stop-server"]);
-    // One connection finds it, the next asks it to stop.
-    assert!(previous.connections() >= 2, "{}", previous.connections());
+    cache.start_server();
+    poll(
+        Duration::from_secs(60),
+        "the new server sent no stop",
+        || previous.requests().contains(&SHUTDOWN),
+    );
+    let requests = previous.requests();
+    assert!(
+        requests.iter().all(|request| *request == SHUTDOWN),
+        "the old server got other requests than the stop: {requests:?}"
+    );
 }
 
 /// A C file that does not use the macro `ROOT`.

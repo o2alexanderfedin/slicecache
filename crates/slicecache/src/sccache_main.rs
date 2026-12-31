@@ -257,6 +257,31 @@ fn start_old_stops(store: &Path, program: &Path) -> Vec<StopRun> {
         .collect()
 }
 
+/// An update that only replaces the program leaves the server of the older release running:
+/// it keeps the store, a new client never connects to it, and with a group key it never ends.
+/// So the server stops such servers when it starts, as `--stop-server` does (see
+/// [`start_old_stops`]), within the same time limit, on a thread of its own: the start of the
+/// server and the compiles do not wait. The store opens as soon as it is free (late_cache.rs).
+/// Only the server that got the address makes its storage, so only one server sends the stops.
+fn stop_old_servers_at_the_start(store: PathBuf) {
+    let Ok(program) = std::env::current_exe() else {
+        return;
+    };
+    let stops = std::thread::Builder::new()
+        .name("stop of old servers".into())
+        .spawn(move || {
+            let start = Instant::now();
+            let mut runs = start_old_stops(&store, &program);
+            if !runs.is_empty() {
+                tracing::info!("stopping {} server(s) of an older release", runs.len());
+                wait_for_the_runs(&mut runs, start);
+            }
+        });
+    if let Err(e) = stops {
+        tracing::warn!("the servers of older releases are not stopped: {e}");
+    }
+}
+
 /// The exit codes of the stop runs `runs`, in their order. Each run waits for the reply of its
 /// server, which a busy server can give late, so all runs share the time limit of the stop: at
 /// [`END_LIMIT`] after `start` each run that still runs is killed, and its code is 1. The runs
@@ -363,6 +388,9 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
     let _inside = runtime.enter();
     daemon::raise_open_files();
     let config = config::from_environment().ok(); // it opens only with right settings
+    if let Some(config) = &config {
+        stop_old_servers_at_the_start(config.store.clone());
+    }
     // One writer and one clock for the records of the late cache and of the engine: a get
     // before the open has a record too, and all records have the same zero.
     let clock = Arc::new(SystemClock::default());

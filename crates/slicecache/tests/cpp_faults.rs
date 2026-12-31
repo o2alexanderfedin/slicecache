@@ -307,7 +307,9 @@ fn the_stop_waits_at_most_5_s_for_the_end_of_the_server() {
 /// ended or the store is free. Before, it waited only for the current server, which ends at once
 /// because it never had the store, and returned while the old server still had it.
 ///
-/// The fake old server gives back the store 2 s after the last stop.
+/// The current server stops the old one when it starts, and `--stop-server` stops it again: the
+/// fake old server gives back the store 2 s after the last stop. On a machine that is so slow
+/// that `--stop-server` starts after that time, the test checks nothing, but does not fail.
 #[test]
 fn the_stop_waits_for_an_old_server_that_still_has_the_store() {
     let cache = CppSandbox::new();
@@ -321,6 +323,25 @@ fn the_stop_waits_for_an_old_server_that_still_has_the_store() {
     assert!(stopped.status.success(), "{stderr}");
     let released = released.expect("the stop returned while the old server had the store");
     assert!(returned >= released, "{stderr}");
+}
+
+/// An update that only replaces the program leaves the server of the previous release running:
+/// it has the store, a new client never connects to it, and with a group key it never ends.
+/// The first server of the new release stops it, and gets the store. Before, that server had
+/// no store until `slicecache setup` ran.
+#[test]
+fn a_new_server_stops_the_server_of_the_previous_release_and_gets_the_store() {
+    let cache = CppSandbox::new();
+    let previous = slicecache::previous_sccache_socket(&cache.store());
+    let old = FakeServer::start_on(&cache, previous, Duration::from_millis(200));
+    cache.start_server();
+    // The open waits for the store; then `slicecache stats` answers.
+    let stats = cache.wait_for("puts", 0);
+    assert!(!stats.is_null(), "{}", cache.show_stats());
+    let times = old.end();
+    assert!(times.released.is_some(), "the old server got no stop");
+    compile_a(&cache);
+    cache.wait_for("puts", 1);
 }
 
 /// The open of the store of a sandbox waits on its pending log, a named pipe, until
