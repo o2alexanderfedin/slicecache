@@ -242,7 +242,7 @@ edit_save() {
 edit_revert() {
   [ -n "$EDIT_FILE" ] || return 0
   if cp "$EDIT_COPY" "$SRC/$EDIT_FILE"; then
-    rm -f "$EDIT_COPY"
+    rm -f "${EDIT_COPY:?}"
   else
     echo "warning: could not revert $SRC/$EDIT_FILE (its copy: $EDIT_COPY)" >&2
   fi
