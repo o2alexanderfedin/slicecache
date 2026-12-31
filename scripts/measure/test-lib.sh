@@ -412,6 +412,66 @@ check "cputime_s days" 0 "90061" cputime_s 1-01:01:01.00
 check "cputime_s empty" 1 "-" cputime_s ""
 check "cputime_s bad text" 1 "-" cputime_s abc
 
+# --- profile.sh pair_run with stub arms (no build, no real gate) ---
+# A copy of profile.sh in a stub tree: its lib.sh sources the real lib.sh and replaces
+# measure_gate (it refuses more than STUB_GATE_MAX minutes and logs each call), and its
+# cmake-front.sh is a stub arm. The stub arm appends a row for its step unless STUB_NOROW names
+# the step, writes gate-overrun.txt when STUB_OVERRUN names it, and exits 1 when STUB_FAIL names it.
+ST="$T/stub"
+SL="$T/stub-log"
+mkdir -p "$ST/scripts/measure" "$SL"
+cp "$HERE/profile.sh" "$ST/scripts/measure/"
+cat >"$ST/scripts/measure/lib.sh" <<EOF
+. '$HERE/lib.sh'
+measure_gate() {
+  echo "\$1" >>"\${STUB_LOG:?}/gate-calls"
+  if [ "\$1" -gt "\${STUB_GATE_MAX:-1000}" ]; then echo "gate refused: stub, \$1 minutes"; return 1; fi
+  echo "gate: stub, \$1 minutes"
+}
+EOF
+cat >"$ST/scripts/measure/cmake-front.sh" <<'EOF'
+step=$1
+echo "$step" >>"${STUB_LOG:?}/arm-calls"
+case " ${STUB_NOROW:-} " in
+  *" $step "*) ;;
+  *) printf '{"step": "%s", "cpu": 100, "wall": 100, "valid": true, "load_mean": 1.0}\n' "$step" >>"${WORK:?}/runs.jsonl" ;;
+esac
+case " ${STUB_OVERRUN:-} " in *" $step "*) echo "gate overrun: stub" >"${WORK:?}/gate-overrun.txt" ;; esac
+case " ${STUB_FAIL:-} " in *" $step "*) exit 1 ;; esac
+exit 0
+EOF
+# stub NAME: the root, docs and log folder of one stub case.
+stub() {
+  SR="$T/sroot-$1"
+  SD="$T/sdocs-$1"
+  SG="$SL/$1"
+  mkdir -p "$SG"
+}
+# field FILE LINE EXPR: prints the Python expression EXPR on row r (line LINE of FILE).
+field() {
+  python3 -I -c 'import json, sys; r = [json.loads(l) for l in open(sys.argv[1])][int(sys.argv[2]) - 1]; print(eval(sys.argv[3]))' "$@"
+}
+SP="$ST/scripts/measure/profile.sh"
+
+stub gate
+check "pair_run: the gate refuses the pair (20 + 20 minutes) before the first arm" 1 "refused step pair 1" \
+  env STUB_LOG="$SG" STUB_GATE_MAX=30 EXPECT_SQLITE=20 PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-ccache
+hasnt "pair_run: a pair gate refusal writes no marker" "$SR/cold-ccache/pair1.started"
+hasnt "pair_run: a pair gate refusal runs no arm" "$SG/arm-calls"
+hasnt "pair_run: a pair gate refusal writes no rows" "$SD/sqlite-ccache-15.jsonl"
+cp "$SG/gate-calls" "$OUT"
+line "pair_run: the gate got the minutes of the pair" "40"
+
+stub ok
+check "pair_run: a complete pair" 0 "verdict: the gap was noise" \
+  env STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-ccache
+cp "$SG/gate-calls" "$OUT"
+line "pair_run: the pair gate, then one gate per arm" "10"
+check "pair_run: pair_copy adds the pair fields" 0 "1 slicecache ab cold-ccache" \
+  field "$SD/sqlite-ccache-15.jsonl" 1 '"%s %s %s %s" % (r["pair_n"], r["pair_arm"], r["pair_order"], r["pair_mode"])'
+check "pair_run: the reference row is second" 0 "1 reference" \
+  field "$SD/sqlite-ccache-15.jsonl" 2 '"%s %s" % (r["pair_n"], r["pair_arm"])'
+
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
 # empty variable cannot make the path start at /.

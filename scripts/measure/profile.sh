@@ -331,6 +331,9 @@ pair_run() {
     exit 0
   fi
   PLANNED="$first $second"
+  # The gate for the whole pair first: a refusal then leaves no marker and uses up no pair. Each
+  # arm still has its own gate in call.
+  gate $((min1 + min2)) "pair $n ($first then $second)"
   mkdir -p "$s"
   now_iso >"$s/pair$n.started"
   rm -f "${s:?}/pair$n-slicecache.json" "${s:?}/pair$n-reference.json"
