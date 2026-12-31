@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 15
 current_phase_name: Rust and Cold Build
 status: verifying
-stopped_at: Completed 15-11-PLAN.md
-last_updated: "2026-12-31T17:26:53.350Z"
+stopped_at: Completed 15-12-PLAN.md
+last_updated: "2026-12-31T17:39:53.712Z"
 last_activity: 2026-12-31
 last_activity_desc: Phase 14 complete, transitioned to Phase 15
-state_head: 42ad4671fc940bf96d95a4d84c9fb7b8d172b2ab
+state_head: a80da4b1831ce2bb6edd04ad91f59db337ca5c2f
 progress:
   total_phases: 7
   completed_phases: 4
   total_plans: 47
-  completed_plans: 45
+  completed_plans: 46
   percent: 57
 ---
 
@@ -113,6 +113,7 @@ Progress: [██████░░░░] 57%
 | Phase 15 P10 | 50 min | 3 tasks | 5 files |
 | Phase 15 P13 | 15min | 3 tasks | 4 files |
 | Phase 15 P11 | about 4 h | 3 tasks | 16 files |
+| Phase 15 P12 | 10min | 2 tasks | 1 files |
 
 ## Accumulated Context
 
@@ -223,6 +224,7 @@ From v1.0:
 - [Phase 15]: cold-rust-rest is an opt-in pair_verdict mode (COLD_RUST_STOP=rest); old rows keep pair_mode cold-rust and their verdict text
 - [Phase 15]: Round 2 runs pair 1 (ba), the edit loop, then pair 2 (ab) and pair 3 (ba) as the G wall rest rule names them
 - [Phase 15]: 15-11: sccache socket renamed to <stem>-2.sock (request generation 2) so new clients never send jobserver descriptors to an older server; --stop-server also stops the server at the previous name
+- [Phase 15]: 15-12: the programs for the new SliceFS pairs (15-14) are in profile-15c with BIN_COMMIT a80da4b; profile-15 and profile-15b stay for their rows
 
 ### Pending Todos
 
@@ -257,8 +259,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-31T17:26:52.325Z
-Stopped at: Completed 15-11-PLAN.md
+Last session: 2026-12-31T17:39:52.610Z
+Stopped at: Completed 15-12-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
