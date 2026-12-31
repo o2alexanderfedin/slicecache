@@ -32,6 +32,11 @@
 # stops), the sample (SAMPLE_SECS > 0, SAMPLE_AT s after the start) and profile-cmd.txt. The
 # profile-build JSON goes into the row as "profile" (null with "profile: tool failed" when the
 # tool fails).
+# In profile mode every arm uses the wrapper link, also nocache (plan 15-03, RUST-02): there
+# CLIENT_TIME_PROG is not set, so client-time.sh runs rustc (and the C compiler of the cc crate)
+# itself, and both arms of a pair pay the same wrapper cost. The no-cache row has a profile with
+# the build CPU and the client CPU, which is the rustc CPU; it has no server log, server time,
+# own CPU, stage records, stats or sample, and profile-build gets only the inputs that exist.
 # The gate (all modes and arms): measure_gate EXPECT_MIN --no-wait (EXPECT_MIN default 60) runs
 # just before each timed build; a refusal writes WORK/gate-refused.txt and stops the script.
 # After the build, measure_overrun checks the clock again (WORK/gate-overrun.txt, no further
@@ -260,18 +265,24 @@ build() {
   if [ "$ARM_LABEL" = sccache ]; then export SCCACHE_BASEDIRS=$dir; fi
   RAW=
   PROFILE_BUILD=0
-  if [ "$PROFILE" = 1 ] && [ -n "$PROG" ]; then
+  SERVER_REAL= # set by server_start; a build with no server has none (no own CPU, no sample)
+  unset CLIENT_TIME_PROG
+  if [ "$PROFILE" = 1 ]; then
     RAW=$WORK/raw/$CUR_STEP-$(date -u +%Y%m%dT%H%M%SZ)
     [ ! -e "$RAW" ] || RAW=$RAW-$$-$RANDOM
     mkdir -p "$RAW/client-times"
+    # The server parts (server log, stage records, own CPU, sample) exist only with a server.
     PROFILE_BUILD=1
-    # Both arms: client-time.sh records the CPU of each client call. The wrapper is a link
-    # named sccache: the cc crate sends C compiles through RUSTC_WRAPPER only when the file
-    # stem of the wrapper is sccache, so the profiled build is the same build as the matrix.
+    # Every arm, also no cache: client-time.sh records the CPU of each client call, so both arms
+    # of a pair pay the same wrapper cost. The wrapper is a link named sccache: the cc crate
+    # sends C compiles through RUSTC_WRAPPER only when the file stem of the wrapper is sccache,
+    # so the profiled build is the same build as the matrix. With no PROG, client-time.sh runs
+    # `rustc ...` (or the C compiler) itself.
     mkdir -p "$RAW/bin"
     ln -s "$here/client-time.sh" "$RAW/bin/sccache"
     wrapper=$RAW/bin/sccache
-    export CLIENT_TIME_PROG=$PROG CLIENT_TIMES_DIR=$RAW/client-times
+    export CLIENT_TIMES_DIR=$RAW/client-times
+    [ -z "$PROG" ] || export CLIENT_TIME_PROG=$PROG
   fi
   [ -z "$PROG" ] || server_start "$T/server-time"
   [ "${PEER_WAIT:-0}" != 1 ] || wait_peer # before the timed build: each entry from the peer
@@ -342,8 +353,13 @@ profile_run() {
   [ ! -e "$T/server-time" ] || cp "$T/server-time" "$RAW/server-time"
   cp "$T"/stats.json "$T"/slicecache.json "$T"/load-before "$T"/load "$RAW"/ 2>/dev/null || true
   [ ! -s "$RAW/server-own.txt" ] || own=$(cat "$RAW/server-own.txt")
-  set -- "$MEASURE" profile-build --log "$RAW/server.log" --build-time "$RAW/build-time" \
-    --server-time "$RAW/server-time" --client-times "$RAW/client-times"
+  # A build with no server (the no-cache arm) has no log, no server time, no own CPU and no
+  # stage records: these inputs are left out, as in cmake-front.sh.
+  set -- "$MEASURE" profile-build
+  [ ! -e "$RAW/build-time" ] || set -- "$@" --build-time "$RAW/build-time"
+  [ ! -e "$RAW/server.log" ] || set -- "$@" --log "$RAW/server.log"
+  [ ! -e "$RAW/server-time" ] || set -- "$@" --server-time "$RAW/server-time"
+  [ -z "$(ls -A "$RAW/client-times" 2>/dev/null)" ] || set -- "$@" --client-times "$RAW/client-times"
   [ -z "$own" ] || set -- "$@" --server-own "$own"
   [ ! -e "$RAW/timings.jsonl" ] || set -- "$@" --timings "$RAW/timings.jsonl"
   [ "$ARM" != slicecache ] || set -- "$@" --stats "$RAW/slicecache.json"
