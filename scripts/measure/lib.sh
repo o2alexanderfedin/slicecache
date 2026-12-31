@@ -545,3 +545,129 @@ if bad:
     sys.exit("refusing the copy: " + ", ".join(bad))
 PY
 }
+
+# pair_verdict ROWS MODE: the stop rule of Phase 15 (docs/measurements/profile.md, "Rules for
+# Phase 15"). MODE is cold-ccache, cold-abseil or cold-rust. ROWS holds the pair rows (fields
+# pair_n, pair_order, pair_arm, valid, cpu, wall, and in cold-ccache the optional helper.cpu_s of
+# the slicecache row); a missing or empty file means no pairs. Prints one line per pair, one
+# "combined" line, one "verdict:" line and, last, one "next:" line ("next: stop" or
+# "next: pair N ORDER=ab|ba"). Returns 2 on a bad MODE and 1 on a line that is not JSON.
+pair_verdict() {
+  case "${2:-}" in
+    cold-ccache | cold-abseil | cold-rust) ;;
+    *) echo "usage: pair_verdict ROWS cold-ccache|cold-abseil|cold-rust" >&2; return 2 ;;
+  esac
+  python3 -I - "$1" "$2" <<'PY'
+import json, os, sys
+path, mode = sys.argv[1:3]
+rows = []
+if os.path.exists(path):
+    for i, line in enumerate(open(path), 1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            print("pair_verdict: line %d of %s is not JSON" % (i, path), file=sys.stderr)
+            sys.exit(1)
+
+def num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+pairs = {}
+for r in rows:
+    n = r.get("pair_n")
+    if not num(n):
+        continue
+    pairs.setdefault(int(n), []).append(r)
+
+def band(g):
+    if g >= 10:
+        return "repeats"
+    if -5 <= g <= 5:
+        return "noise"
+    if g < -5:
+        return "no gap"
+    return "cannot tell"
+
+def fmt(g):
+    return "n/a" if g is None else "%+.1f%% (%s)" % (g, band(g))
+
+usable = []  # (cpu G, wall G) per usable pair, in pair order
+for n in sorted(pairs):
+    group = pairs[n]
+    arm = {}
+    for r in group:
+        arm.setdefault(r.get("pair_arm"), r)
+    s, ref = arm.get("slicecache"), arm.get("reference")
+    order = next((r.get("pair_order") for r in group if r.get("pair_order")), "?")
+    gc = gw = None
+    why = ""
+    if s is None or ref is None:
+        why = "incomplete"
+    else:
+        scpu = s.get("cpu")
+        if mode == "cold-ccache" and num(scpu):
+            h = s.get("helper")
+            if isinstance(h, dict) and num(h.get("cpu_s")):
+                scpu = scpu + h["cpu_s"]
+        rc, rw, sw = ref.get("cpu"), ref.get("wall"), s.get("wall")
+        if num(scpu) and num(rc) and rc != 0:
+            gc = (scpu - rc) * 100.0 / rc
+        if num(sw) and num(rw) and rw != 0:
+            gw = (sw - rw) * 100.0 / rw
+        if s.get("valid") is not True or ref.get("valid") is not True:
+            why = "row not valid"
+        elif gc is None or gw is None:
+            why = "no cpu or wall"
+    line = "pair %d ORDER=%s: G cpu %s, G wall %s" % (n, order, fmt(gc), fmt(gw))
+    if why:
+        line += "; not usable: " + why
+    else:
+        usable.append((gc, gw))
+    print(line)
+
+k = len(usable)
+if k == 0:
+    print("combined: no usable pair")
+    cc = cw = None
+else:
+    def comb(v):
+        if len(v) == 1:
+            return v[0]
+        if len(v) == 2:
+            return (v[0] + v[1]) / 2.0
+        return sorted(v)[len(v) // 2]
+    how = {1: "one", 2: "mean"}.get(k, "median")
+    cc = comb([u[0] for u in usable[:3]])
+    cw = comb([u[1] for u in usable[:3]])
+    print("combined (%d usable, %s): G cpu %s, G wall %s" % (k, how, fmt(cc), fmt(cw)))
+
+counted = len(pairs)
+words = {"repeats": "the gap repeats", "noise": "the gap was noise", "no gap": "no gap"}
+if mode == "cold-rust":
+    print("verdict: not used (RUST-02 uses the stage rule)")
+    print("next: pair 1 ORDER=ba" if counted == 0 else "next: stop")
+    sys.exit(0)
+verdict = None
+if cc is not None:
+    bc, bw = band(cc), band(cw)
+    if mode == "cold-abseil":
+        if bc == "repeats" and bw == "repeats":
+            verdict = words["repeats"]
+        elif bc in ("noise", "no gap") and bw in ("noise", "no gap"):
+            verdict = words["noise"] if bc == bw == "noise" else words["no gap"]
+    elif bw != "cannot tell":
+        verdict = words[bw]
+if verdict is not None:
+    print("verdict: " + verdict)
+    print("next: stop")
+elif counted >= 3:
+    print("verdict: cannot tell")
+    print("next: stop")
+else:
+    print("verdict: cannot tell" if counted else "verdict: no pair yet")
+    nn = counted + 1
+    print("next: pair %d ORDER=%s" % (nn, "ab" if nn % 2 else "ba"))
+PY
+}

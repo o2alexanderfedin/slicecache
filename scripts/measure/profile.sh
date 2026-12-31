@@ -17,6 +17,18 @@
 #                docs/measurements/profile/clang2rust.jsonl.
 #   rust-warm    needs fill-choice.txt; rust-matrix.sh cold (the fill), then warm with NO_TESTS=1
 #                and a sample; both rows go to docs/measurements/profile/slicefs.jsonl.
+# Pair modes of Phase 15 (profile.md, "Rules for Phase 15"). Each call runs one pair: the pair
+# that pair_verdict (lib.sh) names next, in the order that it names (ab: the slicecache arm
+# first; ba: the reference arm first). When pair_verdict says "next: stop", the call refuses.
+# Never more than 3 pairs. Each pair has its marker pairN.started in the work folder; the new row
+# of each arm stays as pairN-slicecache.json and pairN-reference.json, and the verdict after the
+# pair as verdict-pairN.txt. pair_copy appends the slicecache row first, then the reference row.
+#   cold-ccache  COLD-02: cmake-front.sh PROJECT=sqlite ccache-cold (ccache with slicecache as
+#                its remote storage) and ccache-ref-cold (stock ccache), EXPECT_SQLITE minutes
+#                each; rows to docs/measurements/profile/sqlite-ccache-15.jsonl.
+# PROFILE_DOCS (default docs/measurements/profile) is the folder of the rows files.
+# PROFILE_DRY_RUN=1 (pair modes): print the pair that would run, its order, its steps and its rows
+# file, then exit 0 before any marker, gate or build. It writes nothing.
 # Work folder: ${PROFILE_ROOT:-$HOME/slicecache-measure/profile}/MODE. A mode runs once: the
 # marker MODE.started (or the docs rows file of the mode) makes a second call refuse, unless
 # FORCE=1. The driver never repeats a call: a gate refusal (gate-refused.txt) or a failed build
@@ -40,8 +52,8 @@ unset GATE_TEST # the test hooks of measure_gate are for test-lib.sh only
 
 MODE=${1:-}
 case "$MODE" in
-  tiny-smoke | abseil-pair | c2r-hits | rust-warm) ;;
-  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm" ;;
+  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache) ;;
+  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache" ;;
 esac
 
 # Expected minutes per gated build (plan 11-05 interfaces).
@@ -57,16 +69,20 @@ EXPECT_HITS_WARM=${EXPECT_HITS_WARM:-10}
 EXPECT_HITS_WARM_ALL=${EXPECT_HITS_WARM_ALL:-40}
 EXPECT_SLICEFS_COLD=${EXPECT_SLICEFS_COLD:-20}
 EXPECT_SLICEFS_WARM=${EXPECT_SLICEFS_WARM:-10}
+EXPECT_SQLITE=${EXPECT_SQLITE:-5}
+DRY=${PROFILE_DRY_RUN:-0}
 
 ROOT=${PROFILE_ROOT:-$HOME/slicecache-measure/profile}
 W=$(phys_any "$ROOT/$MODE")
 [ -n "$W" ] && [ "$W" != / ] || die "empty work folder"
 path_within "$W" "$repo" && die "the work folder $W lies in the repo $repo"
 in_aged_cache "$W" && die "the work folder $W lies in the aged cache"
-mkdir -p "$W"
-chmod 700 "$W"
+if [ "$DRY" != 1 ]; then
+  mkdir -p "$W"
+  chmod 700 "$W"
+fi
 echo "profile.sh $MODE: work folder $W"
-DOCS=$repo/docs/measurements/profile
+DOCS=${PROFILE_DOCS:-$repo/docs/measurements/profile}
 export PROFILE=1 JOBS=4 NICE=15
 export MEASURE_NO_LOAD_WAIT=${MEASURE_NO_LOAD_WAIT:-1}
 
@@ -201,25 +217,37 @@ mode_abseil_pair() {
   [ "$rc" = 0 ] || stop "arm B (sccache-ref-cold) did not complete; arm A copied with 'pair incomplete'"
 }
 
-# pair_copy A B OUT: the pair check of the load rule, then both rows (or arm A alone) to OUT.
+# pair_copy A B OUT [PAIR_MODE PAIR_N PAIR_ORDER]: the pair check of the load rule, then both rows
+# (or the one row that exists, with "pair incomplete") to OUT. A is the slicecache arm, B the
+# reference arm. With the pair fields, each row gets pair_mode, pair_n, pair_order, pair_arm and
+# bin_commit (BIN_COMMIT, or null).
 pair_copy() {
   local a=$1 b=$2 out=$3 ma mb reasons=""
-  [ -s "$a" ] || stop "arm A wrote no row"
-  ma=$(python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])).get("load_mean"); print("" if v is None else v)' "$a")
-  if [ -s "$b" ]; then
+  [ -s "$a" ] || [ -s "$b" ] || stop "no arm wrote a row"
+  if [ -s "$a" ] && [ -s "$b" ]; then
+    ma=$(python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])).get("load_mean"); print("" if v is None else v)' "$a")
     mb=$(python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])).get("load_mean"); print("" if v is None else v)' "$b")
     reasons=$(load_rule 4 15 "${ma:-none}" "${mb:-none}" | paste -sd '|' - || true)
   fi
   mkdir -p "$(dirname "$out")"
-  python3 -I - "$a" "$b" "$out" "$reasons" <<'PY'
+  python3 -I - "$a" "$b" "$out" "$reasons" "${4:-}" "${5:-}" "${6:-}" "${BIN_COMMIT:-}" <<'PY'
 import json, os, sys
-a, b, out, reasons = sys.argv[1:5]
-ra = json.load(open(a))
-rb = json.load(open(b)) if os.path.exists(b) and os.path.getsize(b) else None
+a, b, out, reasons, pmode, pn, porder, bincommit = sys.argv[1:9]
+def load(f):
+    return json.load(open(f)) if os.path.exists(f) and os.path.getsize(f) else None
+ra, rb = load(a), load(b)
 rs = [x for x in reasons.split("|") if x]
-rows = [ra] if rb is None else [ra, rb]
+rows = [r for r in (ra, rb) if r is not None]
+if pmode:
+    for r, armname in ((ra, "slicecache"), (rb, "reference")):
+        if r is not None:
+            r["pair_mode"] = pmode
+            r["pair_n"] = int(pn)
+            r["pair_order"] = porder
+            r["pair_arm"] = armname
+            r["bin_commit"] = bincommit or None
 for r in rows:
-    if rb is None:
+    if ra is None or rb is None:
         r["pair_load_diff"] = None
         r["valid"] = False
         r.setdefault("invalid_reasons", []).append("pair incomplete")
@@ -234,6 +262,61 @@ with open(out, "a") as f:
         f.write(json.dumps(r, sort_keys=True) + "\n")
 print("pair rows to", out, "valid", [r.get("valid") for r in rows], rs)
 PY
+}
+
+# pair_run VMODE ROWS S WD SCRIPT STEP_S MIN_S STEP_R MIN_R: one pair of a Phase 15 pair mode.
+# VMODE is the pair_verdict mode, ROWS the rows file in docs, S the folder of the markers, arm
+# files and verdict files, WD the work folder of the arm script SCRIPT (its rows file is
+# WD/runs.jsonl), STEP_S and STEP_R the steps of the slicecache arm and of the reference arm, MIN_S
+# and MIN_R their expected minutes. Only the pair that pair_verdict names runs.
+pair_run() {
+  local vmode=$1 rows=$2 s=$3 wd=$4 script=$5 step_s=$6 min_s=$7 step_r=$8 min_r=$9
+  local out last n order first second min1 min2 arm1 arm2 n0 n1 rc=0
+  out=$(pair_verdict "$rows" "$vmode") || die "pair_verdict failed on $rows"
+  last=$(printf '%s\n' "$out" | tail -n 1)
+  case "$last" in
+    "next: stop") die "the stop rule says stop: $(printf '%s\n' "$out" | grep '^verdict:' || true)" ;;
+  esac
+  n=$(printf '%s\n' "$last" | sed -En 's/^next: pair ([1-3]) ORDER=(ab|ba)$/\1/p')
+  order=$(printf '%s\n' "$last" | sed -En 's/^next: pair [1-3] ORDER=(ab|ba)$/\1/p')
+  case "$n:$order" in
+    [123]:ab | [123]:ba) ;;
+    *) die "pair_verdict gave '$last', not a pair 1 to 3 with ORDER=ab or ba" ;;
+  esac
+  if [ "${FORCE:-0}" != 1 ] && [ -e "$s/pair$n.started" ]; then
+    die "pair $n of $MODE ran already ($s/pair$n.started); FORCE=1 runs it again (owner's OK)"
+  fi
+  if [ "$order" = ab ]; then
+    first=$step_s min1=$min_s arm1=slicecache second=$step_r min2=$min_r arm2=reference
+  else
+    first=$step_r min1=$min_r arm1=reference second=$step_s min2=$min_s arm2=slicecache
+  fi
+  if [ "$DRY" = 1 ]; then
+    printf '%s\n' "$out"
+    echo "dry run: pair $n ORDER=$order: $first then $second ($min1 + $min2 min); rows to $rows"
+    exit 0
+  fi
+  PLANNED="$first $second"
+  mkdir -p "$s"
+  now_iso >"$s/pair$n.started"
+  rm -f "$s/pair$n-slicecache.json" "$s/pair$n-reference.json"
+  n0=$(lines_of "$wd/runs.jsonl")
+  call "$first" "$min1" "$wd" "$script" "$first" # a failure stops here and copies nothing
+  n1=$(lines_of "$wd/runs.jsonl")
+  new_rows "$wd/runs.jsonl" "$n0" | sed -n 1p >"$s/pair$n-$arm1.json"
+  # The second arm in a subshell, so that a refusal or a failure still copies the first arm.
+  (call "$second" "$min2" "$wd" "$script" "$second") || rc=$?
+  [ "$rc" != 0 ] || DONE="$DONE $second"
+  new_rows "$wd/runs.jsonl" "$n1" | sed -n 1p >"$s/pair$n-$arm2.json"
+  pair_copy "$s/pair$n-slicecache.json" "$s/pair$n-reference.json" "$rows" "$vmode" "$n" "$order"
+  pair_verdict "$rows" "$vmode" | tee "$s/verdict-pair$n.txt"
+  [ "$rc" = 0 ] || stop "the second arm ($second) did not complete; the first arm copied with 'pair incomplete'"
+}
+
+mode_cold_ccache() {
+  export PROJECT=sqlite SAMPLE_AT=${SAMPLE_AT:-5} SAMPLE_SECS=${SAMPLE_SECS:-20}
+  pair_run cold-ccache "$DOCS/sqlite-ccache-15.jsonl" "$W" "$W" cmake-front.sh \
+    ccache-cold "$EXPECT_SQLITE" ccache-ref-cold "$EXPECT_SQLITE"
 }
 
 mode_c2r_hits() {
@@ -282,5 +365,6 @@ case "$MODE" in
   abseil-pair) mode_abseil_pair ;;
   c2r-hits) mode_c2r_hits ;;
   rust-warm) mode_rust_warm ;;
+  cold-ccache) mode_cold_ccache ;;
 esac
 echo "profile.sh $MODE: done ($(now_iso)); steps:$DONE"
