@@ -198,7 +198,18 @@ Plans:
   3. The speed matrix has direct-mode and lazy-put rows for abseil, SQLite, clang2rust and SliceFS, with CPU and wall time, against stock ccache and sccache at default settings
   4. Each new row passes the row rules of Phase 11, and no arm uses a ccache sloppiness option or any other setting that is not the default
 
-**Plans**: TBD
+**Plans**: 9 plans
+
+Plans:
+- [ ] 16-01-PLAN.md — Harness knobs DIRECT, VERIFY and STORE_LIMIT in the sandbox config, step default-warm, resumable step list and the modes c-verify, c-rows and rust-rows, tests (tracer; wave 1)
+- [ ] 16-02-PLAN.md — Untimed release build before the switch (the verify binary), bin-verify.env in profile-16 (wave 1)
+- [ ] 16-03-PLAN.md — DIR-08 pair mode warm-abseil and its stop rule, verify_verdict, smoke-16, Phase 16 rules in profile.md before any timed build (tracer; wave 2)
+- [ ] 16-04-PLAN.md — Verify sessions: smoke, then fill, verify warm and verify folder on SQLite, abseil and clang2rust (C2R_TESTS=OFF); the fills are the matrix cold rows; a mismatch becomes a gap (wave 3)
+- [ ] 16-05-PLAN.md — Default switch: direct mode on by default, CppSandbox pin plus a test of the real default, docs/setup.md, release build of the switch commit (tracer; wave 4)
+- [ ] 16-06-PLAN.md — docs/cpp.md for the new default and the release notes text: all machines of a group change at the same time (wave 4)
+- [ ] 16-07-PLAN.md — SQLite and abseil matrix steps at default settings, DIR-08 warm pairs by the stop rule, DIR-08 result (wave 5)
+- [ ] 16-08-PLAN.md — clang2rust matrix steps (second day of its builds) and SliceFS matrix steps (wave 6)
+- [ ] 16-09-PLAN.md — Phase 16 sections in the matrix docs, the minimal README table at default settings, the speed line of the release notes (wave 7)
 **Notes**: Where it can, one measurement session serves the verify runs, DIR-08 and the matrix rows. With direct mode on, the C/C++ result keys differ from those with it off (the preprocessed text keeps its line markers and the `-dI` lines), so peers with the two settings share no C/C++ results (review 13 IN-01). The default switch must change every machine of a group at the same time, and its release notes must say so.
 
 ### Phase 17: Peer-Shared Manifests
