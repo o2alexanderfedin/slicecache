@@ -80,6 +80,10 @@ EXPECT_SLICEFS_NOCACHE=${EXPECT_SLICEFS_NOCACHE:-20}
 EXPECT_SLICEFS_WARM=${EXPECT_SLICEFS_WARM:-10}
 EXPECT_SQLITE=${EXPECT_SQLITE:-5}
 DRY=${PROFILE_DRY_RUN:-0}
+case "$DRY:$MODE" in
+  1:cold-ccache | 1:cold-abseil | 1:cold-rust | 0:*) ;;
+  *) die "PROFILE_DRY_RUN=1 works only in the pair modes (cold-ccache, cold-abseil, cold-rust), not in $MODE" ;;
+esac
 
 ROOT=${PROFILE_ROOT:-$HOME/slicecache-measure/profile}
 W=$(phys_any "$ROOT/$MODE")

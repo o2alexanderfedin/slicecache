@@ -360,5 +360,8 @@ mkdir -p "$PR/root6/cold-ccache"
 : >"$PR/root6/cold-ccache/pair1.started"
 check "profile.sh cold-ccache pair 1 marker: refuses" 1 "ran already" \
   env PROFILE_DRY_RUN=1 PROFILE_ROOT="$PR/root6" PROFILE_DOCS="$PR/docs6" "$BASH" "$HERE/profile.sh" cold-ccache
+check "profile.sh dry run of a mode with no pair refuses" 1 "PROFILE_DRY_RUN=1 works only in the pair modes" \
+  env PROFILE_DRY_RUN=1 PROFILE_ROOT="$PR/root7" PROFILE_DOCS="$PR/docs7" "$BASH" "$HERE/profile.sh" tiny-smoke
+hasnt "profile.sh refused dry run makes no work folder" "$PR/root7"
 
 exit "$FAILED"
