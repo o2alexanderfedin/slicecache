@@ -615,6 +615,16 @@ check "pair_copy: only B: its row with the pair fields and 'pair incomplete'" 0 
   field "$SD/sqlite-ccache-15.jsonl" 3 '"%s %s %s %s %s %s %s %s" % (r["step"], r["pair_n"], r["pair_order"], r["pair_arm"], r["pair_mode"], r["valid"], r["invalid_reasons"], r["pair_load_diff"])'
 check "pair_copy: only B: one new row" 0 "3" grep -c . "$SD/sqlite-ccache-15.jsonl"
 
+# --- pair_verdict: the printed G and its band agree at the band edges (IN-01) ---
+for e in "109.96:+9.96% (cannot tell)" "105.04:+5.04% (cannot tell)" "94.96:-5.04% (no gap)" \
+  "109.996:+9.996% (cannot tell)" "106.2:+6.2% (cannot tell)"; do
+  s=${e%%:*}
+  f="$V/round-$s.jsonl"
+  row "$f" 1 ab slicecache "$s" "$s"
+  row "$f" 1 ab reference 100 100
+  check "pair_verdict prints G $s against 100 in its band" 0 "G wall ${e#*:}" pair_verdict "$f" cold-abseil
+done
+
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
 # empty variable cannot make the path start at /.

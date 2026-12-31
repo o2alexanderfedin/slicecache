@@ -595,7 +595,15 @@ def band(g):
     return "cannot tell"
 
 def fmt(g):
-    return "n/a" if g is None else "%+.1f%% (%s)" % (g, band(g))
+    # The band uses the exact G. One decimal, or more when the rounded number would fall in
+    # another band (+9.96 is printed as +9.96, not as +10.0 beside "cannot tell").
+    if g is None:
+        return "n/a"
+    for d in range(1, 7):
+        t = "%+.*f" % (d, g)
+        if band(float(t)) == band(g):
+            break
+    return "%s%% (%s)" % (t, band(g))
 
 usable = []  # (cpu G, wall G) per usable pair, in pair order
 for n in sorted(pairs):
