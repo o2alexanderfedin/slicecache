@@ -91,7 +91,7 @@ human_verification:
 
 **Phase Goal:** A hit from a peer reaches the compiler fast, and a slow or frozen peer cannot hold up a build.
 **Verified:** 2026-12-30T17:10:12Z, at head a9a449f (branch feature/phase-14-peer-fetch-path)
-**Status:** human_needed. The goal is met. Two owner decisions are open, and neither is a code gap.
+**Status:** human_needed. The goal is met. Two owner decisions were open, and neither is a code gap. Since the re-check of 2026-12-30 one is closed by tests (the 14-02 resend), and one is left (the ping dependency of 14-02).
 **Re-verification:** No. This is the first verification.
 
 Method:
@@ -128,7 +128,7 @@ The code changed after review in two places:
 - **14-02 key link "`Transport::connected` still names dormant members".** WR-05 (7c0ea20) split this. `connected` now counts only open connections, for the stats. The new `askable` lists every member, and `AskAllPeers` asks `askable` (`peers.rs:11`). So the intent holds: dormant members are asked and dialed (`a_member_with_no_connection_is_not_connected` passes).
 - **Breaker reset rules.** WR-02 and WR-03 changed these. The B6 truth ("a success resets the count") now has a narrower meaning: a "nothing" answer resets only find faults. `peer_health_a_success_resets_the_count` and `peer_health_nothing_answers_do_not_hide_copies_that_fail` cover both rules.
 
-**Score:** 48/49 must-haves verified (3/3 roadmap criteria, 45/46 plan truths). 1 truth is present but its behavior is not verified.
+**Score:** 49/49 must-haves verified (3/3 roadmap criteria, 46/46 plan truths). At first it was 48/49: the 14-02 resend was present, but its behavior was not verified. Tests show it since the re-check of 2026-12-30.
 
 ### Required Artifacts
 
@@ -269,7 +269,7 @@ No code gaps. The phase goal is met:
 - Local chunks are read once and linked. Fetched chunks are hash-checked once before they become part of a blob, and bad chunks are counted.
 - Per-peer deadlines, a 3-fault breaker with a doubling skip, and failover bound what a slow or frozen peer can cost. Virtual-clock tests show each bound.
 
-The status is `human_needed`, not `passed`, for two reasons. Neither is a code gap:
+The status was `human_needed`, not `passed`, for two reasons. Neither is a code gap, and one is closed:
 1. One plan truth (the one-time resend on a closed connection) had code but no test. Since the re-check of 2026-12-30 tests show it (see Human Verification 1), so this reason is closed.
 2. One plan artifact pattern differs because of an owner decision that only a SUMMARY records.
 
