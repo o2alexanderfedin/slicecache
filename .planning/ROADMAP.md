@@ -179,8 +179,8 @@ Plans:
 - [x] 15-06-PLAN.md — COLD-01: abseil cold pairs by the stop rule, verdict and cause (wave 5)
 - [ ] 15-07-PLAN.md — Gap RUST-02: fork fix, each rustc of the server gets one job of the build (own jobserver, no free token), tests on macOS and Linux, pointer bump (gap closure; wave 1)
 - [ ] 15-08-PLAN.md — Gap RUST-02: untimed release build of the fix commit, bin.env in profile-15b (gap closure; wave 2)
-- [ ] 15-09-PLAN.md — Gap RUST-02: COLD_RUST_ROWS for profile.sh cold-rust with tests, gap-closure rules in profile.md before the pair (gap closure; wave 2)
-- [ ] 15-10-PLAN.md — Gap RUST-02: one new SliceFS pair, jobserver check J, stage rule, report, RUST-02 status (gap closure; wave 3)
+- [ ] 15-09-PLAN.md — Gap RUST-02: COLD_RUST_ROWS for profile.sh cold-rust, edit-loop steps and mode edit-rust with tests, gap-closure rules in profile.md before the pair (J, wall rule, fallback design) (gap closure; wave 2)
+- [ ] 15-10-PLAN.md — Gap RUST-02: one new SliceFS pair and one edit-loop run per arm, conditions J, stage rule and wall rule, report, RUST-02 status (gap closure; wave 3)
 **Notes**: No persisted dep-info memo (RUST-03 is a future requirement) and no Rust direct mode.
 
 ### Phase 16: Direct Mode by Default and Speed Matrix
