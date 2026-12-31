@@ -351,7 +351,20 @@ Notes to the stage table: the hashing CPU is the 131 BLAKE3 (`check`) samples of
 
 ## Results: Rust input digests (RUST-01)
 
-Phase 15: not measured yet.
+MEAS-04 numbers (the warm SliceFS build of Phase 11, 494 hits; "Results: Rust warm build of SliceFS"):
+
+| Stage | Mean (ms) | 90th percentile (ms) |
+|---|---|---|
+| Dep-info run | 268.4 | 461.4 |
+| File-names run | 91.6 | 126.5 |
+| Extern hashing | 34.3 | 88.1 |
+| Source hashing | 0.7 | 1.0 |
+| `generate_hash_key` in total | 273.1 | 464.0 |
+
+- Wall: the Rust key stages run at the same time (`try_join!`), and the key waits for the longest one, the dep-info run (268 of 273 ms), so a digest cache by file identity gives about zero wall gain.
+- CPU: source hashing is 0.35 s per build; extern hashing is 16.8 s of elapsed time per warm build, about 4.8% of its 349.8 s CPU (it hashes the files of one crate in parallel, so its CPU can be a little higher; the upper bound is the whole `key` region, 31.7% of 108.8 s of server own CPU).
+- The check of the new cold row ([profile/slicefs-15.jsonl](profile/slicefs-15.jsonl), slicecache row): 131 BLAKE3 (`check`) samples in the `key` region out of 4,774 busy samples, times 88.94 s of server own CPU, is 2.44 s, 0.13% of the 1,911.69 s cold CPU, below the 2% limit.
+- No digest cache is built.
 
 ## Results: abseil cold pairs (COLD-01)
 
