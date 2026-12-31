@@ -499,6 +499,47 @@ check "pair_run: second arm fails with no row: stops" 1 "the second arm (ccache-
   env STUB_LOG="$SG" STUB_FAIL=ccache-ref-cold STUB_NOROW=ccache-ref-cold PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" "$BASH" "$SP" cold-ccache
 has "pair_run: second arm fails: the pair counts, next pair 2" "next: pair 2 ORDER=ba"
 
+# --- lib.sh sourced by hand from zsh, and paths with a space (WR-04) ---
+# zsh does not split an unquoted parameter, so lib.sh must not depend on word splitting.
+ZSH_BIN="$(command -v zsh || true)"
+# zcheck NAME STATUS TEXT SCRIPT: check of SCRIPT under zsh -f with lib.sh sourced; a skip line
+# when zsh is not on PATH.
+zcheck() {
+  if [ -z "$ZSH_BIN" ]; then
+    N=$((N + 1))
+    echo "ok $N - $1 # skip: no zsh"
+    return
+  fi
+  check "$1" "$2" "$3" "$ZSH_BIN" -f -c ". '$HERE/lib.sh'; $4"
+}
+zcheck "zsh: measure_overrun 01:00 + 30 min in quiet hours 22-06" 1 "ran into the quiet hours 22-06" \
+  "MEASURE_QUIET_HOURS=22-06 measure_overrun 01:00 30"
+zcheck "zsh: measure_overrun 12:00 + 30 min with the default 00-06" 0 - "measure_overrun 12:00 30"
+zcheck "zsh: measure_gate 12:00 + 10 min with the default 00-06" 0 "gate: load 1" "measure_gate 10"
+zcheck "zsh: measure_gate 03:00 in quiet hours" 1 "quiet hours" "GATE_NOW_HM=03:00 measure_gate 10"
+zcheck "zsh: measure_gate 23:00 in quiet hours 22-02" 1 "quiet hours" \
+  "GATE_NOW_HM=23:00 MEASURE_QUIET_HOURS=22-02 measure_gate 10"
+SPD="$T/sp ace"
+mkdir "$SPD"
+printf '%s\n' "900 pid 1: start: endpoint /e, store /s" "901 pid 1: exit: idle" >"$SPD/h.log.1"
+printf '%s\n' "1000 pid 2: start: endpoint /e, store /s" "1001 pid 2: a fault" >"$SPD/h.log"
+check "helper_facts reads LOG.1 and LOG in a folder with a space" 0 "starts=2" helper_facts "$SPD/h.log" 0
+line "helper_facts LOG.1 and LOG: the last pid" "pid=2"
+line "helper_facts LOG.1 and LOG: exits" "exits=1"
+line "helper_facts LOG.1 and LOG: faults" "faults=1"
+check "helper_facts since: only the lines of LOG" 0 "starts=1" helper_facts "$SPD/h.log" 1000
+check "helper_facts under set -euo pipefail with no LOG.1" 0 "starts=1" \
+  "$BASH" -c "set -euo pipefail; . '$HERE/lib.sh'; helper_facts '$H/one.log' 1000"
+zcheck "zsh: helper_facts reads LOG.1 and LOG" 0 "starts=2" "helper_facts '$SPD/h.log' 0"
+zcheck "zsh: helper_facts with no LOG.1" 0 "starts=1" "helper_facts '$H/one.log' 1000"
+# measure_root finds the repo from the folder of lib.sh, not from the current folder. The path
+# lies below a file of the repo, so a mkdir cannot succeed even when the check fails.
+REPO_TOP="$(cd "$HERE/../.." && pwd -P)"
+check "measure_root refuses a data root in the repo (bash, other folder)" 1 "lies inside the repo" \
+  env SLICECACHE_MEASURE_ROOT="$REPO_TOP/README.md/x" "$BASH" -c "cd '$T'; . '$HERE/lib.sh'; measure_root"
+zcheck "zsh: measure_root refuses a data root in the repo (other folder)" 1 "lies inside the repo" \
+  "cd '$T'; SLICECACHE_MEASURE_ROOT='$REPO_TOP/README.md/x' measure_root"
+
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
 # empty variable cannot make the path start at /.

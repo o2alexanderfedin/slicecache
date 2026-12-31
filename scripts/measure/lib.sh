@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Shared guards for the Phase 1 measurement scripts (fill-sccache.sh, determinism.sh).
 # Sourced, never run. It defines functions only. Compatible with macOS bash 3.2 and BSD tools.
+# It also works when it is sourced by hand from zsh: no code here depends on word splitting of
+# an unquoted parameter, and the folder of this file comes from BASH_SOURCE or, in zsh, from $0.
 #
 # Safety rules enforced here (threat model T-01-06 to T-01-10 of plan 01-02):
 #   - no sccache server ever uses the aged cache as its directory
@@ -12,6 +14,8 @@ AGED_CACHE="${HOME}/Library/Caches/Mozilla.sccache"
 DEFAULT_SCCACHE_PORT=4226
 EXPECTED_CACHE_SIZE=53687091200
 SERVER_UP=0
+# The file of lib.sh, read while it is sourced (bash: BASH_SOURCE; zsh: $0 of the sourced file).
+MEASURE_LIB_FILE="${BASH_SOURCE[0]:-$0}"
 
 die() {
   echo "ERROR: $*" >&2
@@ -78,7 +82,7 @@ measure_root() {
   home="$(phys "$HOME")" || die "cannot resolve HOME"
   [ "$root" != "/" ] || die "data root must not be /"
   [ "$root" != "$home" ] || die "data root must not be HOME"
-  repo="$(cd "$(dirname "${BASH_SOURCE[0]}")" && git rev-parse --show-toplevel 2>/dev/null || true)"
+  repo="$(cd "$(dirname "$MEASURE_LIB_FILE")" && git rev-parse --show-toplevel 2>/dev/null || true)"
   if [ -n "$repo" ]; then
     repo="$(phys "$repo")" || die "cannot resolve the repo root"
     if path_within "$root" "$repo"; then
@@ -437,8 +441,8 @@ measure_gate() {
     now_hm="$(date +%H:%M)"
     now="$(_gate_minutes "$now_hm")"
   fi
-  # shellcheck disable=SC2086 # qse is "START END"
-  if _gate_overlaps "$now" "$minutes" $qse; then
+  # qse is "START END"; split by hand, because zsh does not split an unquoted parameter.
+  if _gate_overlaps "$now" "$minutes" "${qse% *}" "${qse#* }"; then
     echo "gate refused: quiet hours $q: a build of $minutes minutes from $now_hm local time overlaps them"
     return 1
   fi
@@ -478,8 +482,8 @@ measure_overrun() {
   start="$(_gate_minutes "$1")" || { echo "gate overrun check: start time '$1' is not HH:MM"; return 1; }
   case "${2:-}" in "" | *[!0-9]*) echo "gate overrun check: minutes '${2:-}' is not a whole number"; return 1 ;; esac
   qse="$(_gate_quiet "$q")" || { echo "gate overrun check: MEASURE_QUIET_HOURS='$q' is not valid"; return 1; }
-  # shellcheck disable=SC2086 # qse is "START END"
-  if _gate_overlaps "$start" "$2" $qse; then
+  # qse is "START END"; split by hand, because zsh does not split an unquoted parameter.
+  if _gate_overlaps "$start" "$2" "${qse% *}" "${qse#* }"; then
     echo "gate overrun: the build from $1 local time ran $2 minutes and ran into the quiet hours $q"
     return 1
   fi
@@ -686,12 +690,13 @@ profile_needs_stats() {
 # line, or empty>, starts=N, exits=N, faults=N, then the first 5 faults as "fault: <text>". A line
 # whose text does not start with "start:" or "exit:" is a fault. A missing log is not an error.
 helper_facts() {
-  local f files=""
-  for f in "$1.1" "$1"; do
-    [ ! -f "$f" ] || files="$files $f"
-  done
-  # shellcheck disable=SC2086 # the names come from LOG; an empty list reads nothing
-  { [ -z "$files" ] || cat $files; } | awk -v since="${2:-0}" '
+  local log="${1:-}" since="${2:-0}"
+  # Each file on its own, quoted: a path with a space stays one name, also in zsh; a missing
+  # LOG.1 (the normal case) is not read, so cat does not fail under pipefail.
+  {
+    [ ! -f "$log.1" ] || cat -- "$log.1"
+    [ ! -f "$log" ] || cat -- "$log"
+  } | awk -v since="$since" '
     $1 ~ /^[0-9]+$/ && $2 == "pid" && $1 + 0 >= since + 0 {
       i = index($0, ": ")
       if (i == 0) next
