@@ -430,6 +430,29 @@ pub fn crsh_socket(store: &Path) -> PathBuf {
 
 /// The socket of the sccache server of `store`: each store has its own server.
 pub fn sccache_socket(store: &Path) -> PathBuf {
+    sockets_folder().join(sccache_socket_name(&socket_stem(
+        store.as_os_str().as_bytes(),
+    )))
+}
+
+/// The generation of the requests between the sccache client and its server. It is in the
+/// name of the socket, so a client never sends requests to a server of an older generation:
+/// such a server listens on another name. Generation 2: the client sends the jobserver of the
+/// build (two descriptors) with the first bytes of a compile request. A server of an older
+/// release reads the request with plain reads, and on macOS the kernel then gives it the
+/// descriptors, which stay open in that server until it ends.
+const SERVER_GENERATION: u32 = 2;
+
+/// The name of the socket of an sccache server whose name comes from `stem`.
+pub fn sccache_socket_name(stem: &str) -> String {
+    format!("{stem}-{SERVER_GENERATION}.sock")
+}
+
+/// The socket of the sccache server of `store` in the releases after 0.4.0 that come before
+/// [`SERVER_GENERATION`] 2. Only the stop of old servers uses it (`sccache --stop-server`, and a
+/// new server at its start), to stop such a server after an update: else it keeps the lock of
+/// the store.
+pub fn previous_sccache_socket(store: &Path) -> PathBuf {
     sockets_folder().join(format!(
         "{}.sock",
         socket_stem(store.as_os_str().as_bytes())
@@ -444,8 +467,9 @@ pub fn socket_stem(bytes: &[u8]) -> String {
 }
 
 /// The socket of the sccache server of `store` in releases up to 0.4.0, which named it with
-/// `DefaultHasher`. Only `sccache --stop-server` uses it, to stop such a server after an
-/// update: else it keeps the lock of the store. Remove it a few releases later.
+/// `DefaultHasher`. Only the stop of old servers uses it (`sccache --stop-server`, and a new
+/// server at its start), to stop such a server after an update: else it keeps the lock of the
+/// store. Remove it a few releases later.
 pub fn old_sccache_socket(store: &Path) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     store.hash(&mut hasher);
@@ -984,7 +1008,14 @@ mod tests {
         let store = Path::new("/home/a/.local/share/slicecache/store");
         let folder = sockets_folder();
         assert_eq!(crsh_socket(store), folder.join("aeda8ea9a24d1649.crsh"));
-        assert_eq!(sccache_socket(store), folder.join("aeda8ea9a24d1649.sock"));
+        assert_eq!(
+            sccache_socket(store),
+            folder.join("aeda8ea9a24d1649-2.sock")
+        );
+        assert_eq!(
+            previous_sccache_socket(store),
+            folder.join("aeda8ea9a24d1649.sock")
+        );
         assert_ne!(old_sccache_socket(store), sccache_socket(store));
     }
 

@@ -2,20 +2,20 @@
 gsd_state_version: "1.0"
 milestone: v1.2
 milestone_name: Speed
-current_phase: 15
-current_phase_name: Rust and Cold Build
+current_phase: 16
+current_phase_name: Direct Mode by Default and Speed Matrix
 status: planning
-stopped_at: Phase 14 complete, ready to plan Phase 15
-last_updated: "2026-12-31T02:57:28.361Z"
-last_activity: 2026-12-30
-last_activity_desc: Phase 14 complete, transitioned to Phase 15
-state_head: 69cd9e88b04d6f3a8357ddf233ce7545e63b6c28
+stopped_at: Phase 15 complete, ready to plan Phase 16
+last_updated: "2026-12-31T20:25:15.562Z"
+last_activity: 2026-12-31
+last_activity_desc: Phase 15 complete, transitioned to Phase 16
+state_head: fd3979eb3462e2e83ef9e06a29ebb80a55a2d5c6
 progress:
   total_phases: 7
-  completed_phases: 4
-  total_plans: 33
-  completed_plans: 33
-  percent: 57
+  completed_phases: 5
+  total_plans: 47
+  completed_plans: 47
+  percent: 71
 ---
 
 # Project State
@@ -29,17 +29,17 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 
 ## Current Position
 
-Phase: 15 of 17 (Rust and Cold Build)
+Phase: 16 of 17 (Direct Mode by Default and Speed Matrix)
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-30 — Phase 14 complete, transitioned to Phase 15
+Last activity: 2026-12-31 — Phase 15 complete, transitioned to Phase 16
 
-Progress: [██████░░░░] 57%
+Progress: [███████░░░] 71%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 63
+- Total plans completed: 77
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -60,6 +60,7 @@ Progress: [██████░░░░] 57%
 | 12 | 7 | - | - |
 | 13 | 11 | - | - |
 | 14 | 8 | - | - |
+| 15 | 14 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -102,6 +103,19 @@ Progress: [██████░░░░] 57%
 | Phase 13 P08 | 3h | 2 tasks | 10 files |
 | Phase 13 P09 | 6h | 2 tasks | 14 files |
 | Phase 13 P10 | 65min | 3 tasks | 22 files |
+| Phase 15 P01 | 8min | 3 tasks | 4 files |
+| Phase 15 P03 | 31min | 3 tasks | 5 files |
+| Phase 15 P04 | 25 min | 2 tasks | 3 files |
+| Phase 15 P05 | 18 min | 3 tasks | 4 files |
+| Phase 15 P06 | 20min | 2 tasks | 4 files |
+| Phase 15 P09 | 35 min | 3 tasks | 5 files |
+| Phase 15 P07 | 38min | 3 tasks | 5 files |
+| Phase 15 P08 | 12 min | 2 tasks | 1 files |
+| Phase 15 P10 | 50 min | 3 tasks | 5 files |
+| Phase 15 P13 | 15min | 3 tasks | 4 files |
+| Phase 15 P11 | about 4 h | 3 tasks | 16 files |
+| Phase 15 P12 | 10min | 2 tasks | 1 files |
+| Phase 15 P14 | 57 min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -196,6 +210,24 @@ From v1.0:
 - [Phase 13]: Verify mode checks every found direct entry (D-02): the compile uses the key of the preprocessor output; verify_direct reaches the fork only with direct_mode on
 - [Phase 13]: A verify mismatch removes the direct entry with a one-byte tombstone on the ordered writer (the store has no delete), before the new entry; a remove also drops pending entries of its key
 - [Phase 13]: A failed preprocessor for a found entry counts as a verify mismatch; DirectCacheType::Verified { mismatch } is neither a direct hit nor a direct miss in sccache --show-stats
+- [Phase 15]: Phase 15 stop rule is pair_verdict in lib.sh: G below -5% is no gap (COLD-01, COLD-02); pairs 1/2/3 with one/mean/median, never more than 3; COLD-02 on wall G alone
+- [Phase 15]: Phase 15 rules committed in profile.md (025b164) before any timed build; RUST-02 measures SliceFS, one pair, no cache first; RUST-01 builds no digest cache
+- [Phase 15]: 15-03: stock sccache 0.21.0 rebuilt with rustc 1.101.0, the compiler of the slicecache programs
+- [Phase 15]: 15-03: the sync stage of a put record includes the pending-log append; in a put burst on a busy disk its p50 can be above 1 ms while puts are lazy (smoke helper row 14.41 ms)
+- [Phase 15]: COLD-02: the SQLite ccache cold gap was noise (pair 1, G wall +1.9%); no cause remains; the 2026-12-24 gap came from the immediate put, which DUR-01 removed
+- [Phase 15]: RUST-02: dep-info run (5.56% CPU) reported only; file-names run (2.27% estimated CPU) is a gap; RUST-02 stays open
+- [Phase 15]: RUST-01: no digest cache; BLAKE3 in the key of the cold row is 0.13% of the CPU
+- [Phase 15]: COLD-01: the abseil cold gap was noise (one pair, G cpu -3.6%, G wall -4.0%); the put sync left the wall path with DUR-01
+- [Phase 15]: 15-09: COLD_RUST_ROWS is checked before the work folder; the gap-closure rules name the fork commit of 15-07 by role, not by sha
+- [Phase 15]: 15-07: a rustc compile that the sccache server runs gets a jobserver of its own with no free token (one job); the build caps concurrent compiles, so each build keeps its -j, also with several builds on one server
+- [Phase 15]: 15-07: the fork test reads free tokens with jobserver::Client::available (FIONREAD); try_acquire is Unsupported on a Client::new client in jobserver 0.1.35
+- [Phase 15]: 15-08: the programs for the new SliceFS pair (15-10) are in profile-15b with BIN_COMMIT 67d63c8; profile-15 and its bin.env (BIN_COMMIT 89b2258) stay for the old rows
+- [Phase 15]: 15-10: RUST-02 stays Pending after the jobserver fix: condition 1 holds (J = 2.68), condition 2 fails (cache write 2.13% of the cold CPU), condition 3 fails (G wall rest +8.08%)
+- [Phase 15]: cold-rust-rest is an opt-in pair_verdict mode (COLD_RUST_STOP=rest); old rows keep pair_mode cold-rust and their verdict text
+- [Phase 15]: Round 2 runs pair 1 (ba), the edit loop, then pair 2 (ab) and pair 3 (ba) as the G wall rest rule names them
+- [Phase 15]: 15-11: sccache socket renamed to <stem>-2.sock (request generation 2) so new clients never send jobserver descriptors to an older server; --stop-server also stops the server at the previous name
+- [Phase 15]: 15-12: the programs for the new SliceFS pairs (15-14) are in profile-15c with BIN_COMMIT a80da4b; profile-15 and profile-15b stay for their rows
+- [Phase 15]: 15-14: RUST-02 met with 2 SliceFS pairs: J 3.05 and 3.06 (limit 4.2), no rated stage shows a cause, combined G wall rest +3.5% (limit +5%); the one-job rule of 15-07 with the fd passing of 15-11 is the shipped design
 
 ### Pending Todos
 
@@ -230,8 +262,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-29T14:28:31.474Z
-Stopped at: Phase 14 complete, ready to plan Phase 15
+Last session: 2026-12-31T18:40:20.746Z
+Stopped at: Phase 15 complete, ready to plan Phase 16
 Resume file: None
 
 ### Quick Tasks Completed

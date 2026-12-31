@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Shared guards for the Phase 1 measurement scripts (fill-sccache.sh, determinism.sh).
 # Sourced, never run. It defines functions only. Compatible with macOS bash 3.2 and BSD tools.
+# It also works when it is sourced by hand from zsh: no code here depends on word splitting of
+# an unquoted parameter, and the folder of this file comes from BASH_SOURCE or, in zsh, from $0.
 #
 # Safety rules enforced here (threat model T-01-06 to T-01-10 of plan 01-02):
 #   - no sccache server ever uses the aged cache as its directory
@@ -12,6 +14,8 @@ AGED_CACHE="${HOME}/Library/Caches/Mozilla.sccache"
 DEFAULT_SCCACHE_PORT=4226
 EXPECTED_CACHE_SIZE=53687091200
 SERVER_UP=0
+# The file of lib.sh, read while it is sourced (bash: BASH_SOURCE; zsh: $0 of the sourced file).
+MEASURE_LIB_FILE="${BASH_SOURCE[0]:-$0}"
 
 die() {
   echo "ERROR: $*" >&2
@@ -78,7 +82,7 @@ measure_root() {
   home="$(phys "$HOME")" || die "cannot resolve HOME"
   [ "$root" != "/" ] || die "data root must not be /"
   [ "$root" != "$home" ] || die "data root must not be HOME"
-  repo="$(cd "$(dirname "${BASH_SOURCE[0]}")" && git rev-parse --show-toplevel 2>/dev/null || true)"
+  repo="$(cd "$(dirname "$MEASURE_LIB_FILE")" && git rev-parse --show-toplevel 2>/dev/null || true)"
   if [ -n "$repo" ]; then
     repo="$(phys "$repo")" || die "cannot resolve the repo root"
     if path_within "$root" "$repo"; then
@@ -131,7 +135,7 @@ safe_rm_under_root() {
   if in_aged_cache "$target"; then
     die "refusing to delete $target: inside the aged cache"
   fi
-  rm -rf -- "$target"
+  rm -rf -- "${target:?}"
 }
 
 # Stop the server on SCCACHE_SERVER_PORT; "not running" is fine. Never port 4226.
@@ -437,8 +441,8 @@ measure_gate() {
     now_hm="$(date +%H:%M)"
     now="$(_gate_minutes "$now_hm")"
   fi
-  # shellcheck disable=SC2086 # qse is "START END"
-  if _gate_overlaps "$now" "$minutes" $qse; then
+  # qse is "START END"; split by hand, because zsh does not split an unquoted parameter.
+  if _gate_overlaps "$now" "$minutes" "${qse% *}" "${qse#* }"; then
     echo "gate refused: quiet hours $q: a build of $minutes minutes from $now_hm local time overlaps them"
     return 1
   fi
@@ -478,8 +482,8 @@ measure_overrun() {
   start="$(_gate_minutes "$1")" || { echo "gate overrun check: start time '$1' is not HH:MM"; return 1; }
   case "${2:-}" in "" | *[!0-9]*) echo "gate overrun check: minutes '${2:-}' is not a whole number"; return 1 ;; esac
   qse="$(_gate_quiet "$q")" || { echo "gate overrun check: MEASURE_QUIET_HOURS='$q' is not valid"; return 1; }
-  # shellcheck disable=SC2086 # qse is "START END"
-  if _gate_overlaps "$start" "$2" $qse; then
+  # qse is "START END"; split by hand, because zsh does not split an unquoted parameter.
+  if _gate_overlaps "$start" "$2" "${qse% *}" "${qse#* }"; then
     echo "gate overrun: the build from $1 local time ran $2 minutes and ran into the quiet hours $q"
     return 1
   fi
@@ -544,4 +548,348 @@ for line in open(hits).read().splitlines():
 if bad:
     sys.exit("refusing the copy: " + ", ".join(bad))
 PY
+}
+
+# pair_verdict ROWS MODE: the stop rule of Phase 15 (docs/measurements/profile.md, "Rules for
+# Phase 15"). MODE is cold-ccache, cold-abseil, cold-rust or cold-rust-rest. ROWS holds the pair
+# rows (fields pair_n, pair_order, pair_arm, valid, cpu, wall, and in cold-ccache the optional
+# helper.cpu_s of the slicecache row); a missing or empty file means no pairs. Prints one line per
+# pair, one "combined" line, one "verdict:" line and, last, one "next:" line ("next: stop" or
+# "next: pair N ORDER=ab|ba"). Rows whose pair_mode is not MODE are skipped (rows with no
+# pair_mode are kept). Returns 2 on a bad MODE, and 1 on a line that is not JSON or on a pair
+# that has one arm two times.
+# cold-rust-rest (plan 15-13, "Gap closure round 2 of RUST-02" in profile.md) rates condition 3 of
+# RUST-02: per pair G wall rest = (slicecache wall - reference wall - E) / reference wall, with
+# E = (profile.stages.all.key.sum_s + profile.stages.all.cache_write.sum_s) / jobs of the
+# slicecache row (a pair with no such sum or no jobs is not usable). The usable pairs are combined
+# as in the other modes. At most +5% (noise or no gap): condition 3 holds; +10% or more: it fails;
+# both stop. Else the next pair: pair 1 ORDER=ba, pair 2 ORDER=ab, pair 3 ORDER=ba; after 3 pairs
+# "cannot tell" and stop.
+pair_verdict() {
+  case "${2:-}" in
+    cold-ccache | cold-abseil | cold-rust | cold-rust-rest) ;;
+    *) echo "usage: pair_verdict ROWS cold-ccache|cold-abseil|cold-rust|cold-rust-rest" >&2; return 2 ;;
+  esac
+  python3 -I - "$1" "$2" <<'PY'
+import json, os, sys
+path, mode = sys.argv[1:3]
+rows = []
+if os.path.exists(path):
+    for i, line in enumerate(open(path), 1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            print("pair_verdict: line %d of %s is not JSON" % (i, path), file=sys.stderr)
+            sys.exit(1)
+
+def num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+pairs = {}
+for r in rows:
+    n = r.get("pair_n")
+    if not num(n):
+        continue
+    # A row of another pair mode is not part of this rule (a row with no pair_mode is kept).
+    if r.get("pair_mode") not in (None, mode):
+        continue
+    pairs.setdefault(int(n), []).append(r)
+
+def band(g):
+    if g >= 10:
+        return "repeats"
+    if -5 <= g <= 5:
+        return "noise"
+    if g < -5:
+        return "no gap"
+    return "cannot tell"
+
+def fmt(g):
+    # The band uses the exact G. One decimal, or more when the rounded number would fall in
+    # another band (+9.96 is printed as +9.96, not as +10.0 beside "cannot tell").
+    if g is None:
+        return "n/a"
+    for d in range(1, 7):
+        t = "%+.*f" % (d, g)
+        if band(float(t)) == band(g):
+            break
+    return "%s%% (%s)" % (t, band(g))
+
+def stage_sum(r, name):
+    # profile.stages.all.NAME.sum_s of row r, or None.
+    v = r.get("profile")
+    for k in ("stages", "all", name, "sum_s"):
+        if not isinstance(v, dict):
+            return None
+        v = v.get(k)
+    return v if num(v) else None
+
+usable = []  # (cpu G, wall G, wall rest G) per usable pair, in pair order
+for n in sorted(pairs):
+    group = pairs[n]
+    arm = {}
+    for r in group:
+        a = r.get("pair_arm")
+        if a in arm:
+            print("pair_verdict: pair %d of %s has the arm %s two times" % (n, path, a), file=sys.stderr)
+            sys.exit(1)
+        arm[a] = r
+    s, ref = arm.get("slicecache"), arm.get("reference")
+    order = next((r.get("pair_order") for r in group if r.get("pair_order")), "?")
+    gc = gw = gr = None
+    why = ""
+    if s is None or ref is None:
+        why = "incomplete"
+    else:
+        scpu = s.get("cpu")
+        if mode == "cold-ccache" and num(scpu):
+            h = s.get("helper")
+            if isinstance(h, dict) and num(h.get("cpu_s")):
+                scpu = scpu + h["cpu_s"]
+        rc, rw, sw = ref.get("cpu"), ref.get("wall"), s.get("wall")
+        if num(scpu) and num(rc) and rc != 0:
+            gc = (scpu - rc) * 100.0 / rc
+        if num(sw) and num(rw) and rw != 0:
+            gw = (sw - rw) * 100.0 / rw
+        if s.get("valid") is not True or ref.get("valid") is not True:
+            why = "row not valid"
+        elif gc is None or gw is None:
+            why = "no cpu or wall"
+        elif mode == "cold-rust-rest":
+            ks, cs, j = stage_sum(s, "key"), stage_sum(s, "cache_write"), s.get("jobs")
+            if ks is None or cs is None:
+                why = "no stage sums"
+            elif not num(j) or j <= 0:
+                why = "no jobs"
+            else:
+                gr = (sw - rw - (ks + cs) / float(j)) * 100.0 / rw
+    line = "pair %d ORDER=%s: G cpu %s, G wall %s" % (n, order, fmt(gc), fmt(gw))
+    if mode == "cold-rust-rest":
+        line += ", G wall rest %s" % fmt(gr)
+    h = s.get("helper") if s is not None else None
+    if mode == "cold-ccache" and isinstance(h, dict) and h.get("cpu_partial") is True:
+        line += "; the helper CPU is partial (not in G cpu)"
+    if why:
+        line += "; not usable: " + why
+    else:
+        usable.append((gc, gw, gr))
+    print(line)
+
+k = len(usable)
+if k == 0:
+    print("combined: no usable pair")
+    cc = cw = cr = None
+else:
+    def comb(v):
+        if len(v) == 1:
+            return v[0]
+        if len(v) == 2:
+            return (v[0] + v[1]) / 2.0
+        return sorted(v)[len(v) // 2]
+    # Never more than 3 pairs: with more usable pairs (rows edited by hand), the first 3 are
+    # used, and the label names the 3.
+    k3 = min(k, 3)
+    how = {1: "one", 2: "mean"}.get(k3, "median")
+    cc = comb([u[0] for u in usable[:3]])
+    cw = comb([u[1] for u in usable[:3]])
+    if mode == "cold-rust-rest":
+        cr = comb([u[2] for u in usable[:3]])
+        print("combined (%d usable, %s): G wall rest %s" % (k3, how, fmt(cr)))
+    else:
+        print("combined (%d usable, %s): G cpu %s, G wall %s" % (k3, how, fmt(cc), fmt(cw)))
+
+counted = len(pairs)
+words = {"repeats": "the gap repeats", "noise": "the gap was noise", "no gap": "no gap"}
+if mode == "cold-rust":
+    print("verdict: not used (RUST-02 uses the stage rule)")
+    print("next: pair 1 ORDER=ba" if counted == 0 else "next: stop")
+    sys.exit(0)
+if mode == "cold-rust-rest":
+    # Condition 3 of RUST-02 by G wall rest; the orders are ba, ab, ba.
+    br = band(cr) if cr is not None else None
+    if br in ("noise", "no gap"):
+        print("verdict: condition 3 holds")
+        print("next: stop")
+    elif br == "repeats":
+        print("verdict: condition 3 fails")
+        print("next: stop")
+    elif counted >= 3:
+        print("verdict: cannot tell")
+        print("next: stop")
+    else:
+        print("verdict: cannot tell" if counted else "verdict: no pair yet")
+        nn = counted + 1
+        print("next: pair %d ORDER=%s" % (nn, "ab" if nn == 2 else "ba"))
+    sys.exit(0)
+verdict = None
+if cc is not None:
+    bc, bw = band(cc), band(cw)
+    if mode == "cold-abseil":
+        if bc == "repeats" and bw == "repeats":
+            verdict = words["repeats"]
+        elif bc in ("noise", "no gap") and bw in ("noise", "no gap"):
+            verdict = words["noise"] if bc == bw == "noise" else words["no gap"]
+    elif bw != "cannot tell":
+        verdict = words[bw]
+if verdict is not None:
+    print("verdict: " + verdict)
+    print("next: stop")
+elif counted >= 3:
+    print("verdict: cannot tell")
+    print("next: stop")
+else:
+    print("verdict: cannot tell" if counted else "verdict: no pair yet")
+    nn = counted + 1
+    print("next: pair %d ORDER=%s" % (nn, "ab" if nn % 2 else "ba"))
+PY
+}
+
+# profile_needs_stats KIND: 0 when the profile of a row of KIND gets --stats (the record check):
+# the arms with a slicecache server, cache (sccache) and ccache-helper (ccache through the helper).
+profile_needs_stats() {
+  case "${1:-}" in
+    cache | ccache-helper) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# helper_facts LOG SINCE: the facts of the ccache helper log (`<unix seconds> pid <pid>: <text>`)
+# from SINCE (unix seconds) on, also in LOG.1 after a rotation. Prints pid=<pid of the last start
+# line, or empty>, starts=N, exits=N, faults=N, last_exited=1 when the pid of the last start line
+# logged an "exit:" line after it (else 0), then the first 5 faults as "fault: <text>". A line
+# whose text does not start with "start:" or "exit:" is a fault. A missing log is not an error.
+helper_facts() {
+  local log="${1:-}" since="${2:-0}"
+  # Each file on its own, quoted: a path with a space stays one name, also in zsh; a missing
+  # LOG.1 (the normal case) is not read, so cat does not fail under pipefail.
+  {
+    [ ! -f "$log.1" ] || cat -- "$log.1"
+    [ ! -f "$log" ] || cat -- "$log"
+  } | awk -v since="$since" '
+    $1 ~ /^[0-9]+$/ && $2 == "pid" && $1 + 0 >= since + 0 {
+      i = index($0, ": ")
+      if (i == 0) next
+      text = substr($0, i + 2)
+      p = $3; sub(/:$/, "", p)
+      if (index(text, "start:") == 1) { starts++; pid = p; lastx = 0 }
+      else if (index(text, "exit:") == 1) { exits++; if (p == pid) lastx = 1 }
+      else { faults++; if (faults <= 5) ft[faults] = text }
+    }
+    END {
+      printf "pid=%s\nstarts=%d\nexits=%d\nfaults=%d\nlast_exited=%d\n", pid, starts, exits, faults, lastx
+      for (k = 1; k <= faults && k <= 5; k++) printf "fault: %s\n", ft[k]
+    }'
+}
+
+# helper_cpu FACTS [NAME]: the CPU of the ccache helper, from FACTS (the output of helper_facts).
+# Prints cpu_s=<seconds, or empty> and cpu_partial=0|1. It reads the CPU (ps cputime) only when
+# exactly one helper started, that helper logged no exit, it still lives, and the file name of its
+# program is NAME (default ccache-storage-slicecache; a pid that the OS gave to another process
+# does not count). cpu_partial=1 when a helper ran but its whole CPU cannot be read; cpu_s is then empty.
+helper_cpu() {
+  local facts="${1:?}" name="${2:-ccache-storage-slicecache}" pid starts lastx cmd cpu=""
+  pid=$(sed -n 's/^pid=//p' "$facts")
+  starts=$(sed -n 's/^starts=//p' "$facts")
+  lastx=$(sed -n 's/^last_exited=//p' "$facts")
+  if [ "${starts:-0}" = 1 ] && [ "${lastx:-0}" = 0 ] && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    # The file name of the first word of the command line: ps -o comm= cuts the name to 15
+    # characters on Linux, so ccache-storage-slicecache would never match there.
+    cmd=$(ps -o args= -p "$pid" 2>/dev/null || true)
+    cmd=${cmd%% *}
+    case "${cmd##*/}" in
+      "$name") cpu=$(cputime_s "$(ps -o cputime= -p "$pid" 2>/dev/null | tr -d ' ')") || cpu="" ;;
+    esac
+  fi
+  printf 'cpu_s=%s\n' "$cpu"
+  if [ "${starts:-0}" -gt 0 ] && [ -z "$cpu" ]; then echo "cpu_partial=1"; else echo "cpu_partial=0"; fi
+}
+
+# fault_scrub FILE WORK HOME...: FILE (the output of helper_facts) to stdout, with the paths taken
+# out of the "fault: " lines: WORK becomes $WORK, each HOME (give the plain and the physical form)
+# becomes ~, and each other absolute path becomes <path> (for example a socket under
+# /var/folders). The other lines pass unchanged.
+fault_scrub() {
+  python3 -I - "$@" <<'PY'
+import re, sys
+src, work = sys.argv[1:3]
+homes = sorted((h for h in sys.argv[3:] if h and h != "/"), key=len, reverse=True)
+for line in open(src):
+    if line.startswith("fault: "):
+        t = line[len("fault: "):]
+        if work and work != "/":
+            t = t.replace(work, "$WORK")
+        for h in homes:
+            t = t.replace(h, "~")
+        # An absolute path that does not follow $WORK, ~ or a word character.
+        t = re.sub(r"(?<![\w$~./-])/[^\s,;:'\"()\[\]]+", "<path>", t)
+        line = "fault: " + t
+    sys.stdout.write(line)
+PY
+}
+
+# cputime_s TEXT: a `ps -o cputime=` value ([[dd-]hh:]mm:ss.ss) in seconds. Empty or bad text
+# prints nothing and returns 1.
+cputime_s() {
+  printf '%s\n' "${1:-}" | awk '
+    {
+      t = $0; d = 0
+      if (t !~ /^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+(\.[0-9]+)?$/) exit 1
+      if (index(t, "-")) { d = substr(t, 1, index(t, "-") - 1); t = substr(t, index(t, "-") + 1) }
+      n = split(t, p, ":")
+      s = d * 86400
+      if (n == 3) s += p[1] * 3600 + p[2] * 60 + p[3]
+      else s += p[1] * 60 + p[2]
+      printf "%.10g\n", s
+      ok = 1
+    }
+    END { exit ok ? 0 : 1 }'
+}
+
+# edit_file_from_metadata WS: reads `cargo metadata` JSON on stdin and prints the source file of
+# the largest workspace member, relative to WS (plan 15-09, the edit loop of rust-matrix.sh). Of
+# each member it takes the first lib target (else the first bin target); the largest member is the
+# one whose folder of that src_path holds the most bytes of .rs files (recursive). Ties: the first
+# by package name. A failure prints a reason and returns 1.
+edit_file_from_metadata() {
+  python3 -I -c '
+import json, os, sys
+ws = os.path.realpath(sys.argv[1])
+try:
+    meta = json.load(sys.stdin)
+except ValueError as e:
+    sys.exit("edit_file: no cargo metadata JSON: %s" % e)
+members = set(meta.get("workspace_members") or [])
+libs = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+best = None
+for p in sorted(meta.get("packages") or [], key=lambda p: p.get("name", "")):
+    if p.get("id") not in members:
+        continue
+    ts = p.get("targets") or []
+    t = [x for x in ts if libs & set(x.get("kind") or [])] or [x for x in ts if "bin" in (x.get("kind") or [])]
+    if not t:
+        continue
+    src = os.path.realpath(t[0]["src_path"])
+    size = 0
+    for d, _, names in os.walk(os.path.dirname(src)):
+        for n in names:
+            if n.endswith(".rs"):
+                size += os.path.getsize(os.path.join(d, n))
+    if best is None or size > best[0]:
+        best = (size, src)
+if best is None:
+    sys.exit("edit_file: no workspace member with a lib or bin target")
+if not best[1].startswith(ws + os.sep):
+    sys.exit("edit_file: %s is not in the workspace %s" % (best[1], ws))
+print(os.path.relpath(best[1], ws))
+' "$1"
+}
+
+# edit_file WS: edit_file_from_metadata on `cargo metadata --no-deps --offline` of WS (no build).
+edit_file() {
+  local meta
+  meta=$(cd "$1" && cargo metadata --no-deps --format-version 1 --offline) ||
+    { echo "edit_file: cargo metadata failed in $1" >&2; return 1; }
+  printf '%s\n' "$meta" | edit_file_from_metadata "$1"
 }

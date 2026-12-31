@@ -22,7 +22,12 @@
 #             also as the single steps ccache-ref-cold, ccache-ref-warm and ccache-ref-folder
 #   ccache-cold, ccache-warm, ccache-folder  (phase 9) ccache as the launcher, with slicecache as
 #             its remote storage through the lines that `slicecache setup --ccache` writes (setup
-#             runs with HOME in WORK). Rows have "kind": "ccache-helper" and ccache's remote counters
+#             runs with HOME in WORK). Rows have "kind": "ccache-helper", ccache's remote counters
+#             and a "helper" object (plan 15-03): pid_found, cpu_s (ps cputime of the last helper
+#             that started, read before the helpers stop), and the starts, exits, faults and at
+#             most 5 fault_texts of the helper log since the build started (WORK as $WORK, HOME
+#             as ~). In profile mode its profile has the record check (--stats), as the
+#             slicecache arm has, and the log lines of the build are in RAW/helper.log
 #   ccache-peer (two machines) PEER_RUNS times as peer, with the ccache arm: delete the store and
 #             the ccache folder, start the server, wait for a peer, build in the first folder at c1
 #   sccache-ref stock sccache (SCCACHE_REF_BIN) with a local disk cache: cold, warm (WARM_RUNS
@@ -281,7 +286,10 @@ profile_run() {
   [ -z "$(ls -A "$RAW/client-times" 2>/dev/null)" ] || set -- "$@" --client-times "$RAW/client-times"
   [ -z "$own" ] || set -- "$@" --server-own "$own"
   [ ! -e "$RAW/timings.jsonl" ] || set -- "$@" --timings "$RAW/timings.jsonl"
-  [ "$kind" != cache ] || set -- "$@" --stats "$RAW/slicecache.json"
+  # The arms with a slicecache server (cache, ccache-helper) get the record check.
+  if profile_needs_stats "$kind"; then
+    set -- "$@" --stats "$RAW/slicecache.json"
+  fi
   [ ! -s "$RAW/sample.txt" ] || set -- "$@" --sample "$RAW/sample.txt"
   set -- "$@" --out "$RAW/profile.json"
   printf '%q ' "$@" | sed 's/ $//' >"$RAW/profile-cmd.txt"
@@ -316,7 +324,7 @@ server_stop() {
 server_start() {
   local i=0
   server_stop
-  rm -f "$T/server-time"
+  rm -f "${T:?}/server-time"
   SERVER_REAL=
   RAW=
   RAW_LOG=
@@ -504,9 +512,9 @@ print(json.dumps({"ok": nfail == 0, "failed": failed, "total": total}))
     configure_extra() { :; }
     smoke() { # builddir name -> JSON: the shell runs a fixed SQL script; each check prints 1
       local log=$LOGS/smoke-$2.log db=$T/smoke.db
-      rm -f "$db"
+      rm -f "${db:?}"
       "$1/sqlite3d" "$db" <"$here/sqlite-smoke.sql" >"$log" 2>&1 || true
-      rm -f "$db"
+      rm -f "${db:?}"
       python3 -I -c '
 import json, re, sys
 want = re.findall(r"SELECT .(check\d+).,", open(sys.argv[2]).read())
@@ -653,6 +661,7 @@ build() {
   uptime | sed 's/.*load average[s]*: //' >"$T/load-before"
   host_load >"$T/host-load-before"
   t0=$(date +%s)
+  printf '%s\n' "$t0" >"$T/build-t0" # row(): the helper log lines of this build
   hm0=$(date +%H:%M)
   if [ "$PROFILE" = 1 ] && [ "$SAMPLE_SECS" -gt 0 ] && [ -n "$SERVER_REAL" ]; then
     (
@@ -726,6 +735,26 @@ compiler_id() { # GCC names itself only as "c++ (Ubuntu ...)" in its first line
 # its own file, so no SHA reaches a row.
 ident_key() { printf '%s|%s\n' "$(commit_of 1)" "$(compiler_id)"; }
 
+# helper_row_facts: the facts of the ccache helper for the row of this build, into
+# $T/helper-facts (lib.sh helper_facts, then helper_cpu): its log lines since the build started,
+# and the CPU of the helper (ps cputime) when exactly one helper started and it still lives
+# (else cpu_s is empty and cpu_partial=1). In profile mode the log lines of this build go to
+# RAW/helper.log. The row gets counts and fault texts, no pid and no path.
+helper_row_facts() {
+  local hlog since
+  hlog=$(find "${XDG_STATE_HOME:-$WORK/state}" "$WORK/ccache-home" -name ccache-storage-slicecache.log \
+    2>/dev/null | sed -n 1p || true)
+  since=$(cat "$T/build-t0" 2>/dev/null || echo 0)
+  helper_facts "$hlog" "$since" >"$T/helper-facts.raw"
+  # The fault texts reach public rows too: no path of WORK, HOME or elsewhere (lib.sh fault_scrub).
+  fault_scrub "$T/helper-facts.raw" "$WORK" "$HOME" "$home" >"$T/helper-facts"
+  helper_cpu "$T/helper-facts" >>"$T/helper-facts"
+  if [ "$PROFILE" = 1 ] && [ -n "$RAW" ] && [ -n "$hlog" ]; then
+    cat "$hlog.1" "$hlog" 2>/dev/null | awk -v s="$since" '$1 ~ /^[0-9]+$/ && $1 + 0 >= s + 0' \
+      >"$RAW/helper.log" || true
+  fi
+}
+
 # row STEP LABEL BUILDDIR KIND [key=value ...]: append one JSON row. KIND is cache (slicecache),
 # ccache (the reference arm) or nocache.
 row() {
@@ -736,9 +765,11 @@ row() {
   if [ "$PUBLIC" = 1 ]; then
     if [ "$bdir" = "$B2" ]; then sha=$(git -C "$M2" rev-parse HEAD); else sha=$(git -C "$SRC" rev-parse HEAD); fi
   fi
+  rm -f "${T:?}/helper-facts" "${T:?}/helper-facts.raw"
   if [ "$kind" = ccache-helper ]; then
     "$CCACHE_BIN" --print-stats >"$T/ccache-stats.txt"
     du -sk "$CCACHE_DIR" | awk '{print $1}' >"$T/ccache-kib.txt"
+    helper_row_facts # before helpers_stop: the helper still lives, so its CPU can be read
     helpers_stop
   fi
   if [ "$kind" = cache ] || [ "$kind" = ccache-helper ]; then
@@ -754,7 +785,7 @@ row() {
     profile_own
     server_stop
   else
-    rm -f "$T/server-time"
+    rm -f "${T:?}/server-time"
     echo '{}' >"$T/sccache.json"
     echo '{}' >"$T/slicecache.json"
   fi
@@ -762,7 +793,7 @@ row() {
     ccache --print-stats >"$T/ccache-stats.txt"
     du -sk "$CCACHE_DIR" | awk '{print $1}' >"$T/ccache-kib.txt"
   elif [ "$kind" != ccache-helper ]; then
-    rm -f "$T/ccache-stats.txt" "$T/ccache-kib.txt"
+    rm -f "${T:?}/ccache-stats.txt" "${T:?}/ccache-kib.txt"
   fi
   # The cache on disk, measured the same way for each arm: du of its folders, after its server
   # stopped. The tool and the build tool, with their versions (sed, not head: with pipefail, head
@@ -1007,6 +1038,27 @@ elif kv["kind"] == "ccache-helper":
             reasons.append("bad_chunks above 0")
         if r["step"] == "ccache-peer" and not r["peers"]:
             reasons.append("no peer")
+    # The helper of this build (plan 15-03): counts, CPU and fault texts; no pid, no path. The
+    # faults are numbers for the report, not a valid rule.
+    h = {"pid_found": False, "cpu_s": None, "cpu_partial": False, "starts": 0, "exits": 0,
+         "faults": 0, "fault_texts": []}
+    hp = os.path.join(tmp, "helper-facts")
+    if os.path.exists(hp):
+        for hl in open(hp).read().splitlines():
+            if hl.startswith("fault: "):
+                h["fault_texts"].append(hl[len("fault: "):].replace(work, "$WORK")
+                                        .replace(kv["home"], "~"))
+                continue
+            key, _, val = hl.partition("=")
+            if key == "pid":
+                h["pid_found"] = val != ""
+            elif key == "cpu_s":
+                h["cpu_s"] = float(val) if val else None
+            elif key == "cpu_partial":
+                h["cpu_partial"] = val == "1"
+            elif key in ("starts", "exits", "faults"):
+                h[key] = int(val)
+    r["helper"] = h
 else:
     r["hits"] = r["misses"] = None
 for k in ("path_gate_objects", "gate_excused_objects", "own_path_objects"):
@@ -1060,7 +1112,8 @@ with open(rows, "a") as f:
 print("row", r["step"], r["label"], "rep", r["rep"], "n", r["n"], "hits", r["hits"],
       "misses", r["misses"], "wall", r["wall"], "cpu", r["cpu"], "valid", r["valid"], reasons)
 PY
-  rm -f "${T:?}/baseline.json" "${T:?}/smoke.json" "${T:?}/profile.json"
+  rm -f "${T:?}/baseline.json" "${T:?}/smoke.json" "${T:?}/profile.json" "${T:?}/helper-facts" \
+    "${T:?}/helper-facts.raw"
   RAW=
   RAW_LOG=
   ROW_N=
@@ -1094,7 +1147,7 @@ step_cold() {
   git -C "$SRC" worktree prune
   safe_rm "$WORK/store"
   safe_rm "$B1"
-  rm -f "$WORK/baseline-cache.json"
+  rm -f "${WORK:?}/baseline-cache.json"
   git -C "$SRC" checkout -qf "$(commit_of 1)"
   configure "$SRC" "$B1" "$SCCACHE"
   server_start # after the configure: its compiles count in neither stats nor time
@@ -1489,7 +1542,7 @@ step_unserve() {
       [ $i -le 30 ] || die "the serving server $pid still runs"
       sleep 1
     done
-    rm -f "$WORK/serve.pid"
+    rm -f "${WORK:?}/serve.pid"
   fi
   echo "unserve: stopped"
 }
@@ -1610,7 +1663,7 @@ ccache_cold() {
   [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
   git -C "$SRC" worktree prune
   git -C "$SRC" checkout -qf "$(commit_of 1)"
-  rm -f "$WORK/ccache-cold.done"
+  rm -f "${WORK:?}/ccache-cold.done"
   safe_rm "$CCACHE_DIR"
   safe_rm "$CB1"
   # shellcheck disable=SC2046 # the flags hold no spaces
@@ -1671,33 +1724,40 @@ ccache_folder() { # a worktree inside the first folder, as for slicecache
 HB1=$SRC${SUB:+/$SUB}/build-ccache-helper
 HB2=$M2${SUB:+/$SUB}/build-ccache-helper
 HELPER_READY=0
+HELPER_CCACHE_BIN=
+# helper_setup: the setup (slicecache setup --ccache) runs one time per call of this script; the
+# variables of the arm are set again before each helper step, because a reference step in the
+# same call (ccache_setup) unsets them and sets CCACHE_BIN and CCACHE_DIR to its own.
 helper_setup() {
-  [ "$HELPER_READY" = 0 ] || return 0
   local helper ver chome=$WORK/ccache-home envsh
-  helper=$(dirname "$SLICECACHE")/ccache-storage-slicecache
-  [ -x "$helper" ] || die "missing program $helper (it must be next to $SLICECACHE)"
-  CCACHE_BIN=${CCACHE_GIVEN:-$(command -v ccache)} || die "ccache is not on PATH (or set CCACHE_BIN)"
-  # Read first, then cut: head in a pipe can stop ccache before it writes all (pipefail).
-  ver=$("$CCACHE_BIN" --version 2>/dev/null) || ver=
-  ver=$(sed -n '1s/^ccache version \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' <<<"$ver")
-  [ -n "$ver" ] || die "cannot read the version of $CCACHE_BIN"
-  [ "${ver%%.*}" -gt 4 ] || { [ "${ver%%.*}" -eq 4 ] && [ "${ver#*.}" -ge 13 ]; } \
-    || die "$CCACHE_BIN is ccache $ver; the arm needs 4.13 or later"
-  # A server that the helper starts reads only the config file and the store of the URL (C9-03):
-  # give it the settings of the server of this script.
-  {
-    printf 'socket = "%s"\n' "$SLICECACHE_SOCKET"
-    printf 'max_store_bytes = %s\n' "$max_store"
-    grep -q '^mdns' "$WORK/config.toml" || printf 'mdns = false\n'
-  } >>"$WORK/config.toml"
-  mkdir -p "$chome" "$WORK/state"
-  env -i HOME="$chome" PATH="$PATH" SHELL=/bin/sh CARGO_HOME="$chome/.cargo" TMPDIR="$T" \
-    SLICECACHE_CONFIG="$WORK/config.toml" SLICECACHE_STORE="$WORK/store" \
-    "$SLICECACHE" setup --ccache >"$LOGS/setup-ccache.log" 2>&1 \
-    || { cat "$LOGS/setup-ccache.log"; die "slicecache setup --ccache failed"; }
   envsh=$chome/.local/share/slicecache/env.sh
-  [ -f "$envsh" ] || die "setup wrote no $envsh"
-  grep -q "@store=$WORK/store'" "$envsh" || die "$envsh does not name the store $WORK/store"
+  if [ "$HELPER_READY" = 0 ]; then
+    helper=$(dirname "$SLICECACHE")/ccache-storage-slicecache
+    [ -x "$helper" ] || die "missing program $helper (it must be next to $SLICECACHE)"
+    HELPER_CCACHE_BIN=${CCACHE_GIVEN:-$(command -v ccache)} || die "ccache is not on PATH (or set CCACHE_BIN)"
+    # Read first, then cut: head in a pipe can stop ccache before it writes all (pipefail).
+    ver=$("$HELPER_CCACHE_BIN" --version 2>/dev/null) || ver=
+    ver=$(sed -n '1s/^ccache version \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' <<<"$ver")
+    [ -n "$ver" ] || die "cannot read the version of $HELPER_CCACHE_BIN"
+    [ "${ver%%.*}" -gt 4 ] || { [ "${ver%%.*}" -eq 4 ] && [ "${ver#*.}" -ge 13 ]; } \
+      || die "$HELPER_CCACHE_BIN is ccache $ver; the arm needs 4.13 or later"
+    # A server that the helper starts reads only the config file and the store of the URL (C9-03):
+    # give it the settings of the server of this script.
+    {
+      printf 'socket = "%s"\n' "$SLICECACHE_SOCKET"
+      printf 'max_store_bytes = %s\n' "$max_store"
+      grep -q '^mdns' "$WORK/config.toml" || printf 'mdns = false\n'
+    } >>"$WORK/config.toml"
+    mkdir -p "$chome" "$WORK/state"
+    env -i HOME="$chome" PATH="$PATH" SHELL=/bin/sh CARGO_HOME="$chome/.cargo" TMPDIR="$T" \
+      SLICECACHE_CONFIG="$WORK/config.toml" SLICECACHE_STORE="$WORK/store" \
+      "$SLICECACHE" setup --ccache >"$LOGS/setup-ccache.log" 2>&1 \
+      || { cat "$LOGS/setup-ccache.log"; die "slicecache setup --ccache failed"; }
+    [ -f "$envsh" ] || die "setup wrote no $envsh"
+    grep -q "@store=$WORK/store'" "$envsh" || die "$envsh does not name the store $WORK/store"
+    HELPER_READY=1
+  fi
+  CCACHE_BIN=$HELPER_CCACHE_BIN
   # shellcheck disable=SC1090 # the file that setup wrote: the three ccache lines (C9-14)
   . "$envsh"
   [ -n "${CCACHE_REMOTE_STORAGE:-}" ] && [ "${CCACHE_REMOTE_ONLY:-}" = 1 ] && [ "${CCACHE_NOCOMPRESS:-}" = 1 ] \
@@ -1707,7 +1767,6 @@ helper_setup() {
   export XDG_STATE_HOME=$WORK/state # the log of the helper; it has the HOME of the build
   : >"$CCACHE_CONFIGPATH"
   HELPERS_ON=1
-  HELPER_READY=1
 }
 
 helper_conf() { # the ccache settings in force, as JSON; paths of WORK as $WORK
@@ -1760,7 +1819,7 @@ helper_cold() {
   [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
   git -C "$SRC" worktree prune
   git -C "$SRC" checkout -qf "$(commit_of 1)"
-  rm -f "$WORK/ccache-helper-cold.done"
+  rm -f "${WORK:?}/ccache-helper-cold.done"
   safe_rm "$WORK/store"
   safe_rm "$CCACHE_DIR"
   safe_rm "$HB1"
@@ -1867,7 +1926,7 @@ sref_cold() {
   [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
   git -C "$SRC" worktree prune
   git -C "$SRC" checkout -qf "$(commit_of 1)"
-  rm -f "$WORK/sccache-ref-cold.done"
+  rm -f "${WORK:?}/sccache-ref-cold.done"
   safe_rm "$SB1"
   sref_basedirs "$SRC"
   # shellcheck disable=SC2046

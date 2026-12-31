@@ -12,6 +12,15 @@
 #   default-cold, default-folder   stock sccache out of the box: as plain, but with no
 #                 SCCACHE_BASEDIRS and the default cache size; its own SCCACHE_DIR and socket
 #   serve, unserve, peer   two machines, through `cmake-peer.sh rust-peer` (as in cmake-front.sh)
+#   edit          (plan 15-09) after cold, in the slicecache arm, with the source, target folder
+#                 and store of cold (it removes neither): one fixed comment line is appended to the
+#                 source file of the largest workspace member (lib.sh edit_file), then a rebuild
+#                 and the revert of the line. The row has edit_file and compiled_units (the
+#                 "Compiling" lines of the log); the step fails when the rebuild compiled as many
+#                 units as the cold build, and when the store or the target folder is gone after it.
+#   nocache-edit  after edit: a full no-cache base build (row nocache-base), then the same edit,
+#                 rebuild, revert and check with no wrapper (row nocache-edit); then the target
+#                 folder is removed. Run edit first: this base build replaces the target of cold.
 #   toolchain     print the rustc and cargo versions as one line
 # Each build appends one JSON row to WORK/runs.jsonl. The CPU time is the build command plus the
 # cache server, which runs in the foreground of /usr/bin/time and starts fresh for each build.
@@ -32,6 +41,11 @@
 # stops), the sample (SAMPLE_SECS > 0, SAMPLE_AT s after the start) and profile-cmd.txt. The
 # profile-build JSON goes into the row as "profile" (null with "profile: tool failed" when the
 # tool fails).
+# In profile mode every arm uses the wrapper link, also nocache (plan 15-03, RUST-02): there
+# CLIENT_TIME_PROG is not set, so client-time.sh runs rustc (and the C compiler of the cc crate)
+# itself, and both arms of a pair pay the same wrapper cost. The no-cache row has a profile with
+# the build CPU and the client CPU, which is the rustc CPU; it has no server log, server time,
+# own CPU, stage records, stats or sample, and profile-build gets only the inputs that exist.
 # The gate (all modes and arms): measure_gate EXPECT_MIN --no-wait (EXPECT_MIN default 60) runs
 # just before each timed build; a refusal writes WORK/gate-refused.txt and stops the script.
 # After the build, measure_overrun checks the clock again (WORK/gate-overrun.txt, no further
@@ -47,7 +61,7 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/../.." && pwd -P)
 # shellcheck source=lib.sh
 . "$here/lib.sh"
-[ $# -gt 0 ] || die "usage: WORK=... $0 nocache cold warm folder plain-cold plain-warm plain-folder"
+[ $# -gt 0 ] || die "usage: WORK=... $0 nocache cold warm folder plain-cold plain-warm plain-folder edit nocache-edit"
 
 # ---------------------------------------------------------------- guards
 : "${WORK:?WORK must name the work folder}"
@@ -184,12 +198,12 @@ server_stop() {
     [ $i -le 30 ] || die "the server on $SLICECACHE_SOCKET does not stop"
     sleep 1
   done
-  [ "$ARM" != sccache ] || rm -f "$SCCACHE_SERVER_UDS"
+  [ "$ARM" != sccache ] || rm -f "${SCCACHE_SERVER_UDS:?}"
 }
 server_start() { # time-file: a fresh server in the foreground of /usr/bin/time
   local i=0
   server_stop
-  [ "$ARM" != sccache ] || rm -f "$SCCACHE_SERVER_UDS"
+  [ "$ARM" != sccache ] || rm -f "${SCCACHE_SERVER_UDS:?}"
   SERVER_REAL=
   if [ "$PROFILE_BUILD" = 1 ] && [ "$ARM" = slicecache ]; then
     SCCACHE_LOG=$PROFILE_LOG SLICECACHE_TIMINGS=$RAW/timings.jsonl SCCACHE_START_SERVER=1 \
@@ -214,7 +228,28 @@ server_start() { # time-file: a fresh server in the foreground of /usr/bin/time
   fi
 }
 KEEP_SERVER=0
-trap '[ "$KEEP_SERVER" = 1 ] || server_stop' EXIT
+EDIT_FILE= # the source file (relative to SRC) that the edit loop changed and did not revert yet
+EDIT_COPY=$WORK/tmp/edit-file.orig # its bytes before the edit, outside SRC
+# edit_save FILE: keep a copy of SRC/FILE before the edit loop changes it.
+edit_save() {
+  cp "$SRC/$1" "$EDIT_COPY" || die "could not copy $SRC/$1 before the edit"
+  EDIT_FILE=$1
+}
+# The revert writes back only the bytes of the copy, so other changes in the tree stay (a
+# `git checkout` would remove each uncommitted change in the file). The file gets a new mtime
+# on purpose: the target folder holds the outputs of the edit, so the next build there must
+# compile that crate again; with the old mtime cargo would take those outputs as fresh.
+edit_revert() {
+  [ -n "$EDIT_FILE" ] || return 0
+  if cp "$EDIT_COPY" "$SRC/$EDIT_FILE"; then
+    rm -f "${EDIT_COPY:?}"
+  else
+    echo "warning: could not revert $SRC/$EDIT_FILE (its copy: $EDIT_COPY)" >&2
+  fi
+  EDIT_FILE=
+}
+# Also on a failure: first the revert of an edit, then the server stop.
+trap 'edit_revert; [ "$KEEP_SERVER" = 1 ] || server_stop' EXIT
 settle() { # slicecache: until the puts stay the same for 5 s
   local last=-1 now
   while :; do
@@ -251,27 +286,38 @@ toolchain_text() { { rustc -V; cargo -V; uname -sm; } | tr '\n' ';'; }
 
 # build DIR NAME: the timed build in DIR with its target folder DIR/target; then the stats of the
 # server, the server stopped (its time in $T/server-time) and the disk bytes of the cache.
+# KEEP_TARGET=1: the target folder stays (it must exist), for the rebuild of the edit loop.
 build() {
   local dir=$1 log=$LOGS/$2.log wrapper=$PROG sampler="" t0 hm0
-  rm -f "$T"/time "$T"/server-time "$T"/stats.json "$T"/slicecache.json "$T"/tests.json "$T"/cache-kib
+  rm -f "${T:?}"/time "${T:?}"/server-time "${T:?}"/stats.json "${T:?}"/slicecache.json "${T:?}"/tests.json "${T:?}"/cache-kib
   rm -f "${T:?}"/profile.json "${T:?}"/raw.txt
   export CARGO_TARGET_DIR=$dir/target
-  safe_rm "$CARGO_TARGET_DIR"
+  if [ "${KEEP_TARGET:-0}" = 1 ]; then
+    [ -d "$CARGO_TARGET_DIR" ] || die "KEEP_TARGET=1 needs the target folder $CARGO_TARGET_DIR"
+  else
+    safe_rm "$CARGO_TARGET_DIR"
+  fi
   if [ "$ARM_LABEL" = sccache ]; then export SCCACHE_BASEDIRS=$dir; fi
   RAW=
   PROFILE_BUILD=0
-  if [ "$PROFILE" = 1 ] && [ -n "$PROG" ]; then
+  SERVER_REAL= # set by server_start; a build with no server has none (no own CPU, no sample)
+  unset CLIENT_TIME_PROG
+  if [ "$PROFILE" = 1 ]; then
     RAW=$WORK/raw/$CUR_STEP-$(date -u +%Y%m%dT%H%M%SZ)
     [ ! -e "$RAW" ] || RAW=$RAW-$$-$RANDOM
     mkdir -p "$RAW/client-times"
+    # The server parts (server log, stage records, own CPU, sample) exist only with a server.
     PROFILE_BUILD=1
-    # Both arms: client-time.sh records the CPU of each client call. The wrapper is a link
-    # named sccache: the cc crate sends C compiles through RUSTC_WRAPPER only when the file
-    # stem of the wrapper is sccache, so the profiled build is the same build as the matrix.
+    # Every arm, also no cache: client-time.sh records the CPU of each client call, so both arms
+    # of a pair pay the same wrapper cost. The wrapper is a link named sccache: the cc crate
+    # sends C compiles through RUSTC_WRAPPER only when the file stem of the wrapper is sccache,
+    # so the profiled build is the same build as the matrix. With no PROG, client-time.sh runs
+    # `rustc ...` (or the C compiler) itself.
     mkdir -p "$RAW/bin"
     ln -s "$here/client-time.sh" "$RAW/bin/sccache"
     wrapper=$RAW/bin/sccache
-    export CLIENT_TIME_PROG=$PROG CLIENT_TIMES_DIR=$RAW/client-times
+    export CLIENT_TIMES_DIR=$RAW/client-times
+    [ -z "$PROG" ] || export CLIENT_TIME_PROG=$PROG
   fi
   [ -z "$PROG" ] || server_start "$T/server-time"
   [ "${PEER_WAIT:-0}" != 1 ] || wait_peer # before the timed build: each entry from the peer
@@ -342,8 +388,13 @@ profile_run() {
   [ ! -e "$T/server-time" ] || cp "$T/server-time" "$RAW/server-time"
   cp "$T"/stats.json "$T"/slicecache.json "$T"/load-before "$T"/load "$RAW"/ 2>/dev/null || true
   [ ! -s "$RAW/server-own.txt" ] || own=$(cat "$RAW/server-own.txt")
-  set -- "$MEASURE" profile-build --log "$RAW/server.log" --build-time "$RAW/build-time" \
-    --server-time "$RAW/server-time" --client-times "$RAW/client-times"
+  # A build with no server (the no-cache arm) has no log, no server time, no own CPU and no
+  # stage records: these inputs are left out, as in cmake-front.sh.
+  set -- "$MEASURE" profile-build
+  [ ! -e "$RAW/build-time" ] || set -- "$@" --build-time "$RAW/build-time"
+  [ ! -e "$RAW/server.log" ] || set -- "$@" --log "$RAW/server.log"
+  [ ! -e "$RAW/server-time" ] || set -- "$@" --server-time "$RAW/server-time"
+  [ -z "$(ls -A "$RAW/client-times" 2>/dev/null)" ] || set -- "$@" --client-times "$RAW/client-times"
   [ -z "$own" ] || set -- "$@" --server-own "$own"
   [ ! -e "$RAW/timings.jsonl" ] || set -- "$@" --timings "$RAW/timings.jsonl"
   [ "$ARM" != slicecache ] || set -- "$@" --stats "$RAW/slicecache.json"
@@ -458,6 +509,11 @@ if kv.get("x_no_tests") == "1":
     r["tests"] = None
 if kv.get("toolchain_peer"):
     r["toolchain_equal"] = kv["toolchain_peer"] == kv["toolchain"]
+# The edit loop (plan 15-09): the edited file and the count of "Compiling" lines of the build.
+if "edit_file" in kv:
+    r["edit_file"] = kv["edit_file"]
+if "compiled_units" in kv:
+    r["compiled_units"] = int(kv["compiled_units"]) if kv["compiled_units"].isdigit() else None
 for k, v in kv.items():
     if k.startswith("x_") and k != "x_no_tests":
         r[k[2:]] = int(v) if v.isdigit() else v
@@ -512,6 +568,52 @@ step_warm() { # arm
   fi
   safe_rm "$SRC/target"
 }
+# The edit loop (plan 15-09). units_of LOG: the count of "Compiling" lines (one per package that
+# cargo compiled); empty when LOG is missing.
+units_of() { if [ -e "$1" ]; then grep -c '^ *Compiling ' "$1" || true; fi; }
+EDIT_LINE='// slicecache edit-loop measurement'
+# edit_rebuild NAME STEP BASE_LOG: the fixed line appended to the source file of the largest
+# workspace member, a build NAME that keeps the target folder, the revert, the check that the
+# rebuild compiled at least one unit and fewer units than the full build of BASE_LOG (a full
+# rebuild would measure the wrong thing), and then the row STEP with edit_file and
+# compiled_units.
+edit_rebuild() {
+  local name=$1 step=$2 base=$3 full units f
+  full=$(units_of "$base")
+  [ -n "$full" ] && [ "$full" -gt 0 ] || die "no Compiling lines in the log of the full build $base"
+  f=$(edit_file "$SRC") || die "edit_file found no source file to edit in $SRC"
+  [ -f "$SRC/$f" ] || die "edit_file gave $f, which is not a file in $SRC"
+  edit_save "$f"
+  printf '\n%s\n' "$EDIT_LINE" >>"$SRC/$f"
+  KEEP_TARGET=1 build "$SRC" "$name"
+  units=$(units_of "$LOGS/$name.log")
+  edit_revert
+  # Before the row: a rebuild of 0 units (the edited file is not in the build) or with no log is
+  # no edit measurement, and neither is a full rebuild.
+  [ -n "$units" ] || die "no log of the edit rebuild $LOGS/$name.log"
+  [ "$units" -ge 1 ] || die "the edit rebuild compiled no unit: $f is not in the build"
+  [ "$units" -lt "$full" ] ||
+    die "the edit rebuild compiled every unit ($units of $full in $base): it measured a full build"
+  row "$step" "edit_file=$f" "compiled_units=$units"
+}
+step_edit() { # after cold: the slicecache arm with the target folder and store of cold
+  arm_env slicecache
+  [ -d "$SRC/target" ] && [ -d "$WORK/store" ] || die "edit needs the target and store of a cold build"
+  src_prepare
+  edit_rebuild slicecache-edit edit "$LOGS/slicecache-cold.log"
+  [ -d "$WORK/store" ] && [ -d "$SRC/target" ] || die "edit lost the store or the target"
+}
+step_nocache_edit() { # after edit: a full base build with no wrapper, then the same edit
+  arm_env none
+  src_prepare
+  CUR_STEP=nocache-base
+  build "$SRC" nocache-base
+  row nocache-base "compiled_units=$(units_of "$LOGS/nocache-base.log")"
+  CUR_STEP=nocache-edit
+  edit_rebuild nocache-edit nocache-edit "$LOGS/nocache-base.log"
+  safe_rm "$SRC/target"
+}
+
 # path_gate DIR FIRST SECOND [MAX_MTIME]: of the rustc outputs in DIR/target/debug (rlib, rmeta,
 # dylib, so and programs, in deps/ and, with the build-dir layout of cargo 1.100, in build/*/*/out/;
 # not the .d, .o and .a files), the count that holds the path FIRST, the count that holds the path
@@ -592,7 +694,7 @@ step_unserve() {
       [ $i -le 30 ] || die "the serving server $pid still runs"
       sleep 1
     done
-    rm -f "$WORK/serve.pid"
+    rm -f "${WORK:?}/serve.pid"
   fi
 }
 step_peer() { # an empty store; each entry comes from the peer
@@ -616,6 +718,8 @@ for s in "$@"; do
     serve) step_serve ;;
     unserve) step_unserve ;;
     peer) step_peer ;;
+    edit) step_edit ;;
+    nocache-edit) step_nocache_edit ;;
     toolchain) toolchain_text && echo ;;
     *) die "unknown step '$s'" ;;
   esac

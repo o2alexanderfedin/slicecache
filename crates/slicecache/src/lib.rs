@@ -19,7 +19,7 @@ pub use sccache_main::sccache_main;
 
 /// The socket paths of a store, for the tests: they must not make them by hand.
 #[doc(hidden)]
-pub use config::{crsh_socket, old_sccache_socket, sccache_socket};
+pub use config::{crsh_socket, old_sccache_socket, previous_sccache_socket, sccache_socket};
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};

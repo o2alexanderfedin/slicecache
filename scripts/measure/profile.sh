@@ -17,6 +17,68 @@
 #                docs/measurements/profile/clang2rust.jsonl.
 #   rust-warm    needs fill-choice.txt; rust-matrix.sh cold (the fill), then warm with NO_TESTS=1
 #                and a sample; both rows go to docs/measurements/profile/slicefs.jsonl.
+#   pair-smoke   (plan 15-03) a test of the pair path on tiny projects, not a measurement: each
+#                call makes a new run folder WORK/run-<UTC time> and runs pair_run three times, each
+#                with its own sub folder as state folder, arm work folder and rows file
+#                (<sub>/rows.jsonl, never in PROFILE_DOCS): abs = the cold-abseil shape with
+#                PROJECT=tiny (cold, sccache-ref-cold; needs SCCACHE_REF_BIN), cc = the
+#                cold-ccache shape with PROJECT=tiny (ccache-cold, ccache-ref-cold), rust = the
+#                cold-rust shape on the two-crate workspace of tiny-smoke (nocache, then cold).
+#                After the rust pair, rust-matrix.sh edit and nocache-edit (plan 15-09) run on the
+#                same workspace with WORK = the rust sub folder, so that the edit-loop code runs
+#                once on tiny projects before the timed runs; their rows stay in rust/runs.jsonl.
+#                EXPECT_SMOKE minutes per step, SAMPLE_AT=0 and SAMPLE_SECS=1. The sub folder
+#                names are short because the sockets of the arms are in them (the limit of a
+#                socket path is 103 bytes).
+# Pair modes of Phase 15 (profile.md, "Rules for Phase 15"). Each call runs one pair: the pair
+# that pair_verdict (lib.sh) names next, in the order that it names (ab: the slicecache arm
+# first; ba: the reference arm first). When pair_verdict says "next: stop", the call refuses.
+# Never more than 3 pairs. Each pair has its marker pairN.started in the work folder; the new row
+# of each arm stays as pairN-slicecache.json and pairN-reference.json, and the verdict after the
+# pair as verdict-pairN.txt. pair_copy appends the slicecache row first, then the reference row.
+# A pair whose gate refuses (the minutes of both arms) writes no marker and uses up no pair. When
+# the first arm fails or runs into the quiet hours, the second arm does not run; the pair is still
+# copied (an arm with no row gets a placeholder row, "arm failed: no row"), so it counts.
+#   cold-ccache  COLD-02: cmake-front.sh PROJECT=sqlite ccache-cold (ccache with slicecache as
+#                its remote storage) and ccache-ref-cold (stock ccache), EXPECT_SQLITE minutes
+#                each; rows to docs/measurements/profile/sqlite-ccache-15.jsonl.
+#   cold-abseil  COLD-01: needs SCCACHE_REF_BIN (stock sccache 0.21.0) and ABSEIL_COMMIT (also in a
+#                dry run). cmake-front.sh PROJECT=abseil cold (slicecache, EXPECT_ABSEIL_COLD) and
+#                sccache-ref-cold (stock, EXPECT_ABSEIL_REF), SAMPLE_AT 120 and SAMPLE_SECS 30 by
+#                default; the abseil clone of the work folder serves each pair; rows to
+#                docs/measurements/profile/abseil-15.jsonl.
+#   cold-rust    RUST-02: one pair only, no cache first: rust-matrix.sh nocache
+#                (EXPECT_SLICEFS_NOCACHE), then cold (slicecache, EXPECT_SLICEFS_COLD), with WORK =
+#                the work folder/rust; rows to docs/measurements/profile/$COLD_RUST_ROWS.
+#                COLD_RUST_ROWS (plan 15-09) is a file name in PROFILE_DOCS that ends in .jsonl,
+#                with no folder part (default slicefs-15.jsonl); profile.sh refuses another value
+#                before it makes the work folder. The pair markers are in the work folder, so a new
+#                rows file needs a new PROFILE_ROOT (the gap closure of RUST-02 uses
+#                $HOME/slicecache-measure/profile-15b with COLD_RUST_ROWS=slicefs-15b.jsonl).
+#                COLD_RUST_STOP (plan 15-13) is empty or rest; profile.sh refuses another value
+#                before it makes the work folder. Empty: one pair, as above (the rows of
+#                slicefs-15.jsonl and slicefs-15b.jsonl keep their pair_mode cold-rust and their
+#                verdict text). rest: pair_verdict mode cold-rust-rest, which names up to 3 pairs by
+#                the stop rule on G wall rest (pair 1 ORDER=ba, pair 2 ORDER=ab, pair 3 ORDER=ba).
+#                Round 2 of the gap closure (profile.md, "Gap closure round 2 of RUST-02") uses
+#                $HOME/slicecache-measure/profile-15c with COLD_RUST_ROWS=slicefs-15c.jsonl and
+#                COLD_RUST_STOP=rest, in this order: cold-rust (pair 1), edit-rust, then cold-rust
+#                again for pair 2 and pair 3 when the rule names them.
+#   edit-rust    (plan 15-09) the edit loop, after a complete cold-rust pair of the same
+#                PROFILE_ROOT and COLD_RUST_ROWS (the marker cold-rust/pair1.started and 2 rows in
+#                the rows file; else it refuses): rust-matrix.sh edit (slicecache, in the target
+#                folder and store of the cold arm, EXPECT_SLICEFS_EDIT), then nocache-edit (a full
+#                no-cache base build, then the same edit, EXPECT_SLICEFS_NOCACHE_EDIT), each behind
+#                the gate, with WORK = PROFILE_ROOT/cold-rust/rust; the new rows go to
+#                docs/measurements/profile/<rows file without .jsonl>-edit.jsonl, also when a step
+#                fails or is refused (the mode then stops). It runs once. A dry run works too.
+#                In round 2 (COLD_RUST_STOP=rest, plan 15-13) it runs right after pair 1: a ba pair
+#                ends with the slicecache cold arm, whose target folder and store it needs. It
+#                cannot run after pair 2, because it needs exactly 2 rows in the rows file.
+# PROFILE_DOCS (default docs/measurements/profile) is the folder of the rows files.
+# PROFILE_DRY_RUN=1 (pair modes and edit-rust): print the pair (or the edit steps) that would run,
+# its order, its steps and its rows file, then exit 0 before any marker, gate or build. It writes
+# nothing.
 # Work folder: ${PROFILE_ROOT:-$HOME/slicecache-measure/profile}/MODE. A mode runs once: the
 # marker MODE.started (or the docs rows file of the mode) makes a second call refuse, unless
 # FORCE=1. The driver never repeats a call: a gate refusal (gate-refused.txt) or a failed build
@@ -40,14 +102,14 @@ unset GATE_TEST # the test hooks of measure_gate are for test-lib.sh only
 
 MODE=${1:-}
 case "$MODE" in
-  tiny-smoke | abseil-pair | c2r-hits | rust-warm) ;;
-  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm" ;;
+  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust | edit-rust | pair-smoke) ;;
+  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust|edit-rust|pair-smoke" ;;
 esac
 
 # Expected minutes per gated build (plan 11-05 interfaces).
 EXPECT_SMOKE=${EXPECT_SMOKE:-5}
 EXPECT_ABSEIL_COLD=${EXPECT_ABSEIL_COLD:-25}
-EXPECT_ABSEIL_REF=${EXPECT_ABSEIL_REF:-20}
+EXPECT_ABSEIL_REF=${EXPECT_ABSEIL_REF:-25}
 # EXPECT_HITS_FILL is the time of K = 64 compiles. The fill also builds what the K outputs wait
 # for (411 compiles in about 120 minutes in plan 11-07), so cmake-front.sh scales it to the
 # compiles that ninja lists before its gate runs.
@@ -55,18 +117,57 @@ EXPECT_HITS_FILL=${EXPECT_HITS_FILL:-20}
 EXPECT_C2R_COLD=${EXPECT_C2R_COLD:-180}
 EXPECT_HITS_WARM=${EXPECT_HITS_WARM:-10}
 EXPECT_HITS_WARM_ALL=${EXPECT_HITS_WARM_ALL:-40}
-EXPECT_SLICEFS_COLD=${EXPECT_SLICEFS_COLD:-20}
+EXPECT_SLICEFS_COLD=${EXPECT_SLICEFS_COLD:-30}
+EXPECT_SLICEFS_NOCACHE=${EXPECT_SLICEFS_NOCACHE:-20}
 EXPECT_SLICEFS_WARM=${EXPECT_SLICEFS_WARM:-10}
+EXPECT_SLICEFS_EDIT=${EXPECT_SLICEFS_EDIT:-10}
+EXPECT_SLICEFS_NOCACHE_EDIT=${EXPECT_SLICEFS_NOCACHE_EDIT:-25}
+EXPECT_SQLITE=${EXPECT_SQLITE:-5}
+DRY=${PROFILE_DRY_RUN:-0}
+case "$DRY:$MODE" in
+  1:cold-ccache | 1:cold-abseil | 1:cold-rust | 1:edit-rust | 0:*) ;;
+  *) die "PROFILE_DRY_RUN=1 works only in the pair modes (cold-ccache, cold-abseil, cold-rust) and in edit-rust, not in $MODE" ;;
+esac
+
+# cold_rust_rows: the rows file name of cold-rust and edit-rust (COLD_RUST_ROWS, default slicefs-15.jsonl). It
+# must end in .jsonl and hold only letters, digits, '.', '_' and '-', with no '/' and no '.' first.
+cold_rust_rows() {
+  local n=${COLD_RUST_ROWS:-slicefs-15.jsonl}
+  case "$n" in
+    .* | */* | *[!A-Za-z0-9._-]*) n="" ;;
+    ?*.jsonl) ;;
+    *) n="" ;;
+  esac
+  [ -n "$n" ] || die "COLD_RUST_ROWS must be a file name that ends in .jsonl, with no folder part: '${COLD_RUST_ROWS:-}'"
+  echo "$n"
+}
+RUST_ROWS=""
+case "$MODE" in
+  cold-rust | edit-rust) RUST_ROWS=$(cold_rust_rows) || exit 1 ;; # before the work folder, a marker or a gate
+esac
+# COLD_RUST_STOP (plan 15-13, mode cold-rust only): empty gives the pair_verdict mode cold-rust (one
+# pair), rest gives cold-rust-rest (up to 3 pairs by the stop rule on G wall rest). Checked before
+# the work folder, a marker or a gate.
+RUST_VMODE=cold-rust
+if [ "$MODE" = cold-rust ]; then
+  case "${COLD_RUST_STOP:-}" in
+    "") ;;
+    rest) RUST_VMODE=cold-rust-rest ;;
+    *) die "COLD_RUST_STOP must be empty or rest: '${COLD_RUST_STOP:-}'" ;;
+  esac
+fi
 
 ROOT=${PROFILE_ROOT:-$HOME/slicecache-measure/profile}
 W=$(phys_any "$ROOT/$MODE")
 [ -n "$W" ] && [ "$W" != / ] || die "empty work folder"
 path_within "$W" "$repo" && die "the work folder $W lies in the repo $repo"
 in_aged_cache "$W" && die "the work folder $W lies in the aged cache"
-mkdir -p "$W"
-chmod 700 "$W"
+if [ "$DRY" != 1 ]; then
+  mkdir -p "$W"
+  chmod 700 "$W"
+fi
 echo "profile.sh $MODE: work folder $W"
-DOCS=$repo/docs/measurements/profile
+DOCS=${PROFILE_DOCS:-$repo/docs/measurements/profile}
 export PROFILE=1 JOBS=4 NICE=15
 export MEASURE_NO_LOAD_WAIT=${MEASURE_NO_LOAD_WAIT:-1}
 
@@ -121,7 +222,7 @@ call() {
 
 # The rows that a call appended: lines after the first N of FILE.
 lines_of() { if [ -e "$1" ]; then wc -l <"$1" | tr -d ' '; else echo 0; fi; }
-new_rows() { tail -n +"$(($2 + 1))" "$1"; } # file count
+new_rows() { [ ! -e "$1" ] || tail -n +"$(($2 + 1))" "$1"; } # file count (a missing file: no rows)
 
 # Run-once rule: the marker and the docs rows file of the mode.
 once() { # docs-file or ""
@@ -143,6 +244,25 @@ fill_choice() {
   esac
 }
 
+# smoke_workspace WS: a two-crate cargo workspace in WS (b uses a, both libs, no other
+# dependency), committed and tagged smoke-1. An existing one is kept.
+smoke_workspace() {
+  local ws=$1
+  [ ! -d "$ws/.git" ] || return 0
+  mkdir -p "$ws/a/src" "$ws/b/src"
+  printf '[workspace]\nmembers = ["a", "b"]\nresolver = "2"\n' >"$ws/Cargo.toml"
+  printf '[package]\nname = "smoke-a"\nversion = "0.1.0"\nedition = "2021"\n' >"$ws/a/Cargo.toml"
+  printf 'pub fn add(x: u64, y: u64) -> u64 {\n    x + y\n}\n' >"$ws/a/src/lib.rs"
+  printf '[package]\nname = "smoke-b"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nsmoke-a = { path = "../a" }\n' >"$ws/b/Cargo.toml"
+  printf 'pub fn twice(x: u64) -> u64 {\n    smoke_a::add(x, x)\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn twice() {\n        assert_eq!(super::twice(2), 4);\n    }\n}\n' >"$ws/b/src/lib.rs"
+  printf 'target/\n' >"$ws/.gitignore"
+  (cd "$ws" && RUSTC_WRAPPER= cargo generate-lockfile -q)
+  git -C "$ws" init -q
+  git -C "$ws" add -A
+  git -c user.name=measure -c user.email=measure@invalid -c commit.gpgsign=false -C "$ws" commit -qm smoke
+  git -C "$ws" tag smoke-1
+}
+
 # ---------------------------------------------------------------- modes
 mode_tiny_smoke() {
   local ws=$W/smoke-ws cw=$W/cmake rw=$W/rust
@@ -158,34 +278,31 @@ mode_tiny_smoke() {
   if [ -n "${SCCACHE_REF_BIN:-}" ]; then
     SAMPLE_AT=0 SAMPLE_SECS=1 call cmake-sccache-ref-cold "$EXPECT_SMOKE" "$cw" cmake-front.sh sccache-ref-cold
   fi
-  # A two-crate cargo workspace (b uses a, both libs, no other dependency), committed and tagged.
-  if [ ! -d "$ws/.git" ]; then
-    mkdir -p "$ws/a/src" "$ws/b/src"
-    printf '[workspace]\nmembers = ["a", "b"]\nresolver = "2"\n' >"$ws/Cargo.toml"
-    printf '[package]\nname = "smoke-a"\nversion = "0.1.0"\nedition = "2021"\n' >"$ws/a/Cargo.toml"
-    printf 'pub fn add(x: u64, y: u64) -> u64 {\n    x + y\n}\n' >"$ws/a/src/lib.rs"
-    printf '[package]\nname = "smoke-b"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nsmoke-a = { path = "../a" }\n' >"$ws/b/Cargo.toml"
-    printf 'pub fn twice(x: u64) -> u64 {\n    smoke_a::add(x, x)\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn twice() {\n        assert_eq!(super::twice(2), 4);\n    }\n}\n' >"$ws/b/src/lib.rs"
-    printf 'target/\n' >"$ws/.gitignore"
-    (cd "$ws" && RUSTC_WRAPPER= cargo generate-lockfile -q)
-    git -C "$ws" init -q
-    git -C "$ws" add -A
-    git -c user.name=measure -c user.email=measure@invalid -c commit.gpgsign=false -C "$ws" commit -qm smoke
-    git -C "$ws" tag smoke-1
-  fi
+  smoke_workspace "$ws"
   export SLICEFS_URL=$ws SLICEFS_TAG=smoke-1
   SAMPLE_AT=0 SAMPLE_SECS=1 call rust-cold "$EXPECT_SMOKE" "$rw" rust-matrix.sh cold
   SAMPLE_SECS=0 NO_TESTS=1 call rust-warm "$EXPECT_SMOKE" "$rw" rust-matrix.sh warm
   echo "tiny-smoke rows: $cw/runs.jsonl and $rw/runs.jsonl (not copied to docs)"
 }
 
-mode_abseil_pair() {
-  local out=$DOCS/abseil.jsonl rows=$W/runs.jsonl n0 n1 v
-  PLANNED="abseil-cold sccache-ref-cold"
-  [ -n "${SCCACHE_REF_BIN:-}" ] && [ -x "$SCCACHE_REF_BIN" ] || die "abseil-pair needs SCCACHE_REF_BIN (stock sccache 0.21.0)"
+# The check of stock sccache 0.21.0 in SCCACHE_REF_BIN (the abseil modes and pair-smoke).
+need_stock_sccache() {
+  local v
+  [ -n "${SCCACHE_REF_BIN:-}" ] && [ -x "$SCCACHE_REF_BIN" ] || die "$MODE needs SCCACHE_REF_BIN (stock sccache 0.21.0)"
   v=$("$SCCACHE_REF_BIN" --version 2>/dev/null | sed -n 1p)
   [ "$v" = "sccache 0.21.0" ] || die "SCCACHE_REF_BIN prints '$v', not 'sccache 0.21.0'"
-  [ -n "${ABSEIL_COMMIT:-}" ] || die "abseil-pair needs ABSEIL_COMMIT (the abseil pin)"
+}
+
+# The checks of the abseil modes: stock sccache 0.21.0 and the abseil pin.
+need_stock_abseil() {
+  need_stock_sccache
+  [ -n "${ABSEIL_COMMIT:-}" ] || die "$MODE needs ABSEIL_COMMIT (the abseil pin)"
+}
+
+mode_abseil_pair() {
+  local out=$DOCS/abseil.jsonl rows=$W/runs.jsonl n0 n1
+  PLANNED="abseil-cold sccache-ref-cold"
+  need_stock_abseil
   once "$out"
   export PROJECT=abseil ABSEIL_COMMIT SAMPLE_AT=${SAMPLE_AT:-120} SAMPLE_SECS=${SAMPLE_SECS:-30}
   n0=$(lines_of "$rows")
@@ -201,25 +318,37 @@ mode_abseil_pair() {
   [ "$rc" = 0 ] || stop "arm B (sccache-ref-cold) did not complete; arm A copied with 'pair incomplete'"
 }
 
-# pair_copy A B OUT: the pair check of the load rule, then both rows (or arm A alone) to OUT.
+# pair_copy A B OUT [PAIR_MODE PAIR_N PAIR_ORDER]: the pair check of the load rule, then both rows
+# (or the one row that exists, with "pair incomplete") to OUT. A is the slicecache arm, B the
+# reference arm. With the pair fields, each row gets pair_mode, pair_n, pair_order, pair_arm and
+# bin_commit (BIN_COMMIT, or null).
 pair_copy() {
   local a=$1 b=$2 out=$3 ma mb reasons=""
-  [ -s "$a" ] || stop "arm A wrote no row"
-  ma=$(python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])).get("load_mean"); print("" if v is None else v)' "$a")
-  if [ -s "$b" ]; then
+  [ -s "$a" ] || [ -s "$b" ] || stop "no arm wrote a row"
+  if [ -s "$a" ] && [ -s "$b" ]; then
+    ma=$(python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])).get("load_mean"); print("" if v is None else v)' "$a")
     mb=$(python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])).get("load_mean"); print("" if v is None else v)' "$b")
     reasons=$(load_rule 4 15 "${ma:-none}" "${mb:-none}" | paste -sd '|' - || true)
   fi
   mkdir -p "$(dirname "$out")"
-  python3 -I - "$a" "$b" "$out" "$reasons" <<'PY'
+  python3 -I - "$a" "$b" "$out" "$reasons" "${4:-}" "${5:-}" "${6:-}" "${BIN_COMMIT:-}" <<'PY'
 import json, os, sys
-a, b, out, reasons = sys.argv[1:5]
-ra = json.load(open(a))
-rb = json.load(open(b)) if os.path.exists(b) and os.path.getsize(b) else None
+a, b, out, reasons, pmode, pn, porder, bincommit = sys.argv[1:9]
+def load(f):
+    return json.load(open(f)) if os.path.exists(f) and os.path.getsize(f) else None
+ra, rb = load(a), load(b)
 rs = [x for x in reasons.split("|") if x]
-rows = [ra] if rb is None else [ra, rb]
+rows = [r for r in (ra, rb) if r is not None]
+if pmode:
+    for r, armname in ((ra, "slicecache"), (rb, "reference")):
+        if r is not None:
+            r["pair_mode"] = pmode
+            r["pair_n"] = int(pn)
+            r["pair_order"] = porder
+            r["pair_arm"] = armname
+            r["bin_commit"] = bincommit or None
 for r in rows:
-    if rb is None:
+    if ra is None or rb is None:
         r["pair_load_diff"] = None
         r["valid"] = False
         r.setdefault("invalid_reasons", []).append("pair incomplete")
@@ -234,6 +363,132 @@ with open(out, "a") as f:
         f.write(json.dumps(r, sort_keys=True) + "\n")
 print("pair rows to", out, "valid", [r.get("valid") for r in rows], rs)
 PY
+}
+
+# pair_run VMODE ROWS S WD SCRIPT STEP_S MIN_S STEP_R MIN_R: one pair of a Phase 15 pair mode.
+# VMODE is the pair_verdict mode, ROWS the rows file in docs, S the folder of the markers, arm
+# files and verdict files, WD the work folder of the arm script SCRIPT (its rows file is
+# WD/runs.jsonl), STEP_S and STEP_R the steps of the slicecache arm and of the reference arm, MIN_S
+# and MIN_R their expected minutes. Only the pair that pair_verdict names runs.
+pair_run() {
+  local vmode=$1 rows=$2 s=$3 wd=$4 script=$5 step_s=$6 min_s=$7 step_r=$8 min_r=$9
+  local out last n order first second min1 min2 arm1 arm2 n0 n1 f1 f2 rc1=0 rc2=0
+  out=$(pair_verdict "$rows" "$vmode") || die "pair_verdict failed on $rows"
+  last=$(printf '%s\n' "$out" | tail -n 1)
+  case "$last" in
+    "next: stop") die "the stop rule says stop: $(printf '%s\n' "$out" | grep '^verdict:' || true)" ;;
+  esac
+  n=$(printf '%s\n' "$last" | sed -En 's/^next: pair ([1-3]) ORDER=(ab|ba)$/\1/p')
+  order=$(printf '%s\n' "$last" | sed -En 's/^next: pair [1-3] ORDER=(ab|ba)$/\1/p')
+  case "$n:$order" in
+    [123]:ab | [123]:ba) ;;
+    *) die "pair_verdict gave '$last', not a pair 1 to 3 with ORDER=ab or ba" ;;
+  esac
+  if [ "${FORCE:-0}" != 1 ] && [ -e "$s/pair$n.started" ]; then
+    die "pair $n of $MODE ran already ($s/pair$n.started); FORCE=1 runs it again (owner's OK)"
+  fi
+  if [ "$order" = ab ]; then
+    first=$step_s min1=$min_s arm1=slicecache second=$step_r min2=$min_r arm2=reference
+  else
+    first=$step_r min1=$min_r arm1=reference second=$step_s min2=$min_s arm2=slicecache
+  fi
+  if [ "$DRY" = 1 ]; then
+    printf '%s\n' "$out"
+    echo "dry run: pair $n ORDER=$order: $first then $second ($min1 + $min2 min); rows to $rows"
+    exit 0
+  fi
+  PLANNED="$first $second"
+  # The gate for the whole pair first: a refusal then leaves no marker and uses up no pair. Each
+  # arm still has its own gate in call.
+  gate $((min1 + min2)) "pair $n ($first then $second)"
+  mkdir -p "$s"
+  now_iso >"$s/pair$n.started"
+  rm -f "${s:?}/pair$n-slicecache.json" "${s:?}/pair$n-reference.json"
+  f1=$s/pair$n-$arm1.json f2=$s/pair$n-$arm2.json
+  # Each arm in a subshell: a refusal, a failure or an overrun (call then stops) still copies
+  # what exists, so that the pair counts toward the 3 (profile.md: "A pair counts toward the 3
+  # also when it is incomplete"). The second arm runs only when the first arm completed.
+  n0=$(lines_of "$wd/runs.jsonl")
+  (call "$first" "$min1" "$wd" "$script" "$first") || rc1=$?
+  n1=$(lines_of "$wd/runs.jsonl")
+  new_rows "$wd/runs.jsonl" "$n0" | sed -n 1p >"$f1"
+  if [ "$rc1" = 0 ] || [ -s "$f1" ]; then DONE="$DONE $first"; fi
+  if [ ! -s "$f1" ]; then
+    # No row: a placeholder row, so that pair_verdict counts the pair.
+    printf '{"step": "%s", "valid": false, "invalid_reasons": ["arm failed: no row (exit %s)"]}\n' \
+      "$first" "$rc1" >"$f1"
+  fi
+  : >"$f2"
+  if [ "$rc1" = 0 ]; then
+    (call "$second" "$min2" "$wd" "$script" "$second") || rc2=$?
+    new_rows "$wd/runs.jsonl" "$n1" | sed -n 1p >"$f2"
+    if [ "$rc2" = 0 ] || [ -s "$f2" ]; then DONE="$DONE $second"; fi
+  fi
+  pair_copy "$s/pair$n-slicecache.json" "$s/pair$n-reference.json" "$rows" "$vmode" "$n" "$order"
+  pair_verdict "$rows" "$vmode" | tee "$s/verdict-pair$n.txt"
+  # The last message comes from the files, not from the exit status alone.
+  if [ "$rc1" != 0 ]; then
+    if grep -q '"arm failed: no row' "$f1"; then
+      stop "the first arm ($first) stopped (exit $rc1) and wrote no row; a placeholder row counts the pair; the second arm did not run"
+    fi
+    stop "the first arm ($first) stopped (exit $rc1) after it wrote its row; the row copied with 'pair incomplete'; the second arm did not run"
+  fi
+  if [ "$rc2" != 0 ]; then
+    [ -s "$f2" ] || stop "the second arm ($second) stopped (exit $rc2) and wrote no row; the first arm copied with 'pair incomplete'"
+    stop "the second arm ($second) wrote its row but stopped (exit $rc2); the pair is complete"
+  fi
+}
+
+mode_cold_ccache() {
+  export PROJECT=sqlite SAMPLE_AT=${SAMPLE_AT:-5} SAMPLE_SECS=${SAMPLE_SECS:-20}
+  pair_run cold-ccache "$DOCS/sqlite-ccache-15.jsonl" "$W" "$W" cmake-front.sh \
+    ccache-cold "$EXPECT_SQLITE" ccache-ref-cold "$EXPECT_SQLITE"
+}
+
+mode_cold_abseil() {
+  need_stock_abseil
+  export PROJECT=abseil ABSEIL_COMMIT SAMPLE_AT=${SAMPLE_AT:-120} SAMPLE_SECS=${SAMPLE_SECS:-30}
+  pair_run cold-abseil "$DOCS/abseil-15.jsonl" "$W" "$W" cmake-front.sh \
+    cold "$EXPECT_ABSEIL_COLD" sccache-ref-cold "$EXPECT_ABSEIL_REF"
+}
+
+# One pair, no cache first: pair_verdict in mode cold-rust gives ORDER=ba, then stop. With
+# COLD_RUST_STOP=rest, the mode cold-rust-rest names up to 3 pairs (ba, ab, ba).
+mode_cold_rust() {
+  export SAMPLE_AT=${SAMPLE_AT:-120} SAMPLE_SECS=${SAMPLE_SECS:-30}
+  pair_run "$RUST_VMODE" "$DOCS/$RUST_ROWS" "$W" "$W/rust" rust-matrix.sh \
+    cold "$EXPECT_SLICEFS_COLD" nocache "$EXPECT_SLICEFS_NOCACHE"
+}
+
+# The edit loop after the cold-rust pair (plan 15-09): edit, then nocache-edit, in the arm work
+# folder of cold-rust. Each step in a subshell, so that the rows that exist are appended also when
+# a step fails or is refused; nocache-edit runs only when edit completed.
+mode_edit_rust() {
+  local cw rows out pairs n0 rc=0
+  cw=$(phys_any "$ROOT/cold-rust")
+  rows=$cw/rust/runs.jsonl
+  out=$DOCS/${RUST_ROWS%.jsonl}-edit.jsonl
+  pairs=$(lines_of "$DOCS/$RUST_ROWS")
+  if [ ! -e "$cw/pair1.started" ] || [ "$pairs" != 2 ]; then
+    die "edit-rust runs after the cold-rust pair: it needs $cw/pair1.started and 2 rows in $DOCS/$RUST_ROWS (it has $pairs)"
+  fi
+  if [ "$DRY" = 1 ]; then
+    echo "dry run: edit-rust: edit then nocache-edit ($EXPECT_SLICEFS_EDIT + $EXPECT_SLICEFS_NOCACHE_EDIT min); work folder $cw/rust; rows to $out"
+    exit 0
+  fi
+  PLANNED="edit nocache-edit"
+  once "$out"
+  n0=$(lines_of "$rows")
+  (SAMPLE_SECS=0 call edit "$EXPECT_SLICEFS_EDIT" "$cw/rust" rust-matrix.sh edit) || rc=$?
+  if [ "$rc" = 0 ]; then
+    DONE="$DONE edit"
+    (SAMPLE_SECS=0 call nocache-edit "$EXPECT_SLICEFS_NOCACHE_EDIT" "$cw/rust" rust-matrix.sh nocache-edit) || rc=$?
+    [ "$rc" != 0 ] || DONE="$DONE nocache-edit"
+  fi
+  mkdir -p "$DOCS"
+  new_rows "$rows" "$n0" >>"$out"
+  echo "rows to $out"
+  [ "$rc" = 0 ] || stop "an edit-loop step failed or was refused (exit $rc); the rows that exist are in $out"
 }
 
 mode_c2r_hits() {
@@ -277,10 +532,42 @@ mode_rust_warm() {
   echo "rows to $out (the cold row is the fill)"
 }
 
+# The pair path once on tiny projects (plan 15-03): the three pair shapes through pair_run, each
+# in its own sub folder of a new run folder. A failed step stops the mode (no retry).
+mode_pair_smoke() {
+  local run
+  need_stock_sccache
+  run=$W/run-$(date -u +%y%m%d-%H%M%S)
+  [ ! -e "$run" ] || die "the run folder $run exists already"
+  # The longest socket path: abs/sccache-ref.sock of the stock server (limit 103 bytes).
+  [ $((${#run} + 21)) -le 103 ] || die "the run folder $run is too long for the socket paths"
+  mkdir -p "$run"
+  echo "pair-smoke run folder: $run"
+  smoke_workspace "$run/ws"
+  export SAMPLE_AT=0 SAMPLE_SECS=1
+  PROJECT=tiny pair_run cold-abseil "$run/abs/rows.jsonl" "$run/abs" "$run/abs" cmake-front.sh \
+    cold "$EXPECT_SMOKE" sccache-ref-cold "$EXPECT_SMOKE"
+  PROJECT=tiny pair_run cold-ccache "$run/cc/rows.jsonl" "$run/cc" "$run/cc" cmake-front.sh \
+    ccache-cold "$EXPECT_SMOKE" ccache-ref-cold "$EXPECT_SMOKE"
+  SLICEFS_URL=$run/ws SLICEFS_TAG=smoke-1 pair_run cold-rust "$run/rust/rows.jsonl" "$run/rust" \
+    "$run/rust" rust-matrix.sh cold "$EXPECT_SMOKE" nocache "$EXPECT_SMOKE"
+  # The edit loop of edit-rust on the same workspace, after the cold arm (plan 15-09).
+  PLANNED="smoke-edit smoke-nocache-edit"
+  export SLICEFS_URL=$run/ws SLICEFS_TAG=smoke-1
+  SAMPLE_SECS=0 call smoke-edit "$EXPECT_SMOKE" "$run/rust" rust-matrix.sh edit
+  SAMPLE_SECS=0 call smoke-nocache-edit "$EXPECT_SMOKE" "$run/rust" rust-matrix.sh nocache-edit
+  echo "pair-smoke rows: $run/abs/rows.jsonl, $run/cc/rows.jsonl and $run/rust/rows.jsonl; edit rows (edit, nocache-base, nocache-edit): $run/rust/runs.jsonl (not copied to docs)"
+}
+
 case "$MODE" in
   tiny-smoke) mode_tiny_smoke ;;
   abseil-pair) mode_abseil_pair ;;
   c2r-hits) mode_c2r_hits ;;
   rust-warm) mode_rust_warm ;;
+  cold-ccache) mode_cold_ccache ;;
+  cold-abseil) mode_cold_abseil ;;
+  cold-rust) mode_cold_rust ;;
+  edit-rust) mode_edit_rust ;;
+  pair-smoke) mode_pair_smoke ;;
 esac
 echo "profile.sh $MODE: done ($(now_iso)); steps:$DONE"

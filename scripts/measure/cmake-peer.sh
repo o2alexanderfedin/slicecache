@@ -170,8 +170,8 @@ peer() { # project (D-26)
   ipb=$(on "$B" "hostname -I | awk '{print \$1}'")
   # A fresh rows file and store on both, so an earlier attempt leaves no row.
   if [ "$resume" != rest ]; then
-    on "$A" "rm -rf $wa/runs.jsonl $wa/store"
-    on "$B" "rm -rf $wb/runs.jsonl $wb/store"
+    on "$A" "rm -rf ${wa:?}/runs.jsonl ${wa:?}/store"
+    on "$B" "rm -rf ${wb:?}/runs.jsonl ${wb:?}/store"
   fi
   ta=$(front "$A" "$p" "$wa" -- toolchain | sed -n '/^==/!p' | tail -1)
   tb=$(front "$B" "$p" "$wb" -- toolchain | sed -n '/^==/!p' | tail -1)
@@ -233,8 +233,8 @@ peer_ccache() { # project: A fills with the ccache arm and serves; B 3x from the
   key_put "$key" "$wa" "$wb"
   ipa=$(on "$A" "hostname -I | awk '{print \$1}'")
   ipb=$(on "$B" "hostname -I | awk '{print \$1}'")
-  on "$A" "rm -rf $wa/runs.jsonl $wa/store"
-  on "$B" "rm -rf $wb/runs.jsonl $wb/store"
+  on "$A" "rm -rf ${wa:?}/runs.jsonl ${wa:?}/store"
+  on "$B" "rm -rf ${wb:?}/runs.jsonl ${wb:?}/store"
   local cc="PATH=$CCACHE_DIR_VM:\$PATH"
   ta=$(front "$A" "$p" "$wa" "$cc" -- toolchain | sed -n '/^==/!p' | tail -1)
   tb=$(front "$B" "$p" "$wb" "$cc" -- toolchain | sed -n '/^==/!p' | tail -1)
@@ -268,8 +268,8 @@ rust_peer() { # rust-matrix.sh on both machines: A fills and serves, B gets the 
   key_put "$key" "$wa" "$wb"
   ipa=$(on "$A" "hostname -I | awk '{print \$1}'")
   ipb=$(on "$B" "hostname -I | awk '{print \$1}'")
-  on "$A" "rm -rf $wa/runs.jsonl $wa/store"
-  on "$B" "rm -rf $wb/runs.jsonl $wb/store"
+  on "$A" "rm -rf ${wa:?}/runs.jsonl ${wa:?}/store"
+  on "$B" "rm -rf ${wb:?}/runs.jsonl ${wb:?}/store"
   ta=$(front "$A" rust "$wa" -- toolchain | sed -n '/^==/!p' | tail -1)
   tb=$(front "$B" rust "$wb" -- toolchain | sed -n '/^==/!p' | tail -1)
   echo "toolchain A: $ta"

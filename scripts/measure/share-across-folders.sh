@@ -31,7 +31,7 @@ export SCCACHE_CONF=$WORK/none.toml SCCACHE_DIR=$WORK/plain SCCACHE_IDLE_TIMEOUT
 
 server() { # log: a new server with a debug log, and stats from zero
     "$sccache" --stop-server >/dev/null 2>&1 || true
-    rm -f "$WORK/$1"
+    rm -f "${WORK:?}/$1"
     SCCACHE_LOG=debug SCCACHE_ERROR_LOG=$WORK/$1 "$sccache" --start-server >/dev/null
     "$sccache" --zero-stats >/dev/null
 }
