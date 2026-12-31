@@ -26,6 +26,14 @@
 #   cold-ccache  COLD-02: cmake-front.sh PROJECT=sqlite ccache-cold (ccache with slicecache as
 #                its remote storage) and ccache-ref-cold (stock ccache), EXPECT_SQLITE minutes
 #                each; rows to docs/measurements/profile/sqlite-ccache-15.jsonl.
+#   cold-abseil  COLD-01: needs SCCACHE_REF_BIN (stock sccache 0.21.0) and ABSEIL_COMMIT (also in a
+#                dry run). cmake-front.sh PROJECT=abseil cold (slicecache, EXPECT_ABSEIL_COLD) and
+#                sccache-ref-cold (stock, EXPECT_ABSEIL_REF), SAMPLE_AT 120 and SAMPLE_SECS 30 by
+#                default; the abseil clone of the work folder serves each pair; rows to
+#                docs/measurements/profile/abseil-15.jsonl.
+#   cold-rust    RUST-02: one pair only, no cache first: rust-matrix.sh nocache
+#                (EXPECT_SLICEFS_NOCACHE), then cold (slicecache, EXPECT_SLICEFS_COLD), with WORK =
+#                the work folder/rust; rows to docs/measurements/profile/slicefs-15.jsonl.
 # PROFILE_DOCS (default docs/measurements/profile) is the folder of the rows files.
 # PROFILE_DRY_RUN=1 (pair modes): print the pair that would run, its order, its steps and its rows
 # file, then exit 0 before any marker, gate or build. It writes nothing.
@@ -52,14 +60,14 @@ unset GATE_TEST # the test hooks of measure_gate are for test-lib.sh only
 
 MODE=${1:-}
 case "$MODE" in
-  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache) ;;
-  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache" ;;
+  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust) ;;
+  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust" ;;
 esac
 
 # Expected minutes per gated build (plan 11-05 interfaces).
 EXPECT_SMOKE=${EXPECT_SMOKE:-5}
 EXPECT_ABSEIL_COLD=${EXPECT_ABSEIL_COLD:-25}
-EXPECT_ABSEIL_REF=${EXPECT_ABSEIL_REF:-20}
+EXPECT_ABSEIL_REF=${EXPECT_ABSEIL_REF:-25}
 # EXPECT_HITS_FILL is the time of K = 64 compiles. The fill also builds what the K outputs wait
 # for (411 compiles in about 120 minutes in plan 11-07), so cmake-front.sh scales it to the
 # compiles that ninja lists before its gate runs.
@@ -67,7 +75,8 @@ EXPECT_HITS_FILL=${EXPECT_HITS_FILL:-20}
 EXPECT_C2R_COLD=${EXPECT_C2R_COLD:-180}
 EXPECT_HITS_WARM=${EXPECT_HITS_WARM:-10}
 EXPECT_HITS_WARM_ALL=${EXPECT_HITS_WARM_ALL:-40}
-EXPECT_SLICEFS_COLD=${EXPECT_SLICEFS_COLD:-20}
+EXPECT_SLICEFS_COLD=${EXPECT_SLICEFS_COLD:-30}
+EXPECT_SLICEFS_NOCACHE=${EXPECT_SLICEFS_NOCACHE:-20}
 EXPECT_SLICEFS_WARM=${EXPECT_SLICEFS_WARM:-10}
 EXPECT_SQLITE=${EXPECT_SQLITE:-5}
 DRY=${PROFILE_DRY_RUN:-0}
@@ -195,13 +204,19 @@ mode_tiny_smoke() {
   echo "tiny-smoke rows: $cw/runs.jsonl and $rw/runs.jsonl (not copied to docs)"
 }
 
-mode_abseil_pair() {
-  local out=$DOCS/abseil.jsonl rows=$W/runs.jsonl n0 n1 v
-  PLANNED="abseil-cold sccache-ref-cold"
-  [ -n "${SCCACHE_REF_BIN:-}" ] && [ -x "$SCCACHE_REF_BIN" ] || die "abseil-pair needs SCCACHE_REF_BIN (stock sccache 0.21.0)"
+# The checks of the abseil modes: stock sccache 0.21.0 in SCCACHE_REF_BIN and the abseil pin.
+need_stock_abseil() {
+  local v
+  [ -n "${SCCACHE_REF_BIN:-}" ] && [ -x "$SCCACHE_REF_BIN" ] || die "$MODE needs SCCACHE_REF_BIN (stock sccache 0.21.0)"
   v=$("$SCCACHE_REF_BIN" --version 2>/dev/null | sed -n 1p)
   [ "$v" = "sccache 0.21.0" ] || die "SCCACHE_REF_BIN prints '$v', not 'sccache 0.21.0'"
-  [ -n "${ABSEIL_COMMIT:-}" ] || die "abseil-pair needs ABSEIL_COMMIT (the abseil pin)"
+  [ -n "${ABSEIL_COMMIT:-}" ] || die "$MODE needs ABSEIL_COMMIT (the abseil pin)"
+}
+
+mode_abseil_pair() {
+  local out=$DOCS/abseil.jsonl rows=$W/runs.jsonl n0 n1
+  PLANNED="abseil-cold sccache-ref-cold"
+  need_stock_abseil
   once "$out"
   export PROJECT=abseil ABSEIL_COMMIT SAMPLE_AT=${SAMPLE_AT:-120} SAMPLE_SECS=${SAMPLE_SECS:-30}
   n0=$(lines_of "$rows")
@@ -319,6 +334,20 @@ mode_cold_ccache() {
     ccache-cold "$EXPECT_SQLITE" ccache-ref-cold "$EXPECT_SQLITE"
 }
 
+mode_cold_abseil() {
+  need_stock_abseil
+  export PROJECT=abseil ABSEIL_COMMIT SAMPLE_AT=${SAMPLE_AT:-120} SAMPLE_SECS=${SAMPLE_SECS:-30}
+  pair_run cold-abseil "$DOCS/abseil-15.jsonl" "$W" "$W" cmake-front.sh \
+    cold "$EXPECT_ABSEIL_COLD" sccache-ref-cold "$EXPECT_ABSEIL_REF"
+}
+
+# One pair, no cache first: pair_verdict in mode cold-rust gives ORDER=ba, then stop.
+mode_cold_rust() {
+  export SAMPLE_AT=${SAMPLE_AT:-120} SAMPLE_SECS=${SAMPLE_SECS:-30}
+  pair_run cold-rust "$DOCS/slicefs-15.jsonl" "$W" "$W/rust" rust-matrix.sh \
+    cold "$EXPECT_SLICEFS_COLD" nocache "$EXPECT_SLICEFS_NOCACHE"
+}
+
 mode_c2r_hits() {
   local choice out=$DOCS/clang2rust.jsonl rows=$W/runs.jsonl n0
   choice=$(fill_choice)
@@ -366,5 +395,7 @@ case "$MODE" in
   c2r-hits) mode_c2r_hits ;;
   rust-warm) mode_rust_warm ;;
   cold-ccache) mode_cold_ccache ;;
+  cold-abseil) mode_cold_abseil ;;
+  cold-rust) mode_cold_rust ;;
 esac
 echo "profile.sh $MODE: done ($(now_iso)); steps:$DONE"
