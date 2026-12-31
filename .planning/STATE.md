@@ -4,17 +4,17 @@ milestone: v1.2
 milestone_name: Speed
 current_phase: 15
 current_phase_name: Rust and Cold Build
-status: planning
-stopped_at: Completed 15-01-PLAN.md
-last_updated: "2026-12-31T05:13:14.779Z"
-last_activity: 2026-12-30
+status: executing
+stopped_at: Completed 15-03-PLAN.md
+last_updated: "2026-12-31T06:04:58.551Z"
+last_activity: 2026-12-31
 last_activity_desc: Phase 14 complete, transitioned to Phase 15
-state_head: 025b16402a1dec44b988139a0d9359875749f78d
+state_head: adfbda694a3c9d4df14910c762ac977f65e74180
 progress:
   total_phases: 7
   completed_phases: 4
   total_plans: 39
-  completed_plans: 34
+  completed_plans: 36
   percent: 57
 ---
 
@@ -30,9 +30,9 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 15 of 17 (Rust and Cold Build)
-Plan: 1 of 6
-Status: In progress
-Last activity: 2026-12-31 — Completed 15-01 (pair driver, stop rule, Phase 15 rules in profile.md)
+Plan: 3 of 6
+Status: Ready to execute
+Last activity: 2026-12-31 — Completed 15-03 (helper facts, profiled no-cache Rust arm, pair-smoke run)
 
 Progress: [██████░░░░] 57%
 
@@ -103,6 +103,7 @@ Progress: [██████░░░░] 57%
 | Phase 13 P09 | 6h | 2 tasks | 14 files |
 | Phase 13 P10 | 65min | 3 tasks | 22 files |
 | Phase 15 P01 | 8min | 3 tasks | 4 files |
+| Phase 15 P03 | 31min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -199,6 +200,8 @@ From v1.0:
 - [Phase 13]: A failed preprocessor for a found entry counts as a verify mismatch; DirectCacheType::Verified { mismatch } is neither a direct hit nor a direct miss in sccache --show-stats
 - [Phase 15]: Phase 15 stop rule is pair_verdict in lib.sh: G below -5% is no gap (COLD-01, COLD-02); pairs 1/2/3 with one/mean/median, never more than 3; COLD-02 on wall G alone
 - [Phase 15]: Phase 15 rules committed in profile.md (025b164) before any timed build; RUST-02 measures SliceFS, one pair, no cache first; RUST-01 builds no digest cache
+- [Phase 15]: 15-03: stock sccache 0.21.0 rebuilt with rustc 1.101.0, the compiler of the slicecache programs
+- [Phase 15]: 15-03: the sync stage of a put record includes the pending-log append; in a put burst on a busy disk its p50 can be above 1 ms while puts are lazy (smoke helper row 14.41 ms)
 
 ### Pending Todos
 
@@ -233,8 +236,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-31T05:13:13.791Z
-Stopped at: Completed 15-01-PLAN.md
+Last session: 2026-12-31T06:04:57.846Z
+Stopped at: Completed 15-03-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed

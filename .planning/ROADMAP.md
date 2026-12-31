@@ -168,12 +168,12 @@ Plans:
   3. The Rust cold-build overhead over no cache (+26% CPU on 41 small crates) is measured on SliceFS, and each stage that shows a cause is reduced
   4. If MEAS-04 shows input hashing as a real cost, Rust input digests are reused by file identity (size, mtime, inode) with the racy-timestamp rule, and a file that `include_str!` reads, edited to the same size, is still a miss. If MEAS-04 does not show it, the report gives the numbers and no cache is built
 
-**Plans**: 1/6 plans executed
+**Plans**: 3/6 plans executed
 
 Plans:
 - [x] 15-01-PLAN.md — Pair driver and stop rule: `pair_verdict`, modes cold-ccache, cold-abseil, cold-rust, tests, Phase 15 rules in profile.md (tracer; wave 1)
-- [ ] 15-02-PLAN.md — Untimed builds: release slicecache 0.7.0 and stock sccache 0.21.0 with symbols in a fixed folder, bin.env (wave 1)
-- [ ] 15-03-PLAN.md — Arm fixes: ccache helper facts and record check, profiled no-cache Rust arm, one pair smoke run on tiny projects (wave 2)
+- [x] 15-02-PLAN.md — Untimed builds: release slicecache 0.7.0 and stock sccache 0.21.0 with symbols in a fixed folder, bin.env (wave 1)
+- [x] 15-03-PLAN.md — Arm fixes: ccache helper facts and record check, profiled no-cache Rust arm, one pair smoke run on tiny projects (wave 2)
 - [ ] 15-04-PLAN.md — COLD-02: SQLite ccache cold pairs by the stop rule, hypotheses H1 to H7, verdict (wave 3)
 - [ ] 15-05-PLAN.md — RUST-02 and RUST-01: one SliceFS pair, stage table and causes, MEAS-04 numbers, no digest cache (wave 4)
 - [ ] 15-06-PLAN.md — COLD-01: abseil cold pairs by the stop rule, verdict and cause (wave 5)
@@ -218,6 +218,6 @@ Phases execute in numeric order: 11 → 12 → 13 → 14 → 15 → 16 → 17. P
 | 12. Lazy Durability | v1.2 | 7/7 | Complete    | 2026-12-28 |
 | 13. Local Direct Mode | v1.2 | 11/11 | Complete    | 2026-12-29 |
 | 14. Peer Fetch Path | v1.2 | 8/8 | Complete    | 2026-12-30 |
-| 15. Rust and Cold Build | v1.2 | 1/6 | In Progress | - |
+| 15. Rust and Cold Build | v1.2 | 3/6 | In Progress | - |
 | 16. Direct Mode by Default and Speed Matrix | v1.2 | 0/TBD | Not started | - |
 | 17. Peer-Shared Manifests | v1.2 | 0/TBD | Not started | - |
