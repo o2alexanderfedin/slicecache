@@ -189,12 +189,12 @@ server_stop() {
     [ $i -le 30 ] || die "the server on $SLICECACHE_SOCKET does not stop"
     sleep 1
   done
-  [ "$ARM" != sccache ] || rm -f "$SCCACHE_SERVER_UDS"
+  [ "$ARM" != sccache ] || rm -f "${SCCACHE_SERVER_UDS:?}"
 }
 server_start() { # time-file: a fresh server in the foreground of /usr/bin/time
   local i=0
   server_stop
-  [ "$ARM" != sccache ] || rm -f "$SCCACHE_SERVER_UDS"
+  [ "$ARM" != sccache ] || rm -f "${SCCACHE_SERVER_UDS:?}"
   SERVER_REAL=
   if [ "$PROFILE_BUILD" = 1 ] && [ "$ARM" = slicecache ]; then
     SCCACHE_LOG=$PROFILE_LOG SLICECACHE_TIMINGS=$RAW/timings.jsonl SCCACHE_START_SERVER=1 \
@@ -258,7 +258,7 @@ toolchain_text() { { rustc -V; cargo -V; uname -sm; } | tr '\n' ';'; }
 # server, the server stopped (its time in $T/server-time) and the disk bytes of the cache.
 build() {
   local dir=$1 log=$LOGS/$2.log wrapper=$PROG sampler="" t0 hm0
-  rm -f "$T"/time "$T"/server-time "$T"/stats.json "$T"/slicecache.json "$T"/tests.json "$T"/cache-kib
+  rm -f "${T:?}"/time "${T:?}"/server-time "${T:?}"/stats.json "${T:?}"/slicecache.json "${T:?}"/tests.json "${T:?}"/cache-kib
   rm -f "${T:?}"/profile.json "${T:?}"/raw.txt
   export CARGO_TARGET_DIR=$dir/target
   safe_rm "$CARGO_TARGET_DIR"
@@ -608,7 +608,7 @@ step_unserve() {
       [ $i -le 30 ] || die "the serving server $pid still runs"
       sleep 1
     done
-    rm -f "$WORK/serve.pid"
+    rm -f "${WORK:?}/serve.pid"
   fi
 }
 step_peer() { # an empty store; each entry comes from the peer

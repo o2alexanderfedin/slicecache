@@ -324,7 +324,7 @@ server_stop() {
 server_start() {
   local i=0
   server_stop
-  rm -f "$T/server-time"
+  rm -f "${T:?}/server-time"
   SERVER_REAL=
   RAW=
   RAW_LOG=
@@ -512,9 +512,9 @@ print(json.dumps({"ok": nfail == 0, "failed": failed, "total": total}))
     configure_extra() { :; }
     smoke() { # builddir name -> JSON: the shell runs a fixed SQL script; each check prints 1
       local log=$LOGS/smoke-$2.log db=$T/smoke.db
-      rm -f "$db"
+      rm -f "${db:?}"
       "$1/sqlite3d" "$db" <"$here/sqlite-smoke.sql" >"$log" 2>&1 || true
-      rm -f "$db"
+      rm -f "${db:?}"
       python3 -I -c '
 import json, re, sys
 want = re.findall(r"SELECT .(check\d+).,", open(sys.argv[2]).read())
@@ -787,7 +787,7 @@ row() {
     profile_own
     server_stop
   else
-    rm -f "$T/server-time"
+    rm -f "${T:?}/server-time"
     echo '{}' >"$T/sccache.json"
     echo '{}' >"$T/slicecache.json"
   fi
@@ -795,7 +795,7 @@ row() {
     ccache --print-stats >"$T/ccache-stats.txt"
     du -sk "$CCACHE_DIR" | awk '{print $1}' >"$T/ccache-kib.txt"
   elif [ "$kind" != ccache-helper ]; then
-    rm -f "$T/ccache-stats.txt" "$T/ccache-kib.txt"
+    rm -f "${T:?}/ccache-stats.txt" "${T:?}/ccache-kib.txt"
   fi
   # The cache on disk, measured the same way for each arm: du of its folders, after its server
   # stopped. The tool and the build tool, with their versions (sed, not head: with pipefail, head
@@ -1146,7 +1146,7 @@ step_cold() {
   git -C "$SRC" worktree prune
   safe_rm "$WORK/store"
   safe_rm "$B1"
-  rm -f "$WORK/baseline-cache.json"
+  rm -f "${WORK:?}/baseline-cache.json"
   git -C "$SRC" checkout -qf "$(commit_of 1)"
   configure "$SRC" "$B1" "$SCCACHE"
   server_start # after the configure: its compiles count in neither stats nor time
@@ -1541,7 +1541,7 @@ step_unserve() {
       [ $i -le 30 ] || die "the serving server $pid still runs"
       sleep 1
     done
-    rm -f "$WORK/serve.pid"
+    rm -f "${WORK:?}/serve.pid"
   fi
   echo "unserve: stopped"
 }
@@ -1662,7 +1662,7 @@ ccache_cold() {
   [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
   git -C "$SRC" worktree prune
   git -C "$SRC" checkout -qf "$(commit_of 1)"
-  rm -f "$WORK/ccache-cold.done"
+  rm -f "${WORK:?}/ccache-cold.done"
   safe_rm "$CCACHE_DIR"
   safe_rm "$CB1"
   # shellcheck disable=SC2046 # the flags hold no spaces
@@ -1812,7 +1812,7 @@ helper_cold() {
   [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
   git -C "$SRC" worktree prune
   git -C "$SRC" checkout -qf "$(commit_of 1)"
-  rm -f "$WORK/ccache-helper-cold.done"
+  rm -f "${WORK:?}/ccache-helper-cold.done"
   safe_rm "$WORK/store"
   safe_rm "$CCACHE_DIR"
   safe_rm "$HB1"
@@ -1919,7 +1919,7 @@ sref_cold() {
   [ ! -d "$M2" ] || { git -C "$SRC" worktree remove --force "$M2" 2>/dev/null || safe_rm "$M2"; }
   git -C "$SRC" worktree prune
   git -C "$SRC" checkout -qf "$(commit_of 1)"
-  rm -f "$WORK/sccache-ref-cold.done"
+  rm -f "${WORK:?}/sccache-ref-cold.done"
   safe_rm "$SB1"
   sref_basedirs "$SRC"
   # shellcheck disable=SC2046

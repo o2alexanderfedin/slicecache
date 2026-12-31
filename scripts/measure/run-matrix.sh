@@ -162,7 +162,7 @@ run_cell() { # run_id mode profile level check
   local log="$ROOT/logs/runs/$id.log" st="$ROOT/logs/runs/$id.status"
   local rc rss wall du extra=""
   [ "$chk" = 1 ] && extra="--check-reencode"
-  rm -f "$raw" "$st"
+  rm -f "${raw:?}" "${st:?}"
   set +e
   # shellcheck disable=SC2086
   /usr/bin/time -l "$BIN" ingest --cache "$INPUT" --store "$store" --mode "$mode" \
@@ -179,7 +179,7 @@ run_cell() { # run_id mode profile level check
     --argjson dirty "$TOOL_DIRTY" --argjson jobs "$JOBS" --argjson rss "$rss" --argjson wall "$wall" --argjson du "$du" \
     '. + {run_id: $run_id, cache_label: $cache_label, tool_git_sha: $sha, tool_tree: $tree, tool_dirty: $dirty,
           parallel_jobs: $jobs, max_rss_bytes: $rss, wall_s: $wall, store_du_k: $du}' \
-    "$raw" >"$ROOT/results/$id.json.tmp" && mv "$ROOT/results/$id.json.tmp" "$ROOT/results/$id.json" && rm -f "$raw"
+    "$raw" >"$ROOT/results/$id.json.tmp" && mv "$ROOT/results/$id.json.tmp" "$ROOT/results/$id.json" && rm -f "${raw:?}"
 }
 
 IDS=""
@@ -235,6 +235,6 @@ fi
 # shellcheck disable=SC2046
 jq -s 'sort_by(.run_id)' "$PUBLISH"/runs/*.json >"$PUBLISH/matrix.json.tmp"
 jq -e '([.[].tool_tree] | unique | length) == 1' "$PUBLISH/matrix.json.tmp" >/dev/null ||
-  { rm -f "$PUBLISH/matrix.json.tmp"; die "published runs come from more than one tool_tree; re-run the other cache"; }
+  { rm -f "${PUBLISH:?}/matrix.json.tmp"; die "published runs come from more than one tool_tree; re-run the other cache"; }
 mv "$PUBLISH/matrix.json.tmp" "$PUBLISH/matrix.json"
 echo "published $(jq 'length' "$PUBLISH/matrix.json") runs to $(display_path "$PUBLISH")"

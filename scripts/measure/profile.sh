@@ -333,7 +333,7 @@ pair_run() {
   PLANNED="$first $second"
   mkdir -p "$s"
   now_iso >"$s/pair$n.started"
-  rm -f "$s/pair$n-slicecache.json" "$s/pair$n-reference.json"
+  rm -f "${s:?}/pair$n-slicecache.json" "${s:?}/pair$n-reference.json"
   n0=$(lines_of "$wd/runs.jsonl")
   call "$first" "$min1" "$wd" "$script" "$first" # a failure stops here and copies nothing
   n1=$(lines_of "$wd/runs.jsonl")

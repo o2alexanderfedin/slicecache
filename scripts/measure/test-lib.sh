@@ -412,4 +412,14 @@ check "cputime_s days" 0 "90061" cputime_s 1-01:01:01.00
 check "cputime_s empty" 1 "-" cputime_s ""
 check "cputime_s bad text" 1 "-" cputime_s abc
 
+# --- the rm rule of the project (WR-03 of the Phase 15 review) ---
+# Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
+# empty variable cannot make the path start at /.
+check "rm with a variable uses the \${VAR:?} form in scripts/measure" 0 - perl -ne '
+  if (/\brm\s+-\w+\s(.*)/) {
+    $r = $1; $r =~ s/\$\{\w+:\?\}//g; $r =~ s/\$\{\w+:\+[^}]*\}//g; $r =~ s/\\\$//g;
+    print "$ARGV:$.: $_" if $r =~ /(^|[\s"])\$\{?\w/;
+  }
+  close ARGV if eof' "$HERE"/*.sh
+
 exit "$FAILED"

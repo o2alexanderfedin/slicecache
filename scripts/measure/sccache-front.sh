@@ -18,7 +18,7 @@ build() { # label wrapper incremental
     RUSTC_WRAPPER=$2 CARGO_INCREMENTAL=$3 /usr/bin/time -p cargo build --locked --workspace --all-targets >"$log" 2>&1 || { tail -20 "$log"; exit 1; }
     awk -v l="$1" -v load="$(uptime | sed 's/.*averages*: //')" '/^real/{r=$2}/^user/{u=$2}/^sys/{s=$2}END{printf "%-34s real %7.1f  cpu %7.1f  load %s\n",l,r,u+s,load}' "$log"
 }
-clean() { rm -rf "$CARGO_TARGET_DIR"; }
+clean() { rm -rf "${CARGO_TARGET_DIR:?}"; }
 edit() { # file: a new private function, so the crate really changes
     printf '\n#[allow(dead_code)]\nfn measure_%s() -> u32 { %s }\n' "$RANDOM$RANDOM" "$RANDOM" >>"$1"
 }

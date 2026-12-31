@@ -131,7 +131,7 @@ safe_rm_under_root() {
   if in_aged_cache "$target"; then
     die "refusing to delete $target: inside the aged cache"
   fi
-  rm -rf -- "$target"
+  rm -rf -- "${target:?}"
 }
 
 # Stop the server on SCCACHE_SERVER_PORT; "not running" is fine. Never port 4226.
