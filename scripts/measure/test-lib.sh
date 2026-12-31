@@ -232,4 +232,53 @@ else
   echo "not ok $N - client-time.sh passes stdout and stderr unchanged"; FAILED=1
 fi
 
+# has NAME TEXT: one more case on the output of the last check (grep -F TEXT).
+has() {
+  N=$((N + 1))
+  if grep -qF -- "$2" "$OUT"; then echo "ok $N - $1"; else
+    echo "not ok $N - $1 (output has no '$2')"; sed 's/^/#   /' "$OUT"; FAILED=1; fi
+}
+# hasnt NAME PATH: one more case that PATH does not exist.
+hasnt() {
+  N=$((N + 1))
+  if [ ! -e "$2" ]; then echo "ok $N - $1"; else echo "not ok $N - $1 ($2 exists)"; FAILED=1; fi
+}
+
+# --- pair_verdict (Phase 15 stop rule) ---
+# row FILE PAIR_N ORDER ARM CPU WALL [VALID] [EXTRA]: one fixture row appended to FILE.
+row() {
+  printf '{"pair_n": %s, "pair_order": "%s", "pair_arm": "%s", "cpu": %s, "wall": %s, "valid": %s%s}\n' \
+    "$2" "$3" "$4" "$5" "$6" "${7:-true}" "${8:-}" >>"$1"
+}
+V="$T/verdict"
+mkdir "$V"
+check "pair_verdict no rows file: pair 1 ab" 0 "next: pair 1 ORDER=ab" pair_verdict "$V/none.jsonl" cold-ccache
+row "$V/p11.jsonl" 1 ab slicecache 1740.2 765.4
+row "$V/p11.jsonl" 1 ab reference 1729.0 720.9
+check "pair_verdict Phase 11 numbers: G cpu noise" 0 "G cpu +0.6% (noise)" pair_verdict "$V/p11.jsonl" cold-abseil
+has "pair_verdict Phase 11 numbers: G wall cannot tell" "G wall +6.2% (cannot tell)"
+has "pair_verdict Phase 11 numbers: verdict cannot tell" "verdict: cannot tell"
+has "pair_verdict Phase 11 numbers: next pair 2 ba" "next: pair 2 ORDER=ba"
+row "$V/noise.jsonl" 1 ab slicecache 101 98
+row "$V/noise.jsonl" 1 ab reference 100 100
+check "pair_verdict one pair in noise: verdict" 0 "verdict: the gap was noise" pair_verdict "$V/noise.jsonl" cold-abseil
+has "pair_verdict one pair in noise: next stop" "next: stop"
+
+# --- profile.sh pair modes, dry runs (PROFILE_DRY_RUN=1 exits before any marker, gate or build) ---
+PR="$T/prof"
+mkdir -p "$PR/docs1" "$PR/docs2"
+check "profile.sh cold-ccache dry run, no rows: pair 1 ab" 0 "pair 1 ORDER=ab" \
+  env PROFILE_DRY_RUN=1 PROFILE_ROOT="$PR/root0" PROFILE_DOCS="$PR/docs0" "$BASH" "$HERE/profile.sh" cold-ccache
+has "profile.sh cold-ccache dry run: run order" "ccache-cold then ccache-ref-cold"
+has "profile.sh cold-ccache dry run: rows file" "sqlite-ccache-15.jsonl"
+hasnt "profile.sh cold-ccache dry run writes no marker" "$PR/root0/cold-ccache/pair1.started"
+hasnt "profile.sh cold-ccache dry run makes no docs folder" "$PR/docs0"
+cp "$V/p11.jsonl" "$PR/docs1/sqlite-ccache-15.jsonl"
+check "profile.sh cold-ccache dry run, one undecided pair: pair 2 ba" 0 "pair 2 ORDER=ba" \
+  env PROFILE_DRY_RUN=1 PROFILE_ROOT="$PR/root1" PROFILE_DOCS="$PR/docs1" "$BASH" "$HERE/profile.sh" cold-ccache
+has "profile.sh cold-ccache dry run, pair 2: run order" "ccache-ref-cold then ccache-cold"
+cp "$V/noise.jsonl" "$PR/docs2/sqlite-ccache-15.jsonl"
+check "profile.sh cold-ccache dry run, decided pair: refuses" 1 "the stop rule says stop" \
+  env PROFILE_DRY_RUN=1 PROFILE_ROOT="$PR/root2" PROFILE_DOCS="$PR/docs2" "$BASH" "$HERE/profile.sh" cold-ccache
+
 exit "$FAILED"
