@@ -48,7 +48,7 @@ Audit: [v1.1-MILESTONE-AUDIT.md](milestones/v1.1-MILESTONE-AUDIT.md) (passed: 24
 - [x] **Phase 11: Measurement and Profile** - A timing harness with stages; the abseil cold gap, the clang2rust large-entry hit and the Rust hit are explained (completed 2026-12-27)
 - [x] **Phase 12: Lazy Durability** - A put answers before the disk sync; a stop syncs first; a crash can lose an entry but never serve wrong bytes (completed 2026-12-28)
 - [x] **Phase 13: Local Direct Mode** - A C/C++ hit skips the preprocessor on the same machine, behind a switch, with correctness tests and a verify mode (completed 2026-12-29)
-- [ ] **Phase 14: Peer Fetch Path** - A peer hit reaches the compiler before the local sync; no double write or double check; a deadline and a breaker per peer
+- [x] **Phase 14: Peer Fetch Path** - A peer hit reaches the compiler before the local sync; no double write or double check; a deadline and a breaker per peer (completed 2026-12-30)
 - [ ] **Phase 15: Rust and Cold Build** - Fix the causes that the profile found for Rust hits and for cold builds, or show that they are noise
 - [ ] **Phase 16: Direct Mode by Default and Speed Matrix** - Verify shows zero mismatches, direct mode goes on by default, and the matrix proves the gains
 - [ ] **Phase 17: Peer-Shared Manifests** - A new machine gets direct-mode manifests from its peers; a bad manifest can never give a wrong object
@@ -144,17 +144,17 @@ Plans:
   2. A fetched chunk that the store already has is not written again. Each fetched chunk is checked by its hash one time. A bad chunk is still rejected and counted
   3. A slow or frozen peer adds at most its deadline to any build step. After repeated faults, a circuit breaker skips that peer for a time, and a test on the virtual clock shows it (closes RES-02)
 
-**Plans**: 8 plans (waves 1-5)
+**Plans**: 8/8 plans complete (waves 1-5)
 
 Plans:
-- [ ] 14-01-PLAN.md — Tracer: a fetch with no answer ends at `FETCH_CEILING` and shows as "peer timeouts" in `slicecache stats`; then `PeerCounters` from the composition root through `Parts`; four peer counts
-- [ ] 14-02-PLAN.md — One duplex connection per pair (test), libp2p ping closes a dead connection, dormant members dialed on demand, one retry on a closed connection
-- [ ] 14-03-PLAN.md — Fork `--show-stats` peer lines from the same counters (zero baseline); docs mapping table and the meaning of "connected"
-- [ ] 14-04-PLAN.md — Idle close (15 min) and LRU eviction (64 peers) on the injected clock; hard limit of 256 connections
-- [ ] 14-05-PLAN.md — `BlobWriter::local_len` / `push_known`: one verified read and a link by id for local chunks, one hash for fetched chunks; SliceFS collection safety; SliceFS follow-up issue
-- [ ] 14-06-PLAN.md — A peer copy is served from its root after one window, in both modes; immediate-mode copy commit in the background
-- [ ] 14-07-PLAN.md — `PeerHealth`: adaptive find and fetch deadlines, skip after 3 faults, doubling skip with a cap, probe; docs
-- [ ] 14-08-PLAN.md — Fail over at once: keep every offer and the writer; B2 and B4 bounds; direct-namespace regression test; docs; two-machine checkpoint
+- [x] 14-01-PLAN.md — Tracer: a fetch with no answer ends at `FETCH_CEILING` and shows as "peer timeouts" in `slicecache stats`; then `PeerCounters` from the composition root through `Parts`; four peer counts
+- [x] 14-02-PLAN.md — One duplex connection per pair (test), libp2p ping closes a dead connection, dormant members dialed on demand, one retry on a closed connection
+- [x] 14-03-PLAN.md — Fork `--show-stats` peer lines from the same counters (zero baseline); docs mapping table and the meaning of "connected"
+- [x] 14-04-PLAN.md — Idle close (15 min) and LRU eviction (64 peers) on the injected clock; hard limit of 256 connections
+- [x] 14-05-PLAN.md — `BlobWriter::local_len` / `push_known`: one verified read and a link by id for local chunks, one hash for fetched chunks; SliceFS collection safety; SliceFS follow-up issue
+- [x] 14-06-PLAN.md — A peer copy is served from its root after one window, in both modes; immediate-mode copy commit in the background
+- [x] 14-07-PLAN.md — `PeerHealth`: adaptive find and fetch deadlines, skip after 3 faults, doubling skip with a cap, probe; docs
+- [x] 14-08-PLAN.md — Fail over at once: keep every offer and the writer; B2 and B4 bounds; direct-namespace regression test; docs; two-machine checkpoint
 **Notes**: On a miss, direct-mode manifest lookups stay local. A collection that runs during a copy must not break the per-chunk check.
 
 ### Phase 15: Rust and Cold Build
@@ -209,7 +209,7 @@ Phases execute in numeric order: 11 → 12 → 13 → 14 → 15 → 16 → 17. P
 | 11. Measurement and Profile | v1.2 | 7/7 | Complete    | 2026-12-27 |
 | 12. Lazy Durability | v1.2 | 7/7 | Complete    | 2026-12-28 |
 | 13. Local Direct Mode | v1.2 | 11/11 | Complete    | 2026-12-29 |
-| 14. Peer Fetch Path | v1.2 | 0/TBD | Not started | - |
+| 14. Peer Fetch Path | v1.2 | 8/8 | Complete    | 2026-12-30 |
 | 15. Rust and Cold Build | v1.2 | 0/TBD | Not started | - |
 | 16. Direct Mode by Default and Speed Matrix | v1.2 | 0/TBD | Not started | - |
 | 17. Peer-Shared Manifests | v1.2 | 0/TBD | Not started | - |

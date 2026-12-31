@@ -37,9 +37,9 @@
 
 ### Peer path (PEER)
 
-- [ ] **PEER-01**: A peer hit is served to the compiler before the local commit and sync end
-- [ ] **PEER-02**: A fetched chunk that is already in the store is not written again, and a fetched chunk is checked by hash one time only
-- [ ] **PEER-03**: A slow or frozen peer has a deadline and a circuit breaker, so it cannot add more than the deadline to any build step (closes RES-02)
+- [x] **PEER-01**: A peer hit is served to the compiler before the local commit and sync end
+- [x] **PEER-02**: A fetched chunk that is already in the store is not written again, and a fetched chunk is checked by hash one time only
+- [x] **PEER-03**: A slow or frozen peer has a deadline and a circuit breaker, so it cannot add more than the deadline to any build step (closes RES-02)
 - [ ] **PEER-04**: After DIR-05 shows zero mismatches, direct-mode manifests are shared with peers (get-only from peers, merged on receive). A peer's manifest can at worst cause a miss or a verified preprocess, never a wrong object
 
 ### Rust (RUST)
@@ -92,9 +92,9 @@
 | DIR-06 | Phase 13 | Complete |
 | DIR-07 | Phase 13 | Complete |
 | DIR-08 | Phase 16 | Pending |
-| PEER-01 | Phase 14 | Pending |
-| PEER-02 | Phase 14 | Pending |
-| PEER-03 | Phase 14 | Pending |
+| PEER-01 | Phase 14 | Complete |
+| PEER-02 | Phase 14 | Complete |
+| PEER-03 | Phase 14 | Complete |
 | PEER-04 | Phase 17 | Pending |
 | RUST-01 | Phase 15 | Pending |
 | RUST-02 | Phase 15 | Pending |
