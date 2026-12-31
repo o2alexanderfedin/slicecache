@@ -198,6 +198,17 @@ impl FakeServer {
 
     /// A fake server on `socket`, for example the socket name of an older release.
     fn start_on(cache: &CppSandbox, socket: PathBuf, end_after: Duration) -> FakeServer {
+        FakeServer::start_on_after(cache, socket, end_after, || {})
+    }
+
+    /// A fake server on `socket` that takes the store, then runs `before_listen`, and only then
+    /// listens.
+    fn start_on_after(
+        cache: &CppSandbox,
+        socket: PathBuf,
+        end_after: Duration,
+        before_listen: impl FnOnce(),
+    ) -> FakeServer {
         use std::os::unix::fs::DirBuilderExt;
         for folder in [cache.store(), socket.parent().unwrap().to_owned()] {
             let mut builder = std::fs::DirBuilder::new();
@@ -205,6 +216,7 @@ impl FakeServer {
         }
         let lock = std::fs::File::create(cache.store().join("daemon.lock")).unwrap();
         lock.lock().unwrap();
+        before_listen();
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
         let done = Arc::new(AtomicBool::new(false));
@@ -307,15 +319,17 @@ fn the_stop_waits_at_most_5_s_for_the_end_of_the_server() {
 /// ended or the store is free. Before, it waited only for the current server, which ends at once
 /// because it never had the store, and returned while the old server still had it.
 ///
-/// The current server stops the old one when it starts, and `--stop-server` stops it again: the
-/// fake old server gives back the store 2 s after the last stop. On a machine that is so slow
-/// that `--stop-server` starts after that time, the test checks nothing, but does not fail.
+/// The fake old server listens only after the current server has started, so only
+/// `--stop-server` stops it (a new server stops the servers of older releases when it starts).
+/// It gives back the store 2 s after the stop.
 #[test]
 fn the_stop_waits_for_an_old_server_that_still_has_the_store() {
     let cache = CppSandbox::new();
     let previous = slicecache::previous_sccache_socket(&cache.store());
-    let old = FakeServer::start_on(&cache, previous, Duration::from_secs(2));
-    cache.start_server();
+    // The current server has no store: `start_server` returns when it says why.
+    let old = FakeServer::start_on_after(&cache, previous, Duration::from_secs(2), || {
+        cache.start_server();
+    });
     let stopped = cache.sccache(&["--stop-server"]);
     let returned = Instant::now();
     let released = old.end().released;
