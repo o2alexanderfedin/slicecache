@@ -35,7 +35,7 @@ estimate:
   tokens: 70000
   tasks: 3
 actuals:
-  tokens: 7200
+  tokens: 7155
   tasks: 3
   commits: 3
 plan_head_before: d2ec31c9e77e6f3ff328987d99694898a48d6558
@@ -72,12 +72,19 @@ plan_head_after: fb72524d34b061bafd0349556c37308a82940dc0
 - **Files modified:** scripts/measure/lib.sh, scripts/measure/test-lib.sh
 - **Commit:** d030448
 
-Apart from this item, the plan ran as written.
+**2. [Process] Amended the metadata commit and pushed it with a lease**
+- **Found during:** the final metadata commit
+- **Issue:** `gsd_run query commit` made `e92e97d` without the Co-Authored-By line that the task requires, and that commit was already pushed.
+- **Fix:** amended only the message to `b8b70c4` (`git diff e92e97d b8b70c4` is empty) and pushed with `--force-with-lease` against `e92e97d`. The lease held, so no commit of another agent was lost. A worktree that fetched `e92e97d` needs only `git pull --rebase`, because the patch is the same. The branch was not rewritten again.
+
+Apart from these items, the plan ran as written.
 
 ## Notes
 
 - `commits: 3` is `git rev-list --count d2ec31c..HEAD` at the time of the SUMMARY. All 3 commits are subjects of plan 15-13, because no commit of plan 15-11 was on the branch between them.
 - The `actuals.tokens` value is chars/4 over the diff of this plan (28,620 characters). The estimate of 70,000 was high for a scripts-and-docs plan.
+
+- RUST-02 is deliberately not marked complete in REQUIREMENTS.md. The plan lists it in `requirements`, but the rules of round 2 say that it stays Pending until plan 15-14 rates the pairs.
 
 ## Known Stubs
 
@@ -86,4 +93,4 @@ None.
 ## Self-Check: PASSED
 
 - FOUND: scripts/measure/lib.sh, scripts/measure/profile.sh, scripts/measure/test-lib.sh, docs/measurements/profile.md
-- FOUND: d030448, 5ec5f90, fb72524 (ancestors of HEAD, on origin/feature/phase-15-rust-cold-build)
+- FOUND: d030448, 5ec5f90, fb72524, b8b70c4 (ancestors of HEAD, on origin/feature/phase-15-rust-cold-build)
