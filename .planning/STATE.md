@@ -2,20 +2,20 @@
 gsd_state_version: "1.0"
 milestone: v1.2
 milestone_name: Speed
-current_phase: 15
-current_phase_name: Rust and Cold Build
-status: verifying
-stopped_at: Completed 15-14-PLAN.md
-last_updated: "2026-12-31T18:40:21.775Z"
+current_phase: 16
+current_phase_name: Direct Mode by Default and Speed Matrix
+status: planning
+stopped_at: Phase 15 complete, ready to plan Phase 16
+last_updated: "2026-12-31T20:25:15.562Z"
 last_activity: 2026-12-31
-last_activity_desc: Phase 14 complete, transitioned to Phase 15
-state_head: 1c5972429696b68cc0e6146f4aea1207638c3715
+last_activity_desc: Phase 15 complete, transitioned to Phase 16
+state_head: fd3979eb3462e2e83ef9e06a29ebb80a55a2d5c6
 progress:
   total_phases: 7
-  completed_phases: 4
+  completed_phases: 5
   total_plans: 47
   completed_plans: 47
-  percent: 57
+  percent: 71
 ---
 
 # Project State
@@ -29,17 +29,17 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 
 ## Current Position
 
-Phase: 15 of 17 (Rust and Cold Build)
-Plan: 6 of 6
-Status: Phase complete — ready for verification
-Last activity: 2026-12-31 — Completed 15-03 (helper facts, profiled no-cache Rust arm, pair-smoke run)
+Phase: 16 of 17 (Direct Mode by Default and Speed Matrix)
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-31 — Phase 15 complete, transitioned to Phase 16
 
-Progress: [██████░░░░] 57%
+Progress: [███████░░░] 71%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 63
+- Total plans completed: 77
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -60,6 +60,7 @@ Progress: [██████░░░░] 57%
 | 12 | 7 | - | - |
 | 13 | 11 | - | - |
 | 14 | 8 | - | - |
+| 15 | 14 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -262,7 +263,7 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-31T18:40:20.746Z
-Stopped at: Completed 15-14-PLAN.md
+Stopped at: Phase 15 complete, ready to plan Phase 16
 Resume file: None
 
 ### Quick Tasks Completed
