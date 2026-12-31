@@ -116,7 +116,7 @@ Not applicable. This phase installs no external package. The stock sccache 0.21.
 - A lazy put waits for its batch only at 4 times the pending limit. [VERIFIED: crates/slicecache-core/src/commit.rs:422, 463-466] Quote: `let waits = pending >= lazy.max_pending.saturating_mul(4);` and `if !waits { return Ok(()); }`. So the 102 or 204 puts of SQLite and the 437 puts of abseil never wait for a sync.
 - The `sync_us` of a lazy put record holds only the submit to the pending map (Phase 12: lazy median put sync 183 us against 165,872.5 us immediate). [CITED: docs/measurements/durability.md:149-159] Use this as the proof that a row ran lazy: the median `sync_us` of its put records is below 1,000 us.
 - Direct mode is off by default, so the abseil cold rows have the same key work as in Phase 11. [VERIFIED: crates/slicecache/src/config.rs:264-270] Quote: `about: "C/C++: a hit skips the preprocessor (direct mode); off by default.` and `default: "false",`
-- The rows do not record the durability mode. The scripts remove all `SLICECACHE_*` variables and write an empty `config.toml`, so the default applies. [VERIFIED: cmake-front.sh isolation block, read with sed; rust-matrix.sh:85-87 read with sed]
+- The rows do not record the durability mode. The scripts remove all `SLICECACHE_*` variables and write an empty `config.toml`, so the default applies. [VERIFIED: rust-matrix.sh:83, `for v in $(env | sed -n 's/^\(SCCACHE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CCACHE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(SLICECACHE_[A-Za-z0-9_]*\)=.*/\1/p'); do`; the same loop is in the isolation block of cmake-front.sh]
 - The `cold` step of cmake-front.sh starts from an empty store and an empty build folder each time, so a second pair is cold too. [VERIFIED: scripts/measure/cmake-front.sh:1089-1105] Quote: `safe_rm "$WORK/store"` `safe_rm "$B1"`. `sref_cold` empties `SCCACHE_DIR` and `SB1`; `helper_cold` empties the store, `CCACHE_DIR` and `HB1`; `ccache_cold` empties `CCACHE_DIR` and `CB1`. [VERIFIED: cmake-front.sh:1606-1622, 1755-1772, 1862-1882 read with sed]
 
 ### COLD-01: the abseil pairs
@@ -134,6 +134,7 @@ Not applicable. This phase installs no external package. The stock sccache 0.21.
 - Else pair 2: stock, then slicecache. Use the mean of the two per-pair G values (CPU and wall each). The same bands. When both means are in the same decisive band, stop.
 - Else pair 3: slicecache, then stock. Use the median of the three per-pair G values. Then "cannot tell" is an accepted result, and no further build runs.
 - The load flag rule of Phase 11 stays (a pair with a mean-load difference above 8 is kept and flagged).
+- **G below -5% (slicecache uses less than stock) is a hole in the Phase 11 bands.** Those bands give "cannot tell" for it, and that starts another pair. Recommendation: for COLD-01 and COLD-02, G below -5% means "no gap" (the gap is gone), the same as the noise band, because both requirements ask only if slicecache is slower. The owner must confirm this before the run (Open Question 4).
 - Pair 1 alone is a valid verdict under the Phase 11 rule. Pairs 1 and 2 together are the ABBA order, which cancels a load that rises or falls in a straight line.
 
 **Expected wall time per build (for `EXPECT_MIN`):**
@@ -153,7 +154,7 @@ Not applicable. This phase installs no external package. The stock sccache 0.21.
 
 **What must change:**
 1. No `profile.sh` mode runs these arms. Add one (for example `cold-ccache`) with the same order switch, gate, `pair_copy` and a new output file (for example `docs/measurements/profile/sqlite-ccache-15.jsonl`).
-2. In profile mode the helper arm gets the stage records, but `profile_run` passes `--stats` only for kind `cache`. [VERIFIED: scripts/measure/cmake-front.sh:284] Quote: `[ "$kind" != cache ] || set -- "$@" --stats "$RAW/slicecache.json"`. With records and no stats, `profile-build` adds `records: no stats`, and the profile is not valid. [VERIFIED: crates/slicecache-measure/src/build_profile.rs:254-259] Pass `--stats` also for kind `ccache-helper`.
+2. In profile mode the helper arm gets the stage records, but `profile_run` passes `--stats` only for kind `cache`. [VERIFIED: scripts/measure/cmake-front.sh:284] Quote: `[ "$kind" != cache ] || set -- "$@" --stats "$RAW/slicecache.json"`. With records and no stats, `profile-build` adds `records: no stats`, and the profile is not valid. [VERIFIED: crates/slicecache-measure/src/build_profile.rs:251] Quote: `(None, Some(_)) => reasons.push("records: no stats"),`. Pass `--stats` also for kind `ccache-helper`.
 3. `profile-build` joins records only for the sccache namespaces. The `ccache` namespace records stay "unjoined", but their stages still go into the `all` group (`write`, `sync`, `put_total`). [VERIFIED: build_profile.rs:190-208] That is enough for COLD-02. Optionally add a per-namespace stage split.
 4. The helper CPU is in no number. The helper is a separate process that ccache starts, and it stays after the build. [CITED: docs/measurements/matrix/c-cpp.md, Notes] Read its pid from its log lines (`{seconds} pid {pid}: {text}`, [VERIFIED: crates/slicecache/src/ccache_helper.rs `write_line`, read with cat]) and record `ps -o cputime= -p <pid>` before `helpers_stop`. Record also the count of `start:` lines (helper starts) and every line that is not a start or an exit (faults, such as "the store owner did not answer in 8 s").
 5. Record in the row the ccache counters that already exist (`remote_storage_error`, `remote_storage_timeout`), as the 2026-12-24 row does.
@@ -216,7 +217,9 @@ What this shows, by code reading and arithmetic:
 ### What must change in `rust-matrix.sh`
 
 1. The no-cache arm has no wrapper, and the cold arm has `client-time.sh` (a link named `sccache`) as `RUSTC_WRAPPER`. So "over no cache" carries the wrapper cost (526 calls of `/usr/bin/time` and `sh`). Give the no-cache arm the same link with no `CLIENT_TIME_PROG`: `client-time.sh` then runs `rustc …` under `/usr/bin/time`, and both arms pay the same cost. The link must keep the name `sccache`, so that the `cc` crate sends its C compiles through it in both arms (profile.md, "Known limit").
-2. The no-cache arm in profile mode gets no `RAW` folder, because `PROG` is empty. [VERIFIED: rust-matrix.sh:250-262 read with sed] Give it a `RAW` folder for the time and load files and the client times (no server log, no records).
+2. The no-cache arm in profile mode gets no `RAW` folder, because `PROG` is empty. [VERIFIED: rust-matrix.sh:263, `if [ "$PROFILE" = 1 ] && [ -n "$PROG" ]; then`] Give it a `RAW` folder for the time and load files and the client times (no server log, no records).
+   - `profile_run` of `rust-matrix.sh` passes `--log`, `--server-time` and `--client-times` with no check. [VERIFIED: rust-matrix.sh:345-346] Quote: `set -- "$MEASURE" profile-build --log "$RAW/server.log" --build-time "$RAW/build-time"` and `--server-time "$RAW/server-time" --client-times "$RAW/client-times"`. A no-cache arm has no server log and no server time, so the tool fails ("profile: tool failed"). Make each input conditional, as `cmake-front.sh:277-283` does.
+   - With the wrapper link and no `CLIENT_TIME_PROG`, the client times of the no-cache arm hold the rustc CPU itself, not a cache client. So the subtraction must map the columns per arm: no-cache total = build CPU (cargo plus the wrapped rustc runs); slicecache total = build CPU plus server CPU. Compare totals, then split the slicecache side only.
 3. `EXPECT_SLICEFS_COLD` is 20, but the Phase 11 cold took 1,231 s (20.5 minutes). [VERIFIED: profile.sh:58] Quote: `EXPECT_SLICEFS_COLD=${EXPECT_SLICEFS_COLD:-20}`. Use 30 for cold and 20 for no cache (482 s at load 39 in the matrix).
 4. Add a `profile.sh` mode (for example `cold-rust`): `nocache`, then `cold` (or the other order), `pair_copy`, a new output file (for example `docs/measurements/profile/slicefs-15.jsonl`).
 
@@ -262,8 +265,9 @@ From the warm SliceFS build of Phase 11 (494 hits; profile.md, "Results: Rust wa
 [VERIFIED: docs/measurements/profile.md Rust table; elapsed sums from docs/measurements/profile/slicefs.jsonl read with python]
 
 - **Wall:** a digest cache by file identity can save at most the hashing stages. They run at the same time as the dep-info run (`try_join!`, rust.rs:2293-2294), and the key waits for the longest stage. So the wall gain is about 0.
-- **CPU:** source hashing is negligible (0.35 s per build). Extern hashing is the only hashing with a visible share. Its elapsed sum is 16.8 s per warm build and 15.6 s per cold build. Because `hash_all_externs` hashes the files of one crate in parallel (util.rs:471-497), its CPU can be somewhat above its elapsed time. The upper bound from the sample: all of the `key` region of the server own CPU is 31.7% of 108.8 s, about 34 s, and that region also holds the rustc spawns and the dep-info parse. So extern hashing is at most a few percent of the 349.8 s CPU of the warm build, and under 1% of the cold build.
-- **Conclusion:** the condition of RUST-01 ("if MEAS-04 shows hashing as a real cost") does not hold. No cache is built. The report gives the table above. If the new cold sample shows BLAKE3 in `key` above the 2% limit of Q2, revisit before building one (CONTEXT.md).
+- **CPU:** source hashing is negligible (0.35 s per build). Extern hashing is the only hashing with a visible share. Its elapsed sum is 16.8 s per warm build, about 4.8% of the 349.8 s CPU of the warm build, and 15.6 s per cold build, about 0.7% of the 2,165.8 s cold CPU. Because `hash_all_externs` hashes the files of one crate in parallel (util.rs:471-497), its CPU can be above its elapsed time. The upper bound from the sample: all of the `key` region of the server own CPU is 31.7% of 108.8 s, about 34 s (about 10% of the warm CPU), and that region also holds the rustc spawns and the dep-info parse. So on a warm build the extern-hashing CPU is between a small value and about 10%; this run cannot tell more.
+- **Note on the limits:** both warm numbers are above the 2% CPU limit that Q2 recommends. That limit is for the stages of the cold build (RUST-02) only. The RUST-01 conclusion does not rest on a CPU limit.
+- **Conclusion:** the RUST-01 conclusion rests on two things: (1) the wall gain of a digest cache is about 0, because the key waits for the dep-info run; (2) the locked decision of CONTEXT.md. No cache is built. The report gives the table above and the CPU bound as it is. If the new cold row with its sample shows BLAKE3 in `key` above the 2% cold limit, revisit before building one (CONTEXT.md).
 
 ## Architecture Patterns
 
@@ -368,7 +372,7 @@ The `profile.sh` parts that a new mode reuses as they are: `gate`, `call`, `stop
 | Old Approach | Current Approach | When Changed | Impact |
 |--------------|------------------|--------------|--------|
 | Immediate durability: a put acks after its sync | Lazy: a put acks after its last byte; a batch syncs each 1,000 ms or at 256 pending | Phase 12 (DUR-01) | The sync leaves the wall path of each miss |
-| SliceFS pin of Phase 11 | `v2.9.2` (`b09850e`) | after Phase 11 | Store speed may differ from the Phase 11 rows [VERIFIED: Cargo.lock:491] |
+| SliceFS `v2.8.0` (`39f38ad`) at the Phase 11 abseil pair | `v2.9.2` (`b09850e`) | commit `7f604a8` "chore(deps): use SliceFS v2.9.2", 2026-12-27 17:48 PST, after the abseil pair (13:44 PST) | Store speed may differ from the Phase 11 abseil rows [VERIFIED: Cargo.lock:491; `git show 0dcc93e:Cargo.lock`; `git log -S v2.9.2`] |
 | Store open blocked gets | Background open; gets wait at most 3 s in total | Phase 14 | No effect on a cold build that waits for the server first |
 
 ## Assumptions Log
@@ -381,6 +385,9 @@ The `profile.sh` parts that a new mode reuses as they are: `gate`, `call`, `stop
 | A4 | The 2% CPU and 5% wall limits for "a stage shows a cause" | Q2 | Medium: a policy choice; the owner can change it before the run |
 | A5 | The multi-pair stop rule (mean of 2, median of 3) | Q1 | Medium: a policy choice; must be fixed in profile.md before the first build |
 | A6 | `CARGO_PROFILE_RELEASE_STRIP=false` keeps symbols for the stock build as in 11-06 | Code Examples | Low: the `nm` check catches it |
+| A7 | G below -5% means "no gap" for COLD-01 and COLD-02 | Q1 | Medium: without it, a faster slicecache starts extra pairs |
+
+**Method note:** the GSD seams `research-plan`, `classify-confidence` and `research-store` were not used in this run. The confidence tags come from what was read this session. No build ran.
 
 ## Open Questions
 
@@ -393,6 +400,19 @@ The `profile.sh` parts that a new mode reuses as they are: `gate`, `call`, `stop
    - What's unclear: its CPU share (only an estimate by subtraction).
    - Recommendation: if it is the main cost, report it and make no change (RUST-03 is deferred).
 3. **Which `ORDER` for the first Rust pair?** Recommendation: no cache first, so the slicecache arm does not run on a page cache that the other arm warmed with the same crates. (Both arms compile the same crates, so either order warms the files of the other; the A/B record is the defence.)
+4. **What does G below -5% mean?** The Phase 11 bands give "cannot tell" for it.
+   - Recommendation: "no gap" for COLD-01 and COLD-02 (see Q1). The owner confirms before the run.
+
+## Where the results go (CONTEXT.md: profile.md and the matrix)
+
+- New sections in `docs/measurements/profile.md`: the stop rule (before the run), then one result section each for COLD-01, COLD-02 and RUST-02, and the RUST-01 table.
+- New rows files: `docs/measurements/profile/*-15.jsonl` (recommended names above).
+- Matrix text that must change, with a pointer to the new profile sections:
+  - `docs/measurements/matrix/c-cpp.md`, SQLite bullet "The cold build of ccache + slicecache took 59.1 s … This run does not show the cause."
+  - `docs/measurements/matrix/c-cpp.md`, abseil bullet "The cold build of slicecache used 1,790 s of CPU …".
+  - `docs/measurements/matrix/rust.md`, bullet "Cold: both caches used a little more CPU than no cache …".
+- A profile-mode row is not the same measure as a matrix row: it has the `client-time.sh` wrapper, the debug log and, in some arms, a `sample`. So do not put profile rows into the matrix tables as if they were matrix rows. Add them as a note, or run a plain (not profile) row only if the owner asks for one (it costs builds).
+- The README perf part changes only if a headline number changes.
 
 ## Environment Availability
 
