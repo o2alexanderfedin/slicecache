@@ -4,17 +4,17 @@ milestone: v1.2
 milestone_name: Speed
 current_phase: 15
 current_phase_name: Rust and Cold Build
-status: executing
-stopped_at: Completed 15-08-PLAN.md
-last_updated: "2026-12-31T14:15:45.116Z"
+status: verifying
+stopped_at: Completed 15-10-PLAN.md
+last_updated: "2026-12-31T15:06:28.693Z"
 last_activity: 2026-12-31
 last_activity_desc: Phase 14 complete, transitioned to Phase 15
-state_head: 67d63c8893dfc45cf1d9a63343b19d2817bd247a
+state_head: 68c749831b4970c9015c95188b96227baaac7feb
 progress:
   total_phases: 7
   completed_phases: 4
   total_plans: 43
-  completed_plans: 42
+  completed_plans: 43
   percent: 57
 ---
 
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 
 Phase: 15 of 17 (Rust and Cold Build)
 Plan: 6 of 6
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-31 — Completed 15-03 (helper facts, profiled no-cache Rust arm, pair-smoke run)
 
 Progress: [██████░░░░] 57%
@@ -110,6 +110,7 @@ Progress: [██████░░░░] 57%
 | Phase 15 P09 | 35 min | 3 tasks | 5 files |
 | Phase 15 P07 | 38min | 3 tasks | 5 files |
 | Phase 15 P08 | 12 min | 2 tasks | 1 files |
+| Phase 15 P10 | 50 min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -216,6 +217,7 @@ From v1.0:
 - [Phase 15]: 15-07: a rustc compile that the sccache server runs gets a jobserver of its own with no free token (one job); the build caps concurrent compiles, so each build keeps its -j, also with several builds on one server
 - [Phase 15]: 15-07: the fork test reads free tokens with jobserver::Client::available (FIONREAD); try_acquire is Unsupported on a Client::new client in jobserver 0.1.35
 - [Phase 15]: 15-08: the programs for the new SliceFS pair (15-10) are in profile-15b with BIN_COMMIT 67d63c8; profile-15 and its bin.env (BIN_COMMIT 89b2258) stay for the old rows
+- [Phase 15]: 15-10: RUST-02 stays Pending after the jobserver fix: condition 1 holds (J = 2.68), condition 2 fails (cache write 2.13% of the cold CPU), condition 3 fails (G wall rest +8.08%)
 
 ### Pending Todos
 
@@ -250,8 +252,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-31T14:15:44.171Z
-Stopped at: Completed 15-08-PLAN.md
+Last session: 2026-12-31T15:06:27.713Z
+Stopped at: Completed 15-10-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
