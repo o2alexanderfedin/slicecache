@@ -201,17 +201,6 @@ pub struct LateCache {
     gets_wait_until: std::sync::OnceLock<Instant>,
     early_misses: EarlyMisses,
     records: Option<Records>,
-    /// Runs at the drop. See [`at_end`](Self::at_end).
-    at_end: Option<Box<dyn FnOnce() + Send + Sync>>,
-}
-
-/// The last user has gone: the retries of the open end, and `at_end` runs.
-impl Drop for LateCache {
-    fn drop(&mut self) {
-        if let Some(at_end) = self.at_end.take() {
-            at_end();
-        }
-    }
 }
 
 impl LateCache {
@@ -276,15 +265,7 @@ impl LateCache {
             gets_wait_until: std::sync::OnceLock::new(),
             early_misses,
             records,
-            at_end: None,
         }
-    }
-
-    /// Run `at_end` when the cache drops, after its last user. The sccache server drops its
-    /// storage, and with it this cache, when it ends.
-    pub fn at_end(mut self, at_end: impl FnOnce() + Send + Sync + 'static) -> LateCache {
-        self.at_end = Some(Box::new(at_end));
-        self
     }
 
     /// Why there is no cache now. `None` when it is open.

@@ -378,15 +378,15 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
             },
         )
     };
-    // The server drops its storage, and with it this cache, when it ends. The time limit of the
-    // end starts first, so the stop of the network is in it.
+    // The server drops its storage when it ends (see `SccacheStorage::at_end`), before its
+    // runtime. The time limit of the end starts first, so the stop of the network is in it.
     let at_end = move || {
         end_within(END_OF_SERVER, pending, end_the_process);
         if let Some(node) = network.get() {
             stop_network_now(node.clone());
         }
     };
-    let cache = Arc::new(LateCache::start(opens, records).at_end(at_end));
+    let cache = Arc::new(LateCache::start(opens, records));
     let state = cache.clone();
     let store = config.map(|config| config.store.display().to_string());
     let store = store.unwrap_or_default();
@@ -394,7 +394,7 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
         None => format!("slicecache: {store}"),
         Some(why) => format!("slicecache: none, because {why}"),
     };
-    Arc::new(SccacheStorage::new(
+    let storage = SccacheStorage::new(
         cache,
         Box::new(location),
         settings.basedirs.clone(),
@@ -406,7 +406,8 @@ fn storage(settings: &Settings, runtime: &Handle, activity: Activity) -> Arc<dyn
             search_lists,
         },
         peer_counters,
-    ))
+    );
+    Arc::new(storage.at_end(at_end))
 }
 
 /// What the end of the server needs of the open engine.
@@ -480,18 +481,21 @@ fn end_within(
 }
 
 /// Stop the network at the end of the server, as [`daemon::stop_network`] does, from sync code:
-/// the drop of the storage. That drop can run on a worker thread of the runtime, or in the drop
-/// of the runtime. So a thread of its own sends the order and waits for its end, while this
-/// thread waits for at most [`daemon::NETWORK_STOP_WAIT`]. From a worker thread, the wake of
-/// the node task could go into the local slot of this worker, which no other worker takes, and
-/// this worker runs no task while it waits here. When the runtime has dropped the node task,
-/// the wait ends at once.
+/// the drop of the storage, which runs on a worker thread of the runtime or on the thread of the
+/// server. The runtime is still whole then (see `SccacheStorage::at_end`). A thread of its own
+/// sends the order and waits for its end, while this thread waits for at most
+/// [`daemon::NETWORK_STOP_WAIT`]. From a worker thread, the wake of the node task could go into
+/// the local slot of this worker, which no other worker takes, and this worker runs no task
+/// while it waits here.
 fn stop_network_now(node: Arc<Node>) {
     let (done, stopped) = std::sync::mpsc::channel();
     let helper = std::thread::Builder::new()
         .name("stop of the network".into())
         .spawn(move || {
-            let _ = node.stop().blocking_recv();
+            if node.stop().blocking_recv().is_err() {
+                // The runtime has dropped the node task: no peer was told.
+                tracing::warn!("the network ended before the peers were told that it stops");
+            }
             let _ = done.send(());
         });
     if let Err(e) = helper {

@@ -626,24 +626,7 @@ fn a_build_gets_the_libraries_from_the_server_of_another_machine() {
 /// asks the stopped server nothing.
 #[test]
 fn a_server_that_stops_is_no_peer_of_the_other_server_at_once() {
-    let mut project = Project::new();
-    let ports = [free_port(), free_port()];
-    let peers = ports.map(|port| format!("127.0.0.1:{port}")).join(",");
-    project.env.extend([
-        ("SLICECACHE_GROUP_KEY", GROUP_KEY.into()),
-        ("SLICECACHE_MDNS", "false".into()),
-        ("SLICECACHE_PEERS", peers),
-        ("SLICECACHE_PEER_PORT", ports[0].to_string()),
-        ("SCCACHE_IDLE_TIMEOUT", "60".into()),
-    ]);
-    project.sccache("--start-server");
-    let first = project.env.clone();
-    project.env.extend([
-        ("SLICECACHE_STORE", text(&project.sandbox.path("other"))),
-        ("SLICECACHE_PEER_PORT", ports[1].to_string()),
-    ]);
-    project.sccache("--start-server");
-    project.stats_of("other", "peers", 1);
+    let (mut project, first) = two_peer_servers(60);
     project.stats("peers", 1);
     let other = std::mem::replace(&mut project.env, first);
     assert!(project.sccache("--stop-server").status.success());
@@ -653,6 +636,51 @@ fn a_server_that_stops_is_no_peer_of_the_other_server_at_once() {
     project.env = other;
     assert!(project.sccache("--stop-server").status.success());
     assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+/// The end of a server that has had no request for its idle time tells the other server too.
+#[test]
+fn a_server_that_ends_when_idle_is_no_peer_of_the_other_server_at_once() {
+    // The idle time starts at the start of the server. It must leave time to see the two servers
+    // connected: on a busy machine the first stats come some seconds after the start.
+    const IDLE: Duration = Duration::from_secs(6);
+    let (project, _) = two_peer_servers(IDLE.as_secs());
+    // Only the other server is asked from now on, so the first one gets no request.
+    let start = std::time::Instant::now();
+    project.stats_of("other", "peers", 0);
+    let took = start.elapsed();
+    assert!(project.sccache("--stop-server").status.success());
+    assert!(took < IDLE + Duration::from_secs(2), "{took:?}");
+}
+
+/// Two servers that are peers: the first one with `idle_secs` as its idle time, and the one of
+/// the store "other", which `project` uses. The other one starts first, so the idle time of the
+/// first one is not spent while the other starts. Returns the environment of the first one too.
+fn two_peer_servers(idle_secs: u64) -> (Project, Vec<(&'static str, String)>) {
+    let mut project = Project::new();
+    let ports = [free_port(), free_port()];
+    let peers = ports.map(|port| format!("127.0.0.1:{port}")).join(",");
+    project.env.extend([
+        ("SLICECACHE_GROUP_KEY", GROUP_KEY.into()),
+        ("SLICECACHE_MDNS", "false".into()),
+        ("SLICECACHE_PEERS", peers),
+    ]);
+    let mut first = project.env.clone();
+    first.extend([
+        ("SLICECACHE_PEER_PORT", ports[0].to_string()),
+        ("SCCACHE_IDLE_TIMEOUT", idle_secs.to_string()),
+    ]);
+    project.env.extend([
+        ("SLICECACHE_STORE", text(&project.sandbox.path("other"))),
+        ("SLICECACHE_PEER_PORT", ports[1].to_string()),
+        ("SCCACHE_IDLE_TIMEOUT", "60".into()),
+    ]);
+    project.sccache("--start-server");
+    let other = std::mem::replace(&mut project.env, first);
+    project.sccache("--start-server");
+    let first = std::mem::replace(&mut project.env, other);
+    project.stats_of("other", "peers", 1);
+    (project, first)
 }
 
 #[test]

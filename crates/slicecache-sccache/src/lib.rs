@@ -334,6 +334,17 @@ pub struct SccacheStorage {
     memos: DirectMemos,
     /// The peer counts of the engine: `slicecache stats` reads the same handle.
     peers: PeerCounters,
+    /// Runs at the drop. See [`at_end`](Self::at_end).
+    at_end: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+/// The last user has gone: `at_end` runs.
+impl Drop for SccacheStorage {
+    fn drop(&mut self) {
+        if let Some(at_end) = self.at_end.take() {
+            at_end();
+        }
+    }
 }
 
 impl SccacheStorage {
@@ -373,7 +384,20 @@ impl SccacheStorage {
             removed,
             memos,
             peers,
+            at_end: None,
         }
+    }
+
+    /// Run `at_end` when this storage drops. The sccache server drops it when it ends: in the
+    /// drop of its last service, which drops the storage before the count that the server waits
+    /// for. So the server does not drop its runtime until `at_end` returns, and the tasks of the
+    /// runtime still run meanwhile. The cache inside drops later: the writer task of the direct
+    /// entries keeps it, and can end after the server has begun to drop its runtime. When the
+    /// server ends after its 10 s wait for its clients instead, a client still has the storage,
+    /// and `at_end` runs only with the runtime's drop.
+    pub fn at_end(mut self, at_end: impl FnOnce() + Send + Sync + 'static) -> Self {
+        self.at_end = Some(Box::new(at_end));
+        self
     }
 
     /// All bytes of an entry. They are read before sccache writes its first output file, because
