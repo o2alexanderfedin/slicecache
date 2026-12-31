@@ -55,6 +55,15 @@
 #                before it makes the work folder. The pair markers are in the work folder, so a new
 #                rows file needs a new PROFILE_ROOT (the gap closure of RUST-02 uses
 #                $HOME/slicecache-measure/profile-15b with COLD_RUST_ROWS=slicefs-15b.jsonl).
+#                COLD_RUST_STOP (plan 15-13) is empty or rest; profile.sh refuses another value
+#                before it makes the work folder. Empty: one pair, as above (the rows of
+#                slicefs-15.jsonl and slicefs-15b.jsonl keep their pair_mode cold-rust and their
+#                verdict text). rest: pair_verdict mode cold-rust-rest, which names up to 3 pairs by
+#                the stop rule on G wall rest (pair 1 ORDER=ba, pair 2 ORDER=ab, pair 3 ORDER=ba).
+#                Round 2 of the gap closure (profile.md, "Gap closure round 2 of RUST-02") uses
+#                $HOME/slicecache-measure/profile-15c with COLD_RUST_ROWS=slicefs-15c.jsonl and
+#                COLD_RUST_STOP=rest, in this order: cold-rust (pair 1), edit-rust, then cold-rust
+#                again for pair 2 and pair 3 when the rule names them.
 #   edit-rust    (plan 15-09) the edit loop, after a complete cold-rust pair of the same
 #                PROFILE_ROOT and COLD_RUST_ROWS (the marker cold-rust/pair1.started and 2 rows in
 #                the rows file; else it refuses): rust-matrix.sh edit (slicecache, in the target
@@ -133,6 +142,17 @@ RUST_ROWS=""
 case "$MODE" in
   cold-rust | edit-rust) RUST_ROWS=$(cold_rust_rows) || exit 1 ;; # before the work folder, a marker or a gate
 esac
+# COLD_RUST_STOP (plan 15-13, mode cold-rust only): empty gives the pair_verdict mode cold-rust (one
+# pair), rest gives cold-rust-rest (up to 3 pairs by the stop rule on G wall rest). Checked before
+# the work folder, a marker or a gate.
+RUST_VMODE=cold-rust
+if [ "$MODE" = cold-rust ]; then
+  case "${COLD_RUST_STOP:-}" in
+    "") ;;
+    rest) RUST_VMODE=cold-rust-rest ;;
+    *) die "COLD_RUST_STOP must be empty or rest: '${COLD_RUST_STOP:-}'" ;;
+  esac
+fi
 
 ROOT=${PROFILE_ROOT:-$HOME/slicecache-measure/profile}
 W=$(phys_any "$ROOT/$MODE")
@@ -429,10 +449,11 @@ mode_cold_abseil() {
     cold "$EXPECT_ABSEIL_COLD" sccache-ref-cold "$EXPECT_ABSEIL_REF"
 }
 
-# One pair, no cache first: pair_verdict in mode cold-rust gives ORDER=ba, then stop.
+# One pair, no cache first: pair_verdict in mode cold-rust gives ORDER=ba, then stop. With
+# COLD_RUST_STOP=rest, the mode cold-rust-rest names up to 3 pairs (ba, ab, ba).
 mode_cold_rust() {
   export SAMPLE_AT=${SAMPLE_AT:-120} SAMPLE_SECS=${SAMPLE_SECS:-30}
-  pair_run cold-rust "$DOCS/$RUST_ROWS" "$W" "$W/rust" rust-matrix.sh \
+  pair_run "$RUST_VMODE" "$DOCS/$RUST_ROWS" "$W" "$W/rust" rust-matrix.sh \
     cold "$EXPECT_SLICEFS_COLD" nocache "$EXPECT_SLICEFS_NOCACHE"
 }
 

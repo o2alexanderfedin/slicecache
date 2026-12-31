@@ -333,6 +333,67 @@ check "pair_verdict cold-rust no rows: pair 1 ba" 0 "next: pair 1 ORDER=ba" pair
 check "pair_verdict cold-rust one pair: verdict not used" 0 "verdict: not used (RUST-02 uses the stage rule)" \
   pair_verdict "$V/p11.jsonl" cold-rust
 has "pair_verdict cold-rust one pair: next stop" "next: stop"
+
+# --- pair_verdict cold-rust-rest: the stop rule on G wall rest (plan 15-13) ---
+# rrow FILE PAIR_N ORDER SLICECACHE_WALL: one pair against a reference wall of 100, with jobs 4 and
+# key + cache_write = 20 + 20 in the slicecache row, so E = 10 s and G wall rest = wall - 110.
+rrow() {
+  row "$1" "$2" "$3" slicecache 120 "$4" true ', "jobs": 4, "profile": {"stages": {"all": {"key": {"sum_s": 20}, "cache_write": {"sum_s": 20}}}}'
+  row "$1" "$2" "$3" reference 100 100 true ', "jobs": 4'
+}
+check "pair_verdict cold-rust-rest no rows: pair 1 ba" 0 "next: pair 1 ORDER=ba" pair_verdict "$V/none.jsonl" cold-rust-rest
+has "pair_verdict cold-rust-rest no rows: no pair yet" "verdict: no pair yet"
+rrow "$V/r3.jsonl" 1 ba 113
+check "pair_verdict cold-rust-rest +3%: the pair line" 0 "pair 1 ORDER=ba: G cpu +20.0% (repeats), G wall +13.0% (repeats), G wall rest +3.0% (noise)" \
+  pair_verdict "$V/r3.jsonl" cold-rust-rest
+has "pair_verdict cold-rust-rest +3%: holds" "verdict: condition 3 holds"
+has "pair_verdict cold-rust-rest +3%: next stop" "next: stop"
+rrow "$V/rm8.jsonl" 1 ba 102
+check "pair_verdict cold-rust-rest -8%: no gap, holds" 0 "G wall rest -8.0% (no gap)" pair_verdict "$V/rm8.jsonl" cold-rust-rest
+has "pair_verdict cold-rust-rest -8%: verdict holds" "verdict: condition 3 holds"
+rrow "$V/r12.jsonl" 1 ba 122
+check "pair_verdict cold-rust-rest +12%: fails" 0 "verdict: condition 3 fails" pair_verdict "$V/r12.jsonl" cold-rust-rest
+has "pair_verdict cold-rust-rest +12%: next stop" "next: stop"
+rrow "$V/r7.jsonl" 1 ba 117
+check "pair_verdict cold-rust-rest +7%: cannot tell" 0 "verdict: cannot tell" pair_verdict "$V/r7.jsonl" cold-rust-rest
+has "pair_verdict cold-rust-rest +7%: next pair 2 ab" "next: pair 2 ORDER=ab"
+cp "$V/r7.jsonl" "$V/r72.jsonl"
+rrow "$V/r72.jsonl" 2 ab 112
+check "pair_verdict cold-rust-rest +7% and +2%: mean" 0 "combined (2 usable, mean): G wall rest +4.5% (noise)" \
+  pair_verdict "$V/r72.jsonl" cold-rust-rest
+has "pair_verdict cold-rust-rest mean in noise: holds" "verdict: condition 3 holds"
+has "pair_verdict cold-rust-rest mean in noise: next stop" "next: stop"
+cp "$V/r7.jsonl" "$V/r79.jsonl"
+rrow "$V/r79.jsonl" 2 ab 119
+check "pair_verdict cold-rust-rest +7% and +9%: cannot tell" 0 "verdict: cannot tell" pair_verdict "$V/r79.jsonl" cold-rust-rest
+has "pair_verdict cold-rust-rest +7% and +9%: next pair 3 ba" "next: pair 3 ORDER=ba"
+cp "$V/r7.jsonl" "$V/r782.jsonl"
+rrow "$V/r782.jsonl" 2 ab 118
+rrow "$V/r782.jsonl" 3 ba 112
+check "pair_verdict cold-rust-rest three pairs: median" 0 "combined (3 usable, median): G wall rest +7.0% (cannot tell)" \
+  pair_verdict "$V/r782.jsonl" cold-rust-rest
+has "pair_verdict cold-rust-rest three pairs: verdict cannot tell" "verdict: cannot tell"
+has "pair_verdict cold-rust-rest three pairs: next stop" "next: stop"
+row "$V/rns.jsonl" 1 ba slicecache 120 117 true ', "jobs": 4, "profile": {"stages": {"all": {"key": {"sum_s": 20}}}}'
+row "$V/rns.jsonl" 1 ba reference 100 100
+check "pair_verdict cold-rust-rest no cache_write sum: not usable" 0 "not usable: no stage sums" pair_verdict "$V/rns.jsonl" cold-rust-rest
+has "pair_verdict cold-rust-rest not usable pair counts: next pair 2 ab" "next: pair 2 ORDER=ab"
+row "$V/rnj.jsonl" 1 ba slicecache 120 117 true ', "jobs": 0, "profile": {"stages": {"all": {"key": {"sum_s": 20}, "cache_write": {"sum_s": 20}}}}'
+row "$V/rnj.jsonl" 1 ba reference 100 100
+check "pair_verdict cold-rust-rest jobs 0: not usable" 0 "not usable: no jobs" pair_verdict "$V/rnj.jsonl" cold-rust-rest
+# The real numbers of round 1 (slicefs-15b.jsonl) as if they were a cold-rust-rest pair.
+R15B="$HERE/../../docs/measurements/profile/slicefs-15b.jsonl"
+sed 's/"pair_mode": "cold-rust"/"pair_mode": "cold-rust-rest"/' "$R15B" >"$V/r15b.jsonl"
+check "pair_verdict cold-rust-rest on the rows of round 1: G wall rest +8.1%" 0 "G wall rest +8.1% (cannot tell)" \
+  pair_verdict "$V/r15b.jsonl" cold-rust-rest
+has "pair_verdict cold-rust-rest on the rows of round 1: next pair 2 ab" "next: pair 2 ORDER=ab"
+check "pair_verdict cold-rust-rest skips the rows of mode cold-rust" 0 "next: pair 1 ORDER=ba" pair_verdict "$R15B" cold-rust-rest
+# The old mode is not changed: the cold-rust verdict of slicefs-15b.jsonl is the text block in
+# profile.md under "RUST-02 after the jobserver fix".
+awk '/^### RUST-02 after the jobserver fix$/{f=1} f && /^```text$/{g=1; next} g && /^```$/{exit} g' \
+  "$HERE/../../docs/measurements/profile.md" >"$V/r15b-doc.txt"
+pair_verdict "$R15B" cold-rust >"$V/r15b-now.txt" 2>&1
+check "pair_verdict cold-rust on slicefs-15b.jsonl: the text of profile.md" 0 - cmp "$V/r15b-doc.txt" "$V/r15b-now.txt"
 check "pair_verdict other mode" 2 "usage" pair_verdict "$V/p11.jsonl" cold-other
 printf 'not json\n' >"$V/bad.jsonl"
 check "pair_verdict line not JSON" 1 "line 1" pair_verdict "$V/bad.jsonl" cold-abseil
@@ -386,6 +447,29 @@ mkdir -p "$PR/root12/cold-rust"
 check "profile.sh cold-rust COLD_RUST_ROWS with an old pair 1 marker: refuses" 1 "ran already" \
   env PROFILE_DRY_RUN=1 COLD_RUST_ROWS=slicefs-15b.jsonl PROFILE_ROOT="$PR/root12" PROFILE_DOCS="$PR/docs12" \
   "$BASH" "$HERE/profile.sh" cold-rust
+
+# --- profile.sh cold-rust: COLD_RUST_STOP=rest gives the rule cold-rust-rest (plan 15-13) ---
+check "profile.sh cold-rust COLD_RUST_STOP=rest dry run: pair 1 ba" 0 "pair 1 ORDER=ba" \
+  env PROFILE_DRY_RUN=1 COLD_RUST_STOP=rest COLD_RUST_ROWS=slicefs-15c.jsonl PROFILE_ROOT="$PR/root20" \
+  PROFILE_DOCS="$PR/docs20" "$BASH" "$HERE/profile.sh" cold-rust
+has "profile.sh cold-rust COLD_RUST_STOP=rest dry run: rows file" "slicefs-15c.jsonl"
+has "profile.sh cold-rust COLD_RUST_STOP=rest dry run: no pair yet" "verdict: no pair yet"
+hasnt "profile.sh cold-rust COLD_RUST_STOP=rest dry run: no work folder" "$PR/root20"
+mkdir -p "$PR/docs21"
+cp "$V/r7.jsonl" "$PR/docs21/slicefs-15c.jsonl"
+check "profile.sh cold-rust COLD_RUST_STOP=rest after a pair of +7%: pair 2 ab" 0 "pair 2 ORDER=ab" \
+  env PROFILE_DRY_RUN=1 COLD_RUST_STOP=rest COLD_RUST_ROWS=slicefs-15c.jsonl PROFILE_ROOT="$PR/root21" \
+  PROFILE_DOCS="$PR/docs21" "$BASH" "$HERE/profile.sh" cold-rust
+has "profile.sh cold-rust COLD_RUST_STOP=rest pair 2: run order" "cold then nocache"
+check "profile.sh cold-rust without COLD_RUST_STOP after the same pair: stop" 1 "the stop rule says stop" \
+  env -u COLD_RUST_STOP PROFILE_DRY_RUN=1 COLD_RUST_ROWS=slicefs-15c.jsonl PROFILE_ROOT="$PR/root21" \
+  PROFILE_DOCS="$PR/docs21" "$BASH" "$HERE/profile.sh" cold-rust
+for e in yes REST 1; do
+  check "profile.sh cold-rust refuses COLD_RUST_STOP='$e'" 1 "COLD_RUST_STOP must be empty or rest: '$e'" \
+    env PROFILE_DRY_RUN=1 COLD_RUST_STOP="$e" COLD_RUST_ROWS=slicefs-15c.jsonl PROFILE_ROOT="$PR/root22" \
+    PROFILE_DOCS="$PR/docs22" "$BASH" "$HERE/profile.sh" cold-rust
+done
+hasnt "profile.sh cold-rust bad COLD_RUST_STOP: no work folder" "$PR/root22"
 
 # --- profile_needs_stats, helper_facts, cputime_s (plan 15-03) ---
 # line NAME TEXT: one more case that the last output has the line TEXT (whole line).

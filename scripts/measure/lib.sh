@@ -551,17 +551,24 @@ PY
 }
 
 # pair_verdict ROWS MODE: the stop rule of Phase 15 (docs/measurements/profile.md, "Rules for
-# Phase 15"). MODE is cold-ccache, cold-abseil or cold-rust. ROWS holds the pair rows (fields
-# pair_n, pair_order, pair_arm, valid, cpu, wall, and in cold-ccache the optional helper.cpu_s of
-# the slicecache row); a missing or empty file means no pairs. Prints one line per pair, one
-# "combined" line, one "verdict:" line and, last, one "next:" line ("next: stop" or
+# Phase 15"). MODE is cold-ccache, cold-abseil, cold-rust or cold-rust-rest. ROWS holds the pair
+# rows (fields pair_n, pair_order, pair_arm, valid, cpu, wall, and in cold-ccache the optional
+# helper.cpu_s of the slicecache row); a missing or empty file means no pairs. Prints one line per
+# pair, one "combined" line, one "verdict:" line and, last, one "next:" line ("next: stop" or
 # "next: pair N ORDER=ab|ba"). Rows whose pair_mode is not MODE are skipped (rows with no
 # pair_mode are kept). Returns 2 on a bad MODE, and 1 on a line that is not JSON or on a pair
 # that has one arm two times.
+# cold-rust-rest (plan 15-13, "Gap closure round 2 of RUST-02" in profile.md) rates condition 3 of
+# RUST-02: per pair G wall rest = (slicecache wall - reference wall - E) / reference wall, with
+# E = (profile.stages.all.key.sum_s + profile.stages.all.cache_write.sum_s) / jobs of the
+# slicecache row (a pair with no such sum or no jobs is not usable). The usable pairs are combined
+# as in the other modes. At most +5% (noise or no gap): condition 3 holds; +10% or more: it fails;
+# both stop. Else the next pair: pair 1 ORDER=ba, pair 2 ORDER=ab, pair 3 ORDER=ba; after 3 pairs
+# "cannot tell" and stop.
 pair_verdict() {
   case "${2:-}" in
-    cold-ccache | cold-abseil | cold-rust) ;;
-    *) echo "usage: pair_verdict ROWS cold-ccache|cold-abseil|cold-rust" >&2; return 2 ;;
+    cold-ccache | cold-abseil | cold-rust | cold-rust-rest) ;;
+    *) echo "usage: pair_verdict ROWS cold-ccache|cold-abseil|cold-rust|cold-rust-rest" >&2; return 2 ;;
   esac
   python3 -I - "$1" "$2" <<'PY'
 import json, os, sys
@@ -610,7 +617,16 @@ def fmt(g):
             break
     return "%s%% (%s)" % (t, band(g))
 
-usable = []  # (cpu G, wall G) per usable pair, in pair order
+def stage_sum(r, name):
+    # profile.stages.all.NAME.sum_s of row r, or None.
+    v = r.get("profile")
+    for k in ("stages", "all", name, "sum_s"):
+        if not isinstance(v, dict):
+            return None
+        v = v.get(k)
+    return v if num(v) else None
+
+usable = []  # (cpu G, wall G, wall rest G) per usable pair, in pair order
 for n in sorted(pairs):
     group = pairs[n]
     arm = {}
@@ -622,7 +638,7 @@ for n in sorted(pairs):
         arm[a] = r
     s, ref = arm.get("slicecache"), arm.get("reference")
     order = next((r.get("pair_order") for r in group if r.get("pair_order")), "?")
-    gc = gw = None
+    gc = gw = gr = None
     why = ""
     if s is None or ref is None:
         why = "incomplete"
@@ -641,20 +657,30 @@ for n in sorted(pairs):
             why = "row not valid"
         elif gc is None or gw is None:
             why = "no cpu or wall"
+        elif mode == "cold-rust-rest":
+            ks, cs, j = stage_sum(s, "key"), stage_sum(s, "cache_write"), s.get("jobs")
+            if ks is None or cs is None:
+                why = "no stage sums"
+            elif not num(j) or j <= 0:
+                why = "no jobs"
+            else:
+                gr = (sw - rw - (ks + cs) / float(j)) * 100.0 / rw
     line = "pair %d ORDER=%s: G cpu %s, G wall %s" % (n, order, fmt(gc), fmt(gw))
+    if mode == "cold-rust-rest":
+        line += ", G wall rest %s" % fmt(gr)
     h = s.get("helper") if s is not None else None
     if mode == "cold-ccache" and isinstance(h, dict) and h.get("cpu_partial") is True:
         line += "; the helper CPU is partial (not in G cpu)"
     if why:
         line += "; not usable: " + why
     else:
-        usable.append((gc, gw))
+        usable.append((gc, gw, gr))
     print(line)
 
 k = len(usable)
 if k == 0:
     print("combined: no usable pair")
-    cc = cw = None
+    cc = cw = cr = None
 else:
     def comb(v):
         if len(v) == 1:
@@ -668,13 +694,34 @@ else:
     how = {1: "one", 2: "mean"}.get(k3, "median")
     cc = comb([u[0] for u in usable[:3]])
     cw = comb([u[1] for u in usable[:3]])
-    print("combined (%d usable, %s): G cpu %s, G wall %s" % (k3, how, fmt(cc), fmt(cw)))
+    if mode == "cold-rust-rest":
+        cr = comb([u[2] for u in usable[:3]])
+        print("combined (%d usable, %s): G wall rest %s" % (k3, how, fmt(cr)))
+    else:
+        print("combined (%d usable, %s): G cpu %s, G wall %s" % (k3, how, fmt(cc), fmt(cw)))
 
 counted = len(pairs)
 words = {"repeats": "the gap repeats", "noise": "the gap was noise", "no gap": "no gap"}
 if mode == "cold-rust":
     print("verdict: not used (RUST-02 uses the stage rule)")
     print("next: pair 1 ORDER=ba" if counted == 0 else "next: stop")
+    sys.exit(0)
+if mode == "cold-rust-rest":
+    # Condition 3 of RUST-02 by G wall rest; the orders are ba, ab, ba.
+    br = band(cr) if cr is not None else None
+    if br in ("noise", "no gap"):
+        print("verdict: condition 3 holds")
+        print("next: stop")
+    elif br == "repeats":
+        print("verdict: condition 3 fails")
+        print("next: stop")
+    elif counted >= 3:
+        print("verdict: cannot tell")
+        print("next: stop")
+    else:
+        print("verdict: cannot tell" if counted else "verdict: no pair yet")
+        nn = counted + 1
+        print("next: pair %d ORDER=%s" % (nn, "ab" if nn == 2 else "ba"))
     sys.exit(0)
 verdict = None
 if cc is not None:
