@@ -240,3 +240,40 @@ The fix loop for gap 2:
 - FOUND on origin: fa79bea, 90893d7, 4f13305, 7885ff2
 - FOUND: `$HOME/slicecache-measure/profile-16b/c-sqlite/verify-verdict.txt` (`verify: no fill`), `c-abseil/verify-verdict.txt` (`verify: pass`), `smoke-16/run-270101-154622/c/verify-verdict.txt` (`verify: pass`)
 - No process of profile-16b is left (ps, 08:57 local)
+
+## 16-04c: gap steps (c) and (d), round 3, with the `-dynamic` fix (profile-16c)
+
+**In progress: smoke-16, SQLite and abseil say `verify: pass`; clang2rust runs (cold step started 10:49 local).**
+
+### Setup
+
+- Build (gap step c): slicecache 0.7.0 from the branch head fc89176 (fork 4a62b365, `-dynamic` on the allow list). Quiet-hours check `measure_overrun 09:56 30`: 0. `R=$HOME/slicecache-measure/profile-16c` is new (mode 700), not in the worktree (`path_within`). Command: `RUSTC_WRAPPER= CARGO_BUILD_JOBS=4 CARGO_TARGET_DIR="$R/target-verify" nice -n 15 cargo build --release --locked -p slicecache -p slicecache-measure` (rustc 1.101.0), 09:56:30 to 10:04:00 local (7 min 29 s), exit 0.
+- Checks: `slicecache 0.7.0`, `sccache 0.21.0` (fork), `slicecache-measure 0.2.0`, `ccache-storage-slicecache` is there; `slicecache --help | grep -c 'direct_mode\] \[default: false\]'` prints 1; the stock reference prints exactly `sccache 0.21.0`.
+- `$R/bin-verify.env`: mode 600; SCCACHE_BIN, SLICECACHE_BIN and MEASURE_BIN in `$R/target-verify/release`; `SCCACHE_REF_BIN` is the same profile-15 stock binary; `BIN_COMMIT=fc8917657c1f54cc619fceeb19dff46b443e2ce8`. `git diff --quiet "$BIN_COMMIT" HEAD -- crates third_party Cargo.toml Cargo.lock`: exit 0 before each c-verify.
+- Settings: `PROFILE_ROOT=$HOME/slicecache-measure/profile-16c`; `PROFILE_DOCS=$PROFILE_ROOT/rows/profile` and `PROFILE_MATRIX_DOCS=$PROFILE_ROOT/rows/matrix` (staging outside the repo, as in 16-04b); `privacy_scan` on each staged file, then a copy to the `-16c` files in the docs. Direct mode on in the sandbox config; verify on for the two verify builds; 4 jobs at nice 15; ccache 4.14.3 on PATH; the rules heading is in profile.md (count 1). The load at the step starts was 42 to 219 (other work on the Mac); each build started at once.
+
+### smoke-16
+
+- Run folder `$PROFILE_ROOT/smoke-16/run-270101-180431`, 18:04:31Z to 18:07:33Z, **exit 0**; all 14 steps ran; all 14 rows are valid and have `bin_commit` fc89176.
+- Verdict of tiny: **`verify: pass`** (fill 2 entries, `{"path_define": 1}`; verify warm and folder 2 checks each, 0 mismatches). Warning lines: 0 with `the entry is removed. Likely reason:`, 0 with `so the check failed; the entry stays`. `git status --porcelain docs/measurements` was empty.
+
+### c-verify of SQLite and abseil
+
+| Project | Build | Compiles | Direct entries written | Direct entries not allowed | Checks | Mismatches | Failed checks | Failed removes | Hits | Coverage |
+|---------|-------|----------|------------------------|----------------------------|--------|------------|---------------|----------------|------|----------|
+| SQLite | fill | 102 (103 requests) | 94 | 0 | 0 | 0 | 0 | 0 | 0 | 94 of 94 (100%) |
+| SQLite | verify warm | 102 | 0 | 0 | 94 | 0 | 0 | 0 | 102 | |
+| SQLite | verify folder | 102 | 0 | 0 | 94 | 0 | 0 | 0 | 102 | |
+| abseil | fill | 439 | 175 | 264 (probe 262, flag 1, include_not_modelled 1) | 0 | 0 | 0 | 0 | 2 | 175 of 175 (100%) |
+| abseil | verify warm | 439 | 0 | 264 (the same) | 175 | 0 | 0 | 0 | 439 | |
+| abseil | verify folder | 439 | 0 | 264 (the same) | 175 | 0 | 0 | 0 | 439 | |
+
+- SQLite: 18:07:56Z to 18:10:46Z, exit 0, `verify: pass`. The 8 compiles with no entry are the 8 files with no include after preprocessing (the replay of the debug record found the same 8); no refusal of any rule.
+- abseil: 18:10:58Z to 18:46:05Z, exit 0, `verify: pass`. The same refusals as in 16-04b.
+- Warning lines: SQLite 94 + 94, abseil 175 + 175 `Direct mode verify:` lines, all "is right"; 0 with `the entry is removed. Likely reason:` and 0 with `so the check failed; the entry stays`. This agrees with the rows (0 mismatches, 0 failed).
+- `folder_objects`: SQLite 102 objects, abseil 439 objects, 0 differ.
+- Rows: docs/measurements/matrix/c-sqlite-16c.jsonl, cpp-abseil-16c.jsonl, docs/measurements/profile/verify-16c.jsonl (commits bc1b171, 5bc80da).
+
+### Resume (while clang2rust runs)
+
+If this session ends before clang2rust is done: call `PROJECT=clang2rust scripts/measure/profile.sh c-verify` again with the settings above (bin-verify.env of profile-16c, PROFILE_ROOT, PROFILE_DOCS and PROFILE_MATRIX_DOCS of the staging folder, ABSEIL_COMMIT). It goes on from the first step with no `.copied` marker. A step with `.started` and no `.built` is refused (FORCE=1 only with the owner's OK). The gate lets the cold step start up to 21:00 local and each verify step up to 23:20 local.
