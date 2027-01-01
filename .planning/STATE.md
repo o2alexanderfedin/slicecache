@@ -4,17 +4,17 @@ milestone: v1.2
 milestone_name: Speed
 current_phase: 16
 current_phase_name: Direct Mode by Default and Speed Matrix
-status: planning
-stopped_at: Completed 16-01-PLAN.md
-last_updated: "2026-12-31T22:32:30.229Z"
+status: executing
+stopped_at: Completed 16-03-PLAN.md
+last_updated: "2027-01-01T09:52:15.334Z"
 last_activity: 2026-12-31
 last_activity_desc: Phase 15 complete, transitioned to Phase 16
-state_head: fbbc03290447688ea0d595ad38955b9ed2a1176f
+state_head: 61ea03d9f72df191073eeb3f4d3ad548de017e7c
 progress:
   total_phases: 7
   completed_phases: 5
   total_plans: 56
-  completed_plans: 49
+  completed_plans: 50
   percent: 71
 ---
 
@@ -30,8 +30,8 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 16 of 17 (Direct Mode by Default and Speed Matrix)
-Plan: 2 of 9
-Status: In progress
+Plan: 3 of 9
+Status: Ready to execute
 Last activity: 2026-12-31 — 16-01 and 16-02 complete (16-01: knobs, default-warm, step lists c-verify, c-rows, rust-rows)
 
 Progress: [███████░░░] 71%
@@ -117,6 +117,7 @@ Progress: [███████░░░] 71%
 | Phase 15 P12 | 10min | 2 tasks | 1 files |
 | Phase 15 P14 | 57 min | 3 tasks | 6 files |
 | Phase 16 P01 | 20 min | 2 tasks | 4 files |
+| Phase 16 P03 | 32 min | 3 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -231,6 +232,9 @@ From v1.0:
 - [Phase 15]: 15-14: RUST-02 met with 2 SliceFS pairs: J 3.05 and 3.06 (limit 4.2), no rated stage shows a cause, combined G wall rest +3.5% (limit +5%); the one-job rule of 15-07 with the fd passing of 15-11 is the shipped design
 - [Phase 16]: 16-01: c-rows direct-hit check stops before the stock steps; the next call goes on with them (as after a row that is not valid)
 - [Phase 16]: 16-01: step_run writes .built only after exit 0 with rows; an inner gate refusal with no row removes .started
+- [Phase 16]: pair_verdict warm-abseil checks the fill before any pair, also with no pair, so pair_run stops before the gate
+- [Phase 16]: verify_verdict gives no verify row when the verify-folder row is missing (pass needs both rows)
+- [Phase 16]: smoke-16 refuses a dry run; its socket check uses +26 (rust/sccache-default.sock)
 
 ### Pending Todos
 
@@ -265,8 +269,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-31T22:32:29.588Z
-Stopped at: Completed 16-01-PLAN.md
+Last session: 2027-01-01T09:52:14.260Z
+Stopped at: Completed 16-03-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed

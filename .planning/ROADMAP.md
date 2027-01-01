@@ -198,12 +198,12 @@ Plans:
   3. The speed matrix has direct-mode and lazy-put rows for abseil, SQLite, clang2rust and SliceFS, with CPU and wall time, against stock ccache and sccache at default settings
   4. Each new row passes the row rules of Phase 11, and no arm uses a ccache sloppiness option or any other setting that is not the default
 
-**Plans**: 2/9 plans executed
+**Plans**: 3/9 plans executed
 
 Plans:
 - [x] 16-01-PLAN.md — Harness knobs DIRECT, VERIFY and STORE_LIMIT in the sandbox config, step default-warm, resumable step list and the modes c-verify, c-rows and rust-rows, tests (tracer; wave 1)
 - [x] 16-02-PLAN.md — Untimed release build before the switch (the verify binary), bin-verify.env in profile-16 (wave 1)
-- [ ] 16-03-PLAN.md — DIR-08 pair mode warm-abseil and its stop rule, verify_verdict, smoke-16, Phase 16 rules in profile.md before any timed build (tracer; wave 2)
+- [x] 16-03-PLAN.md — DIR-08 pair mode warm-abseil and its stop rule, verify_verdict, smoke-16, Phase 16 rules in profile.md before any timed build (tracer; wave 2)
 - [ ] 16-04-PLAN.md — Verify sessions: smoke, then fill, verify warm and verify folder on SQLite, abseil and clang2rust (C2R_TESTS=OFF); the fills are the matrix cold rows; a mismatch becomes a gap (wave 3)
 - [ ] 16-05-PLAN.md — Default switch: direct mode on by default, CppSandbox pin plus a test of the real default, docs/setup.md, release build of the switch commit (tracer; wave 4)
 - [ ] 16-06-PLAN.md — docs/cpp.md for the new default and the release notes text: all machines of a group change at the same time (wave 4)
@@ -238,5 +238,5 @@ Phases execute in numeric order: 11 → 12 → 13 → 14 → 15 → 16 → 17. P
 | 13. Local Direct Mode | v1.2 | 11/11 | Complete    | 2026-12-29 |
 | 14. Peer Fetch Path | v1.2 | 8/8 | Complete    | 2026-12-30 |
 | 15. Rust and Cold Build | v1.2 | 14/14 | Complete    | 2026-12-31 |
-| 16. Direct Mode by Default and Speed Matrix | v1.2 | 2/9 | In Progress | - |
+| 16. Direct Mode by Default and Speed Matrix | v1.2 | 3/9 | In Progress | - |
 | 17. Peer-Shared Manifests | v1.2 | 0/TBD | Not started | - |

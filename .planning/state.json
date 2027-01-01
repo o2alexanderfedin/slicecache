@@ -31,7 +31,7 @@
     {
       "number": "16",
       "name": "Direct Mode by Default and Speed Matrix",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "17",
@@ -41,8 +41,8 @@
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step (plan phase 16)",
-    "reason": "Phase 6 of 7 — needs a plan"
+    "label": "Advance to the next step",
+    "reason": "Phase 6 of 7 · 71% · executing"
   },
-  "updated_at": "2026-12-31T20:25:15.635Z"
+  "updated_at": "2027-01-01T09:52:04.820Z"
 }
