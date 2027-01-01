@@ -97,3 +97,16 @@ None.
 - FOUND: `$R/target-verify/release/{slicecache,sccache,ccache-storage-slicecache,slicecache-measure}`
 - FOUND: `$R/bin-verify.env` (mode 600, 5 lines, BIN_COMMIT has 40 hex digits and equals HEAD of the worktree)
 - FOUND: `$HOME/slicecache-measure/profile-15/stock/sccache-0.21.0/target/release/sccache` (`sccache 0.21.0`, rustc 1.101.0)
+
+## 16-02b: the build for the gap loop (profile-16b)
+
+Gap step (c) of plan 16-04: a new release build of the branch head after the fix of the `-dI` line digest (fork 1ebc07e7, slicecache ae5f331 and the test 8c477ac). The steps are the same as in Task 1 above, with `R=$HOME/slicecache-measure/profile-16b`.
+
+| Build | Start (local) | Time | Command | Result |
+|-------|---------------|------|---------|--------|
+| Release slicecache 0.7.0 | 2027-01-01 07:33:21 | 10 min 53 s (load average about 300) | `RUSTC_WRAPPER= CARGO_BUILD_JOBS=4 CARGO_TARGET_DIR="$R/target-verify" nice -n 15 cargo build --release --locked -p slicecache -p slicecache-measure` (rustc 1.101.0 4fe83d837) | exit 0 |
+
+- R is new (mode 700) and `path_within` confirms that it is not in the worktree. `measure_overrun 07:33 30` returned 0 (in `bash -c`).
+- `git status --porcelain` was empty; the submodule `third_party/sccache` is at 1ebc07e7 with no `+`.
+- Checks: `slicecache 0.7.0`, `sccache 0.21.0` (fork), `slicecache-measure 0.2.0`, `ccache-storage-slicecache` runs; `slicecache --help | grep -c 'direct_mode\] \[default: false\]'` prints 1; the stock reference prints exactly `sccache 0.21.0`.
+- `bin-verify.env` in R: mode 600, the same five names; the paths point into `$R/target-verify/release`; `SCCACHE_REF_BIN` is the same profile-15 stock binary; `BIN_COMMIT=8c477acc0a84fb1200e196ebd61abb9d6a1ccfb1`. `git diff --quiet "$BIN_COMMIT" HEAD -- crates third_party Cargo.toml Cargo.lock`: exit 0.
