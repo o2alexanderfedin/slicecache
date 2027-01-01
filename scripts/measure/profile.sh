@@ -117,6 +117,9 @@
 #                EXPECT_ABSEIL_FOLDER; EXPECT_C2R_COLD, EXPECT_C2R_WARM and EXPECT_C2R_FOLDER. The
 #                clang2rust rows stay in WORK/private/step-NAME.jsonl and reach a docs file only
 #                after privacy_scan (WORK/private/shas.txt; an empty no-hits.txt when it is missing).
+#                After the three steps (plan 16-03): verify_verdict (lib.sh) on the two rows files,
+#                printed and written to WORK/verify-verdict.txt. A verdict other than "pass" does not
+#                make the exit status 1 (the report reads it); the default switch waits.
 #   c-rows       MEAS-05 (D5, D7): after c-verify of the same PROJECT and PROFILE_ROOT (it needs
 #                the three .copied markers of c-verify), in the same work folder. Needs
 #                SCCACHE_REF_BIN (stock sccache 0.21.0), `ccache --version` with the first line
@@ -142,6 +145,17 @@
 #                EXPECT_SLICEFS_REF), warm (slicecache, EXPECT_SLICEFS_WARM), default-warm
 #                (EXPECT_SLICEFS_WARM). SLICEFS_TAG is the default of rust-matrix.sh. Rows to
 #                PROFILE_MATRIX_DOCS/rust-slicefs-16.jsonl.
+#   smoke-16     (plan 16-03) a test of the Phase 16 paths on tiny projects, not a measurement. Needs
+#                SCCACHE_REF_BIN (stock sccache 0.21.0) and ccache 4.14.3 on PATH. Each call makes a
+#                new run folder WORK/run-<UTC time> and, with PROJECT=tiny and EXPECT_SMOKE minutes per
+#                step, runs in <run>/c: the c-verify steps (rows to <run>/c/matrix.jsonl and
+#                <run>/c/verify.jsonl) with the verify verdict, the c-rows steps of the sqlite list
+#                with DIRECT=true for the slicecache warm (the binary of the smoke is the one before
+#                the switch), one warm-abseil pair (DIRECT=true; rows to <run>/c/pair.jsonl); then
+#                the rust-rows steps in <run>/rust on the two-crate workspace of tiny-smoke
+#                (<run>/ws, tag smoke-1; rows to <run>/rust/matrix.jsonl). No row goes to the docs.
+#                A dry run is refused. The sub folder names are short because the sockets of the
+#                arms are in them (the limit of a socket path is 103 bytes).
 # PROFILE_DOCS (default docs/measurements/profile) is the folder of the rows files.
 # PROFILE_MATRIX_DOCS (default docs/measurements/matrix) is the folder of the matrix rows files.
 # PROFILE_DRY_RUN=1 (pair modes, edit-rust and the step lists): print the pair (or the steps) that would run,
@@ -170,8 +184,8 @@ unset GATE_TEST # the test hooks of measure_gate are for test-lib.sh only
 
 MODE=${1:-}
 case "$MODE" in
-  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust | edit-rust | pair-smoke | c-verify | c-rows | rust-rows | warm-abseil) ;;
-  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust|edit-rust|pair-smoke|c-verify|c-rows|rust-rows|warm-abseil" ;;
+  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust | edit-rust | pair-smoke | c-verify | c-rows | rust-rows | warm-abseil | smoke-16) ;;
+  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust|edit-rust|pair-smoke|c-verify|c-rows|rust-rows|warm-abseil|smoke-16" ;;
 esac
 # The knobs of the arm scripts (plan 16-01): only the step lists of Phase 16 set them, per step.
 unset DIRECT VERIFY STORE_LIMIT
@@ -796,6 +810,13 @@ flow_c_verify() {
   DIRECT=true PROFILE=0 step_run "$s" "$wd" cmake-front.sh cold "$mc" cold "$mrows"
   DIRECT=true VERIFY=true PROFILE=1 step_run "$s" "$wd" cmake-front.sh verify-warm "$mw" warm "$vrows"
   DIRECT=true VERIFY=true PROFILE=0 step_run "$s" "$wd" cmake-front.sh verify-folder "$mf" folder "$vrows"
+  [ "$DRY" != 1 ] || return 0
+  # The verify rule of D9 (plan 16-03). Each verdict returns 0; the report reads the verdict.
+  verify_verdict "$mrows" "$vrows" "$PROJECT" >"$s/verify-verdict.txt" || stop "verify_verdict failed on $mrows and $vrows"
+  cat "$s/verify-verdict.txt"
+  if [ "$(tail -n 1 "$s/verify-verdict.txt")" != "verify: pass" ]; then
+    echo "the verify verdict of $PROJECT is not pass: the default switch waits (profile.md, \"Rules for Phase 16\")"
+  fi
 }
 
 mode_c_verify() {
@@ -880,8 +901,16 @@ flow_c_rows() {
   step_run "$s" "$wd" cmake-front.sh ccache-ref-warm "$mw" ccache-ref-warm "$mrows"
 }
 
+# The check of stock ccache 4.14.3 on PATH (c-rows and smoke-16).
+need_stock_ccache() {
+  local v
+  command -v ccache >/dev/null 2>&1 || die "$MODE needs ccache 4.14.3 on PATH (the stock ccache arm)"
+  v=$(ccache --version 2>/dev/null | sed -n 1p)
+  [ "$v" = "ccache version 4.14.3" ] || die "the ccache of PATH prints '$v', not 'ccache version 4.14.3'"
+}
+
 mode_c_rows() {
-  local f v
+  local f
   for f in step-cold.copied step-verify-warm.copied step-verify-folder.copied; do
     [ -e "$W/$f" ] || die "c-rows runs after c-verify of $PROJECT: $W/$f is missing"
   done
@@ -890,9 +919,7 @@ mode_c_rows() {
     [ -n "${ABSEIL_COMMIT:-}" ] || die "$MODE of abseil needs ABSEIL_COMMIT (the abseil pin)"
     export ABSEIL_COMMIT
   fi
-  command -v ccache >/dev/null 2>&1 || die "$MODE needs ccache 4.14.3 on PATH (the stock ccache arm)"
-  v=$(ccache --version 2>/dev/null | sed -n 1p)
-  [ "$v" = "ccache version 4.14.3" ] || die "the ccache of PATH prints '$v', not 'ccache version 4.14.3'"
+  need_stock_ccache
   flow_c_rows "$W" "$W" "$MDOCS/$(c_rows_file)" ""
 }
 
@@ -942,6 +969,32 @@ if ref.get("arm") != "plain sccache (default)":
     warm "$EXPECT_ABSEIL_WARM" sccache-ref-warm "$EXPECT_ABSEIL_WARM"
 }
 
+# The Phase 16 paths once on tiny projects (plan 16-03, see the header). A failed step stops the
+# mode (no retry).
+mode_smoke_16() {
+  local run c
+  need_stock_sccache
+  need_stock_ccache
+  run=$W/run-$(date -u +%y%m%d-%H%M%S)
+  [ ! -e "$run" ] || die "the run folder $run exists already"
+  # The longest socket path: rust/sccache-default.sock of the stock arm of rust-matrix.sh (26
+  # characters after the run folder; limit 103 bytes).
+  [ $((${#run} + 26)) -le 103 ] || die "the run folder $run is too long for the socket paths"
+  mkdir -p "$run"
+  echo "smoke-16 run folder: $run"
+  c=$run/c
+  export PROJECT=tiny SAMPLE_SECS=0
+  flow_c_verify "$c" "$c" "$c/matrix.jsonl" "$c/verify.jsonl"
+  flow_c_rows "$c" "$c" "$c/matrix.jsonl" true
+  # flow_c_rows exported REF_DEFAULT=1, WARM_RUNS=1, STORE_LIMIT=default and PROFILE=0.
+  DIRECT=true PAIR_FILL_ROWS=$c/matrix.jsonl pair_run warm-abseil "$c/pair.jsonl" "$c" "$c" cmake-front.sh \
+    warm "$EXPECT_SMOKE" sccache-ref-warm "$EXPECT_SMOKE"
+  smoke_workspace "$run/ws"
+  export SLICEFS_URL=$run/ws SLICEFS_TAG=smoke-1
+  flow_rust_rows "$run/rust" "$run/rust" "$run/rust/matrix.jsonl" true
+  echo "smoke-16 rows: $c/matrix.jsonl, $c/verify.jsonl, $c/pair.jsonl and $run/rust/matrix.jsonl (not copied to docs)"
+}
+
 case "$MODE" in
   tiny-smoke) mode_tiny_smoke ;;
   abseil-pair) mode_abseil_pair ;;
@@ -956,5 +1009,6 @@ case "$MODE" in
   c-rows) mode_c_rows ;;
   rust-rows) mode_rust_rows ;;
   warm-abseil) mode_warm_abseil ;;
+  smoke-16) mode_smoke_16 ;;
 esac
 echo "profile.sh $MODE: done ($(now_iso)); steps:$DONE"

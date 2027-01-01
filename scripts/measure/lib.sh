@@ -882,6 +882,99 @@ else:
 PY
 }
 
+# verify_verdict FILLROWS VERIFYROWS PROJECT: the verify rule of D9 (plan 16-03, DIR-02, profile.md
+# "Rules for Phase 16"). The fill row is the last row of FILLROWS with driver_step cold and project
+# PROJECT; the verify rows are the last rows of VERIFYROWS with driver_step verify-warm and
+# verify-folder, project PROJECT and verify_direct true. A missing or empty file has no rows; a
+# missing number counts as 0. Prints, in this order: "fill: ...", "verify-warm: ...",
+# "verify-folder: ..." (or "...: no row"), "coverage: C of P direct entries checked (xx.x%)", an
+# "explain: ..." line when verify_failed or direct_remove_failed of the verify rows is above 0, and
+# last "verify: V". V, in this order: "no fill" (no fill row, or direct_puts 0), "no verify row" (no
+# verify-warm row), "mismatch" (verify_mismatches above 0 in a verify row), "no verify row" (no
+# verify-folder row), "not covered" (verify_checks of the warm row below 90% of direct_puts of the
+# fill), else "pass". Returns 0 for each verdict, 2 on a bad call, and 1 on a line that is not JSON.
+verify_verdict() {
+  [ "$#" = 3 ] || { echo "usage: verify_verdict FILLROWS VERIFYROWS PROJECT" >&2; return 2; }
+  python3 -I - "$1" "$2" "$3" <<'PY'
+import json, os, sys
+fillpath, verpath, project = sys.argv[1:4]
+
+def rows(path):
+    out = []
+    if os.path.exists(path):
+        for i, line in enumerate(open(path), 1):
+            if not line.strip():
+                continue
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                print("verify_verdict: line %d of %s is not JSON" % (i, path), file=sys.stderr)
+                sys.exit(1)
+    return out
+
+def num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+def cnt(r, k):
+    st = r.get("slicecache") if isinstance(r, dict) else None
+    v = st.get(k) if isinstance(st, dict) else None
+    return v if num(v) else 0
+
+fill = None
+for r in rows(fillpath):
+    if r.get("driver_step") == "cold" and r.get("project") == project:
+        fill = r
+ver = {}
+for r in rows(verpath):
+    d = r.get("driver_step")
+    if d in ("verify-warm", "verify-folder") and r.get("project") == project and r.get("verify_direct") is True:
+        ver[d] = r
+
+if fill is None:
+    print("fill: no row")
+else:
+    st = fill.get("slicecache")
+    na = st.get("direct_not_allowed") if isinstance(st, dict) else None
+    print("fill: direct_puts %d, direct_dropped %d, direct_not_allowed %s" % (
+        cnt(fill, "direct_puts"), cnt(fill, "direct_dropped"),
+        json.dumps(na if isinstance(na, dict) else {}, sort_keys=True)))
+for d in ("verify-warm", "verify-folder"):
+    r = ver.get(d)
+    if r is None:
+        print("%s: no row" % d)
+    else:
+        print("%s: checks %d, mismatches %d, failed %d, remove failed %d, direct hits %d, "
+              "direct misses no entry %d, changed %d, fault %d" % (
+                  d, cnt(r, "verify_checks"), cnt(r, "verify_mismatches"), cnt(r, "verify_failed"),
+                  cnt(r, "direct_remove_failed"), cnt(r, "direct_hits"), cnt(r, "direct_misses_no_entry"),
+                  cnt(r, "direct_misses_changed"), cnt(r, "direct_misses_fault")))
+puts = cnt(fill, "direct_puts") if fill is not None else 0
+warm = ver.get("verify-warm")
+checks = cnt(warm, "verify_checks") if warm is not None else 0
+if puts > 0:
+    print("coverage: %d of %d direct entries checked (%.1f%%)" % (checks, puts, checks * 100.0 / puts))
+else:
+    print("coverage: n/a (the fill has no direct entry)")
+failed = sum(cnt(r, "verify_failed") for r in ver.values())
+removef = sum(cnt(r, "direct_remove_failed") for r in ver.values())
+if failed or removef:
+    print("explain: verify_failed %d, direct_remove_failed %d (read the warning lines in the server log)" % (failed, removef))
+if puts <= 0:
+    v = "no fill"
+elif warm is None:
+    v = "no verify row"
+elif any(cnt(r, "verify_mismatches") > 0 for r in ver.values()):
+    v = "mismatch"
+elif "verify-folder" not in ver:
+    v = "no verify row"
+elif checks * 10 < puts * 9:
+    v = "not covered"
+else:
+    v = "pass"
+print("verify: " + v)
+PY
+}
+
 # profile_needs_stats KIND: 0 when the profile of a row of KIND gets --stats (the record check):
 # the arms with a slicecache server, cache (sccache) and ccache-helper (ccache through the helper).
 profile_needs_stats() {
