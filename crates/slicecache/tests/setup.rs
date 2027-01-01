@@ -99,6 +99,10 @@ impl Machine {
             // The default mode of durability is lazy. These tests count puts, so they use
             // immediate; a test that wants lazy puts sets lazy itself, after this.
             .env("SLICECACHE_DURABILITY", "immediate")
+            // Direct mode is on by default. The CMake tests count the hits and misses of C/C++
+            // compiles with direct mode off. The value reaches each start of the server: the
+            // `--start-server` of a test and a compile in `sh`.
+            .env("SLICECACHE_DIRECT_MODE", "false")
             .env(
                 "RUSTUP_HOME",
                 std::env::var_os("RUSTUP_HOME").map_or_else(rustup, PathBuf::from),

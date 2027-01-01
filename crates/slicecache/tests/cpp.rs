@@ -690,9 +690,12 @@ fn make_finds_no_work_after_a_hit_from_another_clone() {
     }
 }
 
+/// `SCCACHE_DIRECT=true` in the build does not turn on direct mode when slicecache has it off
+/// (`SLICECACHE_DIRECT_MODE=false`, set here, because direct mode is on by default).
 #[test]
 fn direct_mode_stays_off() {
-    let cache = CppSandbox::new();
+    let mut cache = CppSandbox::new();
+    cache.env("SLICECACHE_DIRECT_MODE", "false");
     let direct = [("SCCACHE_DIRECT", "true")];
     let two = make_flow(&cache, 0, &direct);
     make_has_no_work(&cache, &two);

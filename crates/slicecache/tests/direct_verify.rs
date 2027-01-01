@@ -157,11 +157,13 @@ fn verify_mode_catches_a_wrong_entry() {
     assert_eq!(text_count(&cache, "direct verify mismatches"), Some(1));
 }
 
-/// Plan check W3: verify mode without direct mode does nothing: no direct entry, no direct
-/// hit and no check.
+/// Plan check W3: verify mode with direct mode off (`SLICECACHE_DIRECT_MODE=false`, set here,
+/// because direct mode is on by default) does nothing: no direct entry, no direct hit and no
+/// check.
 #[test]
 fn verify_without_direct_mode_does_nothing() {
     let mut cache = CppSandbox::new();
+    cache.env("SLICECACHE_DIRECT_MODE", "false");
     cache.env("SLICECACHE_VERIFY_DIRECT", "true");
     let root = tree(&cache);
     cache.cc(&root, "cc", &ARGS);

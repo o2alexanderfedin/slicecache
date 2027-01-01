@@ -81,9 +81,13 @@ fn direct_mode_is_on_by_default() {
     );
 }
 
+/// `SLICECACHE_DIRECT_MODE=false` turns off direct mode, which is on by default: no direct
+/// entry is written and a hit runs the preprocessor. The test sets the value itself, so it does
+/// not depend on the pin of `CppSandbox::command`.
 #[test]
-fn without_the_switch_no_direct_entry_is_written() {
-    let cache = CppSandbox::new();
+fn with_direct_mode_off_no_direct_entry_is_written() {
+    let mut cache = CppSandbox::new();
+    cache.env("SLICECACHE_DIRECT_MODE", "false");
     let (root, compiler, log) = setup(&cache);
     cache.cc(&root, &compiler, &ARGS);
     cache.wait_for("puts", 1);
