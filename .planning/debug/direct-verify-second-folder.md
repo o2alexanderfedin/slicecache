@@ -25,7 +25,7 @@ reasoning_checkpoint:
 hypothesis: confirmed and fixed (see reasoning_checkpoint and Resolution)
 test: done: fork unit tests, 12 C/C++ test files, clippy and fmt of the fork and of slicecache
 expecting: smoke-16 with a new release binary prints `verify: pass`
-next_action: plan 16-04 gap steps (c) and (d): release build in $HOME/slicecache-measure/profile-16b, smoke-16, then c-verify of SQLite, abseil and clang2rust; in those runs compare direct_not_allowed.basedir_in_text with the profile-16 rows (a rise means a real include shape that enters_file misses); archive this record and add the knowledge-base entry after they pass
+next_action: gap 1 passed on tiny and abseil in profile-16b (16-04b); SQLite has no fill (gap 2, `-dynamic` not on the allow list) and clang2rust did not run. After the gap 2 fix: release build in $HOME/slicecache-measure/profile-16c, smoke-16, c-verify of SQLite, abseil and clang2rust; compare basedir_in_text again; archive this record and add the knowledge-base entry after all pass
 bug_class: Bohrbug (deterministic: depends only on the path of the folder)
 
 ## Symptoms

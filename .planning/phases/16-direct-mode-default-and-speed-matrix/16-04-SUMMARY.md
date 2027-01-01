@@ -8,8 +8,9 @@ requires:
   - "16-02: the verify binary (bin-verify.env, BIN_COMMIT 56cc49a)"
   - "16-03: smoke-16, c-verify with verify_verdict, the Phase 16 rules (61ea03d)"
 provides:
-  - "one smoke-16 run with the verify binary: every Phase 16 path ran on tiny projects; the verify verdict of tiny is `verify: mismatch`"
-  - "the gap item for /gsd-plan-phase 16 --gaps (below)"
+  - "first run (BIN 56cc49a): smoke-16 on tiny gave `verify: mismatch` in the second folder (gap 1)"
+  - "16-04b (BIN 8c477ac, profile-16b): gap 1 closed (tiny and abseil `verify: pass`); SQLite `verify: no fill` (gap 2, `-dynamic`); clang2rust not run"
+  - "the gap items for /gsd-plan-phase 16 --gaps (the 16-04b section is the current one)"
 affects: [16-05, 16-06, 16-07, 16-08, 16-09]
 tech-stack:
   added: []
@@ -35,7 +36,7 @@ plan_head_after: 28fbfb71bb3abd8bfef5abd00906314b0db8653c
 
 # Phase 16 Plan 04: verify sessions (halted at the smoke) Summary
 
-**The smoke-16 run found a verify mismatch on the tiny project in the second folder: 2 of 2 checked direct entries are "mismatch" in the folder build, 0 of 2 in the same folder. The harness worked: all 14 steps ran and all rows are valid. The plan stopped at the tracer gate of Task 1. No timed build of SQLite, abseil or clang2rust ran. The three verify verdicts are "not run". Plan 16-05 (the default switch) must not start.**
+**First run, superseded by the 16-04b section at the end of this file.** **The smoke-16 run found a verify mismatch on the tiny project in the second folder: 2 of 2 checked direct entries are "mismatch" in the folder build, 0 of 2 in the same folder. The harness worked: all 14 steps ran and all rows are valid. The plan stopped at the tracer gate of Task 1. No timed build of SQLite, abseil or clang2rust ran. The three verify verdicts are "not run". Plan 16-05 (the default switch) must not start.**
 
 ## Task 1: smoke-16
 
@@ -84,6 +85,8 @@ verify: mismatch
 
 ## Gaps for /gsd-plan-phase 16 --gaps
 
+First run; superseded by "Gaps for /gsd-plan-phase 16 --gaps (after 16-04b)" below (gap 1 is closed).
+
 | # | Class | Projects | Count | Evidence |
 |---|-------|----------|-------|----------|
 | 1 | Second folder: the preprocessor key of a compile is not the same in the second folder, but the direct key is the same and the object is equal ("no input difference found") | tiny (smoke-16) | 2 of 2 checked entries in the folder build; 0 of 2 in the same folder | verify-verdict.txt above; folder_objects 1 of 4 differs (only the path-define compile) |
@@ -104,6 +107,8 @@ The fix loop (the plan's loop, with the smoke first):
 4. **The broken-windows ledger was not written.** `windows append --kind unrun-verify` refused: the table in `.planning/WINDOWS.md` does not agree with its JSON block. This run did not edit WINDOWS.md (out of scope).
 
 ## Resume
+
+First run; superseded by the Resume part of the 16-04b section below.
 
 1. `/gsd-plan-phase 16 --gaps` with the gap item above.
 2. After the fix and the new binary: smoke-16, then `PROJECT=sqlite`, `PROJECT=abseil` and `PROJECT=clang2rust scripts/measure/profile.sh c-verify` (PROFILE_ROOT of the new binary), then the result section `## Results: verify runs (DIR-02)`.
@@ -133,7 +138,7 @@ The fix loop (the plan's loop, with the smoke first):
 - Binary: slicecache 0.7.0, `BIN_COMMIT` 8c477ac (fork 1ebc07e7), in `$HOME/slicecache-measure/profile-16b/target-verify/release` (16-02b section of 16-02-SUMMARY.md). `git diff --quiet "$BIN_COMMIT" HEAD -- crates third_party Cargo.toml Cargo.lock`: exit 0.
 - Settings: `PROFILE_ROOT=$HOME/slicecache-measure/profile-16b`; direct mode on in the sandbox config; verify on for the two verify builds; 4 jobs at nice 15; ccache 4.14.3 on PATH; the rules commit 61ea03d is on origin.
 - `profile.sh` writes to file names with `-16` and has no setting for the name. So `PROFILE_DOCS` and `PROFILE_MATRIX_DOCS` point to a staging folder outside the repo (`$PROFILE_ROOT/rows/profile` and `$PROFILE_ROOT/rows/matrix`). After each project, `privacy_scan` (an empty SHA list) checked the staged files, and then they were copied to the `-16b` files in the docs. No harness code changed.
-- Load average: 255 to 353 during all runs (other work on the Mac). Each build started at once, as the rules say.
+- Load: the mean load of the rows is 259 to 353 (other work on the Mac; the gate printed 109 to 334 at the step starts). Each build started at once, as the rules say.
 - Each step ran from 07:46 to 08:47 local time (2027-01-01), so no step ran from 00:00 to 06:00.
 
 ### smoke-16 (the tracer)
@@ -157,9 +162,9 @@ verify: pass
 
 | Project | Build | Compiles | Direct entries written | Direct entries not allowed | Checks | Mismatches | Failed checks | Failed removes | Hits | Coverage |
 |---------|-------|----------|------------------------|----------------------------|--------|------------|---------------|----------------|------|----------|
-| SQLite | fill | 102 | 0 | 102 (flag 102) | 0 | 0 | 0 | 0 | 0 | n/a |
-| SQLite | verify warm | 102 | 0 | 102 (flag 102) | 0 | 0 | 0 | 0 | 102 | |
-| SQLite | verify folder | 102 | 0 | 102 (flag 102) | 0 | 0 | 0 | 0 | 102 | |
+| SQLite | fill | 102 (103 requests) | 0 | 102 (flag 102) | 0 | 0 | 0 | 0 | 0 | n/a |
+| SQLite | verify warm | 102 (103 requests) | 0 | 102 (flag 102) | 0 | 0 | 0 | 0 | 102 | |
+| SQLite | verify folder | 102 (103 requests) | 0 | 102 (flag 102) | 0 | 0 | 0 | 0 | 102 | |
 | abseil | fill | 439 | 175 | 264 (probe 262, flag 1, include_not_modelled 1) | 0 | 0 | 0 | 0 | 2 | 175 of 175 (100%) |
 | abseil | verify warm | 439 | 0 | 264 (the same) | 175 | 0 | 0 | 0 | 439 | |
 | abseil | verify folder | 439 | 0 | 264 (the same) | 175 | 0 | 0 | 0 | 439 | |
@@ -208,7 +213,7 @@ No rise on tiny. On abseil, 175 compiles wrote a direct entry and none was refus
 | 1 | Second folder: the result key held the folder (the `-dI` line digest) | tiny | 2 of 2 | **closed**: tiny 0 of 2 and abseil 0 of 175 mismatches in the folder build; folder hits 3 of 4 and 439 of 439 |
 | 2 | A flag that is not on the direct-mode allow list refuses every compile: `-dynamic` (the SQLite makefile on macOS puts it in each compile) | SQLite | 102 of 102 compiles; 0 direct entries; `verify: no fill` | open |
 
-Lead for gap 2 (not a result): the research of Phase 13 (13-RESEARCH E6b) counted the SQLite flags as only `-D`, `-I` and `-c`, from another build of SQLite (a compile_commands.json file), so the allow list did not get `-dynamic`. SQLite uses no other flag that the allow list refuses (`-g`, `-O2`, `-D`, `-I`, `-c`, `-o`, `-S` are on it). Also, c-rows of SQLite stops before the warm step while `direct_puts` of the fill is 0.
+Lead for gap 2 (not a result): the research of Phase 13 (13-RESEARCH E6b) counted the SQLite flags as only `-D`, `-I` and `-c`, from another build of SQLite (a compile_commands.json file), so the allow list did not get `-dynamic`. The 102 SQLite compiles use no other flag that the allow list refuses: their flags are `-dynamic`, `-O2`, `-g`, `-D`, `-I` and `-c`, and `-O`, `-g`, `-D`, `-I` and `-c` are on the list. Also, c-rows of SQLite stops before the warm step while `direct_puts` of the fill is 0.
 
 The fix loop for gap 2:
 
@@ -226,4 +231,12 @@ The fix loop for gap 2:
 ### Deviations (16-04b)
 
 1. **Rows files named `-16b` through a staging folder.** The harness has no setting for the file name, and this run changes no code. The staged files passed `privacy_scan` before the copy. The acceptance commands of the plan that name `verify-16.jsonl` apply to the `-16b` files here.
-2. **clang2rust not run**, by the plan rule (see above), though the order given for this run named it.
+2. **clang2rust not run**, by the plan rule (see above), though the order given for this run named it. The orchestrator can reverse this choice: the gate lets the clang2rust cold step start up to 21:00 local time today.
+3. **profile.md not changed.** Plan Task 3 (steps 3 and 5) also writes the result section on the gap path. The order for this run says to write the DIR-02 section only when all three pass, so `## Results: verify runs (DIR-02)` keeps "Phase 16: not measured yet." The acceptance commands of the plan on profile.md do not apply to this run.
+
+### Self-check (16-04b): PASSED
+
+- FOUND: docs/measurements/matrix/c-sqlite-16b.jsonl (1 row), docs/measurements/matrix/cpp-abseil-16b.jsonl (1 row), docs/measurements/profile/verify-16b.jsonl (4 rows)
+- FOUND on origin: fa79bea, 90893d7, 4f13305, 7885ff2
+- FOUND: `$HOME/slicecache-measure/profile-16b/c-sqlite/verify-verdict.txt` (`verify: no fill`), `c-abseil/verify-verdict.txt` (`verify: pass`), `smoke-16/run-270101-154622/c/verify-verdict.txt` (`verify: pass`)
+- No process of profile-16b is left (ps, 08:57 local)
