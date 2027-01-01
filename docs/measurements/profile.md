@@ -718,7 +718,58 @@ These rules were written before the first timed build of Phase 16.
 
 ## Results: verify runs (DIR-02)
 
-Phase 16: not measured yet.
+DIR-02 verify runs: pass on all three projects; the default switch can start.
+
+- Sessions (2027-01-01, local time): SQLite 10:07 to 10:10, abseil 10:10 to 10:46, clang2rust 10:49 to 14:05 (fill 107 minutes, verify warm 29 minutes, verify folder 41 minutes).
+- Binary: slicecache 0.7.0, `bin_commit` fc89176 (fork 4a62b365). This is the third round of the gap loop of plan 16-04: round 1 found a folder part in the result key, round 2 found that `-dynamic` was not on the allow list (SQLite had no direct entry). The rows of round 2 stay in the `-16b` files as a record.
+- Settings: direct mode on in the sandbox config (`DIRECT=true`), verify on for the two verify builds, 4 jobs at nice 15, `STORE_LIMIT=default`. clang2rust: the src part with `C2R_TESTS=OFF` (row field `variant` "tests OFF"). The load was high (mean load of the rows 103 to 327); each build started at once, by the rules.
+- Rows: [profile/verify-16c.jsonl](profile/verify-16c.jsonl) (the 6 verify rows), [matrix/c-sqlite-16c.jsonl](matrix/c-sqlite-16c.jsonl), [matrix/cpp-abseil-16c.jsonl](matrix/cpp-abseil-16c.jsonl) and [matrix/cpp-clang2rust-16c.jsonl](matrix/cpp-clang2rust-16c.jsonl) (the 3 fill rows). The files have the name `-16c`, not `-16`, because each round of the gap loop has its own rows files.
+- The fill rows are also the slicecache cold rows of the matrix (rule in "Rules for Phase 16").
+
+| Project | Build | Compiles | Direct entries written | Direct entries not allowed | Checks | Mismatches | Failed checks | Failed removes | Coverage |
+|---------|-------|----------|------------------------|----------------------------|--------|------------|---------------|----------------|----------|
+| SQLite | fill | 102 | 94 | 0 | 0 | 0 | 0 | 0 | 94 of 94 (100%) |
+| SQLite | verify warm | 102 | 0 | 0 | 94 | 0 | 0 | 0 | |
+| SQLite | verify folder | 102 | 0 | 0 | 94 | 0 | 0 | 0 | |
+| abseil | fill | 439 | 175 | 264 | 0 | 0 | 0 | 0 | 175 of 175 (100%) |
+| abseil | verify warm | 439 | 0 | 264 | 175 | 0 | 0 | 0 | |
+| abseil | verify folder | 439 | 0 | 264 | 175 | 0 | 0 | 0 | |
+| clang2rust | fill | 377 | 111 | 243 | 0 | 0 | 0 | 0 | 111 of 111 (100%) |
+| clang2rust | verify warm | 377 | 0 | 243 | 111 | 0 | 0 | 0 | |
+| clang2rust | verify folder | 377 | 4 | 243 | 107 | 0 | 0 | 0 | |
+
+The `verify_verdict` output of each project:
+
+```text
+SQLite
+fill: direct_puts 94, direct_dropped 0, direct_not_allowed {}
+verify-warm: checks 94, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 8, changed 0, fault 0
+verify-folder: checks 94, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 8, changed 0, fault 0
+coverage: 94 of 94 direct entries checked (100.0%)
+verify: pass
+
+abseil
+fill: direct_puts 175, direct_dropped 0, direct_not_allowed {"flag": 1, "include_not_modelled": 1, "probe": 262}
+verify-warm: checks 175, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 263, changed 0, fault 0
+verify-folder: checks 175, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 263, changed 0, fault 0
+coverage: 175 of 175 direct entries checked (100.0%)
+verify: pass
+
+clang2rust
+fill: direct_puts 111, direct_dropped 23, direct_not_allowed {"time_macro": 243}
+verify-warm: checks 111, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 266, changed 0, fault 0
+verify-folder: checks 107, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 270, changed 0, fault 0
+coverage: 111 of 111 direct entries checked (100.0%)
+verify: pass
+```
+
+- Failed checks and failed removes: 0 in each row, so there is nothing to explain. The warning lines in the server logs agree with the rows: 0 lines `the entry is removed. Likely reason:` and 0 lines `so the check failed; the entry stays`; one "is right" line for each check.
+- In verify mode a found entry is a check, not a direct hit, so the verify rows show 0 direct hits.
+- Compiles with no direct entry (they use the preprocessor, as with direct mode off):
+  - SQLite: 8 compiles have no include after preprocessing, so there is nothing to record (by design).
+  - abseil: 262 have a `__has_include` probe that the scan cannot record, 1 has the flag `-Xarch_x86_64`, and 1 includes a framework header of the macOS SDK. Both refusals stay: ccache 4.14.3 gives a stale object when a probed header appears, and the fork reads the value of `-Xarch_x86_64` as a flag for all archs.
+  - clang2rust: 243 are refused by the rule `time_macro`. 23 entries are larger than the limit for one direct entry (16 MiB), so they are not written (`direct_dropped`).
+- The folder builds: SQLite 102 of 102 hits, abseil 439 of 439 hits, clang2rust 375 of 377 hits. The 2 clang2rust misses are compiles where a basedir stays in the preprocessed text, so their key keeps the folder, by design. Their objects also differ between the two folders. In the clang2rust folder build, 4 of the 111 entries gave no direct result, and no log line gives the reason. For each of the 4, the preprocessor gave the hit and a new entry was written. This costs direct hits, not correctness.
 
 ## Results: abseil warm pairs (DIR-08)
 
