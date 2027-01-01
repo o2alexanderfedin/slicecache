@@ -30,9 +30,9 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 16 of 17 (Direct Mode by Default and Speed Matrix)
-Plan: 2 of 9 (16-01 and 16-02 complete)
+Plan: 2 of 9
 Status: In progress
-Last activity: 2026-12-31 — 16-01 complete (knobs, default-warm, step lists c-verify, c-rows, rust-rows)
+Last activity: 2026-12-31 — 16-01 and 16-02 complete (16-01: knobs, default-warm, step lists c-verify, c-rows, rust-rows)
 
 Progress: [███████░░░] 71%
 

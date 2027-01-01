@@ -35,16 +35,16 @@ metrics:
   duration: "about 20 minutes (22:11 to 22:31 UTC)"
   completed: 2026-12-31
 actuals:
-  tokens: 14100  # chars/4 over the diff of the 4 code commits (56331 chars)
+  tokens: 15000  # chars/4 over the diff of the 5 code commits (60096 chars)
   tasks: 2
-  commits: 4
+  commits: 5  # code commits; the docs commits 851f844 and the next one come on top
 plan_head_before: 02c1b5496e8cb09662b1b97a93c2a5d351128e2e
-plan_head_after: fbbc03290447688ea0d595ad38955b9ed2a1176f
+plan_head_after: 1d484907e42305b794226e4f5725b4b2d0d5857e
 ---
 
 # Phase 16 Plan 01: Measurement knobs, default-warm and the Phase 16 step lists Summary
 
-**cmake-front.sh and rust-matrix.sh now take DIRECT, VERIFY and STORE_LIMIT, write `direct_mode` and `verify_direct` into the sandbox config.toml, can use the store limit of the binary, and record the three values in each slicecache row. profile.sh has a resumable `step_run` and the modes c-verify, c-rows and rust-rows. test-lib.sh has 119 new cases and runs 460 "ok" lines, with no "not ok", under bash 5 and /bin/bash 3.2.**
+**cmake-front.sh and rust-matrix.sh now take DIRECT, VERIFY and STORE_LIMIT, write `direct_mode` and `verify_direct` into the sandbox config.toml, can use the store limit of the binary, and record the three values in each slicecache row. profile.sh has a resumable `step_run` and the modes c-verify, c-rows and rust-rows. test-lib.sh has 131 new cases and runs 472 "ok" lines, with no "not ok", under bash 5 and /bin/bash 3.2.**
 
 ## What changed
 
@@ -53,12 +53,12 @@ plan_head_after: fbbc03290447688ea0d595ad38955b9ed2a1176f
 | `scripts/measure/cmake-front.sh` | Knob checks right after the PROJECT check, before the WORK guards. The config lines are appended after the peer block, as fixed text only. `SLICECACHE_MAX_STORE_BYTES` is exported only when STORE_LIMIT is empty. `row` records `direct_setting` and `verify_direct` for kind cache, and `store_limit` for kind cache and ccache-helper. There is a header paragraph. |
 | `scripts/measure/rust-matrix.sh` | The same knob checks, after the WORK guards and before the first `mkdir`. The same config lines. `arm_env slicecache` exports the store limit only when STORE_LIMIT is empty. Rows of ARM slicecache record the three fields. Step `default-warm` (`default-cold \| default-warm \| default-folder`). Header and usage lines updated. |
 | `scripts/measure/profile.sh` | `unset DIRECT VERIFY STORE_LIMIT` after the mode check. `MDOCS` (PROFILE_MATRIX_DOCS). New EXPECT defaults. The PROJECT check and C2R_TESTS=OFF for c-verify and c-rows, before the work folder. W = `$ROOT/c-$PROJECT`. New functions `step_run`, `step_finish`, `c_min`, `c_rows_file`, `flow_c_verify`, `flow_c_rows`, `direct_fill_check`, `direct_hit_check` and `flow_rust_rows`, and the modes `c-verify`, `c-rows` and `rust-rows`, in the dry-run case too. Header paragraphs for the step lists and each mode. |
-| `scripts/measure/test-lib.sh` | The stub arm also logs its step and knobs to `arm-env`. Its row has `full_hits` and a `slicecache` object (STUB_SLICECACHE). New knobs STUB_INVALID and STUB_EXTRA. The knob cases run the real arm scripts with only the step `toolchain`. Stub cases for c-verify, c-rows and rust-rows. |
+| `scripts/measure/test-lib.sh` | Cases that run the Python part of `row` of both arm scripts on fake input files, to check the three fields on each kind of row. The stub arm also logs its step and knobs to `arm-env`. Its row has `full_hits` and a `slicecache` object (STUB_SLICECACHE). New knobs STUB_INVALID and STUB_EXTRA. The knob cases run the real arm scripts with only the step `toolchain`. Stub cases for c-verify, c-rows and rust-rows. |
 
 ## Verification
 
 - `/bin/bash -n` passes on cmake-front.sh, rust-matrix.sh and profile.sh.
-- `bash scripts/measure/test-lib.sh` gives 460 ok and 0 not ok (exit 0). `/bin/bash scripts/measure/test-lib.sh` (bash 3.2.57) gives the same result. The count before this plan was 341.
+- `bash scripts/measure/test-lib.sh` gives 472 ok and 0 not ok (exit 0). `/bin/bash scripts/measure/test-lib.sh` (bash 3.2.57) gives the same result. The count before this plan was 341.
 - Acceptance greps, Task 1: STORE_LIMIT in cmake-front.sh 6 (need at least 3), direct_setting 2 (at least 2), `^step_run()` 1 (exactly 1), c-verify in profile.sh 7 (at least 2), verify-16.jsonl 2 (at least 1).
 - Acceptance greps, Task 2: `default-cold | default-warm | default-folder` 1 (exactly 1), STORE_LIMIT in rust-matrix.sh 5 (at least 2), c-rows 8, rust-rows 5, rust-slicefs-16.jsonl 2, `ccache version 4.14.3` 2.
 - Tracer gate (Task 1): the `<verify>` ran again end to end before Task 2 started, with 406 ok under both shells.
@@ -71,7 +71,7 @@ plan_head_after: fbbc03290447688ea0d595ad38955b9ed2a1176f
 | 1 | `ac25d4f` test(16-01) | `70c5b29` feat(16-01) | 353 ok, 53 not ok. The new knob cases failed on their assertions: no config line, and status 0 where 1 was expected. The c-verify cases failed because profile.sh refused the unknown mode with its usage line. The 341 old cases passed. |
 | 2 | `3fe31ef` test(16-01) | `fbbc032` feat(16-01) | 418 ok, 42 not ok. The rust-matrix knob cases failed on status or config lines, the default-warm grep found no match, and c-rows and rust-rows failed as unknown modes. Cases 1 to 417 passed. |
 
-The classifier `check tdd-red-evidence` returned `invalid_record`. test-lib.sh prints "ok N - name" lines with no TAP plan line, and it adds the failure reason to each failing name, so the target name does not match exactly. Semantic assessment: each failing case is a new target case, and each one failed on the planned assertion. No failure came from syntax, a fixture or a case that is not related. There is no refactor commit.
+The classifier `check tdd-red-evidence` returned `INVALID_RED` / `invalid_record` for both tasks. Its `report_errors` are "Non-TAP data in report", "Missing or incomplete TAP plan" and "Malformed TAP": test-lib.sh prints "ok N - name" lines with no TAP plan line, and other lines between them. Neither task got `RED_EVIDENCE_OK`. The output was not edited to make it parse. The raw RED outputs are only in `/tmp/gsd-16-01/red-task1.txt` and `red-task2.txt` (not in the repo). Semantic assessment: each failing case is a new target case, and each one failed on the planned assertion. No failure came from syntax, a fixture or a case that is not related. There is no refactor commit.
 
 ## Deviations from Plan
 
@@ -102,13 +102,25 @@ The classifier `check tdd-red-evidence` returned `invalid_record`. test-lib.sh p
 - The stub env log also records NO_TESTS and PLAIN_SCCACHE, which the rust-rows cases need. STUB_EXTRA adds the SHA text for the privacy case.
 - rust-matrix.sh also has config.toml cases (toolchain step with stub `rustc` and `cargo` on PATH), in addition to the refusals that the plan names.
 
+**5. [Rule 1 - Bug] STORE_LIMIT=default did not reach the server that the ccache helper starts**
+- **Found during:** the final check (a grep of `max_store` and `config.toml` writers)
+- **Issue:** `helper_setup` appends `max_store_bytes = $max_store` (200 GiB) to config.toml for the server that the ccache helper starts. With STORE_LIMIT=default, that server still had a limit of 200 GiB, but its row recorded `store_limit` "default".
+- **Fix:** with STORE_LIMIT=default, `helper_setup` writes no `max_store_bytes`. No case covers this: it needs `slicecache setup --ccache` of a real binary. No Phase 16 step uses the ccache helper arm.
+- **Files modified:** scripts/measure/cmake-front.sh
+- **Commit:** 1d48490
+
+### Not done on purpose
+
+- **Requirements DIR-02 and MEAS-05 are not marked complete.** The plan lists them, but this plan only builds the harness for them. DIR-02 needs the verify runs and the default switch (plans 16-04 and 16-05). MEAS-05 needs the measured rows (plans 16-06 to 16-09). `requirements.mark-complete` was run and then reverted.
+- **STATE.md plan position set by hand.** `state.advance-plan` refused, because STATE.md had "Plan: Not started". The line is now `Plan: 2 of 9`, the disk count: the SUMMARY files of 16-01 and 16-02.
+
 ### Process note
 
-- Plan 16-02 and a planner pushed commits during this plan. After the first rebase, the plan ledger base is `02c1b54`. The 4 commits of this plan are all the commits in `02c1b54..fbbc032`.
+- Plan 16-02 and a planner pushed commits during this plan. After the first rebase, the plan ledger base is `02c1b54`. The 5 code commits of this plan are all the commits in `02c1b54..1d48490`, except the docs commit 851f844.
 
 ## Known Limitations
 
-- The row fields `direct_setting`, `verify_direct` and `store_limit` were not checked in a real row. A row needs a real build, and this plan runs none. The Python block of `row` in both scripts parses (`ast.parse`). The cold row of the smoke in plan 16-03 is the first real check.
+- The row fields are checked by running the Python part of `row` on fake input files, not on a real build, because this plan runs no build. The cold row of the smoke in plan 16-03 is the first check on a real build.
 
 ## Known Stubs
 
@@ -117,4 +129,4 @@ None.
 ## Self-Check: PASSED
 
 - FOUND: scripts/measure/cmake-front.sh, scripts/measure/rust-matrix.sh, scripts/measure/profile.sh, scripts/measure/test-lib.sh
-- FOUND commits: ac25d4f, 70c5b29, 3fe31ef, fbbc032 (all ancestors of HEAD)
+- FOUND commits: ac25d4f, 70c5b29, 3fe31ef, fbbc032, 1d48490 (all ancestors of HEAD)
