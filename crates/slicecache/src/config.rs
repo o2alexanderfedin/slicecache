@@ -262,12 +262,12 @@ const NO_FLAG: [NoFlag; 5] = [
     },
     NoFlag {
         name: DIRECT_MODE,
-        about: "C/C++: a hit skips the preprocessor (direct mode); off by default. The value is \
+        about: "C/C++: a hit skips the preprocessor (direct mode); on by default. The value is \
                 true or false.",
         no_flag: "the sccache server reads it when it starts, from its environment or the \
                   config file",
         key: "direct_mode",
-        default: "false",
+        default: "true",
     },
     NoFlag {
         name: VERIFY_DIRECT,
@@ -657,21 +657,33 @@ pub fn resolve(args: ConfigArgs) -> Result<Config> {
         durability,
         project_root: file.project_root,
         extra_roots: file.extra_roots.unwrap_or_default(),
-        direct_mode: switch(DIRECT_MODE, std::env::var_os(DIRECT_MODE), file.direct_mode)?,
+        direct_mode: switch(
+            DIRECT_MODE,
+            std::env::var_os(DIRECT_MODE),
+            file.direct_mode,
+            true,
+        )?,
         verify_direct: switch(
             VERIFY_DIRECT,
             std::env::var_os(VERIFY_DIRECT),
             file.verify_direct,
+            false,
         )?,
     })
 }
 
 /// A setting that is on or off, with no flag: the variable `name` (its value `variable`) wins
-/// over the value of the file, and the default is off. The values are those of a flag such as
-/// `--mdns`: `true` and `false`. An empty variable is not set, as for a flag.
-fn switch(name: &str, variable: Option<OsString>, file: Option<bool>) -> Result<bool> {
+/// over the value of the file, and with neither the value is `default`. The values are those of
+/// a flag such as `--mdns`: `true` and `false`, so `false` turns off a setting that is on by
+/// default. An empty variable is not set, as for a flag.
+fn switch(
+    name: &str,
+    variable: Option<OsString>,
+    file: Option<bool>,
+    default: bool,
+) -> Result<bool> {
     match variable.as_ref().and_then(|value| value.to_str()) {
-        _ if variable.as_ref().is_none_or(|value| value.is_empty()) => Ok(file.unwrap_or(false)),
+        _ if variable.as_ref().is_none_or(|value| value.is_empty()) => Ok(file.unwrap_or(default)),
         Some("true") => Ok(true),
         Some("false") => Ok(false),
         _ => bail!("the variable {name} must be true or false, not {variable:?}"),
@@ -874,9 +886,9 @@ mod tests {
     }
 
     #[test]
-    fn config_direct_mode_is_off_with_no_setting_and_the_file_can_switch_it_on() {
+    fn config_direct_mode_is_on_with_no_setting_and_the_file_can_switch_it_off() {
         let direct = |file: &str| config(file, |_| ()).unwrap().direct_mode;
-        assert!(!direct(""));
+        assert!(direct(""));
         assert!(direct("direct_mode = true\n"));
         assert!(!direct("direct_mode = false\n"));
     }
@@ -884,35 +896,39 @@ mod tests {
     #[test]
     fn config_the_direct_mode_variable_wins_over_the_file() {
         let variable = |value: &str| Some(OsString::from(value));
-        assert!(!switch(DIRECT_MODE, variable("false"), Some(true)).unwrap());
-        assert!(switch(DIRECT_MODE, variable("true"), Some(false)).unwrap());
-        assert!(switch(DIRECT_MODE, variable("true"), None).unwrap());
+        assert!(!switch(DIRECT_MODE, variable("false"), Some(true), true).unwrap());
+        assert!(!switch(DIRECT_MODE, variable("false"), None, true).unwrap());
+        assert!(switch(DIRECT_MODE, variable("true"), Some(false), true).unwrap());
+        assert!(switch(DIRECT_MODE, variable("true"), None, true).unwrap());
         // An empty variable is not set.
-        assert!(switch(DIRECT_MODE, variable(""), Some(true)).unwrap());
-        assert!(!switch(DIRECT_MODE, None, None).unwrap());
-        let refused = switch(DIRECT_MODE, variable("yes"), None).unwrap_err();
+        assert!(switch(DIRECT_MODE, variable(""), Some(true), true).unwrap());
+        assert!(!switch(DIRECT_MODE, variable(""), Some(false), true).unwrap());
+        assert!(switch(DIRECT_MODE, None, None, true).unwrap());
+        let refused = switch(DIRECT_MODE, variable("yes"), None, true).unwrap_err();
         assert!(refused.to_string().contains(DIRECT_MODE), "{refused}");
     }
 
     #[test]
-    fn config_verify_direct_is_off_with_no_setting_and_does_not_switch_on_direct_mode() {
+    fn config_direct_mode_is_on_and_verify_direct_is_off_with_no_setting() {
         let read = |file: &str| {
             let config = config(file, |_| ()).unwrap();
             (config.direct_mode, config.verify_direct)
         };
-        assert_eq!(read(""), (false, false));
-        assert_eq!(read("verify_direct = true\n"), (false, true));
-        assert_eq!(read("verify_direct = false\n"), (false, false));
-        let both = "direct_mode = true\nverify_direct = true\n";
-        assert_eq!(read(both), (true, true));
+        assert_eq!(read(""), (true, false));
+        assert_eq!(read("verify_direct = true\n"), (true, true));
+        assert_eq!(read("verify_direct = false\n"), (true, false));
+        // Verify mode does not switch on direct mode.
+        let off = "direct_mode = false\nverify_direct = true\n";
+        assert_eq!(read(off), (false, true));
     }
 
     #[test]
     fn config_the_verify_direct_variable_wins_over_the_file() {
         let variable = |value: &str| Some(OsString::from(value));
-        assert!(!switch(VERIFY_DIRECT, variable("false"), Some(true)).unwrap());
-        assert!(switch(VERIFY_DIRECT, variable("true"), Some(false)).unwrap());
-        let refused = switch(VERIFY_DIRECT, variable("yes"), None).unwrap_err();
+        assert!(!switch(VERIFY_DIRECT, variable("false"), Some(true), false).unwrap());
+        assert!(switch(VERIFY_DIRECT, variable("true"), Some(false), false).unwrap());
+        assert!(!switch(VERIFY_DIRECT, None, None, false).unwrap());
+        let refused = switch(VERIFY_DIRECT, variable("yes"), None, false).unwrap_err();
         assert!(refused.to_string().contains(VERIFY_DIRECT), "{refused}");
     }
 

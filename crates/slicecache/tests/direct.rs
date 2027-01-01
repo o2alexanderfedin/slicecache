@@ -59,6 +59,28 @@ fn a_second_compile_is_a_direct_hit_with_no_preprocessor_run() {
     );
 }
 
+/// With no direct setting (an empty variable is not set) and no config line, the server uses
+/// direct mode: the second compile is a direct hit with no preprocessor run.
+#[test]
+fn direct_mode_is_on_by_default() {
+    let mut cache = CppSandbox::new();
+    cache.env("SLICECACHE_DIRECT_MODE", "");
+    let (root, compiler, log) = setup(&cache);
+    cache.cc(&root, &compiler, &ARGS);
+    assert_eq!(preprocessor_runs(&log, SOURCE), 1, "compile 1 preprocesses");
+    // The direct entry is written after its result, off the path of the compile.
+    cache.wait_at_least("direct_puts", 1);
+    std::fs::remove_file(root.join("tracer_a.o")).unwrap();
+
+    cache.cc(&root, &compiler, &ARGS);
+    assert_eq!(direct_hits(&cache), 1);
+    assert_eq!(
+        preprocessor_runs(&log, SOURCE),
+        1,
+        "compile 2 must not preprocess"
+    );
+}
+
 #[test]
 fn without_the_switch_no_direct_entry_is_written() {
     let cache = CppSandbox::new();
