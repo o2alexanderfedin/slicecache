@@ -398,6 +398,123 @@ check "pair_verdict other mode" 2 "usage" pair_verdict "$V/p11.jsonl" cold-other
 printf 'not json\n' >"$V/bad.jsonl"
 check "pair_verdict line not JSON" 1 "line 1" pair_verdict "$V/bad.jsonl" cold-abseil
 
+# --- pair_verdict warm-abseil: the DIR-08 rule (plan 16-03) ---
+# wpair FILE N ORDER SCPU [SEXTRA] [REXTRA]: one warm-abseil pair. The stock row has cpu 100 and
+# wall 100, the slicecache row cpu SCPU and wall 102. Both rows have full hits; the slicecache row
+# has direct mode true and 400 direct hits (the fill has 400 direct entries). SEXTRA and REXTRA
+# are JSON text at the end of the rows (a key there replaces the key before it).
+wpair() {
+  row "$1" "$2" "$3" slicecache "$4" 102 true \
+    ", \"pair_mode\": \"warm-abseil\", \"full_hits\": true, \"direct_setting\": \"true\", \"verify_direct\": false, \"slicecache\": {\"direct_hits\": 400}${5:-}"
+  row "$1" "$2" "$3" reference 100 100 true ", \"pair_mode\": \"warm-abseil\", \"full_hits\": true${6:-}"
+}
+# wv FILE [FILL]: pair_verdict FILE warm-abseil with PAIR_FILL_ROWS=FILL (default the fill of 400
+# direct entries), in a subshell, so that the variable does not stay in the test shell.
+printf '{"driver_step": "cold", "slicecache": {"direct_puts": 400}}\n' >"$V/wfill.jsonl"
+wv() { (PAIR_FILL_ROWS="${2:-$V/wfill.jsonl}" && export PAIR_FILL_ROWS && pair_verdict "$1" warm-abseil); }
+check "pair_verdict warm-abseil no rows file: pair 1 ab" 0 "next: pair 1 ORDER=ab" wv "$V/none.jsonl"
+has "pair_verdict warm-abseil no rows file: no pair yet" "verdict: no pair yet"
+wpair "$V/w1.jsonl" 1 ab 104.9
+check "pair_verdict warm-abseil +4.90%: G cpu" 0 "G cpu +4.90%" wv "$V/w1.jsonl"
+has "pair_verdict warm-abseil +4.90%: the pair line" \
+  "pair 1 ORDER=ab: G cpu +4.90%, G wall +2.00% (not rated); direct hits 400, direct misses 0 (no entry 0, changed 0, fault 0, not allowed 0)"
+has "pair_verdict warm-abseil +4.90%: combined one value" "combined (1 usable, one): G cpu +4.90%"
+has "pair_verdict warm-abseil +4.90%: met" "verdict: DIR-08 met"
+has "pair_verdict warm-abseil +4.90%: next stop" "next: stop"
+for e in "105:verdict: DIR-08 met:next: stop" "105.01:verdict: cannot tell yet:next: pair 2 ORDER=ba" \
+  "114.99:verdict: cannot tell yet:next: pair 2 ORDER=ba" "115:verdict: DIR-08 not met:next: stop" \
+  "80:verdict: DIR-08 met:next: stop"; do
+  s=${e%%:*}
+  rest=${e#*:}
+  f="$V/wedge-$s.jsonl"
+  wpair "$f" 1 ab "$s"
+  check "pair_verdict warm-abseil one pair at $s against 100: ${rest%%:next*}" 0 "${rest%%:next*}" wv "$f"
+  has "pair_verdict warm-abseil one pair at $s against 100: next" "next:${rest#*:next:}"
+done
+wv "$V/wedge-80.jsonl" >"$OUT" 2>&1
+has "pair_verdict warm-abseil -20.00% is met (one-sided)" "G cpu -20.00%"
+wpair "$V/w3a.jsonl" 1 ab 112
+wpair "$V/w3a.jsonl" 2 ba 108
+wpair "$V/w3a.jsonl" 3 ab 109
+check "pair_verdict warm-abseil three pairs: median" 0 "combined (3 usable, median)" wv "$V/w3a.jsonl"
+has "pair_verdict warm-abseil three pairs: median G cpu" "G cpu +9.00%"
+has "pair_verdict warm-abseil three pairs at +9.00%: met" "verdict: DIR-08 met"
+has "pair_verdict warm-abseil three pairs: next stop" "next: stop"
+wpair "$V/w3b.jsonl" 1 ab 106
+wpair "$V/w3b.jsonl" 2 ba 110
+wpair "$V/w3b.jsonl" 3 ab 111
+check "pair_verdict warm-abseil three pairs at +10.00%: met" 0 "verdict: DIR-08 met" wv "$V/w3b.jsonl"
+wpair "$V/w3c.jsonl" 1 ab 106
+wpair "$V/w3c.jsonl" 2 ba 110.01
+wpair "$V/w3c.jsonl" 3 ab 111
+check "pair_verdict warm-abseil three pairs at +10.01%: not met" 0 "verdict: DIR-08 not met" wv "$V/w3c.jsonl"
+has "pair_verdict warm-abseil three pairs not met: next stop" "next: stop"
+wpair "$V/w2.jsonl" 1 ab 107
+wpair "$V/w2.jsonl" 2 ba 109
+check "pair_verdict warm-abseil two pairs: mean" 0 "combined (2 usable, mean)" wv "$V/w2.jsonl"
+has "pair_verdict warm-abseil two pairs: mean G cpu" "G cpu +8.00%"
+has "pair_verdict warm-abseil two pairs: cannot tell yet" "verdict: cannot tell yet"
+has "pair_verdict warm-abseil two pairs: next pair 3 ab" "next: pair 3 ORDER=ab"
+wpair "$V/wnf.jsonl" 1 ab 100 "" ', "full_hits": false'
+check "pair_verdict warm-abseil stock row without full hits: not usable" 0 "not usable: not full hits" wv "$V/wnf.jsonl"
+has "pair_verdict warm-abseil not usable pair counts: next pair 2 ba" "next: pair 2 ORDER=ba"
+has "pair_verdict warm-abseil not usable pair: combined" "combined: no usable pair"
+wpair "$V/wvr.jsonl" 1 ab 100 ', "verify_direct": true'
+check "pair_verdict warm-abseil verify row: not usable" 0 "not usable: verify row" wv "$V/wvr.jsonl"
+wpair "$V/wdf.jsonl" 1 ab 100 ', "direct_setting": "false"'
+check "pair_verdict warm-abseil direct mode off: not usable" 0 "not usable: direct mode off" wv "$V/wdf.jsonl"
+wpair "$V/w359.jsonl" 1 ab 100 ', "slicecache": {"direct_hits": 359}'
+check "pair_verdict warm-abseil 359 direct hits of 400: not usable" 0 \
+  "not usable: direct hits below 90% of the fill entries (359 of 400)" wv "$V/w359.jsonl"
+wpair "$V/w360.jsonl" 1 ab 100 ', "slicecache": {"direct_hits": 360, "direct_misses_no_entry": 39}'
+check "pair_verdict warm-abseil 360 hits and 39 misses with no entry: met" 0 "verdict: DIR-08 met" wv "$V/w360.jsonl"
+has "pair_verdict warm-abseil 360 hits: the direct counts" \
+  "direct hits 360, direct misses 39 (no entry 39, changed 0, fault 0, not allowed 0)"
+wpair "$V/wch.jsonl" 1 ab 100 ', "slicecache": {"direct_hits": 400, "direct_misses_changed": 1}'
+check "pair_verdict warm-abseil a changed miss: not usable" 0 "not usable: changed or fault misses" wv "$V/wch.jsonl"
+wpair "$V/wfa.jsonl" 1 ab 100 ', "slicecache": {"direct_hits": 400, "direct_misses_fault": 2, "direct_misses_not_allowed": 3}'
+check "pair_verdict warm-abseil a fault miss: not usable" 0 "not usable: changed or fault misses" wv "$V/wfa.jsonl"
+has "pair_verdict warm-abseil a fault miss: the counts per kind" \
+  "direct misses 5 (no entry 0, changed 0, fault 2, not allowed 3)"
+wpair "$V/wno.jsonl" 1 ab 100 ', "slicecache": null'
+check "pair_verdict warm-abseil no slicecache object: n/a" 0 "direct hits n/a" wv "$V/wno.jsonl"
+has "pair_verdict warm-abseil no slicecache object: below 90%" "not usable: direct hits below 90% of the fill entries (0 of 400)"
+wpair "$V/wfirst.jsonl" 1 ab 100 ', "full_hits": false, "verify_direct": true'
+check "pair_verdict warm-abseil prints the first reason only" 0 "not usable: not full hits" wv "$V/wfirst.jsonl"
+cp "$OUT" "$V/wfirst.out"
+check "pair_verdict warm-abseil first reason only: no second reason" 1 - grep -q "verify row" "$V/wfirst.out"
+row "$V/winc.jsonl" 1 ab slicecache 100 100 true ', "pair_mode": "warm-abseil", "full_hits": true'
+check "pair_verdict warm-abseil one arm only: not usable" 0 "not usable: incomplete" wv "$V/winc.jsonl"
+wpair "$V/winv.jsonl" 1 ab 100 ', "valid": false'
+check "pair_verdict warm-abseil row not valid: not usable" 0 "not usable: row not valid" wv "$V/winv.jsonl"
+wpair "$V/w3n.jsonl" 1 ab 100 ', "verify_direct": true'
+wpair "$V/w3n.jsonl" 2 ba 100 "" ', "full_hits": false'
+wpair "$V/w3n.jsonl" 3 ab 100 ', "direct_setting": "false"'
+check "pair_verdict warm-abseil three pairs, none usable" 0 "verdict: no usable pair" wv "$V/w3n.jsonl"
+has "pair_verdict warm-abseil three pairs, none usable: next stop" "next: stop"
+wpair "$V/w3o.jsonl" 1 ab 120
+wpair "$V/w3o.jsonl" 2 ba 100 ', "verify_direct": true'
+wpair "$V/w3o.jsonl" 3 ab 100 ', "verify_direct": true'
+check "pair_verdict warm-abseil three counted, one usable at +20.00%: not met" 0 "verdict: DIR-08 not met" wv "$V/w3o.jsonl"
+has "pair_verdict warm-abseil three counted, one usable: one value" "combined (1 usable, one): G cpu +20.00%"
+cp "$V/p11.jsonl" "$V/wmix.jsonl"
+sed -i.bak 's/"pair_n": 1,/"pair_n": 1, "pair_mode": "cold-abseil",/' "$V/wmix.jsonl"
+check "pair_verdict warm-abseil skips the rows of mode cold-abseil" 0 "next: pair 1 ORDER=ab" wv "$V/wmix.jsonl"
+cat "$V/w1.jsonl" >>"$V/wmix.jsonl"
+check "pair_verdict cold-abseil skips the rows of mode warm-abseil" 0 "next: pair 2 ORDER=ba" pair_verdict "$V/wmix.jsonl" cold-abseil
+check "pair_verdict warm-abseil without PAIR_FILL_ROWS" 1 "PAIR_FILL_ROWS" \
+  env -u PAIR_FILL_ROWS "$BASH" -c '. "$1"; pair_verdict "$2" warm-abseil' _ "$HERE/lib.sh" "$V/w1.jsonl"
+cp "$OUT" "$V/wnofill.out"
+check "pair_verdict warm-abseil without PAIR_FILL_ROWS: no next line" 1 - grep -q '^next:' "$V/wnofill.out"
+printf '{"driver_step": "warm", "slicecache": {"direct_puts": 400}}\n' >"$V/wfill-none.jsonl"
+check "pair_verdict warm-abseil with no fill row" 1 "no fill row" wv "$V/w1.jsonl" "$V/wfill-none.jsonl"
+cp "$OUT" "$V/wnofill.out"
+check "pair_verdict warm-abseil with no fill row: no next line" 1 - grep -q '^next:' "$V/wnofill.out"
+printf '{"driver_step": "cold", "slicecache": {"direct_puts": 0}}\n' >"$V/wfill-0.jsonl"
+check "pair_verdict warm-abseil with a fill of 0 direct entries" 1 "direct_puts" wv "$V/w1.jsonl" "$V/wfill-0.jsonl"
+check "pair_verdict warm-abseil with a missing fill file" 1 "no fill row" wv "$V/w1.jsonl" "$V/wfill-missing.jsonl"
+check "pair_verdict usage names warm-abseil" 2 "warm-abseil" pair_verdict "$V/p11.jsonl" warm-other
+
 # --- profile.sh cold-abseil and cold-rust dry runs; the pair marker ---
 check "profile.sh cold-abseil dry run without SCCACHE_REF_BIN" 1 "SCCACHE_REF_BIN" \
   env -u SCCACHE_REF_BIN PROFILE_DRY_RUN=1 ABSEIL_COMMIT=c0 PROFILE_ROOT="$PR/root3" PROFILE_DOCS="$PR/docs3" \
@@ -1239,6 +1356,85 @@ hasnt "rust-rows dry run: no work folder" "$SR-dry"
 hasnt "rust-rows dry run: no rows" "$SD-dry"
 check "rust-rows without SCCACHE_REF_BIN refuses" 1 "rust-rows needs SCCACHE_REF_BIN" \
   $PENV -u SCCACHE_REF_BIN STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" rust-rows
+
+# --- plan 16-03: profile.sh warm-abseil (the DIR-08 pairs) in the stub tree ---
+# wa_root ROOT MDOCS ARM: in ROOT/c-abseil the three markers of c-verify, the marker of the c-rows
+# step sccache-ref-cold and the file sccache-ref-cold.done; in MDOCS/cpp-abseil-16.jsonl the fill
+# row (5 direct entries) and the stock fill row with the arm ARM.
+wa_root() {
+  crows_root "$1" abseil
+  : >"$1/c-abseil/step-sccache-ref-cold.copied"
+  : >"$1/c-abseil/sccache-ref-cold.done"
+  mkdir -p "$2"
+  printf '{"driver_step": "cold", "project": "abseil", "slicecache": {"direct_puts": 5}}\n' >"$2/cpp-abseil-16.jsonl"
+  printf '{"driver_step": "sccache-ref-cold", "project": "abseil", "arm": "%s"}\n' "$3" >>"$2/cpp-abseil-16.jsonl"
+}
+waenv() { $PENV SCCACHE_REF_BIN="$T/stock-sccache" ABSEIL_COMMIT=c0 "$@"; }
+WA_SC='{"direct_hits": 5, "direct_misses_no_entry": 0, "direct_misses_changed": 0, "direct_misses_fault": 0}'
+stub wa0
+check "warm-abseil dry run with no c-verify markers refuses" 1 "step-cold.copied" \
+  waenv PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
+hasnt "warm-abseil dry run refused: no work folder" "$SR"
+check "warm-abseil without SCCACHE_REF_BIN refuses" 1 "warm-abseil needs SCCACHE_REF_BIN" \
+  $PENV -u SCCACHE_REF_BIN ABSEIL_COMMIT=c0 PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
+check "warm-abseil without ABSEIL_COMMIT refuses" 1 "warm-abseil needs ABSEIL_COMMIT" \
+  $PENV -u ABSEIL_COMMIT SCCACHE_REF_BIN="$T/stock-sccache" PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
+stub wa1
+wa_root "$SR" "$SD/m" "plain sccache (default)"
+check "warm-abseil dry run: pair 1 ab" 0 "pair 1 ORDER=ab" \
+  waenv PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
+has "warm-abseil dry run: run order" "warm then sccache-ref-warm"
+has "warm-abseil dry run: rows file" "abseil-warm-16.jsonl"
+hasnt "warm-abseil dry run: no pair marker" "$SR/c-abseil/pair1.started"
+hasnt "warm-abseil dry run: no gate call" "$SG/gate-calls"
+hasnt "warm-abseil dry run: no rows" "$SD/abseil-warm-16.jsonl"
+rm -f "${SR:?}/c-abseil/sccache-ref-cold.done"
+check "warm-abseil without sccache-ref-cold.done refuses" 1 "sccache-ref-cold.done" \
+  waenv PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
+: >"$SR/c-abseil/sccache-ref-cold.done"
+rm -f "${SR:?}/c-abseil/step-sccache-ref-cold.copied"
+check "warm-abseil without the c-rows step sccache-ref-cold refuses" 1 "step-sccache-ref-cold.copied" \
+  waenv PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
+stub wa2
+wa_root "$SR" "$SD/m" "sccache"
+check "warm-abseil with a stock fill row of arm sccache refuses" 1 "plain sccache (default)" \
+  waenv PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
+stub wa3
+wa_root "$SR" "$SD/m" "plain sccache (default)"
+printf '{"driver_step": "cold", "project": "abseil", "slicecache": {"direct_puts": 0}}\n' >>"$SD/m/cpp-abseil-16.jsonl"
+check "warm-abseil with a fill of 0 direct entries refuses" 1 "direct_puts" \
+  waenv PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
+stub wa4
+wa_root "$SR" "$SD/m" "plain sccache (default)"
+check "warm-abseil stub: pair 1 gives DIR-08 met" 0 "verdict: DIR-08 met" \
+  waenv STUB_LOG="$SG" STUB_SLICECACHE="$WA_SC" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
+check "warm-abseil stub: the arm steps (ab)" 0 "warm sccache-ref-warm" paste -sd ' ' "$SG/arm-calls"
+line "warm-abseil stub: only the two arms" "warm sccache-ref-warm"
+check "warm-abseil stub: the env of both arms" 0 "2" \
+  grep -c 'DIRECT=unset VERIFY=unset STORE_LIMIT=default REF_DEFAULT=1 WARM_RUNS=1 PROFILE=0 PROJECT=abseil ' "$SG/arm-env"
+SRP="$(cd "$SR" && pwd -P)"
+cp "$SG/arm-work" "$OUT"
+line "warm-abseil stub: the slicecache arm in the abseil work folder" "warm $SRP/c-abseil"
+line "warm-abseil stub: the stock arm in the abseil work folder" "sccache-ref-warm $SRP/c-abseil"
+check "warm-abseil stub: the pair gate, then one gate per arm" 0 "20 10 10" paste -sd ' ' "$SG/gate-calls"
+check "warm-abseil stub: two pair rows" 0 "2" grep -c . "$SD/abseil-warm-16.jsonl"
+check "warm-abseil stub: the slicecache row first" 0 "1 slicecache ab warm-abseil" \
+  field "$SD/abseil-warm-16.jsonl" 1 '"%s %s %s %s" % (r["pair_n"], r["pair_arm"], r["pair_order"], r["pair_mode"])'
+check "warm-abseil stub: the stock row second" 0 "1 reference ab warm-abseil" \
+  field "$SD/abseil-warm-16.jsonl" 2 '"%s %s %s %s" % (r["pair_n"], r["pair_arm"], r["pair_order"], r["pair_mode"])'
+check "warm-abseil stub: the verdict file" 0 "verdict: DIR-08 met" cat "$SR/c-abseil/verdict-pair1.txt"
+check "warm-abseil stub: no row in the matrix file" 0 "2" grep -c . "$SD/m/cpp-abseil-16.jsonl"
+check "warm-abseil stub: a second call refuses" 1 "the stop rule says stop" \
+  waenv STUB_LOG="$SG" STUB_SLICECACHE="$WA_SC" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
+check "warm-abseil stub: a second call runs no arm" 0 "2" grep -c . "$SG/arm-calls"
+stub wa5
+wa_root "$SR" "$SD/m" "plain sccache (default)"
+check "warm-abseil stub: 4 direct hits of 5 entries is not usable" 0 "next: pair 2 ORDER=ba" \
+  waenv STUB_LOG="$SG" STUB_SLICECACHE='{"direct_hits": 4}' PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
+has "warm-abseil stub, 4 hits: the reason" "not usable: direct hits below 90% of the fill entries (4 of 5)"
+check "warm-abseil stub, pair 2: ba" 0 "verdict: DIR-08 met" \
+  waenv STUB_LOG="$SG" STUB_SLICECACHE="$WA_SC" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
+check "warm-abseil stub, pair 2: the stock arm first" 0 "warm sccache-ref-warm sccache-ref-warm warm" paste -sd ' ' "$SG/arm-calls"
 
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
