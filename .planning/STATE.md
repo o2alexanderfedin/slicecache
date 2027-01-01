@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 16
 current_phase_name: Direct Mode by Default and Speed Matrix
 status: executing
-stopped_at: Completed 16-04-PLAN.md (16-04c verify pass on all three projects)
-last_updated: "2027-01-01T22:13:47.657Z"
-last_activity: 2026-12-31
+stopped_at: Completed 16-06-PLAN.md
+last_updated: "2027-01-01T22:23:50.220Z"
+last_activity: 2027-01-01
 last_activity_desc: Phase 15 complete, transitioned to Phase 16
-state_head: 28d49388132bb95befe9d7f6cf2055b8bdc682ec
+state_head: 8474ad27dabbe2f8e8f85d1013f2031b9339fc3e
 progress:
   total_phases: 7
   completed_phases: 5
   total_plans: 56
-  completed_plans: 51
+  completed_plans: 52
   percent: 71
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 16 of 17 (Direct Mode by Default and Speed Matrix)
-Plan: 4 of 9
+Plan: 5 of 9
 Status: Ready to execute
 Last activity: 2027-01-01 — 16-04 complete (16-04c: verify: pass on SQLite, abseil, clang2rust; DIR-02 section in profile.md)
 
@@ -119,6 +119,7 @@ Progress: [███████░░░] 71%
 | Phase 16 P01 | 20 min | 2 tasks | 4 files |
 | Phase 16 P03 | 32 min | 3 tasks | 4 files |
 | Phase 16 P04 | 264 min (16-04c) | 3 tasks | 7 files |
+| Phase 16 P06 | 25 min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -238,6 +239,7 @@ From v1.0:
 - [Phase 16]: smoke-16 refuses a dry run; its socket check uses +26 (rust/sccache-default.sock)
 - [Phase 16]: smoke-16 runs its rust steps in <run>/r, so the socket paths fit the profile-16 root (101 of 103 bytes)
 - [Phase 16]: 16-04c: keep the -Xarch_x86_64 refusal (fork reads the value as arch-free) and the __has_include refusal (ccache 4.14.3 gives a stale object); the Phase 16 root is profile-16c
+- [Phase 16]: 16-06: the upgrade text says the C/C++ cache starts empty one time also with direct mode on in 0.7.0 (direct entry format 7, -dI digest by line number)
 
 ### Pending Todos
 
@@ -273,8 +275,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T22:13:46.493Z
-Stopped at: Completed 16-04-PLAN.md (16-04c: verify: pass on SQLite, abseil, clang2rust)
+Last session: 2027-01-01T22:23:49.076Z
+Stopped at: Completed 16-06-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
