@@ -2,7 +2,7 @@
 status: awaiting_human_verify
 trigger: "smoke-16 tiny: verify build in a second folder gives 2 checks, 2 mismatches (file.c, main.cpp), reason 'no input difference found'; objects identical; only the preprocessor-based result key differs"
 created: 2027-01-01T14:30:00Z
-updated: 2027-01-01T16:45:00Z
+updated: 2027-01-01T16:50:00Z
 ---
 
 ## Current Focus
@@ -89,6 +89,11 @@ started: first smoke with verify in a second folder (Phase 16, plan 16-04)
   checked: `clang -E -dI -include /abs/inc/v.h`, and new test a_forced_include_by_absolute_path_is_a_hit_in_a_folder_with_a_longer_path
   found: after the forced include line Clang writes `# 1 "<built-in>"` (flagless) and then the flag-1 marker of /abs/inc/v.h: entered. Test green (0 mismatches, a hit in each folder, no basedir_in_text refusal). The raw-string test now also asserts basedir_in_text = 2
   implication: the forced include (CMake PCH prefix header) shape shares across folders
+
+- timestamp: 2027-01-01T16:50:00Z
+  checked: plan 16-04 gap steps (c) and (d) with the release binary of 8c477ac (profile-16b)
+  found: smoke-16 exit 0, tiny verify: pass (folder build 0 of 2 mismatches, 3 hits and 1 path-define miss, before 1 hit); abseil verify: pass (175 checks in the warm build and 175 in the folder build, 0 mismatches, folder 439 of 439 hits, 0 objects differ); SQLite verify: no fill (flag 102 of 102: `-dynamic` is not on the allow list; a separate gap). basedir_in_text is 0 on every slicecache row of the profile-16 and profile-16b smoke and on the three abseil rows (SQLite 0 says nothing: the flag rule refuses first)
+  implication: the fix holds on a real project in a second folder and no real include shape fell to basedir_in_text on abseil; the record stays open until clang2rust and SQLite pass too (16-04-SUMMARY.md, 16-04b)
 
 ## Resolution
 

@@ -5,7 +5,7 @@ milestone_name: Speed
 current_phase: 16
 current_phase_name: Direct Mode by Default and Speed Matrix
 status: executing
-stopped_at: 16-04 halted at the smoke-16 tracer gate (verify mismatch, gap item)
+stopped_at: 16-04b halted after SQLite verify no fill (gap 2, -dynamic not allowed)
 last_updated: "2027-01-01T14:13:23.286Z"
 last_activity: 2026-12-31
 last_activity_desc: Phase 15 complete, transitioned to Phase 16
@@ -253,7 +253,7 @@ From v1.0:
 - [Phase 5]: The two machines were the OrbStack machines `slicecache-a` and `slicecache-b` (user, 2026-12-19). Wi-Fi and the macOS Local Network permission stay untested
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN
 - [Roadmap]: Research measurement-hygiene items are not v1 requirements, so not success criteria: commit script and raw output, measurement plan before the run, hit-count gate before timing, 5+ runs with median and spread, byte-diff of non-identical entries, written design decision. Add as requirements if wanted
-- Phase 16 plan 04 halted: smoke-16 gives verify: mismatch on tiny in the second folder (2 of 2 entries, objects equal). Gap item in 16-04-SUMMARY.md; run /gsd-plan-phase 16 --gaps. Plan 16-05 (default switch) must not start.
+- Phase 16 plan 04 halted (16-04b, profile-16b, BIN 8c477ac): the second-folder gap is closed (smoke-16 tiny and abseil say verify: pass, 0 mismatches). SQLite says verify: no fill: `-dynamic` in each SQLite compile is not on the direct-mode allow list (flag 102 of 102). clang2rust not run. Gap 2 in 16-04-SUMMARY.md; run /gsd-plan-phase 16 --gaps, then profile-16c. Plan 16-05 (default switch) must not start.
 
 ### Roadmap Evolution
 
@@ -271,8 +271,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T14:13:22.004Z
-Stopped at: 16-04 halted at the smoke-16 tracer gate (verify mismatch, gap item)
+Last session: 2027-01-01T16:55:00.000Z
+Stopped at: 16-04b halted after SQLite verify no fill (gap 2, -dynamic not allowed)
 Resume file: .planning/phases/16-direct-mode-default-and-speed-matrix/16-04-SUMMARY.md
 
 ### Quick Tasks Completed

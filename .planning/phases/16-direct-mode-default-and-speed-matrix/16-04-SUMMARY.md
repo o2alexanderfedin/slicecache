@@ -123,3 +123,107 @@ The fix loop (the plan's loop, with the smoke first):
 - FOUND: the four smoke rows files in the run folder
 - `git status --porcelain docs/measurements`: empty
 - No process of the smoke run folder is left (ps, 06:16 local)
+
+## 16-04b: gap steps (c) and (d) with the binary of the fix (profile-16b)
+
+**Bad: the second-folder fix works (tiny and abseil pass, 0 mismatches), but SQLite gives `verify: no fill`, so the verify steps are not complete. Every SQLite compile has `-dynamic`, and this flag is not on the direct-mode allow list. clang2rust did not run. Plan 16-05 (the default switch) must not start.**
+
+### Setup
+
+- Binary: slicecache 0.7.0, `BIN_COMMIT` 8c477ac (fork 1ebc07e7), in `$HOME/slicecache-measure/profile-16b/target-verify/release` (16-02b section of 16-02-SUMMARY.md). `git diff --quiet "$BIN_COMMIT" HEAD -- crates third_party Cargo.toml Cargo.lock`: exit 0.
+- Settings: `PROFILE_ROOT=$HOME/slicecache-measure/profile-16b`; direct mode on in the sandbox config; verify on for the two verify builds; 4 jobs at nice 15; ccache 4.14.3 on PATH; the rules commit 61ea03d is on origin.
+- `profile.sh` writes to file names with `-16` and has no setting for the name. So `PROFILE_DOCS` and `PROFILE_MATRIX_DOCS` point to a staging folder outside the repo (`$PROFILE_ROOT/rows/profile` and `$PROFILE_ROOT/rows/matrix`). After each project, `privacy_scan` (an empty SHA list) checked the staged files, and then they were copied to the `-16b` files in the docs. No harness code changed.
+- Load average: 255 to 353 during all runs (other work on the Mac). Each build started at once, as the rules say.
+- Each step ran from 07:46 to 08:47 local time (2027-01-01), so no step ran from 00:00 to 06:00.
+
+### smoke-16 (the tracer)
+
+- Run folder `$PROFILE_ROOT/smoke-16/run-270101-154622`, 15:46:22Z to 15:49:11Z. **Exit 0** (kept this time). All 14 steps ran; all rows are valid.
+- Verdict of tiny: **`verify: pass`**.
+
+```text
+fill: direct_puts 2, direct_dropped 0, direct_not_allowed {"path_define": 1}
+verify-warm: checks 2, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 2, changed 0, fault 0
+verify-folder: checks 2, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 2, changed 0, fault 0
+coverage: 2 of 2 direct entries checked (100.0%)
+verify: pass
+```
+
+- The folder build now has 3 hits and 1 miss (before the fix: 1 hit and 3 misses). The miss is `scratch.cpp`, the compile with the path define, which stays per folder by design. `folder_objects`: 4 objects, 1 differs (the same `scratch.cpp.o`).
+- Warning lines: the warm server log and the folder server log each have 2 `Direct mode verify:` lines, both "is right"; 0 lines with `the entry is removed. Likely reason:` (= `verify_mismatches` 0 + 0) and 0 lines with `so the check failed; the entry stays` (= `verify_failed` 0 + 0).
+- The other checks of Task 1 pass: slicecache rows `direct_setting` "true" and `store_limit` "default"; stock rows `plain sccache (default)` or `plain ccache (default)`; SliceFS rows cold, default-cold, warm, default-warm; the c-rows warm has 2 direct hits for 2 `direct_puts` of the fill (100%); one pair row set ("cannot tell yet", as the smoke does); `git status --porcelain docs/measurements` is empty.
+
+### c-verify
+
+| Project | Build | Compiles | Direct entries written | Direct entries not allowed | Checks | Mismatches | Failed checks | Failed removes | Hits | Coverage |
+|---------|-------|----------|------------------------|----------------------------|--------|------------|---------------|----------------|------|----------|
+| SQLite | fill | 102 | 0 | 102 (flag 102) | 0 | 0 | 0 | 0 | 0 | n/a |
+| SQLite | verify warm | 102 | 0 | 102 (flag 102) | 0 | 0 | 0 | 0 | 102 | |
+| SQLite | verify folder | 102 | 0 | 102 (flag 102) | 0 | 0 | 0 | 0 | 102 | |
+| abseil | fill | 439 | 175 | 264 (probe 262, flag 1, include_not_modelled 1) | 0 | 0 | 0 | 0 | 2 | 175 of 175 (100%) |
+| abseil | verify warm | 439 | 0 | 264 (the same) | 175 | 0 | 0 | 0 | 439 | |
+| abseil | verify folder | 439 | 0 | 264 (the same) | 175 | 0 | 0 | 0 | 439 | |
+
+- SQLite: 15:50:00Z to 15:53:13Z, exit 0. Verdict:
+
+```text
+fill: direct_puts 0, direct_dropped 0, direct_not_allowed {"flag": 102}
+verify-warm: checks 0, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 0, changed 0, fault 0
+verify-folder: checks 0, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 0, changed 0, fault 0
+coverage: n/a (the fill has no direct entry)
+verify: no fill
+```
+
+- abseil: 15:54:16Z to 16:47:15Z, exit 0. Verdict:
+
+```text
+fill: direct_puts 175, direct_dropped 0, direct_not_allowed {"flag": 1, "include_not_modelled": 1, "probe": 262}
+verify-warm: checks 175, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 263, changed 0, fault 0
+verify-folder: checks 175, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 263, changed 0, fault 0
+coverage: 175 of 175 direct entries checked (100.0%)
+verify: pass
+```
+
+- Warning lines of abseil: warm server log 175 `Direct mode verify:` lines, folder server log 175, all "is right"; 0 lines with `the entry is removed. Likely reason:` (= 0 + 0 mismatches) and 0 with `so the check failed; the entry stays` (= 0 + 0 failed). SQLite: 0 verify lines in both logs (no entry). All counts agree with the rows.
+- No `verify_failed` and no `direct_remove_failed` above 0 in any row, so nothing needs an explanation.
+- The folder builds have all hits (SQLite 102 of 102, abseil 439 of 439), and `folder_objects` has 0 objects that differ (SQLite 102, abseil 439).
+- abseil refusals (public): the 1 flag is `-Xarch_x86_64`; the 1 include_not_modelled is a framework header of the macOS SDK; 262 compiles have a `__has_include` probe that cannot be recorded. These 264 compiles run the preprocessor, as with direct mode off. It is not a verify fault, but only 175 of 439 abseil compiles (40%) can have a direct hit. This is for the DIR-08 pairs and the matrix to show.
+- Rows: [docs/measurements/matrix/c-sqlite-16b.jsonl](../../../docs/measurements/matrix/c-sqlite-16b.jsonl), [docs/measurements/matrix/cpp-abseil-16b.jsonl](../../../docs/measurements/matrix/cpp-abseil-16b.jsonl), [docs/measurements/profile/verify-16b.jsonl](../../../docs/measurements/profile/verify-16b.jsonl) (4 rows). All rows are valid and have `bin_commit` 8c477ac.
+- clang2rust: **not run**. The plan (Task 3, step 2) runs it only when SQLite and abseil both say `verify: pass`. The fix of gap 2 needs a new binary and the c-verify of all three projects again, so a clang2rust build now would cost about 4 hours for rows that the loop replaces. No clang2rust file, path or log is in any public file.
+
+### `direct_not_allowed.basedir_in_text` (the debugger's question)
+
+| Rows | profile-16 (BIN 56cc49a) | profile-16b (BIN 8c477ac) |
+|------|--------------------------|---------------------------|
+| smoke tiny: fill, c-rows warm, verify-warm, verify-folder | 0 (`{"path_define": 1}` on each) | 0 (`{"path_define": 1}` on each) |
+| SQLite: fill, verify-warm, verify-folder | no row | 0, but it says nothing: the flag rule refuses each compile first, and a compile counts only its first refusal |
+| abseil: fill, verify-warm, verify-folder | no row | 0 on each row (`probe` 262, `flag` 1, `include_not_modelled` 1) |
+
+No rise on tiny. On abseil, 175 compiles wrote a direct entry and none was refused for `basedir_in_text`, so `enters_file` did not miss a real include shape there. A compile that another rule refused first (for example `probe`) can hide a `basedir_in_text` refusal, because only the first rule is counted.
+
+## Gaps for /gsd-plan-phase 16 --gaps (after 16-04b)
+
+| # | Class | Projects | Count | Status |
+|---|-------|----------|-------|--------|
+| 1 | Second folder: the result key held the folder (the `-dI` line digest) | tiny | 2 of 2 | **closed**: tiny 0 of 2 and abseil 0 of 175 mismatches in the folder build; folder hits 3 of 4 and 439 of 439 |
+| 2 | A flag that is not on the direct-mode allow list refuses every compile: `-dynamic` (the SQLite makefile on macOS puts it in each compile) | SQLite | 102 of 102 compiles; 0 direct entries; `verify: no fill` | open |
+
+Lead for gap 2 (not a result): the research of Phase 13 (13-RESEARCH E6b) counted the SQLite flags as only `-D`, `-I` and `-c`, from another build of SQLite (a compile_commands.json file), so the allow list did not get `-dynamic`. SQLite uses no other flag that the allow list refuses (`-g`, `-O2`, `-D`, `-I`, `-c`, `-o`, `-S` are on it). Also, c-rows of SQLite stops before the warm step while `direct_puts` of the fill is 0.
+
+The fix loop for gap 2:
+
+- (a) A test in crates/slicecache/tests that compiles a source with `-dynamic` in direct mode and wants a direct entry, a direct hit in the warm build and 0 verify mismatches; it fails first with the refusal `flag`.
+- (b) The root-cause fix: decide if `-dynamic` is safe for direct mode (it must not change which files the preprocessor reads or what it writes), and add it to the allow list in the fork (`direct_rules.rs`), or refuse it with a reason.
+- (c) A new release build in `$HOME/slicecache-measure/profile-16c`, with its own `bin-verify.env`.
+- (d) smoke-16 (must print `verify: pass`), then c-verify of SQLite, abseil and clang2rust in this order, with PROFILE_ROOT `$HOME/slicecache-measure/profile-16c` and rows files named `-16c` (the same staging method as above). Only after all three say `verify: pass` does plan 16-05 start.
+
+### Resume
+
+1. `/gsd-plan-phase 16 --gaps` with gap 2.
+2. Then steps (c) and (d) above. The work folders of profile-16b (`c-sqlite`, `c-abseil`) stay; the rows files `-16b` stay in the docs as the record of this loop.
+3. profile.md `## Results: verify runs (DIR-02)` keeps "Phase 16: not measured yet.", because not all three projects passed. The debug record `.planning/debug/direct-verify-second-folder.md` stays in `debug/` (the user's rule: move it only after smoke and all three c-verify pass).
+
+### Deviations (16-04b)
+
+1. **Rows files named `-16b` through a staging folder.** The harness has no setting for the file name, and this run changes no code. The staged files passed `privacy_scan` before the copy. The acceptance commands of the plan that name `verify-16.jsonl` apply to the `-16b` files here.
+2. **clang2rust not run**, by the plan rule (see above), though the order given for this run named it.
