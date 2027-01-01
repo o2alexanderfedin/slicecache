@@ -636,3 +636,90 @@ next: stop
 - The server own CPU stays lower with slicecache (13.57 s against 47.55 s); 55% of the busy samples of stock sccache are in `key`.
 - Both arms used about 3.9 CPU seconds per wall second (slicecache 3.91, stock 3.89), so in this C/C++ build neither arm used more than the 4 jobs; the jobserver effect of the Rust cold arm (5.6, see RUST-02) does not show here.
 - COLD-01 is met.
+
+## Rules for Phase 16
+
+These rules were written before the first timed build of Phase 16.
+
+### Arms, binaries and settings
+
+- There are two slicecache binaries. The verify runs (the fill, the verify warm build and the verify folder build of SQLite, abseil and clang2rust) use the release build of plan 16-02, where direct mode is off by default, with `direct_mode = true` in the sandbox config (`DIRECT=true`).
+- All later slicecache builds (the warm rows, the DIR-08 pairs and the SliceFS rows) use the release build of the switch commit (plan 16-05) with no direct setting. Direct mode is then the default.
+- The switch changes only the default value. So the fill rows count as rows at default settings. Each row records `direct_setting` ("true" for the fills) and its `bin_commit`. The warm rows use the stores that the fills made.
+- The slicecache arm has no settings, except the places of the sandbox (`SLICECACHE_STORE`, `SLICECACHE_SOCKET`, `SLICECACHE_CONFIG`). `STORE_LIMIT=default`, so the store limit of the binary applies.
+- `SLICECACHE_MDNS=false` has no effect here. The sandbox has no group key, and with no group key slicecache starts no network part ([config.rs](../../crates/slicecache/src/config.rs)).
+- Lazy puts are the default.
+- The stock arms are stock sccache 0.21.0 (the profile-15 build with rustc 1.101.0) and stock ccache 4.14.3, with `REF_DEFAULT=1`: an empty config, no `base_dir`, no `SCCACHE_BASEDIRS`, no map flag, no cache size and no sloppiness. For SliceFS, the stock arm is the arm `sccache-default` of `rust-matrix.sh`.
+- The places of the sandbox stay (`SCCACHE_DIR`, an empty `SCCACHE_CONF`, `CCACHE_DIR`, `CCACHE_CONFIGPATH`). `SCCACHE_SERVER_UDS` keeps every arm off TCP port 4226 (D2). `SCCACHE_IDLE_TIMEOUT=0`, because the server runs in the foreground of `/usr/bin/time` and the harness stops it.
+- Every build: 4 jobs at nice 15, `WARM_RUNS=1`, and `PROFILE=0` (no client wrapper, no log filter, no stage records). The one exception is the verify warm build: it uses `PROFILE=1`, so that the server log has the warning lines. The verify folder build keeps its own debug log, as the folder step always does.
+- clang2rust: only the src part, with `C2R_TESTS=OFF` (377 compiles), as the orchestrator decided. The row field `variant` records it. Its rows go to the docs only after `privacy_scan`. Its logs stay in the private folder.
+
+### Verify runs (DIR-02)
+
+- For each project, in one work folder (`profile.sh c-verify`): the fill (cold, direct mode on), then the warm build with verify on, then the folder build (a git worktree of the same commit) with verify on.
+- `verify_verdict` in [lib.sh](../../scripts/measure/lib.sh) is the rule. "pass" needs at least 1 direct entry in the fill, 0 mismatches in both verify rows, and checks in the warm build of at least 90% of the direct entries of the fill. Its other verdicts are "mismatch", "not covered", "no fill" and "no verify row". `c-verify` writes the output to `verify-verdict.txt` in its work folder.
+- Each `verify_failed` and each `direct_remove_failed` above 0 is read in the server log and explained in the report.
+- The mismatch warning lines and the count `verify_mismatches` must agree.
+- A verify row is never a matrix row or a DIR-08 row.
+- The default switch waits until all three projects give "pass".
+
+### DIR-08 rule
+
+- `pair_verdict` mode `warm-abseil` in [lib.sh](../../scripts/measure/lib.sh) is this rule. `profile.sh warm-abseil` runs only the pair that it names, in the order that it names, and refuses when it says stop.
+- The pair: slicecache warm against stock sccache warm, on the fills of the matrix cold rows in the same work folder (`PROFILE_ROOT/c-abseil`). The mode refuses before any gate when the c-verify steps, the c-rows step `sccache-ref-cold` or its file `sccache-ref-cold.done` are missing, or when the stock fill row does not have the arm `plain sccache (default)`.
+- Per pair, G cpu = (slicecache CPU − stock sccache CPU) / stock sccache CPU × 100.
+- A pair is usable when both rows are valid and have `full_hits` true, and the slicecache row has all of these:
+  - direct hits of at least 90% of the direct entries (`direct_puts`) of the fill;
+  - no direct miss of kind changed or fault;
+  - direct mode not off (`direct_setting` is not "false");
+  - it is not a verify row.
+- Misses with no entry are by design: a compile whose entry a rule refused after the preprocessor is such a miss in each warm build. They do not make a pair unusable. Each pair line shows the direct hits and the direct misses per kind.
+- The combined G cpu is the one value of one usable pair, the mean of two, or the median of three.
+- After pair 1 or pair 2: at most +5.00% gives "DIR-08 met"; +15.00% or more gives "DIR-08 not met"; both stop. Any other value runs the next pair: pair 1 ab, pair 2 ba, pair 3 ab (ab: the slicecache arm first).
+- After 3 pairs: at most +10.00% gives "DIR-08 met", else "DIR-08 not met". With no usable pair, the verdict is "no usable pair".
+- The rule is one-sided: a negative G is met.
+- Wall G is shown, not rated.
+- The load flag stays as in MEAS-02.
+- A pair counts toward the 3 also when it is not usable.
+- The rows of the first usable pair (pair 1 when it is usable, else the next usable one) are also the abseil warm rows of the matrix. With no usable pair, the matrix has no abseil warm rows, and the report says why.
+- When DIR-08 is not met, the report gives the CPU split of the last usable pair (build and server) and the direct counts, and the phase gets a gap. A profiled pair (`PROFILE=1` with a sample) is a step of that gap closure.
+
+### Matrix rows (MEAS-05)
+
+- The rules of "When a row is valid" (Phase 11) apply, and `valid` is true.
+- Slicecache rows: `verify_direct` false and `store_limit` "default". `direct_setting` is "true" (fill rows, binary of plan 16-02) or "default" (binary of the switch commit).
+- Stock rows: arm `plain sccache (default)` or `plain ccache (default)`.
+- C/C++ warm rows have `full_hits` true. The slicecache warm rows also have direct hits of at least 90% of the direct entries of the fill and no direct miss of kind changed or fault; `c-rows` stops otherwise.
+- The SliceFS rows of `rust-matrix.sh` have no `full_hits`. Their misses are reported.
+- One row per step (rep 1).
+- A step whose row is not valid stops its mode. The row is reported, and no build runs again without the owner.
+- Rows files: `docs/measurements/matrix/c-sqlite-16.jsonl`, `cpp-abseil-16.jsonl`, `cpp-clang2rust-16.jsonl` and `rust-slicefs-16.jsonl`. The verify rows go to `docs/measurements/profile/verify-16.jsonl`, and the DIR-08 pairs to `docs/measurements/profile/abseil-warm-16.jsonl`.
+- The rows of 2026-12-24 stay as history.
+
+### Build budget of Phase 16
+
+- One release build before the switch and one after it. These builds are not timed.
+- One `profile.sh smoke-16` run on tiny projects. It is a test of the harness, not a measurement, and its rows stay in the work folder. A second run only after a harness fix.
+- `c-verify`: 3 builds per project (9).
+- `c-rows`: SQLite 5, abseil 3, clang2rust 5.
+- DIR-08 pairs: 1 to 3 (2 to 6 builds), by the rule.
+- SliceFS: 4.
+- No other build.
+- Each timed build runs behind `measure_gate EXPECT_MIN --no-wait`, at any load (the arms in turn, the load recorded).
+- No timed build runs from 00:00 to 06:00 local time. A build starts only when its expected minutes end before 00:00 (clang2rust cold: 180 minutes, so its last start is 21:00).
+- clang2rust runs over two days: the verify steps on the first day, the c-rows steps on the second.
+- The untimed builds and the cargo test and clippy runs also start only when `measure_overrun` allows them. `scripts/measure/test-lib.sh` builds nothing and can run at any time.
+
+### A mismatch
+
+- A project with "mismatch" or "not covered" stops the phase before the switch.
+- Each mismatch gets a synthetic test that fails first (with no private text of clang2rust), then a root-cause fix, then a new release build in a new folder, then the c-verify steps of all three projects again, with a new `PROFILE_ROOT` and new rows files. Only the slicecache rows run again.
+- Folders that overwrite the direct entries of each other cost hits, not correctness. That is issue #170, and it is not part of this phase.
+
+## Results: verify runs (DIR-02)
+
+Phase 16: not measured yet.
+
+## Results: abseil warm pairs (DIR-08)
+
+Phase 16: not measured yet.
