@@ -32,23 +32,24 @@ decisions:
   - "warm-abseil: a missing wall does not make a pair unusable (wall is not rated); a missing cpu does (reason 'no cpu')"
   - "verify_verdict gives 'no verify row' also when the verify-folder row is missing (after the mismatch check), because 'pass' needs 0 mismatches in both verify rows"
   - "smoke-16 refuses a dry run (it is not a pair mode or a step list)"
-  - "smoke-16 socket check uses +26 characters (rust/sccache-default.sock of rust-matrix.sh), not +19 (c/sccache-ref.sock), because the rust sub folder has the longest socket path"
+  - "smoke-16 runs the rust steps in <run>/r (not <run>/rust) and checks +23 characters (r/sccache-default.sock, the longest socket path), so the run folder of PROFILE_ROOT=$HOME/slicecache-measure/profile-16 (78 characters) gives 101 bytes, below the limit of 103"
+  - "smoke-16 gives the rust steps EXPECT_SMOKE minutes (not the SliceFS minutes 30, 30, 10, 10)"
   - "warm-abseil also exports SAMPLE_SECS=0, as c-rows does, so a caller's SAMPLE_SECS cannot start a sample in a matrix row"
   - "need_stock_ccache: one ccache 4.14.3 check for c-rows and smoke-16 (the messages did not change)"
 metrics:
-  duration: "about 32 minutes (01:18 to 01:50 local time, 2027-01-01)"
+  duration: "about 44 minutes (01:18 to 02:02 local time, 2027-01-01)"
   completed: 2027-01-01
 actuals:
-  tokens: 15600  # chars/4 over the diff of the 5 commits (62529 chars)
+  tokens: 15800  # chars/4 over the diff of scripts and docs (63311 chars)
   tasks: 3
-  commits: 5
+  commits: 7  # 6 code and docs commits and the first state commit a61ecd9; this SUMMARY update comes on top
 plan_head_before: bffc3bdf4ddce9161b7a69cd755f3c45e4d76b0f
-plan_head_after: 61ea03d9f72df191073eeb3f4d3ad548de017e7c
+plan_head_after: 40f3d33b91f14d9227d5960ce0fd844b93f778bb
 ---
 
 # Phase 16 Plan 03: DIR-08 pair mode, verify verdict, smoke-16 and the Phase 16 rules Summary
 
-**The DIR-08 rule (`pair_verdict ROWS warm-abseil`) and the verify rule of D9 (`verify_verdict`) are now tested functions in lib.sh. profile.sh has the modes `warm-abseil` and `smoke-16`, and c-verify writes its verify verdict. The Phase 16 rules are in docs/measurements/profile.md in their own commit (61ea03d), pushed before any timed build. test-lib.sh runs 619 "ok" lines, with no "not ok", under bash 5 and /bin/bash 3.2.**
+**The DIR-08 rule (`pair_verdict ROWS warm-abseil`) and the verify rule of D9 (`verify_verdict`) are now tested functions in lib.sh. profile.sh has the modes `warm-abseil` and `smoke-16`, and c-verify writes its verify verdict. The Phase 16 rules are in docs/measurements/profile.md in their own commit (61ea03d), pushed before any timed build. test-lib.sh runs 621 "ok" lines, with no "not ok", under bash 5.2.37 and /bin/bash 3.2.57.**
 
 ## What changed
 
@@ -56,14 +57,14 @@ plan_head_after: 61ea03d9f72df191073eeb3f4d3ad548de017e7c
 |------|--------|
 | `scripts/measure/lib.sh` | `pair_verdict` accepts `warm-abseil`. The new mode has its own branch: the fill check first, then one line per pair (G cpu and G wall with two decimals, "(not rated)" for wall, the direct hits and the direct misses per kind), then the combined line, the verdict and the next pair. The function `comb` moved to the top of the Python part (same code, so the old modes print the same text). New function `verify_verdict`. |
 | `scripts/measure/profile.sh` | Mode `warm-abseil`: W = `PROFILE_ROOT/c-abseil`; checks stock sccache 0.21.0, ABSEIL_COMMIT, the markers of c-verify and of the c-rows step sccache-ref-cold, the file sccache-ref-cold.done and the arm of the stock fill row, also in a dry run; then `pair_run warm-abseil` with REF_DEFAULT=1, WARM_RUNS=1, STORE_LIMIT=default, PROFILE=0, SAMPLE_SECS=0 and no DIRECT or VERIFY. `flow_c_verify` runs `verify_verdict` after its steps (not in a dry run), writes `verify-verdict.txt` and says "the default switch waits" for a verdict other than pass. Mode `smoke-16`. Function `need_stock_ccache`. Header paragraphs, the mode list, the usage line and the dry-run case. |
-| `scripts/measure/test-lib.sh` | 147 new cases: the DIR-08 rule at its limits with 1, 2 and 3 pairs and every not-usable reason; the fill errors; the verify rule with every verdict; dry runs and stub runs of warm-abseil; the verdict of a stub c-verify; a dry run and a stub run of smoke-16 (short /tmp root, stub cargo, stub ccache). The stub arm now writes `project` (when PROJECT is set) and `verify_direct: true` (when VERIFY=true), as cmake-front.sh does. |
+| `scripts/measure/test-lib.sh` | 149 new cases: the DIR-08 rule at its limits with 1, 2 and 3 pairs and every not-usable reason; the fill errors; the verify rule with every verdict; dry runs and stub runs of warm-abseil; the verdict of a stub c-verify; a dry run and a stub run of smoke-16 (short /tmp root, stub cargo, stub ccache). The stub arm now writes `project` (when PROJECT is set) and `verify_direct: true` (when VERIFY=true), as cmake-front.sh does. |
 | `docs/measurements/profile.md` | `## Rules for Phase 16` (arms, binaries and settings; verify runs; DIR-08 rule; matrix rows; build budget; a mismatch) and the headings `## Results: verify runs (DIR-02)` and `## Results: abseil warm pairs (DIR-08)`, each with "Phase 16: not measured yet." |
 
 ## Verification
 
 - `/bin/bash -n` passes on lib.sh and profile.sh.
-- `bash scripts/measure/test-lib.sh`: 619 ok, 0 not ok, exit 0 (bash 5.x at `~/.local/bin/bash`).
-- `/bin/bash scripts/measure/test-lib.sh` (3.2.57): 619 ok, 0 not ok, exit 0.
+- `bash scripts/measure/test-lib.sh`: 621 ok, 0 not ok, exit 0 (bash 5.2.37 at `~/.local/bin/bash`).
+- `/bin/bash scripts/measure/test-lib.sh` (3.2.57): 621 ok, 0 not ok, exit 0.
 - The old pair_verdict cases pass unchanged, including the byte compare of the cold-rust verdict with the text block in profile.md.
 - Acceptance greps: `warm-abseil` in lib.sh 5, `DIR-08 met` in lib.sh 4, `warm-abseil` in profile.sh code lines 9, `abseil-warm-16.jsonl` in profile.sh 2, `warm-abseil` in test-lib.sh 104; `^verify_verdict()` 1, `verify_verdict` in profile.sh code lines 1, `smoke-16` in profile.sh code lines 5, `verify_verdict` in test-lib.sh 30; profile.md: the rules heading 1, "not measured yet" 2, each result heading 1, `verify_verdict` 1, `C2R_TESTS=OFF` 1, `#170` 1.
 - All profile.sh cases run in the stub tree (stub measure_gate, stub arms) or exit before any gate. No build, no cargo, no real gate ran.
@@ -73,18 +74,26 @@ plan_head_after: 61ea03d9f72df191073eeb3f4d3ad548de017e7c
 
 - Task 1: RED `cba86af` (82 new cases fail, the negative cases pass), GREEN `74c6a30` (563 ok).
 - Task 2: RED `95bbc15` (49 new cases fail), GREEN `be5f728` (619 ok).
+- Fix after the review: `40f3d33` (621 ok; the stub run of smoke-16 now uses a root of 51 characters, which the old +26 check refused).
 - Task 3 is docs only (no TDD).
 
 ## Deviations from Plan
 
 ### Auto-fixed Issues
 
-**1. [Rule 1 - Bug] The socket length check of smoke-16**
-- **Found during:** Task 2
-- **Issue:** The plan names `<run>/c/sccache-ref.sock` as the longest socket path (+19 characters). The rust steps of smoke-16 run rust-matrix.sh in `<run>/rust`, whose stock arm uses `$WORK/sccache-default.sock` (+26 characters).
-- **Fix:** The check uses +26.
-- **Files modified:** scripts/measure/profile.sh
-- **Commit:** be5f728
+**1. [Rule 1 - Bug] The socket paths of smoke-16**
+- **Found during:** Task 2, and again in the last review
+- **Issue:** The plan names `<run>/c/sccache-ref.sock` as the longest socket path (+19 characters). The rust steps run rust-matrix.sh, whose stock arm uses `$WORK/sccache-default.sock`. With `<run>/rust` this is +26. Plan 16-04 uses PROFILE_ROOT=$HOME/slicecache-measure/profile-16, so the run folder has 78 characters and the path would have 104 bytes, above the limit of 103: the smoke would refuse.
+- **Fix:** The rust sub folder is `<run>/r`, and the check uses +23 (101 bytes with the 16-04 root). The stub run uses a root of 51 characters, as on this Mac.
+- **Files modified:** scripts/measure/profile.sh, scripts/measure/test-lib.sh
+- **Commits:** be5f728, 40f3d33
+
+**1b. [Rule 1 - Bug] Gate minutes of the smoke rust steps**
+- **Found during:** the last review
+- **Issue:** `flow_rust_rows` uses EXPECT_SLICEFS_COLD, REF and WARM (30, 30, 10, 10). The header of smoke-16 says EXPECT_SMOKE minutes per step.
+- **Fix:** smoke-16 sets the three values to EXPECT_SMOKE. The stub run checks that the largest gate value is 10 (the pair gate, 5 + 5).
+- **Files modified:** scripts/measure/profile.sh, scripts/measure/test-lib.sh
+- **Commit:** 40f3d33
 
 **2. [Rule 2 - Correctness] verify_verdict with no verify-folder row**
 - **Found during:** Task 2
@@ -101,11 +110,16 @@ plan_head_after: 61ea03d9f72df191073eeb3f4d3ad548de017e7c
 - **Commit:** 74c6a30
 
 **4. [Test count] The ok count of the plan is old**
-- The plan says `HEAD=341 EXPECT>=388` (+47). After plan 16-01 the base was 472 ok. This plan adds 147 cases: 619 ok.
+- The plan says `HEAD=341 EXPECT>=388` (+47). After plan 16-01 the base was 472 ok. This plan adds 149 cases: 621 ok.
 
 ## Known Stubs
 
 - `docs/measurements/profile.md`, the two result headings have the line "Phase 16: not measured yet." The plan wants these empty headings. Plan 16-04 (verify runs) and the DIR-08 pair plan fill them. They are not defects, so they are not in `.planning/WINDOWS.md`.
+
+## Checks against the real arm scripts (read only)
+
+- Real rows of cmake-front.sh have `project` (sqlite, abseil, clang2rust, tiny) and `full_hits` on each kind of row, also the stock sccache rows (`docs/measurements/matrix/*.jsonl`, `profile/abseil-15.jsonl`). So the stub rows match the real rows in the fields that the two functions read.
+- cmake-front.sh accepts PROJECT=tiny for every step, and the tiny source is a git project with 4 commits, so the folder step (git worktree) works on it. WARM_RUNS=1 replaces the tiny default of 2.
 
 ## Smoke run
 

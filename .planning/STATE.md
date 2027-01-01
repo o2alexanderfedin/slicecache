@@ -6,10 +6,10 @@ current_phase: 16
 current_phase_name: Direct Mode by Default and Speed Matrix
 status: executing
 stopped_at: Completed 16-03-PLAN.md
-last_updated: "2027-01-01T09:52:15.334Z"
+last_updated: "2027-01-01T10:03:10.911Z"
 last_activity: 2026-12-31
 last_activity_desc: Phase 15 complete, transitioned to Phase 16
-state_head: 61ea03d9f72df191073eeb3f4d3ad548de017e7c
+state_head: 40f3d33b91f14d9227d5960ce0fd844b93f778bb
 progress:
   total_phases: 7
   completed_phases: 5
@@ -235,6 +235,7 @@ From v1.0:
 - [Phase 16]: pair_verdict warm-abseil checks the fill before any pair, also with no pair, so pair_run stops before the gate
 - [Phase 16]: verify_verdict gives no verify row when the verify-folder row is missing (pass needs both rows)
 - [Phase 16]: smoke-16 refuses a dry run; its socket check uses +26 (rust/sccache-default.sock)
+- [Phase 16]: smoke-16 runs its rust steps in <run>/r, so the socket paths fit the profile-16 root (101 of 103 bytes)
 
 ### Pending Todos
 
