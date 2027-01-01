@@ -515,6 +515,78 @@ check "pair_verdict warm-abseil with a fill of 0 direct entries" 1 "direct_puts"
 check "pair_verdict warm-abseil with a missing fill file" 1 "no fill row" wv "$V/w1.jsonl" "$V/wfill-missing.jsonl"
 check "pair_verdict usage names warm-abseil" 2 "warm-abseil" pair_verdict "$V/p11.jsonl" warm-other
 
+# --- verify_verdict: the verify rule of D9 (plan 16-03) ---
+# vfill FILE PUTS [PROJECT]: a fill row (driver_step cold) with PUTS direct entries, 2 dropped and
+# a direct_not_allowed map. vrow FILE STEP SLICECACHE [PROJECT] [VERIFY_DIRECT]: a verify row.
+VV="$T/vv"
+mkdir -p "$VV"
+vfill() {
+  printf '{"driver_step": "cold", "project": "%s", "slicecache": {"direct_puts": %s, "direct_dropped": 2, "direct_not_allowed": {"pch": 3}}}\n' \
+    "${3:-sqlite}" "$2" >>"$1"
+}
+vrow() {
+  printf '{"driver_step": "%s", "project": "%s", "verify_direct": %s, "slicecache": %s}\n' "$2" "${4:-sqlite}" "${5:-true}" "$3" >>"$1"
+}
+vfill "$VV/f100.jsonl" 100
+vrow "$VV/v95.jsonl" verify-warm '{"verify_checks": 95, "verify_mismatches": 0, "direct_hits": 95, "direct_misses_no_entry": 5}'
+vrow "$VV/v95.jsonl" verify-folder '{"verify_checks": 90, "verify_mismatches": 0, "direct_hits": 90}'
+check "verify_verdict 95 checks of 100 entries: coverage" 0 "coverage: 95 of 100 direct entries checked (95.0%)" \
+  verify_verdict "$VV/f100.jsonl" "$VV/v95.jsonl" sqlite
+has "verify_verdict 95 of 100: pass" "verify: pass"
+has "verify_verdict the fill line" 'fill: direct_puts 100, direct_dropped 2, direct_not_allowed {"pch": 3}'
+has "verify_verdict the verify-warm line" \
+  "verify-warm: checks 95, mismatches 0, failed 0, remove failed 0, direct hits 95, direct misses no entry 5, changed 0, fault 0"
+has "verify_verdict the verify-folder line" \
+  "verify-folder: checks 90, mismatches 0, failed 0, remove failed 0, direct hits 90, direct misses no entry 0, changed 0, fault 0"
+tail -n 1 "$OUT" >"$VV/last"
+check "verify_verdict the last line is the verdict" 0 - grep -qx "verify: pass" "$VV/last"
+check "verify_verdict 95 of 100: no explain line" 1 - grep -q "^explain:" "$VV/last"
+vrow "$VV/v89.jsonl" verify-warm '{"verify_checks": 89, "verify_mismatches": 0}'
+vrow "$VV/v89.jsonl" verify-folder '{"verify_mismatches": 0}'
+check "verify_verdict 89 checks of 100: not covered" 0 "verify: not covered" verify_verdict "$VV/f100.jsonl" "$VV/v89.jsonl" sqlite
+vrow "$VV/v90.jsonl" verify-warm '{"verify_checks": 90, "verify_mismatches": 0}'
+vrow "$VV/v90.jsonl" verify-folder '{"verify_mismatches": 0}'
+check "verify_verdict 90 checks of 100: pass" 0 "verify: pass" verify_verdict "$VV/f100.jsonl" "$VV/v90.jsonl" sqlite
+vrow "$VV/vmm.jsonl" verify-warm '{"verify_checks": 95, "verify_mismatches": 0}'
+vrow "$VV/vmm.jsonl" verify-folder '{"verify_mismatches": 1}'
+check "verify_verdict a mismatch in the folder row" 0 "verify: mismatch" verify_verdict "$VV/f100.jsonl" "$VV/vmm.jsonl" sqlite
+vrow "$VV/vmm2.jsonl" verify-warm '{"verify_checks": 10, "verify_mismatches": 1}'
+vrow "$VV/vmm2.jsonl" verify-folder '{"verify_mismatches": 0}'
+check "verify_verdict a mismatch with low coverage is a mismatch" 0 "verify: mismatch" verify_verdict "$VV/f100.jsonl" "$VV/vmm2.jsonl" sqlite
+vfill "$VV/f0.jsonl" 0
+check "verify_verdict a fill of 0 direct entries: no fill" 0 "verify: no fill" verify_verdict "$VV/f0.jsonl" "$VV/v95.jsonl" sqlite
+: >"$VV/empty.jsonl"
+check "verify_verdict no fill row: no fill" 0 "verify: no fill" verify_verdict "$VV/empty.jsonl" "$VV/v95.jsonl" sqlite
+has "verify_verdict no fill row: the fill line" "fill: no row"
+check "verify_verdict a missing fill file: no fill" 0 "verify: no fill" verify_verdict "$VV/none.jsonl" "$VV/v95.jsonl" sqlite
+vrow "$VV/vfo.jsonl" verify-folder '{"verify_mismatches": 0}'
+check "verify_verdict no verify-warm row: no verify row" 0 "verify: no verify row" verify_verdict "$VV/f100.jsonl" "$VV/vfo.jsonl" sqlite
+has "verify_verdict no verify-warm row: its line" "verify-warm: no row"
+vrow "$VV/vwo.jsonl" verify-warm '{"verify_checks": 95, "verify_mismatches": 0}'
+check "verify_verdict no verify-folder row: no verify row" 0 "verify: no verify row" verify_verdict "$VV/f100.jsonl" "$VV/vwo.jsonl" sqlite
+has "verify_verdict no verify-folder row: its line" "verify-folder: no row"
+vrow "$VV/vex.jsonl" verify-warm '{"verify_checks": 95, "verify_mismatches": 0, "verify_failed": 2}'
+vrow "$VV/vex.jsonl" verify-folder '{"verify_mismatches": 0, "direct_remove_failed": 1}'
+check "verify_verdict failed checks and remove faults: the explain line" 0 \
+  "explain: verify_failed 2, direct_remove_failed 1 (read the warning lines in the server log)" \
+  verify_verdict "$VV/f100.jsonl" "$VV/vex.jsonl" sqlite
+has "verify_verdict the explain line does not change the verdict" "verify: pass"
+cp "$VV/v95.jsonl" "$VV/vproj.jsonl"
+vrow "$VV/vproj.jsonl" verify-warm '{"verify_checks": 1, "verify_mismatches": 7}' abseil
+vrow "$VV/vproj.jsonl" verify-folder '{"verify_mismatches": 7}' abseil
+cp "$VV/f100.jsonl" "$VV/fproj.jsonl"
+vfill "$VV/fproj.jsonl" 0 abseil
+check "verify_verdict uses only the rows of PROJECT" 0 "verify: pass" verify_verdict "$VV/fproj.jsonl" "$VV/vproj.jsonl" sqlite
+check "verify_verdict the rows of the other project" 0 "verify: no fill" verify_verdict "$VV/fproj.jsonl" "$VV/vproj.jsonl" abseil
+vrow "$VV/vnv.jsonl" verify-warm '{"verify_checks": 95, "verify_mismatches": 0}' sqlite false
+vrow "$VV/vnv.jsonl" verify-folder '{"verify_mismatches": 0}'
+check "verify_verdict a row with verify_direct false is not a verify row" 0 "verify: no verify row" \
+  verify_verdict "$VV/f100.jsonl" "$VV/vnv.jsonl" sqlite
+cp "$VV/v95.jsonl" "$VV/vbad.jsonl"
+printf 'not json\n' >>"$VV/vbad.jsonl"
+check "verify_verdict a line that is not JSON" 1 "line 3" verify_verdict "$VV/f100.jsonl" "$VV/vbad.jsonl" sqlite
+check "verify_verdict needs three arguments" 2 "usage" verify_verdict "$VV/f100.jsonl" "$VV/v95.jsonl"
+
 # --- profile.sh cold-abseil and cold-rust dry runs; the pair marker ---
 check "profile.sh cold-abseil dry run without SCCACHE_REF_BIN" 1 "SCCACHE_REF_BIN" \
   env -u SCCACHE_REF_BIN PROFILE_DRY_RUN=1 ABSEIL_COMMIT=c0 PROFILE_ROOT="$PR/root3" PROFILE_DOCS="$PR/docs3" \
@@ -644,6 +716,8 @@ check "cputime_s bad text" 1 "-" cputime_s abc
 # It also logs its step and the knobs of its environment to STUB_LOG/arm-env (plan 16-01). Its row
 # has "full_hits": true and a "slicecache" object (the JSON text of STUB_SLICECACHE); a step that
 # STUB_INVALID names gets "valid": false; STUB_EXTRA is JSON text added at the end of each row.
+# The row has "project" when PROJECT is set and "verify_direct": true when VERIFY=true (plan 16-03),
+# as the rows of cmake-front.sh.
 ST="$T/stub"
 SL="$T/stub-log"
 mkdir -p "$ST/scripts/measure" "$SL"
@@ -666,10 +740,13 @@ valid=true reasons=""
 case " ${STUB_INVALID:-} " in *" $step "*) valid=false reasons='"stub: not valid"' ;; esac
 sc=${STUB_SLICECACHE:-}
 [ -n "$sc" ] || sc='{"direct_puts": 1, "direct_hits": 1}'
+more=""
+[ -z "${PROJECT:-}" ] || more="$more, \"project\": \"$PROJECT\""
+[ "${VERIFY:-}" != true ] || more="$more, \"verify_direct\": true"
 case " ${STUB_NOROW:-} " in
   *" $step "*) ;;
-  *) printf '{"step": "%s", "cpu": 100, "wall": 100, "valid": %s, "invalid_reasons": [%s], "load_mean": 1.0, "full_hits": true, "slicecache": %s%s}\n' \
-    "$step" "$valid" "$reasons" "$sc" "${STUB_EXTRA:-}" >>"${WORK:?}/runs.jsonl" ;;
+  *) printf '{"step": "%s", "cpu": 100, "wall": 100, "valid": %s, "invalid_reasons": [%s], "load_mean": 1.0, "full_hits": true, "slicecache": %s%s%s}\n' \
+    "$step" "$valid" "$reasons" "$sc" "$more" "${STUB_EXTRA:-}" >>"${WORK:?}/runs.jsonl" ;;
 esac
 case " ${STUB_OVERRUN:-} " in *" $step "*) echo "gate overrun: stub" >"${WORK:?}/gate-overrun.txt" ;; esac
 case " ${STUB_FAIL:-} " in *" $step "*) exit 1 ;; esac
@@ -1435,6 +1512,62 @@ has "warm-abseil stub, 4 hits: the reason" "not usable: direct hits below 90% of
 check "warm-abseil stub, pair 2: ba" 0 "verdict: DIR-08 met" \
   waenv STUB_LOG="$SG" STUB_SLICECACHE="$WA_SC" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" warm-abseil
 check "warm-abseil stub, pair 2: the stock arm first" 0 "warm sccache-ref-warm sccache-ref-warm warm" paste -sd ' ' "$SG/arm-calls"
+
+# --- plan 16-03: the verify verdict at the end of c-verify, and the mode smoke-16 ---
+stub cvv
+check "c-verify stub: ends with the verify verdict" 0 "verify: pass" \
+  $PENV STUB_LOG="$SG" STUB_SLICECACHE='{"direct_puts": 4, "verify_checks": 4}' PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+has "c-verify stub: the coverage line" "coverage: 4 of 4 direct entries checked (100.0%)"
+check "c-verify stub: the verdict file ends with the verdict" 0 "verify: pass" tail -n 1 "$SR/c-sqlite/verify-verdict.txt"
+check "c-verify stub: the verdict file has the fill line" 0 "fill: direct_puts 4" cat "$SR/c-sqlite/verify-verdict.txt"
+stub cvm
+check "c-verify stub: a mismatch does not fail the mode" 0 "verify: mismatch" \
+  $PENV STUB_LOG="$SG" STUB_SLICECACHE='{"direct_puts": 4, "verify_checks": 4, "verify_mismatches": 1}' PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-verify
+has "c-verify stub, a mismatch: the default switch waits" "the default switch waits"
+check "c-verify stub, a mismatch: the verdict file" 0 "verify: mismatch" tail -n 1 "$SR/c-sqlite/verify-verdict.txt"
+check "c-verify dry run: no verdict" 0 "dry run: step cold" \
+  $PENV PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR-dry" PROFILE_DOCS="$SD-dry" PROFILE_MATRIX_DOCS="$SD-dry/m" "$BASH" "$SP" c-verify
+cp "$OUT" "$T/cvdry.out"
+check "c-verify dry run: no verify line" 1 - grep -q "^verify:" "$T/cvdry.out"
+hasnt "c-verify dry run: no work folder (with the verdict)" "$SR-dry"
+
+stub s16d
+check "smoke-16 dry run refuses" 1 "PROFILE_DRY_RUN=1 works only in the pair modes" \
+  $PENV PROFILE_DRY_RUN=1 STUB_LOG="$SG" SCCACHE_REF_BIN="$T/stock-sccache" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" smoke-16
+hasnt "smoke-16 dry run: no work folder" "$SR"
+check "smoke-16 without SCCACHE_REF_BIN refuses" 1 "smoke-16 needs SCCACHE_REF_BIN" \
+  $PENV -u SCCACHE_REF_BIN STUB_LOG="$SG" PATH="$T/ccbin:$PATH" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" smoke-16
+check "smoke-16 with ccache 4.13.0 refuses" 1 "ccache version 4.13.0" \
+  $PENV PATH="$T/ccbad:$PATH" SCCACHE_REF_BIN="$T/stock-sccache" STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" smoke-16
+hasnt "smoke-16 refusals: no gate call" "$SG/gate-calls"
+# A stub run of all Phase 16 paths: a short root (the socket paths), a stub cargo and a stub ccache.
+stub s16
+check "smoke-16 stub: ends with the rows files" 0 "smoke-16 rows:" \
+  $PENV PATH="$T/fakebin:$T/ccbin:$PATH" STUB_LOG="$SG" SCCACHE_REF_BIN="$T/stock-sccache" \
+  STUB_SLICECACHE='{"direct_puts": 5, "direct_hits": 5, "verify_checks": 5}' PROFILE_ROOT="$PSR/s16" \
+  PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" smoke-16
+has "smoke-16 stub: the verify verdict" "verify: pass"
+has "smoke-16 stub: the pair verdict" "verdict: DIR-08 met"
+check "smoke-16 stub: the arm steps in order" 0 \
+  "cold warm folder warm sccache-ref-cold ccache-ref-cold sccache-ref-warm ccache-ref-warm warm sccache-ref-warm cold default-cold warm default-warm" \
+  paste -sd ' ' "$SG/arm-calls"
+line "smoke-16 stub: no other step" \
+  "cold warm folder warm sccache-ref-cold ccache-ref-cold sccache-ref-warm ccache-ref-warm warm sccache-ref-warm cold default-cold warm default-warm"
+S16RUN="$(ls -d "$(cd "$PSR" && pwd -P)"/s16/smoke-16/run-* 2>/dev/null | sed -n 1p)"
+check "smoke-16 stub: the verify verdict file" 0 "verify: pass" tail -n 1 "$S16RUN/c/verify-verdict.txt"
+check "smoke-16 stub: the pair rows" 0 "2" grep -c . "$S16RUN/c/pair.jsonl"
+check "smoke-16 stub: the matrix rows (fill and 5 c-rows steps)" 0 "6" grep -c . "$S16RUN/c/matrix.jsonl"
+check "smoke-16 stub: the verify rows" 0 "2" grep -c . "$S16RUN/c/verify.jsonl"
+check "smoke-16 stub: the rust rows" 0 "4" grep -c . "$S16RUN/rust/matrix.jsonl"
+sed -n 9,10p "$SG/arm-env" >"$OUT"
+check "smoke-16 stub: the pair arms with DIRECT=true, REF_DEFAULT=1, WARM_RUNS=1, STORE_LIMIT=default, PROFILE=0" 0 "2" \
+  grep -c 'DIRECT=true VERIFY=unset STORE_LIMIT=default REF_DEFAULT=1 WARM_RUNS=1 PROFILE=0 PROJECT=tiny ' "$OUT"
+sed -n 11,14p "$SG/arm-env" >"$OUT"
+check "smoke-16 stub: the rust steps with NO_TESTS=1 and the stock sccache" 0 "4" grep -c 'PROFILE=0 .*NO_TESTS=1 PLAIN_SCCACHE=set' "$OUT"
+cp "$SG/arm-work" "$OUT"
+line "smoke-16 stub: the c steps in the c folder of the run" "cold $S16RUN/c"
+line "smoke-16 stub: the rust steps in the rust folder of the run" "default-warm $S16RUN/rust"
+hasnt "smoke-16 stub: nothing in the docs folders" "$SD"
 
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
 # Each rm argument that starts with a variable uses the ${VAR:?} form (or ${VAR:+...}), so an
