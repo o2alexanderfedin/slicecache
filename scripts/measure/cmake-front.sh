@@ -1782,10 +1782,11 @@ helper_setup() {
     [ "${ver%%.*}" -gt 4 ] || { [ "${ver%%.*}" -eq 4 ] && [ "${ver#*.}" -ge 13 ]; } \
       || die "$HELPER_CCACHE_BIN is ccache $ver; the arm needs 4.13 or later"
     # A server that the helper starts reads only the config file and the store of the URL (C9-03):
-    # give it the settings of the server of this script.
+    # give it the settings of the server of this script (with STORE_LIMIT=default, no store limit:
+    # the limit of the binary holds, as for the server of this script).
     {
       printf 'socket = "%s"\n' "$SLICECACHE_SOCKET"
-      printf 'max_store_bytes = %s\n' "$max_store"
+      [ -n "$STORE_LIMIT" ] || printf 'max_store_bytes = %s\n' "$max_store"
       grep -q '^mdns' "$WORK/config.toml" || printf 'mdns = false\n'
     } >>"$WORK/config.toml"
     mkdir -p "$chome" "$WORK/state"

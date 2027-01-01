@@ -983,6 +983,43 @@ hasnt "cmake-front.sh VERIFY=true with no DIRECT: no WORK" "$KW/f"
 check "cmake-front.sh refuses STORE_LIMIT=10G" 1 "STORE_LIMIT" $CFENV WORK="$KW/g" STORE_LIMIT=10G "$BASH" "$HERE/cmake-front.sh" toolchain
 hasnt "cmake-front.sh STORE_LIMIT=10G: no WORK" "$KW/g"
 
+# --- plan 16-01: the row fields direct_setting, verify_direct and store_limit ---
+# The Python part of `row` of each arm script, run on fake input files (no build, no server).
+RC="$T/rowchk"
+mkdir -p "$RC/t"
+printf 'real 1.0\nuser 1.0\nsys 1.0\n' >"$RC/t/time"
+cp "$RC/t/time" "$RC/t/server-time"
+echo '1.0 1.0 1.0' >"$RC/t/load"
+echo '{"disk_bytes": 1}' >"$RC/t/slicecache.json"
+rowpy() { awk '/^row\(\) \{/ { f = 1 } f && /<<.PY.$/ { p = 1; next } p && /^PY$/ { exit } p' "$1"; }
+rowpy "$HERE/cmake-front.sh" >"$RC/c.py"
+rowpy "$HERE/rust-matrix.sh" >"$RC/r.py"
+cfrow() { # KIND DIRECT_SETTING VERIFY_DIRECT STORE_LIMIT: one row of cmake-front.sh to RC/c.jsonl
+  python3 -I "$RC/c.py" "$RC/c.jsonl" "$RC/t" "$RC/w" variant= project=tiny platform=x compiler=c cmake=c \
+    step=cold label=c1 commit= n=1 slicecache_sha=s slicecache_version=v time_utc=t jobs=4 nice=15 public=1 \
+    home=/nonexist machine= toolchain=tc toolchain_peer= build_sys=cmake extra_roots= load_mean=1.0 \
+    load_reasons= cache_du_kib=1 cache_tool=x build_tool=ninja "kind=$1" "direct_setting=$2" \
+    "verify_direct=$3" "store_limit=$4" >/dev/null
+}
+rmrow() { # ARM DIRECT_SETTING STORE_LIMIT: one row of rust-matrix.sh to RC/r.jsonl
+  python3 -I "$RC/r.py" "$RC/r.jsonl" "$RC/t" load_mean=1.0 load_reasons= step=cold machine=mac platform=x \
+    toolchain=tc toolchain_peer= slicefs_tag=v slicefs_commit=c slicecache_sha=s program=p time_utc=t jobs=4 \
+    nice=15 "arm=$1" "direct_setting=$2" verify_direct=false "store_limit=$3" >/dev/null
+}
+knobs3='"%s %s %s" % (r.get("direct_setting", "-"), r.get("verify_direct", "-"), r.get("store_limit", "-"))'
+check "row of cmake-front.sh, slicecache, empty knobs" 0 - cfrow cache default false 214748364800
+check "row of cmake-front.sh, slicecache, empty knobs: the three fields" 0 "default False 214748364800" field "$RC/c.jsonl" 1 "$knobs3"
+check "row of cmake-front.sh, slicecache, verify row" 0 - cfrow cache true true default
+check "row of cmake-front.sh, slicecache, verify row: the three fields" 0 "true True default" field "$RC/c.jsonl" 2 "$knobs3"
+check "row of cmake-front.sh, stock sccache" 0 - cfrow sccache default false default
+check "row of cmake-front.sh, stock sccache: no knob field" 0 "- - -" field "$RC/c.jsonl" 3 "$knobs3"
+check "row of cmake-front.sh, no cache" 0 - cfrow nocache default false default
+check "row of cmake-front.sh, no cache: no knob field" 0 "- - -" field "$RC/c.jsonl" 4 "$knobs3"
+check "row of rust-matrix.sh, slicecache" 0 - rmrow slicecache true default
+check "row of rust-matrix.sh, slicecache: the three fields" 0 "true False default" field "$RC/r.jsonl" 1 "$knobs3"
+check "row of rust-matrix.sh, stock sccache out of the box" 0 - rmrow "plain sccache (default)" default default
+check "row of rust-matrix.sh, stock sccache: no knob field" 0 "- - -" field "$RC/r.jsonl" 2 "$knobs3"
+
 # --- plan 16-01: profile.sh c-verify in the stub tree ---
 # PENV: no knob of the caller reaches a stub case; the rows of the matrix go to a temp folder.
 PENV="env -u DIRECT -u VERIFY -u STORE_LIMIT -u REF_DEFAULT -u WARM_RUNS -u C2R_TESTS -u NO_TESTS -u PLAIN_SCCACHE -u PROJECT -u BIN_COMMIT"
@@ -1075,21 +1112,21 @@ mkdir -p "$T/rbin"
 printf '#!/bin/sh\necho "rustc 1.100.1 (stub)"\n' >"$T/rbin/rustc"
 printf '#!/bin/sh\necho "cargo 1.100.1 (stub)"\n' >"$T/rbin/cargo"
 chmod +x "$T/rbin/rustc" "$T/rbin/cargo"
-RMENV="env -u DIRECT -u VERIFY -u STORE_LIMIT PATH=$T/rbin:$PATH SCCACHE_BIN=/usr/bin/true SLICECACHE_BIN=/usr/bin/false"
+rmenv() { env -u DIRECT -u VERIFY -u STORE_LIMIT PATH="$T/rbin:$PATH" SCCACHE_BIN=/usr/bin/true SLICECACHE_BIN=/usr/bin/false "$@"; }
 check "rust-matrix.sh toolchain with DIRECT=true VERIFY=true" 0 "rustc 1.100.1 (stub)" \
-  $RMENV WORK="$KW/ra" DIRECT=true VERIFY=true "$BASH" "$HERE/rust-matrix.sh" toolchain
+  rmenv WORK="$KW/ra" DIRECT=true VERIFY=true "$BASH" "$HERE/rust-matrix.sh" toolchain
 cp "$KW/ra/config.toml" "$OUT"
 line "rust-matrix.sh DIRECT=true: config.toml has direct_mode = true" "direct_mode = true"
 line "rust-matrix.sh VERIFY=true: config.toml has verify_direct = true" "verify_direct = true"
 check "rust-matrix.sh toolchain with no knobs" 0 "rustc 1.100.1 (stub)" \
-  $RMENV WORK="$KW/rb" "$BASH" "$HERE/rust-matrix.sh" toolchain
+  rmenv WORK="$KW/rb" "$BASH" "$HERE/rust-matrix.sh" toolchain
 check "rust-matrix.sh no knobs: config.toml is empty" 1 - test -s "$KW/rb/config.toml"
-check "rust-matrix.sh refuses DIRECT=yes" 1 "DIRECT" $RMENV WORK="$KW/rc" DIRECT=yes "$BASH" "$HERE/rust-matrix.sh" toolchain
+check "rust-matrix.sh refuses DIRECT=yes" 1 "DIRECT" rmenv WORK="$KW/rc" DIRECT=yes "$BASH" "$HERE/rust-matrix.sh" toolchain
 hasnt "rust-matrix.sh DIRECT=yes: no WORK" "$KW/rc"
-check "rust-matrix.sh refuses STORE_LIMIT=x" 1 "STORE_LIMIT" $RMENV WORK="$KW/rd" STORE_LIMIT=x "$BASH" "$HERE/rust-matrix.sh" toolchain
+check "rust-matrix.sh refuses STORE_LIMIT=x" 1 "STORE_LIMIT" rmenv WORK="$KW/rd" STORE_LIMIT=x "$BASH" "$HERE/rust-matrix.sh" toolchain
 hasnt "rust-matrix.sh STORE_LIMIT=x: no WORK" "$KW/rd"
 check "rust-matrix.sh refuses VERIFY=true with no DIRECT" 1 "VERIFY=true needs DIRECT=true" \
-  $RMENV WORK="$KW/re" VERIFY=true "$BASH" "$HERE/rust-matrix.sh" toolchain
+  rmenv WORK="$KW/re" VERIFY=true "$BASH" "$HERE/rust-matrix.sh" toolchain
 hasnt "rust-matrix.sh VERIFY=true with no DIRECT: no WORK" "$KW/re"
 check "rust-matrix.sh: default-warm runs step_warm sccache-default" 0 "sccache-default" \
   grep -F 'default-cold | default-warm | default-folder) "step_${s#default-}" sccache-default ;;' "$HERE/rust-matrix.sh"
@@ -1109,12 +1146,12 @@ crows_root() {
 }
 # fill FILE JSON: a fill row (driver_step cold) with the slicecache object JSON.
 fill() { mkdir -p "$(dirname "$1")"; printf '{"driver_step": "cold", "slicecache": %s}\n' "$2" >>"$1"; }
-CRENV="$PENV PATH=$T/ccbin:$PATH SCCACHE_REF_BIN=$T/stock-sccache"
+crenv() { $PENV PATH="$T/ccbin:$PATH" SCCACHE_REF_BIN="$T/stock-sccache" "$@"; }
 stub cr
 crows_root "$SR" sqlite
 fill "$SD/m/c-sqlite-16.jsonl" '{"direct_puts": 1}'
 check "c-rows stub sqlite: the five steps" 0 "steps: warm sccache-ref-cold ccache-ref-cold sccache-ref-warm ccache-ref-warm" \
-  $CRENV STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+  crenv STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
 check "c-rows stub sqlite: the arm steps in order" 0 "warm sccache-ref-cold ccache-ref-cold sccache-ref-warm ccache-ref-warm" \
   paste -sd ' ' "$SG/arm-calls"
 check "c-rows stub sqlite: REF_DEFAULT=1, WARM_RUNS=1, STORE_LIMIT=default and PROFILE=0 for each step" 0 "5" \
@@ -1127,7 +1164,7 @@ check "c-rows stub sqlite: the driver steps of the new rows" 0 "cold warm sccach
 stub cra
 crows_root "$SR" abseil
 check "c-rows stub abseil: the three stock steps" 0 "steps: sccache-ref-cold ccache-ref-cold ccache-ref-warm" \
-  $CRENV STUB_LOG="$SG" PROJECT=abseil ABSEIL_COMMIT=c0 PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+  crenv STUB_LOG="$SG" PROJECT=abseil ABSEIL_COMMIT=c0 PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
 check "c-rows stub abseil: no slicecache warm" 0 "sccache-ref-cold ccache-ref-cold ccache-ref-warm" paste -sd ' ' "$SG/arm-calls"
 line "c-rows stub abseil: only the stock steps" "sccache-ref-cold ccache-ref-cold ccache-ref-warm"
 
@@ -1135,7 +1172,7 @@ stub crh
 crows_root "$SR" sqlite
 fill "$SD/m/c-sqlite-16.jsonl" '{"direct_puts": 100}'
 check "c-rows stub: 89 direct hits for 100 direct entries stops the mode" 1 "the warm build got 89 direct hits for 100 direct entries of the fill (below 90%)" \
-  $CRENV STUB_LOG="$SG" STUB_SLICECACHE='{"direct_hits": 89}' PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+  crenv STUB_LOG="$SG" STUB_SLICECACHE='{"direct_hits": 89}' PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
 check "c-rows stub, 89 hits: the warm row is copied" 0 "warm" field "$SD/m/c-sqlite-16.jsonl" 2 'r["driver_step"]'
 check "c-rows stub, 89 hits: no stock step ran" 0 "warm" paste -sd ' ' "$SG/arm-calls"
 line "c-rows stub, 89 hits: only warm" "warm"
@@ -1143,39 +1180,39 @@ stub crn
 crows_root "$SR" sqlite
 fill "$SD/m/c-sqlite-16.jsonl" '{"direct_puts": 100}'
 check "c-rows stub: 90 direct hits and 12 misses with no entry go on" 0 "steps: warm sccache-ref-cold" \
-  $CRENV STUB_LOG="$SG" STUB_SLICECACHE='{"direct_hits": 90, "direct_misses_no_entry": 12}' PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+  crenv STUB_LOG="$SG" STUB_SLICECACHE='{"direct_hits": 90, "direct_misses_no_entry": 12}' PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
 stub crc
 crows_root "$SR" sqlite
 fill "$SD/m/c-sqlite-16.jsonl" '{"direct_puts": 100}'
 check "c-rows stub: a changed miss stops the mode" 1 "changed or fault misses" \
-  $CRENV STUB_LOG="$SG" STUB_SLICECACHE='{"direct_hits": 100, "direct_misses_changed": 1}' PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+  crenv STUB_LOG="$SG" STUB_SLICECACHE='{"direct_hits": 100, "direct_misses_changed": 1}' PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
 check "c-rows stub, a changed miss: no stock step ran" 0 "warm" paste -sd ' ' "$SG/arm-calls"
 stub crz
 crows_root "$SR" sqlite
 fill "$SD/m/c-sqlite-16.jsonl" '{"direct_puts": 0}'
 check "c-rows stub: a fill with 0 direct entries stops before warm" 1 "the fill wrote no direct entry" \
-  $CRENV STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+  crenv STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
 hasnt "c-rows stub, 0 direct entries: no arm call" "$SG/arm-calls"
 stub crm
 crows_root "$SR" sqlite
 fill "$SD/m/c-sqlite-16.jsonl" '{}'
 check "c-rows stub: a fill with no direct_puts stops before warm" 1 "the fill wrote no direct entry" \
-  $CRENV STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+  crenv STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
 hasnt "c-rows stub, no direct_puts: no arm call" "$SG/arm-calls"
 
 stub crx
 check "c-rows with no c-verify markers refuses" 1 "c-rows runs after c-verify of sqlite" \
-  $CRENV STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+  crenv STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
 hasnt "c-rows with no c-verify markers: no gate call" "$SG/gate-calls"
 crows_root "$SR" sqlite
 check "c-rows with sccache 0.20.0 refuses" 1 "not 'sccache 0.21.0'" \
-  $CRENV STUB_LOG="$SG" SCCACHE_REF_BIN="$T/old-sccache" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+  crenv STUB_LOG="$SG" SCCACHE_REF_BIN="$T/old-sccache" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
 check "c-rows with ccache 4.13.0 refuses" 1 "ccache version 4.13.0" \
   $PENV PATH="$T/ccbad:$PATH" SCCACHE_REF_BIN="$T/stock-sccache" STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
 hasnt "c-rows refusals: no gate call" "$SG/gate-calls"
 fill "$SD/m/c-sqlite-16.jsonl" '{"direct_puts": 1}'
 check "c-rows dry run: the step list" 0 "dry run: step warm: cmake-front.sh warm (5 min); rows to $SD/m/c-sqlite-16.jsonl" \
-  $CRENV PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
+  crenv PROFILE_DRY_RUN=1 STUB_LOG="$SG" PROJECT=sqlite PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" c-rows
 has "c-rows dry run: the last step" "dry run: step ccache-ref-warm: cmake-front.sh ccache-ref-warm (5 min)"
 check "c-rows dry run: no new row" 0 "1" grep -c . "$SD/m/c-sqlite-16.jsonl"
 hasnt "c-rows dry run: no marker" "$SR/c-sqlite/step-warm.started"
