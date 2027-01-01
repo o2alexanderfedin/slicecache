@@ -13,7 +13,7 @@ mod common;
 
 use common::cpp::{
     CppSandbox, direct_hits, direct_sandbox, is_clang, never_direct, poll, positive_control,
-    reference_object, refused, source, text_count, tree,
+    reference_object, refused, source, stat, text_count, tree, verify_sandbox,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -266,6 +266,108 @@ fn an_unknown_flag_is_never_direct() {
     never_direct(&cache, &root, "cc", &args, "flag");
     let got = std::fs::read(root.join("u.o")).unwrap();
     let wanted = reference_object(&cache, &root, "cc", &args[..4], "ref.o");
+    assert!(got == wanted, "the object differs from a plain compile");
+}
+
+/// The source of the `-dynamic` tests: it includes `cfg.h` and a system header, as the SQLite
+/// sources do.
+const DYNAMIC_SOURCE: &str =
+    "#include <string.h>\nint d(void) { return CFG + (int)strlen(\"ab\"); }\n";
+
+/// A compile line of the SQLite build on macOS (Phase 16 gap 2), with `-I` of the tree `root`:
+/// `-dynamic` first, no `-o` (the object is `d.o` in the current folder), `-I.` and an absolute
+/// `-I`. With `dynamic` false, the same line without `-dynamic`.
+fn sqlite_line(root: &Path, dynamic: bool) -> Vec<String> {
+    let inc = format!("-I{}", root.join("inc").display());
+    let line = ["-O2", "-g", "-DNDEBUG", "-I.", &inc, "-c", "src/d.c"];
+    let flag = dynamic.then_some("-dynamic");
+    flag.into_iter().chain(line).map(str::to_owned).collect()
+}
+
+/// Wait until the compiles have stored or found `more` results more than `before` (the sum of
+/// `puts` and `hits`), so that a refusal is counted by then.
+fn wait_for_results(cache: &CppSandbox, before: u64, more: u64) {
+    let results = || stat(cache, "puts") + stat(cache, "hits");
+    poll(Duration::from_secs(600), "the result", || {
+        results() >= before + more
+    });
+}
+
+/// Phase 16 gap 2: the SQLite makefile on macOS puts `-dynamic` (a link flag of the Darwin
+/// driver) in each compile. Clang passes no form of it to the compiler (cc1), so the files that
+/// the preprocessor reads and the text that it writes do not change, and the flag is in the
+/// direct key. So the compile keeps direct mode: an entry, a direct hit, and the object of a
+/// plain compile. The same line without `-dynamic` has another direct key: no direct hit.
+#[test]
+fn the_dynamic_flag_of_sqlite_stays_direct() {
+    let cache = direct_sandbox();
+    if !is_clang(&cache, "cc") {
+        eprintln!("cc is not Clang: -dynamic is a flag of the Darwin driver, nothing to check");
+        return;
+    }
+    let root = cache.path("dynamic");
+    tree(&root);
+    source(&root, "src/d.c", DYNAMIC_SOURCE);
+    let args = sqlite_line(&root, true);
+
+    let before = stat(&cache, "puts") + stat(&cache, "hits");
+    cache.cc(&root, "cc", &args);
+    wait_for_results(&cache, before, 1);
+    assert_eq!(
+        refused(&cache, "flag"),
+        0,
+        "-dynamic must keep direct mode: {}",
+        cache.stats()
+    );
+    cache.wait_for("direct_puts", 1);
+    cache.cc(&root, "cc", &args);
+    assert_eq!(direct_hits(&cache), 1, "{}", cache.stats());
+    let got = std::fs::read(root.join("d.o")).unwrap();
+    let line: Vec<&str> = args.iter().map(String::as_str).collect();
+    let wanted = reference_object(&cache, &root, "cc", &line, "ref.o");
+    assert!(got == wanted, "the object differs from a plain compile");
+
+    // The key holds the flag: the same line without it finds no entry.
+    let misses = stat(&cache, "direct_misses_no_entry");
+    cache.cc(&root, "cc", &sqlite_line(&root, false));
+    cache.wait_for("direct_misses_no_entry", misses + 1);
+    assert_eq!(direct_hits(&cache), 1, "{}", cache.stats());
+    let stats = cache.stats();
+    assert_eq!(stats["direct_misses_not_allowed"], 0, "{stats}");
+}
+
+/// Verify mode checks the entry of a `-dynamic` compile against the preprocessor: each check
+/// agrees, and the object is the one of a plain compile.
+#[test]
+fn a_dynamic_compile_passes_verify() {
+    let cache = verify_sandbox();
+    if !is_clang(&cache, "cc") {
+        eprintln!("cc is not Clang: -dynamic is a flag of the Darwin driver, nothing to check");
+        return;
+    }
+    let root = cache.path("dynamic");
+    tree(&root);
+    source(&root, "src/d.c", DYNAMIC_SOURCE);
+    let args = sqlite_line(&root, true);
+
+    let before = stat(&cache, "puts") + stat(&cache, "hits");
+    cache.cc(&root, "cc", &args);
+    wait_for_results(&cache, before, 1);
+    assert_eq!(
+        refused(&cache, "flag"),
+        0,
+        "-dynamic must keep direct mode: {}",
+        cache.stats()
+    );
+    cache.wait_for("direct_puts", 1);
+    cache.cc(&root, "cc", &args);
+    cache.cc(&root, "cc", &args);
+    let stats = cache.wait_for("verify_checks", 2);
+    assert_eq!(stats["verify_mismatches"], 0, "{stats}");
+    assert_eq!(stats["verify_failed"], 0, "{stats}");
+    let got = std::fs::read(root.join("d.o")).unwrap();
+    let line: Vec<&str> = args.iter().map(String::as_str).collect();
+    let wanted = reference_object(&cache, &root, "cc", &line, "ref.o");
     assert!(got == wanted, "the object differs from a plain compile");
 }
 
