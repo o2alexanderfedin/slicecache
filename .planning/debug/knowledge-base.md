@@ -4,6 +4,26 @@ Resolved debug sessions. Used by `gsd-debugger` to surface known-pattern hypothe
 
 ---
 
+## direct-verify-second-folder — the result key of a direct-mode compile holds the folder through the `-dI` line digest
+- **Date:** 2027-01-01
+- **Error patterns:** verify mismatch only in a second folder, "no input difference found (an input that the entry does not model)", objects equal, direct key equal but result key differs, a compile with no include hits, folder path of another length
+- **Root cause(s):** the fork digested each `-dI` include line into the result key with its byte offset in the raw preprocessed text; the line markers before it hold the absolute source path, so the offset (and the line text of an absolute include, and its blanked length) changed with the folder path length
+- **Fix:** fork 1ebc07e7: the digest takes the line number; only a line whose include entered its file loses its basedirs; a not-entered taken line with a basedir keeps the folders (it can be a raw string); the taken lines leave the text; FORMAT_VERSION 6 -> 7
+- **Files changed:** third_party/sccache/src/compiler/c.rs, search_list.rs, preprocessor_cache.rs, cache/multilevel.rs, cache/readonly.rs, util.rs; crates/slicecache/tests/direct_folder.rs
+- **Why not caught:** every cross-folder test used folders of the same path length or relative paths
+- **Recurrence guard:** crates/slicecache/tests/direct_folder.rs (longer folder, too_new, unity source, raw-string line, forced include); smoke-16 and c-verify folder builds (16-04c: 0 mismatches on tiny, SQLite, abseil, clang2rust)
+---
+
+## direct-dynamic-and-probe-reach — a link flag not on the direct-mode allow list refuses every SQLite compile
+- **Date:** 2027-01-01
+- **Error patterns:** verify: no fill, direct_puts 0, direct_not_allowed {"flag": N} on every compile, `Cannot use preprocessor cache because of "-dynamic"`, Apple clang on macOS
+- **Root cause(s):** the allow list of the fork (direct_rules.rs ARGUMENTS) was made from a compile_commands.json of another SQLite build with no `-dynamic`; the Darwin driver passes no form of it to cc1, so it changes nothing that the preprocessor reads or writes, and it is in the direct key
+- **Fix:** fork 4a62b365: ("-dynamic", Allow) as an exact match (-dM, -dI, -dynamiclib stay refused); `-Xarch_<arch>` and the `__has_include` alias refusals stay (owner decision 2027-01-01)
+- **Files changed:** third_party/sccache/src/compiler/direct_rules.rs, crates/slicecache/tests/direct_rules.rs
+- **Why not caught:** the flag research read a different build of the project; no real-project direct run before 16-04b
+- **Recurrence guard:** crates/slicecache/tests/direct_rules.rs: the_dynamic_flag_of_sqlite_stays_direct, a_dynamic_compile_passes_verify; take allow-list flags from the compile lines of the real build (the cold log), not from another build
+---
+
 ## peer-reconnect-old-connection — a restarted peer is asked on the dead connection of its old process
 - **Date:** 2026-12-31
 - **Error patterns:** peer timeouts after a restart, breaker skips a restarted peer, 1 of 14 hits after stop and fast restart, hits come back after 20 s, no "not connected" line, two connections of one peer

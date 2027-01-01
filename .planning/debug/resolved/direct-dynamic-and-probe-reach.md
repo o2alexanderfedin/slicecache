@@ -1,8 +1,8 @@
 ---
-status: awaiting_human_verify
+status: resolved
 trigger: "Phase 16 gap 2: every SQLite compile (Apple clang, macOS) passes `-dynamic`, which is not on the direct-mode allow list, so direct mode is refused for all 102 compiles (verify: no fill). Also abseil: 262 of 439 compiles refused by a `__has_include` probe; measure the reach and fix only if ccache/sccache do it safely."
 created: 2027-01-01T17:00:00Z
-updated: 2027-01-01T17:54:00Z
+updated: 2027-01-01T22:20:00Z
 ---
 
 ## Current Focus
@@ -26,7 +26,7 @@ reasoning_checkpoint:
 hypothesis: "confirmed and fixed for A (see reasoning_checkpoint and Resolution); B: the probe refusal stays"
 test: "done: the two new tests red then green, the SQLite replay (94 entries, 94 hits, 0 refusals; verify mode: 94 + 94 checks in two folders, 0 mismatches), fork lib tests, the 12 C/C++ test files, clippy and fmt"
 expecting: "c-verify of SQLite with a new release binary (profile-16c): up to 94 direct entries (too_new can take some in a cold build) and verify: pass"
-next_action: "plan 16-04 gap steps (c) and (d): release build in $HOME/slicecache-measure/profile-16c with its own bin-verify.env, smoke-16, then c-verify of SQLite, abseil and clang2rust (rows -16c). Archive this record and direct-verify-second-folder.md and add the knowledge-base entries only after all pass"
+next_action: none: resolved. SQLite fills 94 direct entries and says verify: pass in profile-16c; abseil and clang2rust pass too (16-04-SUMMARY.md, 16-04c)
 bug_class: Bohrbug (deterministic: the flag text alone decides)
 
 ## Symptoms
@@ -106,12 +106,18 @@ started: "first direct-mode build of SQLite (16-04b); the allow list (fork 034c5
   found: "/private/tmp paths: fill 94 entries; warm folder one 94 checks, 0 mismatches, 0 failed; folder two 94 more checks (188), 0 mismatches, 0 failed, no new entry. /tmp paths (a symlink to /private/tmp on macOS): 0 mismatches too, but in folder two only 12 entries matched and 82 were found and missed (the lookup fails without a log line: an include size, an include digest or the shadow check), and new entries were written; one file (alter.c) showed the same with /tmp and a check with /private/tmp"
   implication: "verify-warm and verify-folder of SQLite can pass with this fix. Side finding, not of this gap: a project reached through a symlinked path (cwd resolved, arguments through the link) keeps right results but loses the direct entries of another folder; the measure harness uses $HOME paths with no link, so it does not show there"
 
+- timestamp: 2027-01-01T22:10:00Z
+  checked: "plan 16-04 gap steps (c) and (d), round 3 (16-04c): release build of fc89176 (fork 4a62b365) in profile-16c, smoke-16, c-verify of SQLite, abseil and clang2rust (C2R_TESTS=OFF), rows -16c"
+  found: "smoke-16 exit 0, tiny verify: pass. SQLite: fill 94 direct entries, direct_not_allowed {}; verify warm 94 checks, verify folder 94 checks, 0 mismatches, 0 failed; folder 102 of 102 hits, 0 objects differ; verify: pass. abseil: 175 entries, 175 + 175 checks, 0 mismatches; folder 439 of 439 hits; verify: pass. clang2rust: 111 entries (243 time_macro refusals, 23 entries over the 16 MiB limit not written), 111 + 107 checks, 0 mismatches, 0 failed; folder 375 of 377 hits (the 2 misses keep the folder by design: a basedir stays in the preprocessed text); verify: pass. The warning lines agree with the rows (0 removed, 0 failed). basedir_in_text is 0 on every row (SQLite now says something: no other rule refuses first)"
+  implication: "both fixes hold on all three real projects in the same folder and in a second folder; the default switch (plan 16-05) can start"
+
 ## Resolution
 
 root_cause: "A: the direct-mode allow list of the fork (direct_rules.rs ARGUMENTS, 034c51d4) did not have `-dynamic`, a link flag of the Darwin driver that the SQLite makefile on macOS puts in each compile. Clang passes no form of it to cc1, so it changes neither the files that the preprocessor reads nor its text, and it is in the direct key (common_args). The Phase 13 research took the SQLite flags from another build (compile_commands.json without -dynamic). B: not a fault: the 262 abseil refusals are the googletest alias `#define GTEST_INTERNAL_HAS_INCLUDE __has_include` (gtest-port.h:265), which the scan cannot follow; ccache and upstream sccache do not refuse it, but they do not record the probe either (stale object when a probed header appears), so there is no safe field-tested rule to copy"
 fix: "Fork: (\"-dynamic\", Allow) in ARGUMENTS (exact match, so -dM, -dI and -dynamiclib stay refused), with unit-test lines. slicecache: two tests in crates/slicecache/tests/direct_rules.rs. FORMAT_VERSION unchanged (entry content is the same). B: no change; the probe refusal stays"
-verification: "TDD: the_dynamic_flag_of_sqlite_stays_direct and a_dynamic_compile_passes_verify red before the fix (direct_not_allowed {flag: 1}), green after (entry, hit, plain object, no hit without -dynamic; verify 2 checks, 0 mismatches). Replay of the 102 SQLite lines: 0 refusals, 94 direct entries, 94 direct hits (the 8 others have no include after preprocessing); in verify mode 94 checks in folder one and 94 in a second folder, 0 mismatches. Gates (fork 4a62b365): fork lib tests 909 of 909 (default features) and 833 of 833 (--no-default-features), fork clippy --all-targets -D warnings clean (default features), slicecache clippy clean, 12 C/C++ test files 120 of 120, fmt clean"
+verification: "TDD: the_dynamic_flag_of_sqlite_stays_direct and a_dynamic_compile_passes_verify red before the fix (direct_not_allowed {flag: 1}), green after (entry, hit, plain object, no hit without -dynamic; verify 2 checks, 0 mismatches). Replay of the 102 SQLite lines: 0 refusals, 94 direct entries, 94 direct hits (the 8 others have no include after preprocessing); in verify mode 94 checks in folder one and 94 in a second folder, 0 mismatches. Gates (fork 4a62b365): fork lib tests 909 of 909 (default features) and 833 of 833 (--no-default-features), fork clippy --all-targets -D warnings clean (default features), slicecache clippy clean, 12 C/C++ test files 120 of 120, fmt clean Release binary (16-04c, profile-16c, BIN fc89176): SQLite fill 94 direct entries and no refusal; verify warm 94 checks and verify folder 94 checks, 0 mismatches; verify: pass. abseil and clang2rust pass too."
 oracle_type: specified (direct hit count, refusal count, verify mismatch count, object equal to a plain compile)
 files_changed: [third_party/sccache/src/compiler/direct_rules.rs, crates/slicecache/tests/direct_rules.rs]
 not_changed: "-Xarch_x86_64 (1 of 439 abseil compiles, randen_hwaes.cc, with -Xarch_arm64 -march=armv8-a+crypto after it): ccache and upstream sccache both keep direct mode with it (ccache: an arch-aware rule, the value is opaque and hashed; sccache: an unknown flag, hashed), and the fork still refuses it. That is a deviation from the field-tested rule, left for the owner to decide: the fork parses the value as a separate, unconditional flag (an -I there would enter the search list model although the compiler uses it only for that arch), so a plain allow is not ccache's rule; a rule that allows only an -m... or -D value would be. The 1 include_not_modelled (a macOS SDK framework header) stays too"
 probe_reach: "abseil (profile-16b): 262 of 439 compiles refused by `probe`, all from gtest-port.h (the googletest tests); 175 of 439 (40%) can have a direct hit. Following the alias (record GTEST_INTERNAL_HAS_INCLUDE(<version>) and (<span>) as literal probes) would be a new rule of the fork, not a field-tested one: a decision for the owner"
+owner_decisions: "2027-01-01, orchestrator: keep the `-Xarch_x86_64` refusal (1 of 439 abseil compiles; the fork reads the value as a flag for all archs, so a plain allow is unsafe) and keep the `__has_include` refusal (ccache 4.14.3 gave a stale object in that case; to follow the googletest alias is a new rule with no field test)"

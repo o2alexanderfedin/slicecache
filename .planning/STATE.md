@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 16
 current_phase_name: Direct Mode by Default and Speed Matrix
 status: executing
-stopped_at: 16-04b halted after SQLite verify no fill (gap 2, -dynamic not allowed)
-last_updated: "2027-01-01T14:13:23.286Z"
+stopped_at: Completed 16-04-PLAN.md (16-04c verify pass on all three projects)
+last_updated: "2027-01-01T22:13:47.657Z"
 last_activity: 2026-12-31
 last_activity_desc: Phase 15 complete, transitioned to Phase 16
-state_head: 28fbfb71bb3abd8bfef5abd00906314b0db8653c
+state_head: 28d49388132bb95befe9d7f6cf2055b8bdc682ec
 progress:
   total_phases: 7
   completed_phases: 5
   total_plans: 56
-  completed_plans: 50
+  completed_plans: 51
   percent: 71
 ---
 
@@ -30,9 +30,9 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 16 of 17 (Direct Mode by Default and Speed Matrix)
-Plan: 3 of 9
+Plan: 4 of 9
 Status: Ready to execute
-Last activity: 2026-12-31 — 16-01 and 16-02 complete (16-01: knobs, default-warm, step lists c-verify, c-rows, rust-rows)
+Last activity: 2027-01-01 — 16-04 complete (16-04c: verify: pass on SQLite, abseil, clang2rust; DIR-02 section in profile.md)
 
 Progress: [███████░░░] 71%
 
@@ -118,6 +118,7 @@ Progress: [███████░░░] 71%
 | Phase 15 P14 | 57 min | 3 tasks | 6 files |
 | Phase 16 P01 | 20 min | 2 tasks | 4 files |
 | Phase 16 P03 | 32 min | 3 tasks | 4 files |
+| Phase 16 P04 | 264 min (16-04c) | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -236,6 +237,7 @@ From v1.0:
 - [Phase 16]: verify_verdict gives no verify row when the verify-folder row is missing (pass needs both rows)
 - [Phase 16]: smoke-16 refuses a dry run; its socket check uses +26 (rust/sccache-default.sock)
 - [Phase 16]: smoke-16 runs its rust steps in <run>/r, so the socket paths fit the profile-16 root (101 of 103 bytes)
+- [Phase 16]: 16-04c: keep the -Xarch_x86_64 refusal (fork reads the value as arch-free) and the __has_include refusal (ccache 4.14.3 gives a stale object); the Phase 16 root is profile-16c
 
 ### Pending Todos
 
@@ -244,7 +246,7 @@ From v1.0:
 
 - [Phase 12]: Research flag: read the commit and flush order (`reopen`, `begin_collect`) and check SliceFS behaviour after power loss without a sync before the lazy default is set
 - [Phase 13]: Research flag: a short experiment on `#embed` in `clang -E` output, the key environment list (`CPATH`, `SDKROOT`) and the PCH flags of the owner's projects before the design; the direct-mode hit rate on abseil and clang2rust is unknown until eligibility is counted
-- [Phase 16]: The direct-mode default flip and Phase 17 wait for zero verify mismatches on abseil, SQLite and clang2rust
+- [Phase 16]: The direct-mode default flip and Phase 17 wait for zero verify mismatches on abseil, SQLite and clang2rust (met 2027-01-01, 16-04c: 0 mismatches on all three)
 - [Phase 17]: Research flag: deep. Until TRUST-01 ships, any holder of the group key can write a manifest; a design note on merge and trust comes first
 - [v1.2]: Measurement scope is one Mac with one run per row at load 17 to 65; the matrix cannot show a gain under about 10%, so each gain claim needs a same-session A/B
 - [Phase 6]: Open for planning: the root detection is a function in the slicecache client, or it comes from a merge of upstream sccache v0.22.0 (`SCCACHE_BASEDIRS_GIT_ROOT`; the dry merge conflicts in `src/compiler/compiler.rs` and `src/compiler/rust.rs`). Both routes must read the path of the source file, not only the cwd. The merge must not block Phase 6 if the client function is used
@@ -253,7 +255,7 @@ From v1.0:
 - [Phase 5]: The two machines were the OrbStack machines `slicecache-a` and `slicecache-b` (user, 2026-12-19). Wi-Fi and the macOS Local Network permission stay untested
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN
 - [Roadmap]: Research measurement-hygiene items are not v1 requirements, so not success criteria: commit script and raw output, measurement plan before the run, hit-count gate before timing, 5+ runs with median and spread, byte-diff of non-identical entries, written design decision. Add as requirements if wanted
-- Phase 16 plan 04 halted (16-04b, profile-16b, BIN 8c477ac): the second-folder gap is closed (smoke-16 tiny and abseil say verify: pass, 0 mismatches). SQLite says verify: no fill: `-dynamic` in each SQLite compile is not on the direct-mode allow list (flag 102 of 102). clang2rust not run. Gap 2 in 16-04-SUMMARY.md; run /gsd-plan-phase 16 --gaps, then profile-16c. Plan 16-05 (default switch) must not start.
+- Phase 16 plan 04 done (16-04c, profile-16c, BIN fc89176): smoke-16, SQLite, abseil and clang2rust say verify: pass (0 mismatches). Plan 16-05 can start. The Phase 16 root is $HOME/slicecache-measure/profile-16c, not profile-16: the work folders c-sqlite, c-abseil, c-clang2rust (stores, verify-verdict.txt, .copied markers) and the staging rows rows/matrix/*-16.jsonl are there (docs copies *-16c.jsonl). Plans 16-05, 16-07 and 16-08 name profile-16 in their preconditions and PROFILE_ROOT: read profile-16c instead (16-04-SUMMARY.md, 16-04c, "For plans 16-05 to 16-08"). Do not remove these folders.
 
 ### Roadmap Evolution
 
@@ -271,9 +273,9 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T16:55:00.000Z
-Stopped at: 16-04b halted after SQLite verify no fill (gap 2, -dynamic not allowed)
-Resume file: .planning/phases/16-direct-mode-default-and-speed-matrix/16-04-SUMMARY.md
+Last session: 2027-01-01T22:13:46.493Z
+Stopped at: Completed 16-04-PLAN.md (16-04c: verify: pass on SQLite, abseil, clang2rust)
+Resume file: None
 
 ### Quick Tasks Completed
 

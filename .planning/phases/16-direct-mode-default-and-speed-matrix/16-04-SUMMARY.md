@@ -3,14 +3,15 @@ phase: 16-direct-mode-default-and-speed-matrix
 plan: 04
 subsystem: measurement
 tags: [measure, direct-mode, verify, DIR-02, smoke-16, gap]
-status: halted
+status: complete
 requires:
   - "16-02: the verify binary (bin-verify.env, BIN_COMMIT 56cc49a)"
   - "16-03: smoke-16, c-verify with verify_verdict, the Phase 16 rules (61ea03d)"
 provides:
   - "first run (BIN 56cc49a): smoke-16 on tiny gave `verify: mismatch` in the second folder (gap 1)"
   - "16-04b (BIN 8c477ac, profile-16b): gap 1 closed (tiny and abseil `verify: pass`); SQLite `verify: no fill` (gap 2, `-dynamic`); clang2rust not run"
-  - "the gap items for /gsd-plan-phase 16 --gaps (the 16-04b section is the current one)"
+  - "the gap items for /gsd-plan-phase 16 --gaps (16-04b; both gaps closed in 16-04c)"
+  - "16-04c (BIN fc89176, profile-16c): smoke-16, SQLite, abseil and clang2rust `verify: pass`; DIR-02 result section in profile.md; rows -16c"
 affects: [16-05, 16-06, 16-07, 16-08, 16-09]
 tech-stack:
   added: []
@@ -18,23 +19,34 @@ tech-stack:
 key-files:
   created:
     - .planning/phases/16-direct-mode-default-and-speed-matrix/16-04-SUMMARY.md
-  modified: []
+  modified:
+    - docs/measurements/profile.md
+    - docs/measurements/profile/verify-16c.jsonl
+    - docs/measurements/matrix/c-sqlite-16c.jsonl
+    - docs/measurements/matrix/cpp-abseil-16c.jsonl
+    - docs/measurements/matrix/cpp-clang2rust-16c.jsonl
 decisions:
   - "The tracer gate after Task 1 failed (tiny verify: mismatch), so Task 2 and Task 3 did not start: no timed build of SQLite, abseil or clang2rust ran"
   - "The smoke fault is in the product (the verify of direct mode in a second folder), not in the harness, so the plan does not fix it (no code change in this plan) and does not run a second smoke"
-  - "profile.md and the rows files stay as they are: no real project ran, so 'Phase 16: not measured yet.' is still true under both result headings"
+  - "profile.md and the rows files stay as they are: no real project ran, so 'Phase 16: not measured yet.' is still true under both result headings (first run; 16-04c wrote the DIR-02 section)"
+  - "16-04c: keep the -Xarch_x86_64 refusal (1 of 439 abseil compiles; the fork reads the value as arch-free, so allowing it is unsafe)"
+  - "16-04c: keep the __has_include refusal (ccache 4.14.3 returns a stale object in that case; following the gtest alias would be a new unproven rule)"
+  - "16-04c: the Phase 16 root is profile-16c (work folders, stores, staging rows); plans 16-05 to 16-08 must read it instead of profile-16"
 metrics:
   duration: "about 35 minutes of work (05:42 to 06:17 local time, 2027-01-01, with the wait for 06:00); the smoke ran from 06:01:27 to 06:04:52"
-  completed: null
+  completed: 2027-01-01
+  duration_16c: "09:56 to 14:20 local (build 7.5 min, smoke 3 min, SQLite 3 min, abseil 35 min, clang2rust 196 min)"
 actuals:
-  tokens: 2500  # chars/4 over this SUMMARY only; no code or rows changed
-  tasks: 1  # Task 1 ran and failed its gate; Tasks 2 and 3 did not start
-  commits: 0  # measured before this SUMMARY commit
-plan_head_before: 28fbfb71bb3abd8bfef5abd00906314b0db8653c
-plan_head_after: 28fbfb71bb3abd8bfef5abd00906314b0db8653c
+  tokens: 12000  # chars/4 over the 16-04c changes (SUMMARY, profile.md section, debug records; rows files not counted)
+  tasks: 3  # 16-04c: all three tasks done (first run: Task 1 only)
+  commits: 5  # 16-04c: git rev-list --count fc89176..HEAD before the final docs commit
+plan_head_before: fc8917657c1f54cc619fceeb19dff46b443e2ce8  # 16-04c round
+plan_head_after: 28d49388132bb95befe9d7f6cf2055b8bdc682ec  # before the final docs commit
 ---
 
-# Phase 16 Plan 04: verify sessions (halted at the smoke) Summary
+# Phase 16 Plan 04: verify sessions (pass after two gap rounds) Summary
+
+**Current result (16-04c, at the end of this file): smoke-16, SQLite, abseil and clang2rust say `verify: pass` with binary fc89176 in `profile-16c`. DIR-02 verify runs: pass on all three projects; the default switch can start.** The sections below are the record of the first run and of 16-04b.
 
 **First run, superseded by the 16-04b section at the end of this file.** **The smoke-16 run found a verify mismatch on the tiny project in the second folder: 2 of 2 checked direct entries are "mismatch" in the folder build, 0 of 2 in the same folder. The harness worked: all 14 steps ran and all rows are valid. The plan stopped at the tracer gate of Task 1. No timed build of SQLite, abseil or clang2rust ran. The three verify verdicts are "not run". Plan 16-05 (the default switch) must not start.**
 
@@ -243,7 +255,7 @@ The fix loop for gap 2:
 
 ## 16-04c: gap steps (c) and (d), round 3, with the `-dynamic` fix (profile-16c)
 
-**In progress: smoke-16, SQLite and abseil say `verify: pass`; clang2rust runs (cold step started 10:49 local).**
+**Good: smoke-16, SQLite, abseil and clang2rust all say `verify: pass` (0 mismatches, 0 failed checks, 0 failed removes, in the same folder and in a second folder). DIR-02 verify runs: pass on all three projects; the default switch can start. Plan 16-05 can start, but it must use `profile-16c` as its root (see "For plans 16-05 to 16-08").**
 
 ### Setup
 
@@ -257,7 +269,7 @@ The fix loop for gap 2:
 - Run folder `$PROFILE_ROOT/smoke-16/run-270101-180431`, 18:04:31Z to 18:07:33Z, **exit 0**; all 14 steps ran; all 14 rows are valid and have `bin_commit` fc89176.
 - Verdict of tiny: **`verify: pass`** (fill 2 entries, `{"path_define": 1}`; verify warm and folder 2 checks each, 0 mismatches). Warning lines: 0 with `the entry is removed. Likely reason:`, 0 with `so the check failed; the entry stays`. `git status --porcelain docs/measurements` was empty.
 
-### c-verify of SQLite and abseil
+### c-verify
 
 | Project | Build | Compiles | Direct entries written | Direct entries not allowed | Checks | Mismatches | Failed checks | Failed removes | Hits | Coverage |
 |---------|-------|----------|------------------------|----------------------------|--------|------------|---------------|----------------|------|----------|
@@ -267,13 +279,52 @@ The fix loop for gap 2:
 | abseil | fill | 439 | 175 | 264 (probe 262, flag 1, include_not_modelled 1) | 0 | 0 | 0 | 0 | 2 | 175 of 175 (100%) |
 | abseil | verify warm | 439 | 0 | 264 (the same) | 175 | 0 | 0 | 0 | 439 | |
 | abseil | verify folder | 439 | 0 | 264 (the same) | 175 | 0 | 0 | 0 | 439 | |
+| clang2rust | fill | 377 | 111 | 243 (time_macro 243) | 0 | 0 | 0 | 0 | 0 | 111 of 111 (100%) |
+| clang2rust | verify warm | 377 | 0 | 243 (the same) | 111 | 0 | 0 | 0 | 377 | |
+| clang2rust | verify folder | 377 | 4 | 243 (the same) | 107 | 0 | 0 | 0 | 375 | |
 
 - SQLite: 18:07:56Z to 18:10:46Z, exit 0, `verify: pass`. The 8 compiles with no entry are the 8 files with no include after preprocessing (the replay of the debug record found the same 8); no refusal of any rule.
 - abseil: 18:10:58Z to 18:46:05Z, exit 0, `verify: pass`. The same refusals as in 16-04b.
 - Warning lines: SQLite 94 + 94, abseil 175 + 175 `Direct mode verify:` lines, all "is right"; 0 with `the entry is removed. Likely reason:` and 0 with `so the check failed; the entry stays`. This agrees with the rows (0 mismatches, 0 failed).
 - `folder_objects`: SQLite 102 objects, abseil 439 objects, 0 differ.
-- Rows: docs/measurements/matrix/c-sqlite-16c.jsonl, cpp-abseil-16c.jsonl, docs/measurements/profile/verify-16c.jsonl (commits bc1b171, 5bc80da).
+- clang2rust (C2R_TESTS=OFF, label c1, `variant` "tests OFF"): 18:49:14Z to 22:05:39Z (10:49 to 14:05 local), exit 0, `verify: pass`. The cold step started at 10:49, long before the last start of 21:00. Fill 6417 s wall, verify warm 1752 s, verify folder 2454 s; mean load 222 to 327.
+  - Warning lines in the private logs: warm 111 and folder 107 `Direct mode verify:` lines, all "is right"; 0 with `the entry is removed. Likely reason:` and 0 with `so the check failed; the entry stays`. This agrees with the rows.
+  - `direct_dropped` 23 (in each build): 23 entries are larger than the limit for one direct entry (16 MiB), so they are not written (log lines "a direct entry of N bytes is not written"; 23 to 57 MB). Class: "entry over the size limit". It costs direct hits, not correctness.
+  - 243 compiles are refused by `time_macro` (class: "a header with a time macro").
+  - Folder build: 375 of 377 hits. The 2 misses are compiles where a basedir stays in the preprocessed text, so the key keeps the folder (class: "a path define that reaches the text"); their 2 objects also differ between the folders. This is by design, as with the tiny `scratch.cpp`.
+  - Folder build: 107 checks, not 111. 4 entries gave no direct result in the second folder (4 more "no entry" misses, then the preprocessor gave a hit and 4 new entries were written). No log line gives the reason. It costs direct hits, not correctness. A candidate (not checked): a generated header that is new in the second folder.
+  - No file name, path, hash or log of clang2rust is in a public file. `privacy_scan` with `$PROFILE_ROOT/c-clang2rust/private/shas.txt` (10 SHAs) and an empty hits list passed on all staged rows files and on profile.md.
+- Rows: docs/measurements/matrix/c-sqlite-16c.jsonl, cpp-abseil-16c.jsonl, cpp-clang2rust-16c.jsonl, docs/measurements/profile/verify-16c.jsonl (6 rows). All 9 rows are valid and have `bin_commit` fc89176. Commits bc1b171, 5bc80da, a90bc0d.
+- `basedir_in_text` is 0 on every row of 16-04c. For SQLite this now means something, because no other rule refuses first.
 
-### Resume (while clang2rust runs)
+### Result section and debug records
 
-If this session ends before clang2rust is done: call `PROJECT=clang2rust scripts/measure/profile.sh c-verify` again with the settings above (bin-verify.env of profile-16c, PROFILE_ROOT, PROFILE_DOCS and PROFILE_MATRIX_DOCS of the staging folder, ABSEIL_COMMIT). It goes on from the first step with no `.copied` marker. A step with `.started` and no `.built` is refused (FORCE=1 only with the owner's OK). The gate lets the cold step start up to 21:00 local and each verify step up to 23:20 local.
+- docs/measurements/profile.md `## Results: verify runs (DIR-02)`: the line "Phase 16: not measured yet." is replaced by the sessions, the binary, the settings, the table of the 9 builds, the three `verify_verdict` outputs, the refusals that stay and the sentence "DIR-02 verify runs: pass on all three projects; the default switch can start." (commit 28d4938). The DIR-08 heading keeps its line.
+- `.planning/debug/direct-verify-second-folder.md` and `direct-dynamic-and-probe-reach.md` are in `.planning/debug/resolved/`, with `status: resolved` and the 16-04c evidence. Two entries are in `.planning/debug/knowledge-base.md`.
+
+### Decisions (orchestrator, recorded here)
+
+- The `-Xarch_x86_64` refusal stays (1 of 439 abseil compiles). The fork reads the value as a flag for all archs, so to allow it is not safe.
+- The `__has_include` refusal stays (262 of 439 abseil compiles, all from the googletest alias). ccache 4.14.3 gave a stale object in that case; to follow the alias would be a new rule with no field test.
+
+### For plans 16-05 to 16-08
+
+The plans name `$HOME/slicecache-measure/profile-16` and the `-16` file names. The verify runs that passed are in `profile-16c`:
+
+- Work folders with the stores of the fills and the `.copied` markers of c-verify: `$HOME/slicecache-measure/profile-16c/c-sqlite`, `c-abseil`, `c-clang2rust`. Each has `verify-verdict.txt` with the last line `verify: pass`. `profile-16/c-*` does not exist, so the preconditions of 16-05 and 16-07 must read `profile-16c`.
+- The fill rows that c-rows and warm-abseil read: the staging folder `$HOME/slicecache-measure/profile-16c/rows/matrix/*-16.jsonl` (with `PROFILE_MATRIX_DOCS` and `PROFILE_DOCS` set to `rows/matrix` and `rows/profile`), and the copies `docs/measurements/matrix/*-16c.jsonl`.
+- Do not remove the work folders or the staging folder. bin-verify.env of profile-16c names the verify binary (fc89176). The switch binary (16-05) can go into `profile-16c/target-default` with `profile-16c/bin-default.env`, so that one root holds all Phase 16 data.
+
+### Deviations (16-04c)
+
+1. **Rows files named `-16c` through the staging folder**, as in 16-04b. The acceptance commands of the plan that name `verify-16.jsonl` and `*-16.jsonl` apply to the `-16c` files: `grep -c '"driver_step": "verify-' docs/measurements/profile/verify-16c.jsonl` is 6, and each matrix file has 1 cold row.
+2. **Verdicts are in `profile-16c`, not `profile-16`** (see "For plans 16-05 to 16-08").
+3. **Requirements not marked complete.** DIR-02 needs the default switch (plan 16-05), and MEAS-05 needs the matrix rows of plans 16-07 and 16-08.
+
+### Self-check (16-04c): PASSED
+
+- FOUND: docs/measurements/matrix/c-sqlite-16c.jsonl, cpp-abseil-16c.jsonl, cpp-clang2rust-16c.jsonl (1 cold row each), docs/measurements/profile/verify-16c.jsonl (6 verify rows; the 2 clang2rust rows have `"variant": "tests OFF"`)
+- FOUND: `verify: pass` as the last line of `$HOME/slicecache-measure/profile-16c/smoke-16/run-270101-180431/c/verify-verdict.txt` and of `c-sqlite`, `c-abseil`, `c-clang2rust/verify-verdict.txt`
+- FOUND on origin: bc1b171, 5bc80da, eebd29b, a90bc0d, 28d4938
+- `grep -c "^Phase 16: not measured yet\.$" docs/measurements/profile.md` is 1 (only the DIR-08 heading)
+- privacy_scan passed on profile.md and the rows files
