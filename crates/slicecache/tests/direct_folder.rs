@@ -237,4 +237,44 @@ fn a_raw_string_line_like_an_include_line_keeps_the_folders() {
     // The object of the second folder must name the second folder.
     compile_with(&cache, &second, "c++", &args(&second));
     assert_eq!(cache_hits(&cache), 0, "{}", cache.show_stats());
+    // Each folder refused its entry: the line counts as a basedir in the text.
+    assert_eq!(
+        refused(&cache, "basedir_in_text"),
+        2,
+        "{}",
+        cache.show_stats()
+    );
+}
+
+/// A forced include by absolute path (`-include <root>/inc/v.h`, as CMake writes the prefix
+/// header of a precompiled header): its include line of `-dI` holds the folder, and the compiler
+/// enters the file after it, so the key does not hold the folder and no entry is refused. Each
+/// other folder checks the entry of the first with no mismatch, and each check is a cache hit.
+#[test]
+fn a_forced_include_by_absolute_path_is_a_hit_in_a_folder_with_a_longer_path() {
+    let cache = verify_sandbox();
+    let [one, control, second] = folders(&cache);
+    project_with_system_header(&one);
+    copy_tree(&one, &control);
+    copy_tree(&one, &second);
+    let forced = |root: &Path| {
+        let header = root.join("inc/v.h").to_str().unwrap().to_owned();
+        let mut forced = vec!["-include".to_owned(), header];
+        forced.extend(args(root));
+        forced
+    };
+
+    compile(&cache, &one, &forced(&one));
+    cache.wait_for("direct_puts", 1);
+
+    compile(&cache, &control, &forced(&control));
+    let stats = cache.wait_for("verify_checks", 1);
+    assert_eq!(stats["verify_mismatches"], 0, "the control folder: {stats}");
+    assert_eq!(cache_hits(&cache), 1, "the control folder is a hit");
+
+    compile(&cache, &second, &forced(&second));
+    let stats = cache.wait_for("verify_checks", 2);
+    assert_eq!(stats["verify_mismatches"], 0, "the second folder: {stats}");
+    assert_eq!(cache_hits(&cache), 2, "the second folder is a hit");
+    assert_eq!(refused(&cache, "basedir_in_text"), 0, "{stats}");
 }

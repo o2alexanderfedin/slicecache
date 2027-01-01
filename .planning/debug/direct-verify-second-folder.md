@@ -2,7 +2,7 @@
 status: awaiting_human_verify
 trigger: "smoke-16 tiny: verify build in a second folder gives 2 checks, 2 mismatches (file.c, main.cpp), reason 'no input difference found'; objects identical; only the preprocessor-based result key differs"
 created: 2027-01-01T14:30:00Z
-updated: 2027-01-01T16:15:00Z
+updated: 2027-01-01T16:45:00Z
 ---
 
 ## Current Focus
@@ -14,7 +14,7 @@ reasoning_checkpoint:
     - "direct_folder.rs red before the fix: same-length control folder 0 mismatches / hit, longer folder 1 mismatch / miss; unity source with absolute includes misses even in the same-length folder"
     - "smoke log: direct key equal (entry found), only the result key differs; a.c (no -dI line, no digest) hits"
   falsification_test: "After the fix the longer folder still mismatches or misses: then another input holds the folder"
-  fix_rationale: "The digest takes line numbers (folder-free) and the line text with the basedirs of the key stripped (as the rest of the text); the taken lines leave the text (only the newline stays), so the hashed text does not hold their length. This removes the folder from the only key input that was not basedir-normalized"
+  fix_rationale: "The digest takes line numbers (folder-free). The text of a line goes in with the basedirs of the key stripped only when the include entered its file (the next line that is neither blank nor a flagless marker is the flag-1 marker of the same spelled name); a not-entered line with a basedir counts as a basedir in the text (key keeps the folders, no entry), because a raw string line can look the same and the object holds it. The taken lines leave the text (only the newline stays), so the hashed text does not hold their length. This removes the folder from the only key input that was not basedir-normalized, where the folder is only a label"
   blind_spots: "GCC -dI output form not run here (macOS clang only); Windows paths in -dI lines rely on strip_basedirs as the text does"
   candidate_causes:
     - "code: the -dI digest in the fork (confirmed)"
@@ -25,7 +25,7 @@ reasoning_checkpoint:
 hypothesis: confirmed and fixed (see reasoning_checkpoint and Resolution)
 test: done: fork unit tests, 12 C/C++ test files, clippy and fmt of the fork and of slicecache
 expecting: smoke-16 with a new release binary prints `verify: pass`
-next_action: plan 16-04 gap steps (c) and (d): release build in $HOME/slicecache-measure/profile-16b, smoke-16, then c-verify of SQLite, abseil and clang2rust; archive this record and add the knowledge-base entry after they pass
+next_action: plan 16-04 gap steps (c) and (d): release build in $HOME/slicecache-measure/profile-16b, smoke-16, then c-verify of SQLite, abseil and clang2rust; in those runs compare direct_not_allowed.basedir_in_text with the profile-16 rows (a rise means a real include shape that enters_file misses); archive this record and add the knowledge-base entry after they pass
 bug_class: Bohrbug (deterministic: depends only on the path of the folder)
 
 ## Symptoms
@@ -85,11 +85,17 @@ started: first smoke with verify in a second folder (Phase 16, plan 16-04)
   found: raw-string test green (own object, no hit), unity test green, the smoke case and the too_new case green
   implication: the key is folder-free where the folder is only a label, and keeps the folders where a raw string puts it into the object
 
+- timestamp: 2027-01-01T16:40:00Z
+  checked: `clang -E -dI -include /abs/inc/v.h`, and new test a_forced_include_by_absolute_path_is_a_hit_in_a_folder_with_a_longer_path
+  found: after the forced include line Clang writes `# 1 "<built-in>"` (flagless) and then the flag-1 marker of /abs/inc/v.h: entered. Test green (0 mismatches, a hit in each folder, no basedir_in_text refusal). The raw-string test now also asserts basedir_in_text = 2
+  implication: the forced include (CMake PCH prefix header) shape shares across folders
+
 ## Resolution
 
 root_cause: "The fork digests the include lines of `-dI` (direct mode only) into the result key with the byte offset of each line in the raw preprocessed text (take_include_echoes, e24fba83). The line markers before a line hold the absolute path of the source, so in a copy of the project at a path of another length the offsets move and the result key differs, while the direct key (basedir-free) is the same. Only compiles with at least one include line are hit (a.c has none). The raw line text (a CMake unity source includes by absolute path) and the blanked length of such a line also held the folder."
 fix: "Fork 1ebc07e7: each taken line goes into the digest by its line number; a line whose include entered its file (next non-blank, non-flagless marker is the flag-1 marker of the same spelled name) goes in with the basedirs of the key stripped; a not-entered taken line with a basedir counts as a basedir in the text (key keeps the folders, no entry: it can be a raw-string line the object holds); the lines leave the text (only the newline stays). FORMAT_VERSION 6 -> 7 so old entries do not give verify mismatches. Fork 7168fb68: four pre-existing clippy 1.101 lints."
-verification: "TDD: crates/slicecache/tests/direct_folder.rs 3 of 3 red before the fix (smoke case: 1 mismatch in the longer folder, 0 in the same-length control; too_new case: miss; unity: miss); raw-string guard red on the intermediate fix (wrong object). After: 4 of 4 green; fork unit tests 117 pass (new: the_taken_lines_do_not_hold_the_folder, a_taken_line_on_another_line_gives_another_digest, a_taken_line_is_entered_only_when_the_marker_of_its_file_follows, only_an_entered_line_loses_its_basedir_in_the_digest); 12 C/C++ test files green; fork clippy --all-targets -D warnings clean; fmt clean."
+verification: "TDD: crates/slicecache/tests/direct_folder.rs 3 of 3 red before the fix (smoke case: 1 mismatch in the longer folder, 0 in the same-length control; too_new case: miss; unity: miss); raw-string guard red on the intermediate fix (wrong object). After: 5 of 5 green (with the forced-include test); fork lib tests 909 of 909 pass (new: the_taken_lines_do_not_hold_the_folder, a_taken_line_on_another_line_gives_another_digest, a_taken_line_is_entered_only_when_the_marker_of_its_file_follows, only_an_entered_line_loses_its_basedir_in_the_digest); 12 C/C++ test files green; fork clippy --all-targets -D warnings clean; fmt clean."
 oracle_type: specified (cache hit count, verify mismatch count, object equal to a plain compile)
-files_changed: [third_party/sccache/src/compiler/c.rs, third_party/sccache/src/compiler/search_list.rs, third_party/sccache/src/compiler/preprocessor_cache.rs, crates/slicecache/tests/direct_folder.rs]
+files_changed: [third_party/sccache/src/cache/multilevel.rs, third_party/sccache/src/cache/readonly.rs, third_party/sccache/src/util.rs, third_party/sccache/src/compiler/c.rs, third_party/sccache/src/compiler/search_list.rs, third_party/sccache/src/compiler/preprocessor_cache.rs, crates/slicecache/tests/direct_folder.rs]
+stays_per_folder: "by design (not widened, a raw string could forge them): the same absolute in-tree include a second time (a guard skips it, -dI still echoes it, no entry marker follows), and an absolute in-tree include from a system header (its line-only marker carries flags 3 4). Both give basedir_in_text: key per folder, no entry. Not run: GCC -dI output shape (macOS Apple clang only)."
 hits_lost_across_folders: "yes, real. Entry present and verify off: no loss (folder two takes the result key from the entry). No usable entry (refused after the preprocessor: too_new, probe, include_not_modelled; dropped; evicted; not yet written): the preprocessed key was per folder, so a miss that direct mode off does not have. Verify on: every found entry was a mismatch, removed, and a recompile (smoke: 3 misses instead of 1)."
