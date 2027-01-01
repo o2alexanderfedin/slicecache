@@ -34,7 +34,7 @@ metrics:
 actuals:
   tokens: 3550
   tasks: 3
-  commits: 2
+  commits: 6
 plan_head_before: 80ef3caaa3a33574f5a953195ab675ec44d7b1de
 plan_head_after: 1175b8acb8a686e1d38e4e216870d83f78205cb0
 ---
@@ -91,7 +91,13 @@ For this run, the pin in `CppSandbox::command` was set to `""` (an empty value i
 | cpp_faults::a_build_that_starts_with_the_server_gets_its_hits_from_an_open_of_1_5_s | misses 3, not 0 (direct lookups; the 3 result hits are there) | (a) |
 | cpp_faults::a_paused_peer_holds_a_compile_for_a_short_time | `misses is not 1` (2 direct misses added) | (a) |
 
-Each failure stops at an exact count of store puts or misses. The store counts a direct lookup as a get and a direct entry as a put. The three clone tests stop before their depfile and object checks, so a probe ran them once more with the pin at `""`, the waits changed to "at least", and the exact puts check of the extra-root test changed to a print. The probe was not committed. All three passed: make and ninja find no work, the `ninja -t deps` paths are right, and no object names the other clone. The extra-root stats were puts 6 (3 results + 3 direct entries), direct_puts 3, hits 1. No class (b) fault: no wrong object, no failed or hung build, no crash.
+Each failure stops at an exact count of store puts or misses. The store counts a direct lookup as a get and a direct entry as a put. The three clone tests stop before their depfile and object checks, so a probe ran them once more with the pin at `""`, the waits changed to "at least", and the exact puts check of the extra-root test changed to a print. The probe was not committed. All three passed: make and ninja find no work, the `ninja -t deps` paths are right, and no object names the other clone. The extra-root stats were puts 6 (3 results + 3 direct entries), direct_puts 3, hits 1. A second probe ran the three cpp_faults tests to their end in the same way (pin `""`, "at least" waits, the exact count checks changed to prints, all miss records checked). It was not committed, and both files were restored with `git checkout`. All three passed:
+
+- `a_build_that_starts_with_the_server_gets_its_hits_from_an_open_of_1_5_s`: hits 3. The 3 misses are direct lookups (the files have no include, so there are no direct entries).
+- `a_slow_open_of_the_store_costs_the_compiles_at_most_the_budget_in_total`: 6 get records (3 direct + 3 result). Total wait 3.0 s (3.001 s, then 30 to 41 µs each), under the 4 s limit, and only one get waited. The budget is shared, so direct mode does not add a second wait. The compiles took 4.3 s (limit 30 s).
+- `a_paused_peer_holds_a_compile_for_a_short_time`: 3 miss records, held 0.3 ms, 0.2 ms and 0.25 s, each under FIND_WAIT + 4 s. The compile took 0.63 s.
+
+No class (b) fault: no wrong object, no failed or hung build, no crash, and no time or budget check failed.
 
 ### CI checks
 
@@ -124,7 +130,7 @@ Each failure stops at an exact count of store puts or misses. The store counts a
 - An empty value is not set, so the effect is the same as no line. This is simpler to restore.
 
 **4. [Process] Commit count**
-- After the rebase onto 16-06, the range `80ef3ca..HEAD` also holds the four 16-06 commits. `commits: 2` is `git rev-list --count 80ef3ca..1175b8a -- crates docs/setup.md`, the two task commits of this plan. The SUMMARY commit comes after them.
+- `commits: 6` is `git rev-list --count 80ef3ca..1175b8a` (plan_head_before..plan_head_after). After the rebase, four of them are 16-06 commits (95b2106, 8474ad2, 76e72ef, da72505). The two task commits of this plan are fd5634e and 1175b8a (`git rev-list --count 80ef3ca..1175b8a -- crates docs/setup.md` = 2). The SUMMARY and state commits come after them.
 
 ## Known Stubs
 
