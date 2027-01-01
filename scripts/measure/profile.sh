@@ -152,10 +152,11 @@
 #                <run>/c/verify.jsonl) with the verify verdict, the c-rows steps of the sqlite list
 #                with DIRECT=true for the slicecache warm (the binary of the smoke is the one before
 #                the switch), one warm-abseil pair (DIRECT=true; rows to <run>/c/pair.jsonl); then
-#                the rust-rows steps in <run>/rust on the two-crate workspace of tiny-smoke
-#                (<run>/ws, tag smoke-1; rows to <run>/rust/matrix.jsonl). No row goes to the docs.
-#                A dry run is refused. The sub folder names are short because the sockets of the
-#                arms are in them (the limit of a socket path is 103 bytes).
+#                the rust-rows steps in <run>/r (EXPECT_SMOKE minutes each, too) on the two-crate
+#                workspace of tiny-smoke (<run>/ws, tag smoke-1; rows to <run>/r/matrix.jsonl). No
+#                row goes to the docs. A dry run is refused. The sub folder names are short because
+#                the sockets of the arms are in them (the limit of a socket path is 103 bytes; with
+#                PROFILE_ROOT=$HOME/slicecache-measure/profile-16 the run folder has 78 characters).
 # PROFILE_DOCS (default docs/measurements/profile) is the folder of the rows files.
 # PROFILE_MATRIX_DOCS (default docs/measurements/matrix) is the folder of the matrix rows files.
 # PROFILE_DRY_RUN=1 (pair modes, edit-rust and the step lists): print the pair (or the steps) that would run,
@@ -972,18 +973,20 @@ if ref.get("arm") != "plain sccache (default)":
 # The Phase 16 paths once on tiny projects (plan 16-03, see the header). A failed step stops the
 # mode (no retry).
 mode_smoke_16() {
-  local run c
+  local run c r
   need_stock_sccache
   need_stock_ccache
   run=$W/run-$(date -u +%y%m%d-%H%M%S)
   [ ! -e "$run" ] || die "the run folder $run exists already"
-  # The longest socket path: rust/sccache-default.sock of the stock arm of rust-matrix.sh (26
+  # The longest socket path: r/sccache-default.sock of the stock arm of rust-matrix.sh (23
   # characters after the run folder; limit 103 bytes).
-  [ $((${#run} + 26)) -le 103 ] || die "the run folder $run is too long for the socket paths"
+  [ $((${#run} + 23)) -le 103 ] || die "the run folder $run is too long for the socket paths"
   mkdir -p "$run"
   echo "smoke-16 run folder: $run"
-  c=$run/c
+  c=$run/c r=$run/r
   export PROJECT=tiny SAMPLE_SECS=0
+  # The rust steps of flow_rust_rows use these minutes; the smoke builds tiny projects.
+  EXPECT_SLICEFS_COLD=$EXPECT_SMOKE EXPECT_SLICEFS_REF=$EXPECT_SMOKE EXPECT_SLICEFS_WARM=$EXPECT_SMOKE
   flow_c_verify "$c" "$c" "$c/matrix.jsonl" "$c/verify.jsonl"
   flow_c_rows "$c" "$c" "$c/matrix.jsonl" true
   # flow_c_rows exported REF_DEFAULT=1, WARM_RUNS=1, STORE_LIMIT=default and PROFILE=0.
@@ -991,8 +994,8 @@ mode_smoke_16() {
     warm "$EXPECT_SMOKE" sccache-ref-warm "$EXPECT_SMOKE"
   smoke_workspace "$run/ws"
   export SLICEFS_URL=$run/ws SLICEFS_TAG=smoke-1
-  flow_rust_rows "$run/rust" "$run/rust" "$run/rust/matrix.jsonl" true
-  echo "smoke-16 rows: $c/matrix.jsonl, $c/verify.jsonl, $c/pair.jsonl and $run/rust/matrix.jsonl (not copied to docs)"
+  flow_rust_rows "$r" "$r" "$r/matrix.jsonl" true
+  echo "smoke-16 rows: $c/matrix.jsonl, $c/verify.jsonl, $c/pair.jsonl and $r/matrix.jsonl (not copied to docs)"
 }
 
 case "$MODE" in

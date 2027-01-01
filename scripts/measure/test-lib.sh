@@ -1540,11 +1540,15 @@ check "smoke-16 without SCCACHE_REF_BIN refuses" 1 "smoke-16 needs SCCACHE_REF_B
 check "smoke-16 with ccache 4.13.0 refuses" 1 "ccache version 4.13.0" \
   $PENV PATH="$T/ccbad:$PATH" SCCACHE_REF_BIN="$T/stock-sccache" STUB_LOG="$SG" PROFILE_ROOT="$SR" PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" smoke-16
 hasnt "smoke-16 refusals: no gate call" "$SG/gate-calls"
-# A stub run of all Phase 16 paths: a short root (the socket paths), a stub cargo and a stub ccache.
+# A stub run of all Phase 16 paths, with a stub cargo and a stub ccache. The root has 51
+# characters, as $HOME/slicecache-measure/profile-16 of plan 16-04 on this Mac: the run folder then
+# has 78 characters, and the longest socket path (r/sccache-default.sock) 101.
 stub s16
+PSRP="$(cd "$PSR" && pwd -P)"
+S16ROOT="$PSRP/$(printf '%*s' $((51 - ${#PSRP} - 1)) '' | tr ' ' x)"
 check "smoke-16 stub: ends with the rows files" 0 "smoke-16 rows:" \
   $PENV PATH="$T/fakebin:$T/ccbin:$PATH" STUB_LOG="$SG" SCCACHE_REF_BIN="$T/stock-sccache" \
-  STUB_SLICECACHE='{"direct_puts": 5, "direct_hits": 5, "verify_checks": 5}' PROFILE_ROOT="$PSR/s16" \
+  STUB_SLICECACHE='{"direct_puts": 5, "direct_hits": 5, "verify_checks": 5}' PROFILE_ROOT="$S16ROOT" \
   PROFILE_DOCS="$SD" PROFILE_MATRIX_DOCS="$SD/m" "$BASH" "$SP" smoke-16
 has "smoke-16 stub: the verify verdict" "verify: pass"
 has "smoke-16 stub: the pair verdict" "verdict: DIR-08 met"
@@ -1553,12 +1557,14 @@ check "smoke-16 stub: the arm steps in order" 0 \
   paste -sd ' ' "$SG/arm-calls"
 line "smoke-16 stub: no other step" \
   "cold warm folder warm sccache-ref-cold ccache-ref-cold sccache-ref-warm ccache-ref-warm warm sccache-ref-warm cold default-cold warm default-warm"
-S16RUN="$(ls -d "$(cd "$PSR" && pwd -P)"/s16/smoke-16/run-* 2>/dev/null | sed -n 1p)"
+S16RUN="$(ls -d "$S16ROOT"/smoke-16/run-* 2>/dev/null | sed -n 1p)"
+check "smoke-16 stub: the root has 51 characters" 0 "51" printf '%s\n' "${#S16ROOT}"
+check "smoke-16 stub: at most EXPECT_SMOKE minutes per step (10 for the pair gate)" 0 "10" sh -c 'sort -n "$1" | tail -n 1' _ "$SG/gate-calls"
 check "smoke-16 stub: the verify verdict file" 0 "verify: pass" tail -n 1 "$S16RUN/c/verify-verdict.txt"
 check "smoke-16 stub: the pair rows" 0 "2" grep -c . "$S16RUN/c/pair.jsonl"
 check "smoke-16 stub: the matrix rows (fill and 5 c-rows steps)" 0 "6" grep -c . "$S16RUN/c/matrix.jsonl"
 check "smoke-16 stub: the verify rows" 0 "2" grep -c . "$S16RUN/c/verify.jsonl"
-check "smoke-16 stub: the rust rows" 0 "4" grep -c . "$S16RUN/rust/matrix.jsonl"
+check "smoke-16 stub: the rust rows" 0 "4" grep -c . "$S16RUN/r/matrix.jsonl"
 sed -n 9,10p "$SG/arm-env" >"$T/s16-pair-env"
 check "smoke-16 stub: the pair arms with DIRECT=true, REF_DEFAULT=1, WARM_RUNS=1, STORE_LIMIT=default, PROFILE=0" 0 "2" \
   grep -c 'DIRECT=true VERIFY=unset STORE_LIMIT=default REF_DEFAULT=1 WARM_RUNS=1 PROFILE=0 PROJECT=tiny ' "$T/s16-pair-env"
@@ -1566,7 +1572,7 @@ sed -n 11,14p "$SG/arm-env" >"$T/s16-rust-env"
 check "smoke-16 stub: the rust steps with NO_TESTS=1 and the stock sccache" 0 "4" grep -c 'PROFILE=0 .*NO_TESTS=1 PLAIN_SCCACHE=set' "$T/s16-rust-env"
 cp "$SG/arm-work" "$OUT"
 line "smoke-16 stub: the c steps in the c folder of the run" "cold $S16RUN/c"
-line "smoke-16 stub: the rust steps in the rust folder of the run" "default-warm $S16RUN/rust"
+line "smoke-16 stub: the rust steps in the rust folder of the run" "default-warm $S16RUN/r"
 hasnt "smoke-16 stub: nothing in the docs folders" "$SD"
 
 # --- the rm rule of the project (WR-03 of the Phase 15 review) ---
