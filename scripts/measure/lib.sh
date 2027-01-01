@@ -565,10 +565,25 @@ PY
 # as in the other modes. At most +5% (noise or no gap): condition 3 holds; +10% or more: it fails;
 # both stop. Else the next pair: pair 1 ORDER=ba, pair 2 ORDER=ab, pair 3 ORDER=ba; after 3 pairs
 # "cannot tell" and stop.
+# warm-abseil (plan 16-03, DIR-08, profile.md "Rules for Phase 16") rates the slicecache warm build
+# (the binary of the switch commit at its default) against the stock sccache warm build of abseil:
+# per pair G cpu = (slicecache cpu - stock cpu) / stock cpu x 100; G wall is printed, not rated.
+# It needs PAIR_FILL_ROWS, the rows file with the fill (its last row with driver_step cold and
+# slicecache.direct_puts above 0); else it returns 1 with no "next:" line, also with no pair, so
+# that pair_run stops before any build. A pair is usable when both rows are valid with full_hits
+# true, and the slicecache row is not a verify row (verify_direct), has direct_setting other than
+# "false", direct_hits of at least 90% of direct_puts of the fill and no direct miss of kind changed
+# or fault. Misses with no entry do not make a pair unusable: a compile whose entry a rule refused
+# is such a miss in each warm build, by design. Only the first reason is printed. Combined G cpu:
+# one value, the mean of two, the median of three (the first 3 usable pairs). With fewer than 3
+# pairs counted: at most +5.00% gives "DIR-08 met", +15.00% or more "DIR-08 not met", both stop;
+# else the next pair (pair 1 ORDER=ab, pair 2 ORDER=ba, pair 3 ORDER=ab). With 3 pairs counted:
+# at most +10.00% gives "DIR-08 met", else "DIR-08 not met"; no usable pair gives "no usable pair";
+# all stop. The rule is one-sided (a negative G is met). A pair counts also when it is not usable.
 pair_verdict() {
   case "${2:-}" in
-    cold-ccache | cold-abseil | cold-rust | cold-rust-rest) ;;
-    *) echo "usage: pair_verdict ROWS cold-ccache|cold-abseil|cold-rust|cold-rust-rest" >&2; return 2 ;;
+    cold-ccache | cold-abseil | cold-rust | cold-rust-rest | warm-abseil) ;;
+    *) echo "usage: pair_verdict ROWS cold-ccache|cold-abseil|cold-rust|cold-rust-rest|warm-abseil" >&2; return 2 ;;
   esac
   python3 -I - "$1" "$2" <<'PY'
 import json, os, sys
@@ -596,6 +611,133 @@ for r in rows:
     if r.get("pair_mode") not in (None, mode):
         continue
     pairs.setdefault(int(n), []).append(r)
+
+def comb(v):
+    # One value, the mean of two, the median of three.
+    if len(v) == 1:
+        return v[0]
+    if len(v) == 2:
+        return (v[0] + v[1]) / 2.0
+    return sorted(v)[len(v) // 2]
+
+if mode == "warm-abseil":
+    # The DIR-08 rule (see the comment above the function). The fill is read first, also with no
+    # pair, so that pair_run stops before it builds anything.
+    fp = os.environ.get("PAIR_FILL_ROWS", "")
+    if not fp:
+        print("pair_verdict: warm-abseil needs PAIR_FILL_ROWS (the rows file with the fill row, driver_step cold)",
+              file=sys.stderr)
+        sys.exit(1)
+    fill = None
+    if os.path.exists(fp):
+        for i, line in enumerate(open(fp), 1):
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except ValueError:
+                print("pair_verdict: line %d of %s is not JSON" % (i, fp), file=sys.stderr)
+                sys.exit(1)
+            if r.get("driver_step") == "cold":
+                fill = r
+    if fill is None:
+        print("pair_verdict: no fill row (driver_step cold) in %s" % fp, file=sys.stderr)
+        sys.exit(1)
+
+    def cnt(o, k):
+        # A missing number counts as 0.
+        v = o.get(k) if isinstance(o, dict) else None
+        return v if num(v) else 0
+
+    puts = cnt(fill.get("slicecache"), "direct_puts")
+    if puts <= 0:
+        print("pair_verdict: the fill row in %s has no direct entry (slicecache.direct_puts is 0 or missing)" % fp,
+              file=sys.stderr)
+        sys.exit(1)
+
+    def pct(g):
+        return "n/a" if g is None else "%+.2f%%" % g
+
+    usable = []  # (cpu G, wall G) per usable pair, in pair order
+    for n in sorted(pairs):
+        group = pairs[n]
+        arm = {}
+        for r in group:
+            a = r.get("pair_arm")
+            if a in arm:
+                print("pair_verdict: pair %d of %s has the arm %s two times" % (n, path, a), file=sys.stderr)
+                sys.exit(1)
+            arm[a] = r
+        s, ref = arm.get("slicecache"), arm.get("reference")
+        order = next((r.get("pair_order") for r in group if r.get("pair_order")), "?")
+        st = s.get("slicecache") if s is not None else None
+        gc = gw = None
+        why = ""
+        if s is None or ref is None:
+            why = "incomplete"
+        else:
+            sc, rc, sw, rw = s.get("cpu"), ref.get("cpu"), s.get("wall"), ref.get("wall")
+            if num(sc) and num(rc) and rc != 0:
+                gc = (sc - rc) * 100.0 / rc
+            if num(sw) and num(rw) and rw != 0:
+                gw = (sw - rw) * 100.0 / rw
+            hits = cnt(st, "direct_hits")
+            if s.get("valid") is not True or ref.get("valid") is not True:
+                why = "row not valid"
+            elif gc is None:
+                why = "no cpu"
+            elif s.get("full_hits") is not True or ref.get("full_hits") is not True:
+                why = "not full hits"
+            elif s.get("verify_direct") is True:
+                why = "verify row"
+            elif s.get("direct_setting") == "false":
+                why = "direct mode off"
+            elif hits * 10 < puts * 9:
+                why = "direct hits below 90%% of the fill entries (%d of %d)" % (hits, puts)
+            elif cnt(st, "direct_misses_changed") + cnt(st, "direct_misses_fault") > 0:
+                why = "changed or fault misses"
+        line = "pair %d ORDER=%s: G cpu %s, G wall %s (not rated); " % (n, order, pct(gc), pct(gw))
+        if isinstance(st, dict):
+            a, b, c, d = (cnt(st, k) for k in ("direct_misses_no_entry", "direct_misses_changed",
+                                               "direct_misses_fault", "direct_misses_not_allowed"))
+            line += "direct hits %d, direct misses %d (no entry %d, changed %d, fault %d, not allowed %d)" % (
+                cnt(st, "direct_hits"), a + b + c + d, a, b, c, d)
+        else:
+            line += "direct hits n/a, direct misses n/a"
+        if why:
+            line += "; not usable: " + why
+        else:
+            usable.append((gc, gw))
+        print(line)
+    cc = None
+    if not usable:
+        print("combined: no usable pair")
+    else:
+        u = usable[:3]
+        how = {1: "one", 2: "mean"}.get(len(u), "median")
+        cc = comb([x[0] for x in u])
+        ws = [x[1] for x in u]
+        cw = comb(ws) if None not in ws else None
+        print("combined (%d usable, %s): G cpu %s, G wall %s (not rated)" % (len(u), how, pct(cc), pct(cw)))
+    counted = len(pairs)
+    # On the exact (not rounded) combined G cpu.
+    if counted >= 3:
+        if cc is None:
+            print("verdict: no usable pair")
+        else:
+            print("verdict: DIR-08 met" if cc <= 10.0 else "verdict: DIR-08 not met")
+        print("next: stop")
+    elif cc is not None and cc <= 5.0:
+        print("verdict: DIR-08 met")
+        print("next: stop")
+    elif cc is not None and cc >= 15.0:
+        print("verdict: DIR-08 not met")
+        print("next: stop")
+    else:
+        print("verdict: cannot tell yet" if counted else "verdict: no pair yet")
+        nn = counted + 1
+        print("next: pair %d ORDER=%s" % (nn, "ab" if nn % 2 else "ba"))
+    sys.exit(0)
 
 def band(g):
     if g >= 10:
@@ -682,12 +824,6 @@ if k == 0:
     print("combined: no usable pair")
     cc = cw = cr = None
 else:
-    def comb(v):
-        if len(v) == 1:
-            return v[0]
-        if len(v) == 2:
-            return (v[0] + v[1]) / 2.0
-        return sorted(v)[len(v) // 2]
     # Never more than 3 pairs: with more usable pairs (rows edited by hand), the first 3 are
     # used, and the label names the 3.
     k3 = min(k, 3)

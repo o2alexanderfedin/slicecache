@@ -75,6 +75,22 @@
 #                In round 2 (COLD_RUST_STOP=rest, plan 15-13) it runs right after pair 1: a ba pair
 #                ends with the slicecache cold arm, whose target folder and store it needs. It
 #                cannot run after pair 2, because it needs exactly 2 rows in the rows file.
+#   warm-abseil  DIR-08 (plan 16-03): the pair mode of Phase 16, with the rule of pair_verdict
+#                warm-abseil (profile.md, "Rules for Phase 16": at most +5.00% met and +15.00% or
+#                more not met after pair 1 or 2, at most +10.00% met after 3 pairs; pair 1 ORDER=ab,
+#                pair 2 ORDER=ba, pair 3 ORDER=ab). Needs SCCACHE_REF_BIN (stock sccache 0.21.0) and
+#                ABSEIL_COMMIT; in the work folder PROFILE_ROOT/c-abseil the markers of c-verify
+#                (step-cold.copied, step-verify-warm.copied, step-verify-folder.copied), of the c-rows
+#                step sccache-ref-cold (step-sccache-ref-cold.copied) and the file
+#                sccache-ref-cold.done; and in PROFILE_MATRIX_DOCS/cpp-abseil-16.jsonl a last
+#                sccache-ref-cold row with the arm "plain sccache (default)". These checks also run in
+#                a dry run, before any marker or gate. Then cmake-front.sh warm (slicecache, DIRECT
+#                empty: the binary of the switch commit at its default) and sccache-ref-warm (stock,
+#                out of the box), EXPECT_ABSEIL_WARM minutes each, on the fills of the matrix cold
+#                rows in the same work folder, with REF_DEFAULT=1, WARM_RUNS=1, STORE_LIMIT=default
+#                and PROFILE=0; PAIR_FILL_ROWS is the matrix rows file. Rows to
+#                docs/measurements/profile/abseil-warm-16.jsonl. The rows of the first usable pair
+#                (normally pair 1) are also the abseil warm rows of the matrix.
 # Step lists of Phase 16 (plan 16-01). step_run runs one step of a list: a call runs each step of
 # the list that is not done yet, in order, each behind the gate, and stops at the first step that
 # does not complete. The markers are in the work folder: step-NAME.started (written after the gate
@@ -154,8 +170,8 @@ unset GATE_TEST # the test hooks of measure_gate are for test-lib.sh only
 
 MODE=${1:-}
 case "$MODE" in
-  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust | edit-rust | pair-smoke | c-verify | c-rows | rust-rows) ;;
-  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust|edit-rust|pair-smoke|c-verify|c-rows|rust-rows" ;;
+  tiny-smoke | abseil-pair | c2r-hits | rust-warm | cold-ccache | cold-abseil | cold-rust | edit-rust | pair-smoke | c-verify | c-rows | rust-rows | warm-abseil) ;;
+  *) die "usage: $0 tiny-smoke|abseil-pair|c2r-hits|rust-warm|cold-ccache|cold-abseil|cold-rust|edit-rust|pair-smoke|c-verify|c-rows|rust-rows|warm-abseil" ;;
 esac
 # The knobs of the arm scripts (plan 16-01): only the step lists of Phase 16 set them, per step.
 unset DIRECT VERIFY STORE_LIMIT
@@ -185,8 +201,8 @@ EXPECT_C2R_FOLDER=${EXPECT_C2R_FOLDER:-40}
 EXPECT_SLICEFS_REF=${EXPECT_SLICEFS_REF:-30}
 DRY=${PROFILE_DRY_RUN:-0}
 case "$DRY:$MODE" in
-  1:cold-ccache | 1:cold-abseil | 1:cold-rust | 1:edit-rust | 1:c-verify | 1:c-rows | 1:rust-rows | 0:*) ;;
-  *) die "PROFILE_DRY_RUN=1 works only in the pair modes (cold-ccache, cold-abseil, cold-rust), in edit-rust and in the step lists (c-verify, c-rows, rust-rows), not in $MODE" ;;
+  1:cold-ccache | 1:cold-abseil | 1:cold-rust | 1:warm-abseil | 1:edit-rust | 1:c-verify | 1:c-rows | 1:rust-rows | 0:*) ;;
+  *) die "PROFILE_DRY_RUN=1 works only in the pair modes (cold-ccache, cold-abseil, cold-rust, warm-abseil), in edit-rust and in the step lists (c-verify, c-rows, rust-rows), not in $MODE" ;;
 esac
 
 # cold_rust_rows: the rows file name of cold-rust and edit-rust (COLD_RUST_ROWS, default slicefs-15.jsonl). It
@@ -239,6 +255,7 @@ esac
 ROOT=${PROFILE_ROOT:-$HOME/slicecache-measure/profile}
 case "$MODE" in
   c-verify | c-rows) W=$(phys_any "$ROOT/c-$PROJECT") ;; # one work folder per project for all its steps (D2)
+  warm-abseil) W=$(phys_any "$ROOT/c-abseil") ;;          # the fills of c-verify and c-rows of abseil
   *) W=$(phys_any "$ROOT/$MODE") ;;
 esac
 [ -n "$W" ] && [ "$W" != / ] || die "empty work folder"
@@ -897,6 +914,34 @@ mode_rust_rows() {
   flow_rust_rows "$W" "$W/rust" "$MDOCS/rust-slicefs-16.jsonl" ""
 }
 
+# The DIR-08 pairs of abseil (plan 16-03, see the header). The checks come first, also in a dry run.
+mode_warm_abseil() {
+  local f msg
+  need_stock_abseil
+  for f in step-cold.copied step-verify-warm.copied step-verify-folder.copied step-sccache-ref-cold.copied sccache-ref-cold.done; do
+    [ -e "$W/$f" ] || die "warm-abseil runs after c-verify and the c-rows step sccache-ref-cold of abseil: $W/$f is missing"
+  done
+  msg=$(python3 -I -c '
+import json, os, sys
+ref = None
+if os.path.exists(sys.argv[1]):
+    for line in open(sys.argv[1]):
+        if line.strip():
+            r = json.loads(line)
+            if r.get("driver_step") == "sccache-ref-cold":
+                ref = r
+if ref is None:
+    sys.exit("no sccache-ref-cold row in " + sys.argv[1])
+if ref.get("arm") != "plain sccache (default)":
+    sys.exit("the sccache-ref-cold row in %s has the arm %r, not \"plain sccache (default)\"" % (sys.argv[1], ref.get("arm")))
+' "$MDOCS/cpp-abseil-16.jsonl" 2>&1) || die "warm-abseil needs the stock fill out of the box: $msg"
+  export PROJECT=abseil ABSEIL_COMMIT REF_DEFAULT=1 WARM_RUNS=1 STORE_LIMIT=default PROFILE=0 SAMPLE_SECS=0
+  unset DIRECT VERIFY
+  export PAIR_FILL_ROWS=$MDOCS/cpp-abseil-16.jsonl
+  pair_run warm-abseil "$DOCS/abseil-warm-16.jsonl" "$W" "$W" cmake-front.sh \
+    warm "$EXPECT_ABSEIL_WARM" sccache-ref-warm "$EXPECT_ABSEIL_WARM"
+}
+
 case "$MODE" in
   tiny-smoke) mode_tiny_smoke ;;
   abseil-pair) mode_abseil_pair ;;
@@ -910,5 +955,6 @@ case "$MODE" in
   c-verify) mode_c_verify ;;
   c-rows) mode_c_rows ;;
   rust-rows) mode_rust_rows ;;
+  warm-abseil) mode_warm_abseil ;;
 esac
 echo "profile.sh $MODE: done ($(now_iso)); steps:$DONE"
