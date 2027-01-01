@@ -295,7 +295,7 @@ The fix loop for gap 2:
   - Folder build: 107 checks, not 111. 4 entries gave no direct result in the second folder (4 more "no entry" misses, then the preprocessor gave a hit and 4 new entries were written). No log line gives the reason. It costs direct hits, not correctness. A candidate (not checked): a generated header that is new in the second folder.
   - No file name, path, hash or log of clang2rust is in a public file. `privacy_scan` with `$PROFILE_ROOT/c-clang2rust/private/shas.txt` (10 SHAs) and an empty hits list passed on all staged rows files and on profile.md.
 - Rows: docs/measurements/matrix/c-sqlite-16c.jsonl, cpp-abseil-16c.jsonl, cpp-clang2rust-16c.jsonl, docs/measurements/profile/verify-16c.jsonl (6 rows). All 9 rows are valid and have `bin_commit` fc89176. Commits bc1b171, 5bc80da, a90bc0d.
-- `basedir_in_text` is 0 on every row of 16-04c. For SQLite this now means something, because no other rule refuses first.
+- `basedir_in_text` is 0 on every row of 16-04c. But only the first refusal of a compile counts, so the 0 holds only for the compiles that reached the entry step (SQLite 94, abseil 175, clang2rust 134: 111 written and 23 too large); on clang2rust, time_macro refuses 243 compiles first, and the folder log shows compiles with a basedir left in the text among them. For SQLite the 0 now says something, because no rule refuses first.
 
 ### Result section and debug records
 
