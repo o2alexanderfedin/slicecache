@@ -23,7 +23,7 @@ decisions:
   - "The smoke fault is in the product (the verify of direct mode in a second folder), not in the harness, so the plan does not fix it (no code change in this plan) and does not run a second smoke"
   - "profile.md and the rows files stay as they are: no real project ran, so 'Phase 16: not measured yet.' is still true under both result headings"
 metrics:
-  duration: "about 45 minutes (05:42 to about 06:27 local time, 2027-01-01); the smoke ran from 06:01:27 to 06:04:52"
+  duration: "about 35 minutes of work (05:42 to 06:17 local time, 2027-01-01, with the wait for 06:00); the smoke ran from 06:01:27 to 06:04:52"
   completed: null
 actuals:
   tokens: 2500  # chars/4 over this SUMMARY only; no code or rows changed
@@ -78,7 +78,9 @@ verify: mismatch
 - The entry gives the preprocessor key of the first folder (file.c 2ddff820..., main.cpp 0bd32931...; these are the keys that the verify-warm build in the first folder also computed). In the second folder the preprocessor gives other keys (file.c 9aa9578a..., main.cpp 138c8db2...).
 - The objects are equal: `folder_objects` is 4 objects, 1 differs. The object that differs is `scratch.cpp.o`, the compile with the path define, which the rules keep per folder (expected). So the objects of file.c and main.cpp that the entries gave would have been right; the verify compares the preprocessor key, and that key is not the same in the two folders.
 - The harness is not the cause: the folder step gives the compile the map flag of its own folder (`-ffile-prefix-map=<m2>=.`), as the cold step gives `-ffile-prefix-map=<src>=.`. Both steps use the same arm, config (`direct_mode = true`) and binary.
-- Earlier rows with direct mode off (docs/measurements/matrix/c-sqlite.jsonl and cpp-abseil.jsonl, the folder step) have `other_misses` 0: there, the preprocessor key was the same in both folders. The tiny compiles have `-g` (debug information), and file.c uses `__FILE__`; the SQLite and abseil rows may not. This is a hypothesis for the root cause, not a result: maybe the preprocessor key holds the build folder or the source path when `-g` is on, and the direct key does not.
+- Earlier rows with direct mode off (docs/measurements/matrix/c-sqlite.jsonl and cpp-abseil.jsonl, the folder step) have `other_misses` 0: there, the preprocessor key was the same in both folders.
+- What the two files that failed share: `a.c` is in the same target as `file.c` (the same flags, also `-g`), has no `#include`, and is the 1 hit of the folder build (the preprocessor key is the same in both folders). `file.c` and `main.cpp` both include a system header (`string.h`, `cstdio`) and both have a direct entry from the fill. `main.cpp` has no `__FILE__`. So neither `-g` nor `__FILE__` alone is the cause; the candidates are the included headers (their text or paths in the preprocessed output) and the direct entry path. This is a lead for the gap work, not a result.
+- Open question for the planner: the two compiles also missed by the preprocessor key in the second folder (`other_misses` 2 in the folder row), but the real projects had 0 with direct mode off. No tiny folder row with direct mode off exists. So it is not known if direct mode itself makes the preprocessor key per folder (that would also be a loss of hits across folders, not only a verify report), or if tiny is per folder with direct mode off too. This run did not do that build, because the plan does not name it.
 
 ## Gaps for /gsd-plan-phase 16 --gaps
 
@@ -88,7 +90,7 @@ verify: mismatch
 
 The fix loop (the plan's loop, with the smoke first):
 
-- (a) A synthetic test in crates/slicecache/tests (for example tests/direct_verify.rs with the CppSandbox) that fills in one folder and verifies in a second folder, with `-g` and with `__FILE__`, and that fails first with the same mismatch. First find which side is wrong: the verify (it compares a key that holds the folder, so a right entry is reported as a mismatch) or the direct key (it must hold the same folder part as the preprocessor key).
+- (a) A synthetic test in crates/slicecache/tests (for example tests/direct_verify.rs with the CppSandbox) that fills in one folder and verifies in a second folder, with a source that includes a system header (as file.c and main.cpp of tiny do), and that fails first with the same mismatch; a source with no include (as a.c) as the control. First find which side is wrong: the verify (it compares a key that holds the folder, so a right entry is reported as a mismatch) or the direct key (it must hold the same folder part as the preprocessor key).
 - (b) The root-cause fix.
 - (c) A new release build in `$HOME/slicecache-measure/profile-16b`, with its own env file.
 - (d) smoke-16 with the new binary (it must print `verify: pass`), then the c-verify steps of SQLite, abseil and clang2rust with PROFILE_ROOT `$HOME/slicecache-measure/profile-16b` and rows files named `-16b`. Only after all three say `verify: pass` does the default switch (plan 16-05) start.
@@ -97,6 +99,9 @@ The fix loop (the plan's loop, with the smoke first):
 
 1. **Tasks 2 and 3 did not run.** The tracer gate of Task 1 failed (the plan's acceptance: the smoke prints `verify: pass`). The fault is in the product, not in the harness, so the "harness fix, then one more smoke" path of Task 1 does not apply, and a code fix is not allowed in this plan. So no timed build ran, and `docs/measurements/profile.md` and the rows files did not change. Plan 16-05 must not start.
 2. **Exit status of the smoke not recorded.** The driver ran with nohup and `&`, so its exit status was not kept. The log shows the `done` line of the driver and no `stopped` line.
+
+3. **The GSD tools count this plan as complete.** `init.execute-phase 16` leaves 16-04 out of `incomplete_plans` because this SUMMARY file exists (the tools do not read `status: halted`). The blocker in STATE.md says that plan 16-05 must not start; the orchestrator must not take the plan list as "16-05 is next".
+4. **The broken-windows ledger was not written.** `windows append --kind unrun-verify` refused: the table in `.planning/WINDOWS.md` does not agree with its JSON block. This run did not edit WINDOWS.md (out of scope).
 
 ## Resume
 
@@ -117,3 +122,4 @@ The fix loop (the plan's loop, with the smoke first):
 - FOUND: `$HOME/slicecache-measure/profile-16/smoke-16/run-270101-140127/c/verify-verdict.txt` (last line `verify: mismatch`)
 - FOUND: the four smoke rows files in the run folder
 - `git status --porcelain docs/measurements`: empty
+- No process of the smoke run folder is left (ps, 06:16 local)
