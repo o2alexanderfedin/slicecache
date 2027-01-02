@@ -23,10 +23,16 @@ key-files:
     - docs/measurements/matrix/c-sqlite-16c.jsonl
     - docs/measurements/matrix/cpp-abseil-16c.jsonl
     - docs/measurements/profile.md
+    - docs/measurements/matrix/c-sqlite-16d.jsonl (16-07b)
+    - docs/measurements/matrix/cpp-abseil-16d.jsonl (16-07b)
+    - docs/measurements/profile/abseil-warm-16d.jsonl (16-07b)
 decisions:
   - "The matrix rows go to the -16c files (c-sqlite-16c.jsonl, cpp-abseil-16c.jsonl), because the fill rows of 16-04c are there; the pair rows go to abseil-warm-16.jsonl (the plan name; no earlier file)"
   - "DIR-08 is not met after pair 1 (G cpu +96.74%, the rule stops at +15.00% or more); no second pair, no code change"
   - "DIR-08 and MEAS-05 are not marked complete: DIR-08 is not met, and MEAS-05 goes on in plans 16-08 and 16-09"
+  - "16-07b: DIR-08 met with binary 46fd50e (G cpu +7.85%, median of 3 usable pairs); the pair of 16-07 stays as history in abseil-warm-16.jsonl"
+  - "16-07b: the stock fill ran again in profile-16d (c-rows abseil, all 3 stock steps); only the sccache-ref-cold row is shipped (the fill of the pairs); the ccache rows and the 4 new SQLite stock rows stay in staging"
+  - "16-07b: DIR-08 is not marked complete in REQUIREMENTS.md by this round (left to the orchestrator; the clang2rust verify run with the same binary is still open)"
 metrics:
   duration: "about 90 minutes (15:09 to 16:40 local time, 2027-01-01)"
   completed: 2027-01-01
@@ -38,6 +44,10 @@ actuals:
   commits: 4  # git rev-list --count 04b3ee8..HEAD before the final docs commit
 plan_head_before: 04b3ee831233e38eab72ac38c749151384a1d303
 plan_head_after: a921517ef068c7b27f0655b44521fff58a282b2c  # before the final docs commit
+round_16_07b:
+  commits: 7  # git rev-list --count 46fd50e..e610a8b (16-04d and 16-07b together, docs only)
+  plan_head_before: 46fd50e2cca90b904a6c4e0a294fab70ce0ca5b9
+  plan_head_after: e610a8b01a71478bab3b4684ac51aafe692ca4b7
 ---
 
 # Phase 16 Plan 07: SQLite and abseil matrix rows, DIR-08 warm pairs Summary
@@ -172,7 +182,7 @@ None. No code change; each arm ran in its own sandbox (no port 4226, not the own
 
 - Root `PROFILE_ROOT=$HOME/slicecache-measure/profile-16d` (new; no symlinks), binary and env files of 16-04d (`bin-default.env` and `bin-verify.env` name the same binaries, `BIN_COMMIT` 46fd50e, the same `SCCACHE_REF_BIN`). Staging with `PROFILE_DOCS=$R/rows/profile` and `PROFILE_MATRIX_DOCS=$R/rows/matrix`, `privacy_scan`, then a copy to the `-16d` files, as in 16-04c and 16-07.
 - The verify verdicts of 16-04d came first: SQLite and abseil `verify: pass` (clang2rust waits for tomorrow, see 16-04d).
-- The stock fill: `warm-abseil` needs the c-rows step `sccache-ref-cold` in the same work folder. The fills of profile-16c cannot move (the stock cache keys hold the paths of the work folder), so `PROJECT=abseil` c-rows ran in profile-16d: sccache-ref-cold (04:41:55Z to 04:53:24Z, 675.52 s wall, 1,769.85 s CPU, valid), then ccache-ref-cold and ccache-ref-warm (the step list has no way to stop after the first step). The two ccache rows stay in the staging file only; the stock ccache rows of the matrix stay those of cpp-abseil-16c.jsonl.
+- The stock fill: `warm-abseil` needs the c-rows step `sccache-ref-cold` in the same work folder. The fills of profile-16c were not moved (whether the stock cache survives a move to a new path was not tested), so `PROJECT=abseil` c-rows ran in profile-16d: sccache-ref-cold (04:41:55Z to 04:53:24Z, 675.52 s wall, 1,769.85 s CPU, valid), then ccache-ref-cold and ccache-ref-warm (the step list has no way to stop after the first step). The two ccache rows stay in the staging file only; the stock ccache rows of the matrix stay those of cpp-abseil-16c.jsonl.
 - Each pair: a dry run first (`next: pair N ORDER=...`), then one call of `profile.sh warm-abseil` with `EXPECT_ABSEIL_WARM=20` (see Deviations), in a small driver outside the repo that stops when the driver says stop, when a call fails or when the gate refuses. All steps ran from 21:18 to 22:59 local time; no gate refusal; no step near 00:00. `PAIR_FILL_ROWS` is the staged `cpp-abseil-16.jsonl` (fill rows of profile-16d).
 
 ### DIR-08 pairs
@@ -221,7 +231,10 @@ For comparison (not shipped): stock sccache warm 16.60 s and stock ccache warm 1
 |---------|-----------------|-----------------|--------------------|--------------------|--------------------------|
 | SQLite | c-sqlite-16d.jsonl (cold) | c-sqlite-16d.jsonl (warm) | c-sqlite-16c.jsonl | c-sqlite-16c.jsonl | c-sqlite-16c.jsonl |
 | abseil | cpp-abseil-16d.jsonl (cold) | abseil-warm-16d.jsonl pair 1 | cpp-abseil-16c.jsonl (the 16d row in cpp-abseil-16d.jsonl is the fill of the pairs) | abseil-warm-16d.jsonl pair 1 | cpp-abseil-16c.jsonl |
-| clang2rust | cpp-clang2rust-16c.jsonl (binary fc89176; a new fill comes with its verify run tomorrow) | not run yet (plan 16-08) | | | |
+| clang2rust | cpp-clang2rust-16c.jsonl (binary fc89176; a new fill comes with its verify run tomorrow) | not run yet (plan 16-08 Task 1, open) | not run yet | not run yet | not run yet |
+| SliceFS (Rust) | rust-slicefs-16.jsonl (binary 1175b8a, plan 16-08 Task 2) | rust-slicefs-16.jsonl (1175b8a) | rust-slicefs-16.jsonl | rust-slicefs-16.jsonl | – |
+
+Slicecache rows that still have `bin_commit` 1175b8a: the 2 SliceFS rows of rust-slicefs-16.jsonl (16-08 decided that the C/C++ fix does not touch the Rust path), the SQLite warm row of c-sqlite-16c.jsonl (replaced by c-sqlite-16d.jsonl) and the abseil pair of abseil-warm-16.jsonl (history). The stock sccache cold row of abseil exists twice (16c and 16d); the shipped warm pair is on the 16d fill. Which one is the matrix row is the orchestrator's choice; this table keeps the 16c row, because the task said the stock rows stay.
 
 ### Deviations (16-07b)
 
@@ -232,7 +245,7 @@ For comparison (not shipped): stock sccache warm 16.60 s and stock ccache warm 1
 
 ### Gaps
 
-None for DIR-08. Open: the clang2rust verify run with binary 46fd50e (about 3 hours; start after 06:00 on 2027-01-02): `PROJECT=clang2rust` c-verify with `profile-16d/bin-verify.env` and `PROFILE_ROOT=$HOME/slicecache-measure/profile-16d` (the driver `profile-16d/run.sh` does this: `run.sh bin-verify.env c-verify-clang2rust c-verify PROJECT=clang2rust`). Plan 16-08 (clang2rust matrix rows) must use the fill of that run.
+None for DIR-08. Open: the clang2rust verify run with binary 46fd50e (about 3 hours; start after 06:00 on 2027-01-02): `PROJECT=clang2rust` c-verify with `profile-16d/bin-verify.env` and `PROFILE_ROOT=$HOME/slicecache-measure/profile-16d` (the driver `profile-16d/run.sh` does this: `run.sh bin-verify.env c-verify-clang2rust c-verify PROJECT=clang2rust`). Plan 16-08 Task 1 (clang2rust matrix rows) must use the fill of that run.
 
 ### Self-Check (16-07b): PASSED
 

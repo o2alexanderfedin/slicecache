@@ -26,6 +26,9 @@ key-files:
     - docs/measurements/matrix/c-sqlite-16c.jsonl
     - docs/measurements/matrix/cpp-abseil-16c.jsonl
     - docs/measurements/matrix/cpp-clang2rust-16c.jsonl
+    - docs/measurements/profile/verify-16d.jsonl (16-04d)
+    - docs/measurements/matrix/c-sqlite-16d.jsonl (16-04d)
+    - docs/measurements/matrix/cpp-abseil-16d.jsonl (16-04d)
 decisions:
   - "The tracer gate after Task 1 failed (tiny verify: mismatch), so Task 2 and Task 3 did not start: no timed build of SQLite, abseil or clang2rust ran"
   - "The smoke fault is in the product (the verify of direct mode in a second folder), not in the harness, so the plan does not fix it (no code change in this plan) and does not run a second smoke"
@@ -33,6 +36,7 @@ decisions:
   - "16-04c: keep the -Xarch_x86_64 refusal (1 of 439 abseil compiles; the fork reads the value as arch-free, so allowing it is unsafe)"
   - "16-04c: keep the __has_include refusal (ccache 4.14.3 returns a stale object in that case; following the gtest alias would be a new unproven rule)"
   - "16-04c: the Phase 16 root is profile-16c (work folders, stores, staging rows); plans 16-05 to 16-08 must read it instead of profile-16"
+  - "16-04d: verify runs again with binary 46fd50e (fork 9a2f485e, format 8) in profile-16d; bin-verify.env and bin-default.env name the same binaries; clang2rust c-verify after 06:00 on 2027-01-02"
 metrics:
   duration: "about 35 minutes of work (05:42 to 06:17 local time, 2027-01-01, with the wait for 06:00); the smoke ran from 06:01:27 to 06:04:52"
   completed: 2027-01-01
@@ -42,6 +46,10 @@ actuals:
   tasks: 3  # 16-04c: all three tasks done (first run: Task 1 only)
   commits: 5  # 16-04c: git rev-list --count fc89176..HEAD before the final docs commit
 plan_head_before: fc8917657c1f54cc619fceeb19dff46b443e2ce8  # 16-04c round
+round_16_04d:
+  commits: 7  # git rev-list --count 46fd50e..e610a8b (16-04d and 16-07b together, docs only)
+  plan_head_before: 46fd50e2cca90b904a6c4e0a294fab70ce0ca5b9
+  plan_head_after: e610a8b01a71478bab3b4684ac51aafe692ca4b7
 plan_head_after: 28d49388132bb95befe9d7f6cf2055b8bdc682ec  # before the final docs commit
 ---
 

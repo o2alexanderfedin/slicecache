@@ -2,7 +2,7 @@
 status: awaiting_human_verify
 trigger: "Close the DIR-08 gap of Phase 16: abseil warm, full cache: slicecache 308.78 s CPU vs stock sccache 0.21.0 156.95 s (+96.7%, limit +10%). Build CPU equal (147 s); server CPU 161 s vs 10 s. Stock sccache gets 439 direct hits; slicecache 175: 263 compiles have no entry because the fork refuses the googletest alias `#define GTEST_INTERNAL_HAS_INCLUDE __has_include` (gtest-port.h), 1 refused for -Xarch_x86_64. Step 1: split the server CPU (preprocessor runs, key, store gets, idle). Step 2: make alias probes safe and cacheable (record each probe's search result, redo it on a hit)."
 created: 2027-01-02T00:45:00Z
-updated: 2027-01-02T03:00:00Z
+updated: 2027-01-02T07:00:00Z
 ---
 
 ## Current Focus
@@ -26,7 +26,7 @@ reasoning_checkpoint:
 hypothesis: "confirmed, with a second cause (the hit path) and a third bug found on the way (a probe in a macro argument, also when a macro opens the call); all fixed (fork 4a0de78b, d16e46e6, 2cada67e, and the follow-up commit for the OPEN shape and `..` spellings)"
 test: "the official abseil pair of profile.sh (stock sccache 0.21.0 against slicecache, A/B) with the new pointer"
 expecting: "437 direct hits; total CPU about +5 to +6% over stock (limit +10%)"
-next_action: "the orchestrator runs the official DIR-08 pair; the fix is verified in the sandbox only"
+next_action: "done for DIR-08 (official pairs: met, G cpu +7.85%); left: the clang2rust verify run with binary 46fd50e after 06:00 on 2027-01-02"
 bug_class: Bohrbug (deterministic: the alias text decides the refusal; CPU split is a measurement)
 
 ## Symptoms

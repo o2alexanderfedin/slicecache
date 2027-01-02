@@ -718,7 +718,7 @@ These rules were written before the first timed build of Phase 16.
 
 ## Results: verify runs (DIR-02)
 
-DIR-02 verify runs: pass on all three projects; the default switch can start.
+DIR-02 verify runs (binary fc89176): pass on all three projects; the default switch can start. For binary 46fd50e see "Verify runs of round 4" below.
 
 - Sessions (2027-01-01, local time): SQLite 10:07 to 10:10, abseil 10:10 to 10:46, clang2rust 10:49 to 14:05 (fill 107 minutes, verify warm 29 minutes, verify folder 41 minutes).
 - Binary: slicecache 0.7.0, `bin_commit` fc89176 (fork 4a62b365). This is the third round of the gap loop of plan 16-04: round 1 found a folder part in the result key, round 2 found that `-dynamic` was not on the allow list (SQLite had no direct entry). The rows of round 2 stay in the `-16b` files as a record.
@@ -771,7 +771,7 @@ verify: pass
   - clang2rust: 243 are refused by the rule `time_macro`. 23 entries are larger than the limit for one direct entry (16 MiB), so they are not written (`direct_dropped`).
 - The folder builds: SQLite 102 of 102 hits, abseil 439 of 439 hits, clang2rust 375 of 377 hits. The 2 clang2rust misses are compiles where a basedir stays in the preprocessed text, so their key keeps the folder, by design. Their objects also differ between the two folders. In the clang2rust folder build, 4 of the 111 entries gave no direct result, and no log line gives the reason. For each of the 4, the preprocessor gave the hit and a new entry was written. This costs direct hits, not correctness.
 
-### Round 4: binary 46fd50e
+### Verify runs of round 4: binary 46fd50e
 
 The fix of the googletest alias (fork 9a2f485e, direct entry format 8) makes more compiles cacheable, so the verify runs ran again with the new binary in a new root (`profile-16d`) on 2027-01-02 from 03:39Z to 04:41Z (2027-01-01 19:39 to 20:41 local time), with the same settings. Rows: [profile/verify-16d.jsonl](profile/verify-16d.jsonl), [matrix/c-sqlite-16d.jsonl](matrix/c-sqlite-16d.jsonl) and [matrix/cpp-abseil-16d.jsonl](matrix/cpp-abseil-16d.jsonl).
 
@@ -856,5 +856,5 @@ next: stop
 - Wall G is +125.75% (not rated).
 - The pair has the load flag (mean loads 156.61 and 351.10, a difference of 194.49, more than 8). The slicecache arm ran at the lower load, so the load does not explain the gap.
 - In both arms, 7 of 359 ctest tests fail by timeout (mutex and spinlock shards) under the high load. This is not a rule of "When a row is valid", and both rows are valid.
-- Pair 1 is usable, so its two rows are also the abseil warm rows of the matrix.
+- Pair 1 was usable, so its two rows were the abseil warm rows of the matrix until round 4 replaced them.
 - The next step of the rule was a gap: a profile found where the server CPU went, the fix followed (`.planning/debug/direct-probe-alias-cacheable.md`), and round 4 above ran new pairs.

@@ -6,15 +6,15 @@ current_phase: 16
 current_phase_name: Direct Mode by Default and Speed Matrix
 status: executing
 stopped_at: "Gap round 4 done (16-04d, 16-07b); clang2rust c-verify after 06:00"
-last_updated: "2027-01-02T07:10:00.000Z"
+last_updated: "2027-01-02T07:08:36.531Z"
 last_activity: 2027-01-01
 last_activity_desc: Phase 15 complete, transitioned to Phase 16
-state_head: a921517ef068c7b27f0655b44521fff58a282b2c
+state_head: e610a8b01a71478bab3b4684ac51aafe692ca4b7
 progress:
   total_phases: 7
   completed_phases: 5
   total_plans: 56
-  completed_plans: 54
+  completed_plans: 55
   percent: 71
 ---
 
@@ -267,7 +267,7 @@ From v1.0:
 - [Roadmap]: Research measurement-hygiene items are not v1 requirements, so not success criteria: commit script and raw output, measurement plan before the run, hit-count gate before timing, 5+ runs with median and spread, byte-diff of non-identical entries, written design decision. Add as requirements if wanted
 - Phase 16 plan 04 done (16-04c, profile-16c, BIN fc89176): smoke-16, SQLite, abseil and clang2rust say verify: pass (0 mismatches). Plan 16-05 can start. The Phase 16 root is $HOME/slicecache-measure/profile-16c, not profile-16: the work folders c-sqlite, c-abseil, c-clang2rust (stores, verify-verdict.txt, .copied markers) and the staging rows rows/matrix/*-16.jsonl are there (docs copies *-16c.jsonl). Plans 16-05, 16-07 and 16-08 name profile-16 in their preconditions and PROFILE_ROOT: read profile-16c instead (16-04-SUMMARY.md, 16-04c, "For plans 16-05 to 16-08"). Do not remove these folders.
 - DIR-08 met on abseil in round 4 (16-07b, binary 46fd50e, profile-16d): G cpu +7.85% (median of 3 pairs; round 1 of 16-07 was +96.74%). The Phase 16 root is now $HOME/slicecache-measure/profile-16d (env files bin-verify.env and bin-default.env, driver run.sh); matrix rows per 16-07-SUMMARY 16-07b table
-- [Phase 16]: clang2rust verify run with binary 46fd50e is not done (cannot end before 00:00 on 2027-01-01); run it after 06:00 on 2027-01-02: profile-16d/run.sh bin-verify.env c-verify-clang2rust c-verify PROJECT=clang2rust (16-04-SUMMARY 16-04d). Plan 16-08 uses its fill
+- [Phase 16]: clang2rust verify run with binary 46fd50e is not done (cannot end before 00:00 on 2027-01-01); run it after 06:00 on 2027-01-02: profile-16d/run.sh bin-verify.env c-verify-clang2rust c-verify PROJECT=clang2rust (16-04-SUMMARY 16-04d). Plan 16-08 Task 1 (clang2rust matrix rows, open) uses its fill; the SliceFS rows of 16-08 Task 2 keep binary 1175b8a
 
 ### Roadmap Evolution
 
@@ -285,7 +285,7 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-02T07:10:00.000Z
+Last session: 2027-01-02T07:08:34.878Z
 Stopped at: Gap round 4 done (16-04d, 16-07b); next: clang2rust c-verify in profile-16d after 06:00
 Resume file: None
 
