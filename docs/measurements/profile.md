@@ -773,4 +773,28 @@ verify: pass
 
 ## Results: abseil warm pairs (DIR-08)
 
-Phase 16: not measured yet.
+One pair ran on 2027-01-01 from 23:56:40Z to 2027-01-02 00:30:13Z (the slicecache step ended at 00:14:29Z, the stock sccache step at 00:30:13Z; each step includes its ctest run): abseil `0421b82` (pin c74b5ee), 4 jobs at nice 15, in each arm 439 compiles and 439 hits, slicecache 0.7.0 at `bin_commit` `1175b8a` with direct mode at its default (no direct setting) against stock sccache 0.21.0 out of the box (`REF_DEFAULT=1`), one warm build per arm, `PROFILE=0`, on the fills of the matrix cold rows in `PROFILE_ROOT/c-abseil`; the rows are in [profile/abseil-warm-16.jsonl](profile/abseil-warm-16.jsonl).
+
+| Pair | Order | Arm | Wall s | CPU s | Direct hits | Direct misses | Load before / after | Mean load | Pair load difference | Valid |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | ab | slicecache | 75.40 | 308.78 | 175 | 264 (no entry 263, changed 0, fault 0, not allowed 1) | 120.51 / 192.71 | 156.61 | 194.49 (flag) | yes |
+| 1 | ab | stock sccache 0.21.0 | 33.40 | 156.95 | – (its own stats: 439 direct cache hits) | – (its own stats: 0) | 356.81 / 345.38 | 351.10 | 194.49 (flag) | yes |
+
+The `pair_verdict` output:
+
+```text
+pair 1 ORDER=ab: G cpu +96.74%, G wall +125.75% (not rated); direct hits 175, direct misses 264 (no entry 263, changed 0, fault 0, not allowed 1)
+combined (1 usable, one): G cpu +96.74%, G wall +125.75% (not rated)
+verdict: DIR-08 not met
+next: stop
+```
+
+- **DIR-08 is not met.** G for CPU is +96.74% after pair 1, which is more than +15.00%, so the rule stops after one pair.
+- The CPU difference is in the server: the build CPU is 147.41 s (slicecache) against 146.83 s (stock), and the server CPU is 161.37 s against 10.12 s.
+- A probable cause (not yet proven by a profile): stock sccache 0.21.0 uses its own direct mode (preprocessor cache mode) by default and had 439 direct hits. Slicecache had 175 direct hits. For the other 264 compiles, the fill stored no direct entry (262 with a `__has_include` probe, 1 with `-Xarch_x86_64`, 1 with a framework header; both refusals stay on purpose, see DIR-02), so the server runs the preprocessor for them in each warm build.
+- The server CPU is read when the server stops, after the ctest run of the step (server up time: slicecache 1,066 s, stock 938 s). So for both arms it also contains the CPU of the idle server during ctest.
+- Wall G is +125.75% (not rated).
+- The pair has the load flag (mean loads 156.61 and 351.10, a difference of 194.49, more than 8). The slicecache arm ran at the lower load, so the load does not explain the gap.
+- In both arms, 7 of 359 ctest tests fail by timeout (mutex and spinlock shards) under the high load. This is not a rule of "When a row is valid", and both rows are valid.
+- Pair 1 is usable, so its two rows are also the abseil warm rows of the matrix.
+- The next step of the rule is a gap: one profiled pair (`PROFILE=1` with a sample) to find where the server CPU goes, then a fix, then new pairs.
