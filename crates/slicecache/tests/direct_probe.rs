@@ -560,6 +560,17 @@ fn an_aliased_probe_in_a_macro_argument_with_a_macro_in_its_name_is_never_direct
     probe_is_never_direct_after("call_alias_macro", &header, &[], "inc/other.h");
 }
 
+/// A macro can open the call: `#define OPEN ID(` and then `#if OPEN __has_include(<opt.h>))`.
+/// The `)` that closes no `(` of the line shows it; such a probe is not literal.
+#[test]
+fn a_probe_in_a_call_that_a_macro_opens_is_never_direct() {
+    let header = format!(
+        "#define ID(x) x\n#define OPEN ID(\n#define opt other\n\
+         #if OPEN __has_include(<opt.h>))\n{OPT_BRANCHES}"
+    );
+    probe_is_never_direct_after("call_open", &header, &[], "inc/other.h");
+}
+
 /// A probe in a call whose name has no macro of the compile is recorded: a direct hit, and a
 /// miss when the file appears.
 #[test]
