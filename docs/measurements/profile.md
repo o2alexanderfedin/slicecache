@@ -771,7 +771,67 @@ verify: pass
   - clang2rust: 243 are refused by the rule `time_macro`. 23 entries are larger than the limit for one direct entry (16 MiB), so they are not written (`direct_dropped`).
 - The folder builds: SQLite 102 of 102 hits, abseil 439 of 439 hits, clang2rust 375 of 377 hits. The 2 clang2rust misses are compiles where a basedir stays in the preprocessed text, so their key keeps the folder, by design. Their objects also differ between the two folders. In the clang2rust folder build, 4 of the 111 entries gave no direct result, and no log line gives the reason. For each of the 4, the preprocessor gave the hit and a new entry was written. This costs direct hits, not correctness.
 
+### Round 4: binary 46fd50e
+
+The fix of the googletest alias (fork 9a2f485e, direct entry format 8) makes more compiles cacheable, so the verify runs ran again with the new binary in a new root (`profile-16d`) on 2027-01-02 from 03:39Z to 04:41Z (2027-01-01 19:39 to 20:41 local time), with the same settings. Rows: [profile/verify-16d.jsonl](profile/verify-16d.jsonl), [matrix/c-sqlite-16d.jsonl](matrix/c-sqlite-16d.jsonl) and [matrix/cpp-abseil-16d.jsonl](matrix/cpp-abseil-16d.jsonl).
+
+```text
+SQLite
+fill: direct_puts 94, direct_dropped 0, direct_not_allowed {}
+verify-warm: checks 94, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 8, changed 0, fault 0
+verify-folder: checks 94, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 8, changed 0, fault 0
+coverage: 94 of 94 direct entries checked (100.0%)
+verify: pass
+
+abseil
+fill: direct_puts 436, direct_dropped 0, direct_not_allowed {"flag": 1, "include_not_modelled": 1}
+verify-warm: checks 437, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 1, changed 0, fault 0
+verify-folder: checks 433, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 5, changed 0, fault 0
+coverage: 437 of 436 direct entries checked (100.2%)
+verify: pass
+```
+
+- abseil: the 262 googletest compiles that the probe rule refused before now have a direct entry. 437 compiles have an entry (436 puts, and 1 compile with the same direct key as another). In the folder build, the 4 googletest library sources (their input is outside the abseil tree) keep the folder in their direct key, so the folder build checks 433. This costs direct hits in a second folder, not correctness.
+- The warning lines agree with the rows: one "is right" line for each check, 0 removed entries, 0 failed checks.
+- clang2rust: not run yet with this binary. Its verify run takes about 3 hours and could not end before 00:00, so it waits for a run after 06:00 on 2027-01-02.
+
 ## Results: abseil warm pairs (DIR-08)
+
+**DIR-08 is met.** Round 4 (binary `46fd50e`, with the fix of the googletest alias): G for CPU is +7.85%, the median of 3 usable pairs, which is at most +10.00%. The pair of 16-07 (binary `1175b8a`, G cpu +96.74%) is kept below as history.
+
+### Round 4: binary 46fd50e
+
+Three pairs ran on 2027-01-02 from 05:18:48Z to 06:59:07Z (2027-01-01 21:18 to 22:59 local time; each step includes its ctest run): abseil `0421b82` (pin c74b5ee), 4 jobs at nice 15, in each arm 439 compiles and 439 hits, slicecache 0.7.0 at `bin_commit` `46fd50e` (fork 9a2f485e, direct entry format 8) with direct mode at its default (no direct setting) against stock sccache 0.21.0 out of the box (`REF_DEFAULT=1`), one warm build per arm, `PROFILE=0`, on the fills of the matrix cold rows in `PROFILE_ROOT/c-abseil` of a new root (`profile-16d`). The slicecache fill is the cold step of the new verify run (436 direct entries, verify: pass, see DIR-02 and [profile/verify-16d.jsonl](profile/verify-16d.jsonl)), and the stock fill is a new `sccache-ref-cold` step in the same work folder; both fill rows are in [matrix/cpp-abseil-16d.jsonl](matrix/cpp-abseil-16d.jsonl). The pair rows are in [profile/abseil-warm-16d.jsonl](profile/abseil-warm-16d.jsonl).
+
+| Pair | Order | Arm | Wall s | CPU s | Build CPU s | Server CPU s | Direct hits | Direct misses | Load before / after | Mean load | Pair load difference | Valid |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | ab | slicecache | 30.77 | 160.58 | 141.69 | 18.89 | 437 | 2 (no entry 1, changed 0, fault 0, not allowed 1) | 182.00 / 174.44 | 178.22 | 47.04 (flag) | yes |
+| 1 | ab | stock sccache 0.21.0 | 27.72 | 151.08 | 141.56 | 9.52 | – | – | 130.63 / 131.72 | 131.18 | 47.04 (flag) | yes |
+| 2 | ba | stock sccache 0.21.0 | 28.78 | 151.89 | 142.63 | 9.26 | – | – | 172.15 / 185.44 | 178.80 | 85.32 (flag) | yes |
+| 2 | ba | slicecache | 37.12 | 164.85 | 145.41 | 19.44 | 437 | 2 (no entry 1, changed 0, fault 0, not allowed 1) | 247.90 / 280.34 | 264.12 | 85.32 (flag) | yes |
+| 3 | ab | slicecache | 36.56 | 166.57 | 147.12 | 19.45 | 437 | 2 (no entry 1, changed 0, fault 0, not allowed 1) | 303.59 / 305.77 | 304.68 | 86.04 (flag) | yes |
+| 3 | ab | stock sccache 0.21.0 | 31.71 | 154.44 | 144.46 | 9.98 | – | – | 216.25 / 221.03 | 218.64 | 86.04 (flag) | yes |
+
+The `pair_verdict` output:
+
+```text
+pair 1 ORDER=ab: G cpu +6.29%, G wall +11.00% (not rated); direct hits 437, direct misses 2 (no entry 1, changed 0, fault 0, not allowed 1)
+pair 2 ORDER=ba: G cpu +8.53%, G wall +28.98% (not rated); direct hits 437, direct misses 2 (no entry 1, changed 0, fault 0, not allowed 1)
+pair 3 ORDER=ab: G cpu +7.85%, G wall +15.29% (not rated); direct hits 437, direct misses 2 (no entry 1, changed 0, fault 0, not allowed 1)
+combined (3 usable, median): G cpu +7.85%, G wall +15.29% (not rated)
+verdict: DIR-08 met
+next: stop
+```
+
+- The rule: pair 1 (+6.29%) and pair 2 (+8.53%, mean +7.41%) were between +5.00% and +15.00%, so the rule ran 3 pairs. The median of the 3 is +7.85%, at most +10.00%.
+- The build CPU is almost the same in both arms (141.69 to 147.12 s against 141.56 to 144.46 s). The difference is in the server: 18.89 to 19.45 s against 9.26 to 9.98 s, about 9.5 s for 439 direct hits (about 22 ms per hit). In round 1 the server used 161.37 s.
+- Direct hits 437 of 439 in each slicecache arm. The 2 misses are the compile with `-Xarch_x86_64` (not allowed) and the compile with a framework header of the macOS SDK (no entry); both refusals stay (see DIR-02).
+- Each pair has the load flag (differences 47.04, 85.32 and 86.04, more than 8). In each pair the slicecache arm ran at the higher load, so the load works against slicecache here.
+- In each arm 6 or 7 of 359 ctest tests fail by timeout (mutex and spinlock shards) under the high load, as in round 1. This is not a rule of "When a row is valid", and all rows are valid.
+- Wall G is +15.29% (not rated).
+- Pair 1 is usable, so its two rows are the abseil warm rows of the matrix.
+
+### Pair 1 of 16-07: binary 1175b8a (history)
 
 One pair ran on 2027-01-01 from 23:56:40Z to 2027-01-02 00:30:13Z (the slicecache step ended at 00:14:29Z, the stock sccache step at 00:30:13Z; each step includes its ctest run): abseil `0421b82` (pin c74b5ee), 4 jobs at nice 15, in each arm 439 compiles and 439 hits, slicecache 0.7.0 at `bin_commit` `1175b8a` with direct mode at its default (no direct setting) against stock sccache 0.21.0 out of the box (`REF_DEFAULT=1`), one warm build per arm, `PROFILE=0`, on the fills of the matrix cold rows in `PROFILE_ROOT/c-abseil`; the rows are in [profile/abseil-warm-16.jsonl](profile/abseil-warm-16.jsonl).
 
@@ -789,7 +849,7 @@ verdict: DIR-08 not met
 next: stop
 ```
 
-- **DIR-08 is not met.** G for CPU is +96.74% after pair 1, which is more than +15.00%, so the rule stops after one pair.
+- With this binary, the rule gave "not met": G for CPU is +96.74% after pair 1, which is more than +15.00%, so the rule stopped after one pair.
 - The CPU difference is in the server: the build CPU is 147.41 s (slicecache) against 146.83 s (stock), and the server CPU is 161.37 s against 10.12 s.
 - A probable cause (not yet proven by a profile): stock sccache 0.21.0 uses its own direct mode (preprocessor cache mode) by default and had 439 direct hits. Slicecache had 175 direct hits. For the other 264 compiles, the fill stored no direct entry (262 with a `__has_include` probe, 1 with `-Xarch_x86_64`, 1 with a framework header; both refusals stay on purpose, see DIR-02), so the server runs the preprocessor for them in each warm build.
 - The server CPU is read when the server stops, after the ctest run of the step (server up time: slicecache 1,066 s, stock 938 s). So for both arms it also contains the CPU of the idle server during ctest.
@@ -797,4 +857,4 @@ next: stop
 - The pair has the load flag (mean loads 156.61 and 351.10, a difference of 194.49, more than 8). The slicecache arm ran at the lower load, so the load does not explain the gap.
 - In both arms, 7 of 359 ctest tests fail by timeout (mutex and spinlock shards) under the high load. This is not a rule of "When a row is valid", and both rows are valid.
 - Pair 1 is usable, so its two rows are also the abseil warm rows of the matrix.
-- The next step of the rule is a gap: one profiled pair (`PROFILE=1` with a sample) to find where the server CPU goes, then a fix, then new pairs.
+- The next step of the rule was a gap: a profile found where the server CPU went, the fix followed (`.planning/debug/direct-probe-alias-cacheable.md`), and round 4 above ran new pairs.
