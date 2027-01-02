@@ -5,16 +5,16 @@ milestone_name: Speed
 current_phase: 16
 current_phase_name: Direct Mode by Default and Speed Matrix
 status: executing
-stopped_at: Completed 16-05-PLAN.md
-last_updated: "2027-01-01T23:05:33.687Z"
+stopped_at: Completed 16-07-PLAN.md
+last_updated: "2027-01-02T00:39:47.399Z"
 last_activity: 2027-01-01
 last_activity_desc: Phase 15 complete, transitioned to Phase 16
-state_head: 2d6401912626e9cafaa5e5881bfd494e46553a90
+state_head: a921517ef068c7b27f0655b44521fff58a282b2c
 progress:
   total_phases: 7
   completed_phases: 5
   total_plans: 56
-  completed_plans: 53
+  completed_plans: 54
   percent: 71
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 ## Current Position
 
 Phase: 16 of 17 (Direct Mode by Default and Speed Matrix)
-Plan: 6 of 9
+Plan: 7 of 9
 Status: Ready to execute
 Last activity: 2027-01-01 — 16-04 complete (16-04c: verify: pass on SQLite, abseil, clang2rust; DIR-02 section in profile.md)
 
@@ -121,6 +121,7 @@ Progress: [███████░░░] 71%
 | Phase 16 P04 | 264 min (16-04c) | 3 tasks | 7 files |
 | Phase 16 P06 | 25 min | 2 tasks | 2 files |
 | Phase 16 P05 | 50 min | 3 tasks | 7 files |
+| Phase 16 P07 | 90 min | 3 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -243,6 +244,8 @@ From v1.0:
 - [Phase 16]: 16-06: the upgrade text says the C/C++ cache starts empty one time also with direct mode on in 0.7.0 (direct entry format 7, -dI digest by line number)
 - [Phase 16]: 16-05: direct mode is on by default; direct_mode = false or SLICECACHE_DIRECT_MODE=false turns it off
 - [Phase 16]: 16-05: the release build of the switch commit is in profile-16c/target-default; profile-16c/bin-default.env names it (BIN_COMMIT 1175b8a)
+- [Phase 16]: 16-07: DIR-08 not met after pair 1 (G cpu +96.74%; server CPU 161.37 s against 10.12 s; stock sccache 439 direct hits, slicecache 175); gap item for /gsd-plan-phase 16 --gaps
+- [Phase 16]: 16-07: matrix rows in the -16c files (fills of 16-04c there); pair rows in abseil-warm-16.jsonl
 
 ### Pending Todos
 
@@ -261,6 +264,7 @@ From v1.0:
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN
 - [Roadmap]: Research measurement-hygiene items are not v1 requirements, so not success criteria: commit script and raw output, measurement plan before the run, hit-count gate before timing, 5+ runs with median and spread, byte-diff of non-identical entries, written design decision. Add as requirements if wanted
 - Phase 16 plan 04 done (16-04c, profile-16c, BIN fc89176): smoke-16, SQLite, abseil and clang2rust say verify: pass (0 mismatches). Plan 16-05 can start. The Phase 16 root is $HOME/slicecache-measure/profile-16c, not profile-16: the work folders c-sqlite, c-abseil, c-clang2rust (stores, verify-verdict.txt, .copied markers) and the staging rows rows/matrix/*-16.jsonl are there (docs copies *-16c.jsonl). Plans 16-05, 16-07 and 16-08 name profile-16 in their preconditions and PROFILE_ROOT: read profile-16c instead (16-04-SUMMARY.md, 16-04c, "For plans 16-05 to 16-08"). Do not remove these folders.
+- DIR-08 not met on abseil (16-07): G cpu +96.74%; needs a profiled pair, a fix and new pairs (see 16-07-SUMMARY gap item)
 
 ### Roadmap Evolution
 
@@ -278,8 +282,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T23:05:32.549Z
-Stopped at: Completed 16-05-PLAN.md
+Last session: 2027-01-02T00:39:46.423Z
+Stopped at: Completed 16-07-PLAN.md
 Resume file: None
 
 ### Quick Tasks Completed
