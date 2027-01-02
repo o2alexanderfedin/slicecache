@@ -11,6 +11,7 @@ dependency_graph:
     - "abseil stock matrix rows (stock sccache cold, stock ccache cold and warm)"
     - "DIR-08 pair 1 and the verdict: DIR-08 not met (G cpu +96.74%)"
     - "a gap item for /gsd-plan-phase 16 --gaps"
+    - "16-07b (BIN 46fd50e, profile-16d): DIR-08 met (G cpu +7.85%, median of 3 usable pairs); the SQLite slicecache warm row with the new binary"
   affects: [16-08, 16-09]
 tech-stack:
   added: []
@@ -41,7 +42,7 @@ plan_head_after: a921517ef068c7b27f0655b44521fff58a282b2c  # before the final do
 
 # Phase 16 Plan 07: SQLite and abseil matrix rows, DIR-08 warm pairs Summary
 
-**Bad: DIR-08 is not met. On abseil with a full cache, slicecache warm used 308.78 s of CPU against 156.95 s for stock sccache 0.21.0 (G cpu +96.74% after pair 1; the rule stops at +15.00%). The difference is in the server: 161.37 s against 10.12 s. Stock sccache had 439 direct hits, slicecache 175. The SQLite and abseil matrix rows are all valid. The gap item is below.**
+**Current result (16-07b, at the end of this file): Good: DIR-08 is met with binary 46fd50e (G cpu +7.85%, the median of 3 usable pairs; limit +10.00%).** First result (binary 1175b8a): **Bad: DIR-08 is not met. On abseil with a full cache, slicecache warm used 308.78 s of CPU against 156.95 s for stock sccache 0.21.0 (G cpu +96.74% after pair 1; the rule stops at +15.00%). The difference is in the server: 161.37 s against 10.12 s. Stock sccache had 439 direct hits, slicecache 175. The SQLite and abseil matrix rows are all valid. The gap item is below.**
 
 ## Setup
 
@@ -162,3 +163,80 @@ None. No code change; each arm ran in its own sandbox (no port 4226, not the own
 - FOUND: docs/measurements/profile/abseil-warm-16.jsonl (2 rows, pair_mode warm-abseil)
 - FOUND: docs/measurements/profile.md (DIR-08 section)
 - FOUND on origin: 1ce8bde, b04cc8f, 90e3a8c, a921517
+
+## 16-07b: DIR-08 pairs with the alias fix (profile-16d), round 4
+
+**Good: DIR-08 is met. Binary 46fd50e against stock sccache 0.21.0 on abseil with a full cache: G cpu +6.29% (pair 1, ab), +8.53% (pair 2, ba), +7.85% (pair 3, ab); combined +7.85% (median of 3 usable pairs, limit +10.00%). The slicecache arm has 437 direct hits of 439; its server CPU is about 19 s against about 9.5 s for stock. The SQLite slicecache warm row ran again with the new binary: 94 direct hits of 94, 17.44 s CPU.**
+
+### Setup
+
+- Root `PROFILE_ROOT=$HOME/slicecache-measure/profile-16d` (new; no symlinks), binary and env files of 16-04d (`bin-default.env` and `bin-verify.env` name the same binaries, `BIN_COMMIT` 46fd50e, the same `SCCACHE_REF_BIN`). Staging with `PROFILE_DOCS=$R/rows/profile` and `PROFILE_MATRIX_DOCS=$R/rows/matrix`, `privacy_scan`, then a copy to the `-16d` files, as in 16-04c and 16-07.
+- The verify verdicts of 16-04d came first: SQLite and abseil `verify: pass` (clang2rust waits for tomorrow, see 16-04d).
+- The stock fill: `warm-abseil` needs the c-rows step `sccache-ref-cold` in the same work folder. The fills of profile-16c cannot move (the stock cache keys hold the paths of the work folder), so `PROJECT=abseil` c-rows ran in profile-16d: sccache-ref-cold (04:41:55Z to 04:53:24Z, 675.52 s wall, 1,769.85 s CPU, valid), then ccache-ref-cold and ccache-ref-warm (the step list has no way to stop after the first step). The two ccache rows stay in the staging file only; the stock ccache rows of the matrix stay those of cpp-abseil-16c.jsonl.
+- Each pair: a dry run first (`next: pair N ORDER=...`), then one call of `profile.sh warm-abseil` with `EXPECT_ABSEIL_WARM=20` (see Deviations), in a small driver outside the repo that stops when the driver says stop, when a call fails or when the gate refuses. All steps ran from 21:18 to 22:59 local time; no gate refusal; no step near 00:00. `PAIR_FILL_ROWS` is the staged `cpp-abseil-16.jsonl` (fill rows of profile-16d).
+
+### DIR-08 pairs
+
+| Pair | Order | Arm | Wall s | CPU s | Build CPU s | Server CPU s | Hits | Direct hits | Direct misses | Load before / after | Mean load | Valid |
+|------|-------|-----|--------|-------|-------------|--------------|------|-------------|---------------|---------------------|-----------|-------|
+| 1 | ab | slicecache (46fd50e, default) | 30.77 | 160.58 | 141.69 | 18.89 | 439 / 439 | 437 | 2 (no entry 1, not allowed 1) | 182.00 / 174.44 | 178.22 | yes |
+| 1 | ab | stock sccache 0.21.0 | 27.72 | 151.08 | 141.56 | 9.52 | 439 / 439 | – | – | 130.63 / 131.72 | 131.18 | yes |
+| 2 | ba | stock sccache 0.21.0 | 28.78 | 151.89 | 142.63 | 9.26 | 439 / 439 | – | – | 172.15 / 185.44 | 178.80 | yes |
+| 2 | ba | slicecache (46fd50e, default) | 37.12 | 164.85 | 145.41 | 19.44 | 439 / 439 | 437 | 2 (no entry 1, not allowed 1) | 247.90 / 280.34 | 264.12 | yes |
+| 3 | ab | slicecache (46fd50e, default) | 36.56 | 166.57 | 147.12 | 19.45 | 439 / 439 | 437 | 2 (no entry 1, not allowed 1) | 303.59 / 305.77 | 304.68 | yes |
+| 3 | ab | stock sccache 0.21.0 | 31.71 | 154.44 | 144.46 | 9.98 | 439 / 439 | – | – | 216.25 / 221.03 | 218.64 | yes |
+
+```text
+pair 1 ORDER=ab: G cpu +6.29%, G wall +11.00% (not rated); direct hits 437, direct misses 2 (no entry 1, changed 0, fault 0, not allowed 1)
+pair 2 ORDER=ba: G cpu +8.53%, G wall +28.98% (not rated); direct hits 437, direct misses 2 (no entry 1, changed 0, fault 0, not allowed 1)
+pair 3 ORDER=ab: G cpu +7.85%, G wall +15.29% (not rated); direct hits 437, direct misses 2 (no entry 1, changed 0, fault 0, not allowed 1)
+combined (3 usable, median): G cpu +7.85%, G wall +15.29% (not rated)
+verdict: DIR-08 met
+next: stop
+```
+
+- The same output comes from `PAIR_FILL_ROWS=docs/measurements/matrix/cpp-abseil-16d.jsonl pair_verdict docs/measurements/profile/abseil-warm-16d.jsonl warm-abseil` (checked with diff against the driver log).
+- Pair 1 ran 05:18:48Z to 05:49:46Z, pair 2 05:49:51Z to 06:23:11Z, pair 3 06:23:16Z to 06:59:05Z.
+- All 6 rows are valid, with full hits. Each slicecache row: 437 direct hits for 436 direct puts of the fill (at least 90%), 0 changed, 0 fault, `direct_setting` "default", not a verify row. So all 3 pairs are usable.
+- The CPU split: build CPU almost equal in each pair; the server difference is about 9.5 to 10.2 s (in 16-07 it was 151.25 s). This agrees with the sandbox of the debug record (server about 19 s against 10 s).
+- Each pair has the load flag (47.04, 85.32, 86.04); the slicecache arm had the higher mean load in each pair.
+- ctest: 6 or 7 of 359 tests fail by timeout in each arm (mutex and spinlock shards), as in 16-07; not a validity rule.
+- Pair 1 is usable, so its two rows are the abseil warm rows of the matrix.
+- The sandbox estimate of the debug record was "about +5 to +6%". The official pairs give +6.29% to +8.53% at a higher load for the slicecache arm.
+
+### SQLite warm row with the new binary
+
+`PROJECT=sqlite` c-rows in profile-16d after its c-verify (19:42 to 19:45 local): all 5 steps ran, all rows valid. Only the slicecache rows go to the docs (`docs/measurements/matrix/c-sqlite-16d.jsonl`: the fill and the warm row); the 4 new stock rows stay in the staging file, and the stock rows of the matrix stay those of c-sqlite-16c.jsonl.
+
+| Step | Arm | bin_commit | Wall s | CPU s (build / server) | Hits | Direct | Mean load |
+|------|-----|-----------|--------|------------------------|------|--------|-----------|
+| cold (fill) | slicecache (`direct_setting` true) | 46fd50e | 44.08 | 74.53 (22.32 / 52.21) | 0 / 102 | puts 94, not allowed 0 | 100.70 |
+| warm | slicecache (`direct_setting` default) | 46fd50e | 18.31 | 17.44 (15.62 / 1.82) | 102 / 102 | hits 94, no entry 8, changed 0, fault 0 | 99.00 |
+
+For comparison (not shipped): stock sccache warm 16.60 s and stock ccache warm 16.07 s CPU in the same session (profile-16d staging), 15.94 s and 16.01 s in c-sqlite-16c.jsonl.
+
+### The matrix rows that plan 16-09 reads now
+
+| Project | slicecache cold | slicecache warm | stock sccache cold | stock sccache warm | stock ccache cold / warm |
+|---------|-----------------|-----------------|--------------------|--------------------|--------------------------|
+| SQLite | c-sqlite-16d.jsonl (cold) | c-sqlite-16d.jsonl (warm) | c-sqlite-16c.jsonl | c-sqlite-16c.jsonl | c-sqlite-16c.jsonl |
+| abseil | cpp-abseil-16d.jsonl (cold) | abseil-warm-16d.jsonl pair 1 | cpp-abseil-16c.jsonl (the 16d row in cpp-abseil-16d.jsonl is the fill of the pairs) | abseil-warm-16d.jsonl pair 1 | cpp-abseil-16c.jsonl |
+| clang2rust | cpp-clang2rust-16c.jsonl (binary fc89176; a new fill comes with its verify run tomorrow) | not run yet (plan 16-08) | | | |
+
+### Deviations (16-07b)
+
+1. **[Rule 3 - Blocking] The stock fill ran again in the new root.** The task named only the new slicecache fill; `warm-abseil` refuses without the c-rows step `sccache-ref-cold` in its work folder. c-rows of abseil ran all three stock steps (about 37 minutes); the two ccache rows are not shipped.
+2. **`EXPECT_ABSEIL_WARM=20` for the pairs** (default 10). One warm step with its ctest took about 15 to 17 minutes at this load, so 10 minutes per arm would let the gate start a pair that ends after 00:00. The knob changes only the gate minutes (it is in no row).
+3. **Rows files named `-16d`**: matrix `c-sqlite-16d.jsonl`, `cpp-abseil-16d.jsonl`; pairs `abseil-warm-16d.jsonl` (the pair of 16-07 stays in `abseil-warm-16.jsonl` as history).
+4. **Two gate refusals that I caused** before the smoke and the abseil c-verify (see 16-04d). No pair and no c-rows step was refused.
+
+### Gaps
+
+None for DIR-08. Open: the clang2rust verify run with binary 46fd50e (about 3 hours; start after 06:00 on 2027-01-02): `PROJECT=clang2rust` c-verify with `profile-16d/bin-verify.env` and `PROFILE_ROOT=$HOME/slicecache-measure/profile-16d` (the driver `profile-16d/run.sh` does this: `run.sh bin-verify.env c-verify-clang2rust c-verify PROJECT=clang2rust`). Plan 16-08 (clang2rust matrix rows) must use the fill of that run.
+
+### Self-Check (16-07b): PASSED
+
+- FOUND: docs/measurements/profile/abseil-warm-16d.jsonl (6 rows, pair_n 1 to 3, all valid, bin_commit 46fd50e)
+- FOUND: docs/measurements/matrix/cpp-abseil-16d.jsonl (cold and sccache-ref-cold), c-sqlite-16d.jsonl (cold and warm), docs/measurements/profile/verify-16d.jsonl (4 rows)
+- FOUND: profile.md `DIR-08 is met.` (1 sentence of the form "DIR-08 is met./is not met."), the pair of 16-07 under "(history)"
+- FOUND on origin: b5d294f, 2cf4833, 96e1701, 0675c2c, 026b806, 68db48b

@@ -389,3 +389,16 @@ verify: pass
 1. **Two gate refusals that I caused (no build ran, no marker stayed).** The gate refuses while a process with `scripts/measure/...sh` in its command line runs. My first smoke-16 call (19:35:23) and my first abseil c-verify call (19:45:41) were refused because a shell of mine that had this text in its command line was still running. Both were called again at once (smoke 19:35:55, abseil 19:47:03). The refused logs are kept as `logs/smoke-16-refused-selfmatch.log`, `logs/c-verify-abseil-refused-selfmatch.log` and `c-abseil/gate-refused-selfmatch-1945.txt`. The empty run folder `smoke-16/run-270102-033523` stays.
 2. **Rows files named `-16d`** through the staging folder, as in 16-04b/c.
 3. **clang2rust not run** (quiet hours), see above.
+
+### For the clang2rust run tomorrow (after 06:00)
+
+- `$HOME/slicecache-measure/profile-16d/run.sh bin-verify.env c-verify-clang2rust c-verify PROJECT=clang2rust` (in the background; it sets `RUSTC_WRAPPER=`, the staging folders and `PROFILE_ROOT`, and checks `BIN_COMMIT` against HEAD for crates and third_party). Before it: `tail -n 1` of the last verdicts, the quiet-hours check, and no shell of yours with `scripts/measure/...sh` in its command line while it runs (the gate sees it as another measurement).
+- The harness writes `$R/c-clang2rust/private/shas.txt` itself and runs `privacy_scan` before each copy. Rows to the `-16d` files after the scan of the staged files.
+- The debug record `.planning/debug/direct-probe-alias-cacheable.md` stays in `debug/` until that run says `verify: pass`.
+
+### Self-check (16-04d): PASSED
+
+- FOUND: `verify: pass` as the last line of `$HOME/slicecache-measure/profile-16d/smoke-16/run-270102-033555/c/verify-verdict.txt`, `c-sqlite/verify-verdict.txt` and `c-abseil/verify-verdict.txt`
+- FOUND: docs/measurements/profile/verify-16d.jsonl (4 verify rows, bin_commit 46fd50e), docs/measurements/matrix/c-sqlite-16d.jsonl, cpp-abseil-16d.jsonl
+- FOUND on origin: b5d294f, 2cf4833, 96e1701
+- privacy_scan passed on all staged rows files and on profile.md

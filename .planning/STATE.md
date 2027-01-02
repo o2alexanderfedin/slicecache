@@ -5,8 +5,8 @@ milestone_name: Speed
 current_phase: 16
 current_phase_name: Direct Mode by Default and Speed Matrix
 status: executing
-stopped_at: Completed 16-07-PLAN.md
-last_updated: "2027-01-02T00:39:47.399Z"
+stopped_at: "Gap round 4 done (16-04d, 16-07b); clang2rust c-verify after 06:00"
+last_updated: "2027-01-02T07:10:00.000Z"
 last_activity: 2027-01-01
 last_activity_desc: Phase 15 complete, transitioned to Phase 16
 state_head: a921517ef068c7b27f0655b44521fff58a282b2c
@@ -32,7 +32,7 @@ See: .planning/PROJECT.md (updated 2026-12-25)
 Phase: 16 of 17 (Direct Mode by Default and Speed Matrix)
 Plan: 7 of 9
 Status: Ready to execute
-Last activity: 2027-01-01 — 16-04 complete (16-04c: verify: pass on SQLite, abseil, clang2rust; DIR-02 section in profile.md)
+Last activity: 2027-01-01 — gap round 4 (16-04d, 16-07b): verify: pass on SQLite and abseil with 46fd50e; DIR-08 met (G cpu +7.85%); clang2rust verify waits for 2027-01-02 after 06:00
 
 Progress: [███████░░░] 71%
 
@@ -246,6 +246,8 @@ From v1.0:
 - [Phase 16]: 16-05: the release build of the switch commit is in profile-16c/target-default; profile-16c/bin-default.env names it (BIN_COMMIT 1175b8a)
 - [Phase 16]: 16-07: DIR-08 not met after pair 1 (G cpu +96.74%; server CPU 161.37 s against 10.12 s; stock sccache 439 direct hits, slicecache 175); gap item for /gsd-plan-phase 16 --gaps
 - [Phase 16]: 16-07: matrix rows in the -16c files (fills of 16-04c there); pair rows in abseil-warm-16.jsonl
+- [Phase 16]: 16-04d: verify: pass on smoke-16, SQLite and abseil with binary 46fd50e (fork 9a2f485e, format 8; abseil 436 direct entries, 0 mismatches)
+- [Phase 16]: 16-07b: DIR-08 met (G cpu +7.85%, 3 usable pairs, binary 46fd50e); stock ccache and the new stock SQLite rows of profile-16d not shipped; stock rows of the -16c files stay
 
 ### Pending Todos
 
@@ -264,7 +266,8 @@ From v1.0:
 - [Milestone 1]: Entries are unsigned (trust is v2); use only on a trusted LAN
 - [Roadmap]: Research measurement-hygiene items are not v1 requirements, so not success criteria: commit script and raw output, measurement plan before the run, hit-count gate before timing, 5+ runs with median and spread, byte-diff of non-identical entries, written design decision. Add as requirements if wanted
 - Phase 16 plan 04 done (16-04c, profile-16c, BIN fc89176): smoke-16, SQLite, abseil and clang2rust say verify: pass (0 mismatches). Plan 16-05 can start. The Phase 16 root is $HOME/slicecache-measure/profile-16c, not profile-16: the work folders c-sqlite, c-abseil, c-clang2rust (stores, verify-verdict.txt, .copied markers) and the staging rows rows/matrix/*-16.jsonl are there (docs copies *-16c.jsonl). Plans 16-05, 16-07 and 16-08 name profile-16 in their preconditions and PROFILE_ROOT: read profile-16c instead (16-04-SUMMARY.md, 16-04c, "For plans 16-05 to 16-08"). Do not remove these folders.
-- DIR-08 not met on abseil (16-07): G cpu +96.74%; needs a profiled pair, a fix and new pairs (see 16-07-SUMMARY gap item)
+- DIR-08 met on abseil in round 4 (16-07b, binary 46fd50e, profile-16d): G cpu +7.85% (median of 3 pairs; round 1 of 16-07 was +96.74%). The Phase 16 root is now $HOME/slicecache-measure/profile-16d (env files bin-verify.env and bin-default.env, driver run.sh); matrix rows per 16-07-SUMMARY 16-07b table
+- [Phase 16]: clang2rust verify run with binary 46fd50e is not done (cannot end before 00:00 on 2027-01-01); run it after 06:00 on 2027-01-02: profile-16d/run.sh bin-verify.env c-verify-clang2rust c-verify PROJECT=clang2rust (16-04-SUMMARY 16-04d). Plan 16-08 uses its fill
 
 ### Roadmap Evolution
 
@@ -282,8 +285,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-02T00:39:46.423Z
-Stopped at: Completed 16-07-PLAN.md
+Last session: 2027-01-02T07:10:00.000Z
+Stopped at: Gap round 4 done (16-04d, 16-07b); next: clang2rust c-verify in profile-16d after 06:00
 Resume file: None
 
 ### Quick Tasks Completed
