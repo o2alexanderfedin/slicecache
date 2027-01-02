@@ -36,7 +36,7 @@ actuals:
   tasks: 3
   commits: 4  # git rev-list --count 04b3ee8..HEAD before the final docs commit
 plan_head_before: 04b3ee831233e38eab72ac38c749151384a1d303
-plan_head_after: a921517
+plan_head_after: a921517ef068c7b27f0655b44521fff58a282b2c  # before the final docs commit
 ---
 
 # Phase 16 Plan 07: SQLite and abseil matrix rows, DIR-08 warm pairs Summary
@@ -50,7 +50,7 @@ plan_head_after: a921517
 - Binary: `profile-16c/bin-default.env` (BIN_COMMIT 1175b8a). `git diff --quiet "$BIN_COMMIT" HEAD -- crates third_party Cargo.toml Cargo.lock`: exit 0. `slicecache --help | grep -c 'direct_mode\] \[default: true\]'`: 1. `ccache --version`: `ccache version 4.14.3`. `SCCACHE_REF_BIN --version`: `sccache 0.21.0`.
 - Staging as in 16-04b/16-04c: `PROFILE_DOCS=$PROFILE_ROOT/rows/profile`, `PROFILE_MATRIX_DOCS=$PROFILE_ROOT/rows/matrix`. After each mode, `privacy_scan` (the empty SHA and hits lists `profile-16c/no-shas.txt`, `no-hits.txt`), then a copy to the docs.
 - **File names:** the matrix rows go to `docs/measurements/matrix/c-sqlite-16c.jsonl` and `cpp-abseil-16c.jsonl` (`-16c`, because the fill rows of 16-04c are in these files). The pair rows go to `docs/measurements/profile/abseil-warm-16.jsonl` (the plan name). The acceptance commands of the plan that name `c-sqlite-16.jsonl` and `cpp-abseil-16.jsonl` apply to the `-16c` files.
-- Each build: 4 jobs at nice 15, behind `measure_gate --no-wait`, at any load (the gate printed load 343 to 416 at the step starts). All steps ran from 15:10 to 16:30 local time, so no step ran from 00:00 to 06:00. No gate refusal. Logs: `profile-16c/logs/c-rows-sqlite-1607.log`, `c-rows-abseil-1607.log`, `warm-abseil-p1.log` (exit 0 each).
+- Each build: 4 jobs at nice 15, behind `measure_gate --no-wait`, at any load (the load at the step starts was about 120 to 416: SQLite 343 to 416, abseil 120.51 to 393.2). All steps ran from 15:10 to 16:30 local time, so no step ran from 00:00 to 06:00. No gate refusal. Logs: `profile-16c/logs/c-rows-sqlite-1607.log`, `c-rows-abseil-1607.log`, `warm-abseil-p1.log` (exit 0 each).
 
 ## Task 1: SQLite c-rows
 
@@ -105,7 +105,7 @@ next: stop
 - The 263 misses with no entry and the 1 not allowed are the 264 compiles that the fill refused: 262 `__has_include` probes, 1 `-Xarch_x86_64` flag, 1 framework header (`direct_not_allowed` of the fill: probe 262, flag 1, include_not_modelled 1). These refusals stay on purpose (16-04c decisions).
 - The stock sccache stats of the pair (`direct_cache_hits` C/C++ 439, `direct_cache_misses` 0) are kept in `profile-16c/logs/warm-abseil-p1-stock-sccache-stats.json`. So stock sccache 0.21.0 uses its own direct mode (preprocessor cache mode) out of the box, and it does not refuse these 264 compiles.
 - Load flag: the pair load difference is 194.49 (more than 8). The slicecache arm ran at the lower load, so the load does not explain the gap.
-- In both arms 7 of 359 ctest tests time out (absl_mutex_test shards 3 to 5, absl_spinlock_test shards 0 to 3). The ccache warm row has 8 such tests. It is the high load. It is not a validity rule.
+- In both arms 7 of 359 ctest tests time out (absl_mutex_test shards 3 to 5, absl_spinlock_test shards 0 to 3). The ccache warm row has 8 such tests. It is the high load. "When a row is valid" in profile.md has no smoke rule (checked), so the rows stay valid.
 - Pair 1 is also the abseil warm row pair of the matrix.
 - Commit 90e3a8c.
 
@@ -122,6 +122,7 @@ next: stop
 - CPU per arm (pair 1): slicecache 308.78 s (build 147.41 s, server 161.37 s); stock sccache 0.21.0 156.95 s (build 146.83 s, server 10.12 s). The difference (151.83 s) is almost all in the server (151.25 s).
 - Direct counts: slicecache 175 direct hits, 263 misses with no entry, 1 not allowed, 0 changed, 0 fault; the fill stored 175 direct entries and refused 264 (probe 262, flag 1, include_not_modelled 1). Stock sccache: 439 direct hits.
 - Probable cause (not proven): the server runs the preprocessor for the 264 compiles with no direct entry in each warm build; stock sccache gets a direct hit for them. If this is true, the refusals of `__has_include` (kept on purpose, because ccache 4.14.3 gives a stale object in that case) cost about 150 s of CPU on abseil, and DIR-08 cannot be met on abseil while they stay.
+- Evidence, not proof: on SQLite the server was up only 29 s (no long smoke run), and its server CPU is 1.92 s (slicecache) against 1.22 s (stock sccache), so 0.70 s for the 8 compiles with no entry, about 0.09 s each. On abseil the server difference is 151.25 s for 264 compiles, about 0.57 s each. The SQLite files with no entry have no include, so their preprocessor runs are cheap; the abseil ones include large headers (gtest, abseil).
 - A second point for the profile: the server CPU is read when the server stops, after the ctest run of the step (up time 1,066 s for slicecache, 938 s for stock). So it also contains the CPU of the idle server during ctest. The profiled pair must show how much of the 161.37 s is in the build time and how much is in the idle time.
 - Next step of the rule: one profiled pair (`PROFILE=1` with a sample, as in Phase 15) to find where the server CPU goes; then a fix (for example a safe direct entry for the `__has_include` case, or a cheaper path for compiles with no entry), then new pairs with a new binary.
 
