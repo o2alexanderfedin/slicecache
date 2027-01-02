@@ -45,7 +45,9 @@ decisions:
 
 - All four rows `valid: true`, no `invalid_reasons`. slicecache rows: `store_limit` "default", `direct_setting` "default", `bin_commit` 1175b8a. Stock rows: arm `plain sccache (default)`. Both warm rows: 0 misses, `tests` null.
 - slicecache store after cold: 612 entries, 3,846,696,384 entry bytes in 1,077,182,464 disk bytes; 0 errors, 0 bad chunks, 0 evicted.
-- Observation (not a verdict): the slicecache cold is slower than the stock cold (596 s against 385 s wall), and its server CPU is 1,944.53 s against 770.52 s, at a lower mean load (120.61 against 215.23). slicecache caches 565 compiles where stock sccache caches 320 (stock sccache: 270 not cacheable), so the slicecache server does more puts. The warm is faster for slicecache (90.80 s against 234.36 s). The mean loads of each pair differ by more than 8 (cold 94.62, warm 19.0); the step list does not write `pair_flags`, so this is recorded here.
+- Finding (not a fault, no cause given): the slicecache cold is slower than the stock cold on wall time (596.07 s against 385.06 s), at a lower mean load (120.61 against 215.23). Total CPU is 2,000.06 s against 1,831.13 s (about 9% more). The warm is faster for slicecache (90.80 s against 234.36 s).
+- Do not compare `cpu_server` of the two arms. rust-matrix.sh sets `cpu_build` = user + sys of the build command and `cpu_server` = user + sys of the server process. The slicecache server runs the rustc of its 565 cached compiles, so they are in `cpu_server` (the build CPU is only 55.53 s). Stock sccache runs 270 compiles as not cacheable in the client, so about 1,055 s of rustc is in its `cpu_build` in each build. The two arms put different numbers of compiles under the server (565 against 320).
+- The mean loads of each pair differ by more than 8 (cold 94.62, warm 19.0). The step list does not write `pair_flags`, so this is recorded here.
 
 ### Deviations (Task 2)
 
@@ -61,4 +63,11 @@ None.
 
 ## Threat Flags
 
-None. No code change. Each arm ran in its own sandbox (own store, socket and `SCCACHE_SERVER_UDS` in the work folder; no port 4226; not the owner's install).
+None. No code change. Each arm ran in its own sandbox in the work folder `profile-16c/rust-rows/rust` (rust-matrix.sh, `arm_env`): the slicecache arm has `SLICECACHE_STORE=$WORK/store`, `SLICECACHE_SOCKET=$WORK/daemon.sock` and `SLICECACHE_CONFIG=$WORK/config.toml`; the stock arm has `SCCACHE_DIR=$WORK/sccache-default-dir` and `SCCACHE_SERVER_UDS=$WORK/sccache-default.sock`. No port 4226; not the owner's install.
+
+## Self-Check (Task 2): PASSED
+
+- FOUND: docs/measurements/matrix/rust-slicefs-16.jsonl (4 rows, all valid)
+- FOUND: commit 5ad4091 (`git merge-base --is-ancestor`)
+- No process of the run is left: `ps -axo pid,command | grep "profile-16c/rust-rows"` printed nothing (17:10 local).
+- The sandbox settings above were read in rust-matrix.sh (lines 172 to 202).
