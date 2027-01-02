@@ -4,6 +4,8 @@
 **Code read:** slicecache `feature/phase-17-peer-manifests` at `dc52fce`; fork `third_party/sccache` at `9a2f485e` (branch `slicecache-linked`, `FORMAT_VERSION` 8)
 **Decisions:** `17-CONTEXT.md` D-01 to D-16. This note says HOW. It re-opens no decision, but section 12 lists three places where the code shows that a decision needs more than the text says.
 
+**Superseded by the plans (2027-01-02):** where this note and the plans differ, the plans win. (1) §11.2: `cmake-peer.sh` forwards `VERIFY` (plan 17-09, CONTEXT D-15). (2) §11.4: after D-17 (plan 17-04) the compiler probe runs once per flag set per server before its first direct lookup, also on a build with only hits, not only when an entry is written. (3) CONTEXT D-15 "a compiler wrapper or the log counts `-E` runs": on the real build the proof is the counters (a direct hit counts only when its result is served, D-21); the two-daemon tests of plan 17-08 count preprocessor runs with a shared counting compiler.
+
 ## Verdict
 
 **Good, with four gaps that the plans must close before sharing goes on.** The Phase 14 peer get carries a direct entry with no change. The fork already refuses most crafted entries. But today:
