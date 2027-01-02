@@ -310,16 +310,18 @@ In-repo values that the plans use, quoted from the source:
 | A6 | Two `cmake-front.sh` sandboxes can run side by side on the Mac with loopback peers | Design 11.5 | The fallback of D-15 needs a dry check by day |
 | A7 | The OrbStack machines `slicecache-a` and `slicecache-b` exist and work | Design 11.5 | Use the fallback |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-Only questions that need the owner.
+Both questions were answered in `--auto` mode with the recommendation (17-CONTEXT.md D-17 and D-18). The owner can still change them before execution.
 
 1. **D-12 gap: compiler default configuration files.**
    - What we know: the direct key has the compiler file digest and `__VERSION__` (`c.rs:276-295`, `compiler.rs:2188`). The `-E -v -dM` run keeps only macro names (`search_list.rs:67-72`). An explicit `--config` refuses direct mode (`clang.rs:1508`); a default file does not.
    - Also: a hit does not compare B's built-in search list with the writer's list (for example two SDKs and different xcode-select links with one compiler binary). [ASSUMED] that this can give a wrong object; see `17-DESIGN.md` 7.3.
    - What is unclear: whether the owner wants option (a) hash a digest of the whole `-E -v -dM` output (search list and macro text) into the key (`FORMAT_VERSION` 9, one cold start of all direct entries, one more compiler run before the first lookup of each flag set per server) or (b) a docs rule "all machines of a group use the same compiler, SDK and compiler configuration files".
+   - RESOLVED: D-17 chose (a); plan 17-04 carries it.
    - Recommendation: (a), in plan 17-03 (it goes with the format change of the merge if a bump is needed). If the owner chooses (b), the docs text goes into plan 17-05.
 2. **A verify-removed entry that peers can still copy** (Pitfall 6).
+   - RESOLVED: D-18 accepts it; plans 17-06 and 17-07 carry it.
    - Recommendation: accept for this phase (the precondition is zero mismatches), document it, and add an issue for a later phase. If the owner wants it now: the composition root passes a "hidden keys" filter to the engine's offer; about one day of work.
 
 ## Environment Availability
