@@ -37,6 +37,51 @@ fn a_new_header_in_an_earlier_dir_is_a_miss() {
     });
 }
 
+/// `-Iinc1 -Iinc2`, `lib/a.h` and `lib/val.h` only in `inc2`, and no `inc1/lib` folder; a new
+/// `inc1/lib/val.h`. A lookup checks the folder `inc1/lib` once for both names: with it, each
+/// name is checked again.
+#[test]
+fn a_new_header_in_a_new_subfolder_of_an_earlier_dir_is_a_miss() {
+    let cache = direct_sandbox();
+    let root = cache.path("subfolder");
+    let source = "#include \"lib/a.h\"\n#include \"lib/val.h\"\nint v(void) { return A + VAL; }\n";
+    project(
+        &root,
+        &[
+            ("inc2/lib/a.h", "#define A 1\n"),
+            ("inc2/lib/val.h", "#define VAL 11\n"),
+            ("src/s.c", source),
+        ],
+    );
+    std::fs::create_dir_all(root.join("inc1")).unwrap();
+    let args = ["-Iinc1", "-Iinc2", "-c", "src/s.c", "-o", "s.o"];
+    shadow_case(&cache, &root, "cc", &args, || {
+        write(&root, "inc1/lib/val.h", "#define VAL 99999\n")
+    });
+}
+
+/// As above, but `inc1/lib` is a file when the entry is written; then it becomes a folder with
+/// `val.h` in it.
+#[test]
+fn a_file_in_an_earlier_dir_that_becomes_a_folder_is_a_miss() {
+    let cache = direct_sandbox();
+    let root = cache.path("file-to-folder");
+    let source = "#include \"lib/val.h\"\nint v(void) { return VAL; }\n";
+    project(
+        &root,
+        &[
+            ("inc1/lib", "not a folder\n"),
+            ("inc2/lib/val.h", "#define VAL 11\n"),
+            ("src/s.c", source),
+        ],
+    );
+    let args = ["-Iinc1", "-Iinc2", "-c", "src/s.c", "-o", "s.o"];
+    shadow_case(&cache, &root, "cc", &args, || {
+        std::fs::remove_file(root.join("inc1/lib")).unwrap();
+        write(&root, "inc1/lib/val.h", "#define VAL 99999\n")
+    });
+}
+
 /// `#include "val.h"` found through `-Iinc`; a new `val.h` beside the source.
 #[test]
 fn a_new_header_beside_the_source_is_a_miss() {
