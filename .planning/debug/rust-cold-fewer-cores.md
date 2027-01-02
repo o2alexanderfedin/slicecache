@@ -2,30 +2,30 @@
 status: diagnosed
 trigger: "slicecache uses fewer cores than expected on a cold Rust build (SliceFS v2.8.2, -j 4, nice 15): 596 s / 2,000 s CPU (3.4 cores) against stock sccache 385 s / 1,831 s (4.8 cores); Phase 15 had raw G wall +6% to +16% against no cache, now +55% against stock"
 created: 2027-01-01T17:30:00-08:00
-updated: 2027-01-01T18:10:00-08:00
+updated: 2027-01-01T18:25:00-08:00
 ---
 
 ## Current Focus
 
-hypothesis: confirmed H1 (no slicecache bug): the gap is the comparator. Stock sccache 0.21.0 gives each of its 320 server-run lib rustc a jobserver of 32 tokens (one per CPU of this Mac), over the -j 4 of cargo; slicecache gives each server rustc cargo's own jobserver (design of 15-07 and 15-11), so the 4 tokens cap all compiles, as with no cache. H2 (fallback) eliminated.
+hypothesis: confirmed H1 (no slicecache bug): the gap is the comparator. Stock sccache 0.21.0 lets every rustc use up to 32 tokens (one per CPU of this Mac), over the -j 4 of cargo: its 320 server-run lib compiles get the server pool of 32, and its 270 local test, bin and proc-macro compiles get no jobserver, so rustc makes its own pool of 32; slicecache gives each server rustc cargo's own jobserver (design of 15-07 and 15-11), so the 4 tokens cap all compiles, as with no cache. H2 (fallback) eliminated.
 test: done (one PROFILE=1 pair in profile-16c/jp, tiny probes in profile-16c/js)
 expecting: -
 next_action: none in code; owner decision if slicecache should match stock (a pool over the -j of the build) for cold Rust builds
 
 reasoning_checkpoint:
-  hypothesis: "slicecache is slower than stock on a cold Rust build because stock runs its lib compiles with 32 tokens each and slicecache with cargo's 4 shared tokens; the big crates on the critical path (storage_engine lib 159 s against 40 s) compile at about 1 token in slicecache"
+  hypothesis: "slicecache is slower than stock on a cold Rust build because every stock rustc can use up to 32 tokens and every slicecache server rustc shares cargo's 4 tokens; the big crates on the critical path (storage_engine lib 159 s against 40 s, storage_engine --test 178 s against 53 s) compile at about 1 token in slicecache"
   confirming_evidence:
     - "496 of 496 Rust compiles logged 'the compile uses the jobserver of the build'; 0 dropped descriptors; a probe rustc under the Phase 16 server sees cargo's pipe with the same 3 free tokens as a no-cache rustc"
     - "both arms keep 4 wrappers in flight 73% to 79% of the time; CPU per wrapper second 0.93 (slicecache) against 1.20 (stock)"
     - "same crates: 304 lib compiles 898.5 s (slicecache) against 612.7 s (stock); storage_engine lib 29 s with a 32-token pool (profile-15), 173 to 194 s with one token or cargo's jobserver (15b, 15c, 16), 156 to 165 s with no cache"
-    - "slicecache arm CPU is the same in Phase 15 and 16 (1,986 to 2,031 s); wall 557.56 to 596.07 s follows load and run spread"
+    - "slicecache arm CPU is the same in Phase 15 and 16 (1,986 to 2,031 s); wall 557.56 to 596.07 s is run spread of 5% to 10%, not in step with the load"
   falsification_test: "a server rustc that sees fewer free tokens than a no-cache rustc, or fewer jobserver lines than dep-info lines, or a store/lock wait in the server sample on the compile path"
   fix_rationale: "no fix: the -j cap is the intended design; matching stock means giving server rustc tokens beyond the -j of the build (an owner decision)"
-  blind_spots: "no no-cache arm in the new pair (the no-cache reference is Phase 15 at a lower load); the storage_engine --test that stock runs locally under cargo's jobserver took 53 s at 2.76 CPU per wall second while 3.9 calls were in flight, which the 4-token count does not explain (a multi-threaded link can explain only a part)"
+  blind_spots: "no no-cache arm in the new pair (the no-cache reference is Phase 15 at another load); the local half of stock (no jobserver, so rustc makes its own 32-token pool) is shown on a tiny build and by the fork's source comment, not on the big build"
   candidate_causes:
     - "code: fork commits after 0fcace0 (close-on-exec check 7a6032d9) stop the fd passing (eliminated: 496 of 496)"
     - "config: direct mode on by default (eliminated: it acts only on the 71 C/asm compiles, 55.5 s against 60.9 s)"
-    - "environment: load and run spread (contributes: 596.07 s at load 121 and 569.65 s at load 171 with one binary)"
+    - "environment: run spread (contributes about 20 points between the two pairs: slicecache 596.07 s at load 121 and 569.65 s at 171, stock 385.06 s at 215 and 421.57 s at 185; not in step with the load)"
     - "data: SliceFS version (eliminated: v2.8.2 in all rows; Cargo.lock of the binary has no change a80da4b..1175b8a)"
     - "comparator: stock uses more tokens than -j 4 (confirmed)"
   and_gate: "no for a slicecache fault; the +55% of the rows pair is the comparator plus spread (the same binaries at near-equal load give +35%)"
@@ -116,9 +116,18 @@ started: seen in Phase 16 rows (docs/measurements/matrix/rust-slicefs-16.jsonl)
   found: ~/.cargo/config.toml sets build.rustc-wrapper to the installed slicecache (~/.local/share/slicecache/bin/sccache); that run compiled the 2 tiny crates a and b of profile-16c/js/ws through the owner's installed server (pid 8878, running since 16:26, before this session); the probe showed 31 free tokens there (the installed release still gives the server pool)
   implication: a process slip (the task says RUSTC_WRAPPER= always); the owner's cache got 2 tiny entries; every later call set RUSTC_WRAPPER explicitly
 
+- timestamp: 2027-01-01T18:20:00-08:00
+  checked: the probe rustc under stock sccache 0.21.0 (SCCACHE_REF_BIN, own SCCACHE_SERVER_UDS, SCCACHE_DIR and empty SCCACHE_CONF under profile-16c/js/w3), lib a (server-run) and bin b (crate-type bin, not cacheable, run by the client)
+  found: lib a: CARGO_MAKEFLAGS='-j --jobserver-fds=3,4 --jobserver-auth=3,4', 31 free tokens (the server pool of 32); bin b: CARGO_MAKEFLAGS='' (no jobserver); the fork's commands.rs says why: `spawn` strips the jobserver from the environment, so a compile that the client runs itself gets none and rustc makes its own pool of one token per CPU
+  implication: every stock rustc can use up to 32 tokens: the 320 lib compiles through the server pool, the 270 test, bin and proc-macro compiles through rustc's own pool; this explains the stock storage_engine --test (local, 53 s at 2.76 CPU per wall second with 3.9 calls in flight) and the local test compiles above 1.0 CPU per wall second
+- timestamp: 2027-01-01T18:20:00-08:00
+  checked: wrapper time not spent in the key or compile stages (client-times against profile.json)
+  found: 2,130.9 - 126.0 - 1,857.6 = 147.3 s over 597 calls (0.25 s per call) in the Phase 16 run; 2,095.5 - 118.5 - 1,864.7 = 112.3 s (0.19 s per call) in 15c
+  implication: this caps any queue, lock or connect wait of the server, with the client start under load, at 0.25 s per call (about 40 s of wall at 3.7 in flight)
+
 ## Resolution
 
-root_cause: no slicecache bug. The +55% is a change of comparator. Phase 15 rated slicecache against no cache, which keeps the -j 4 of cargo, as slicecache does (raw G wall +6% to +16%). Phase 16 rates it against stock sccache 0.21.0, which gives each of its 320 server-run lib rustc a jobserver of 32 tokens (one per CPU), so those compiles use more than the 4 tokens: 4.46 to 4.76 CPU s per wall s, 1.20 CPU per wrapper second against 0.93. The big crates on the critical path compile 3 to 4 times faster there (storage_engine lib 40 s against 159 s; slicefs 27 against 63 s; storage 7 against 31 s), while in slicecache (and with no cache) each gets about 1 token because the other 3 tokens hold other compiles. The slicecache arm itself has the same CPU as in Phase 15 (1,986 to 2,031 s) and its wall follows load and spread (557.56 and 565.52 s at load 74 to 93, 596.07 s at 121, 569.65 s at 171). The same binaries at near-equal load give +35% (569.65 against 421.57 s), so about 20 points of the +55% is run spread between the two rows.
-fix: none (the -j cap is the design of plans 15-07 and 15-11; a pool over the -j of the build, as stock has, is an owner decision)
+root_cause: no slicecache bug. The +55% is a change of comparator. Phase 15 rated slicecache against no cache, which keeps the -j 4 of cargo, as slicecache does (raw G wall +6% to +16%). Phase 16 rates it against stock sccache 0.21.0, where every rustc can use up to 32 tokens: the 320 server-run lib compiles get the server pool of 32, and the 270 local test, bin and proc-macro compiles get no jobserver, so rustc makes its own pool of 32. So stock uses 4.46 to 4.76 CPU s per wall s (1.20 CPU per wrapper second against 0.93), and the big crates on the critical path compile 3 to 4 times faster there (storage_engine lib 40 s against 159 s, storage_engine --test 53 s against 178 s, slicefs 27 against 63 s), while in slicecache (and with no cache) each gets about 1 token because the other 3 tokens hold other compiles. The gap did not grow between a80da4b and 1175b8a: the 15c slicecache rows (557.56 and 565.52 s) against the Phase 16 stock rows (385.06 and 421.57 s) already give +32% to +47%. The gap opened with the -j cap of plan 15-07: slicecache with the server pool (89b2258) took 341.55 s at 5.6 cores, and stock would fail the J of at most 4.2 of the Phase 15 rules. The slicecache arm has the same CPU in Phase 15 and 16 (1,986 to 2,031 s); its wall (557.56 to 596.07 s) and the stock wall (385.06 and 421.57 s) move with run spread of 5% to 10%, not in step with the load (slicecache 596 s at load 121 and 570 s at 171; stock 385 s at 215 and 422 s at 185). The same binaries at near-equal load give +35% (569.65 against 421.57 s).
+fix: none (the -j cap is the design of plans 15-07 and 15-11; a pool over the -j of the build, as stock has, is an owner decision). Side note: the 25 compiles that the slicecache client runs itself also get no jobserver (inherited stock behavior; only fifo jobservers are passed), which breaks the cap only for those few short calls.
 verification: PROFILE=1 pair in $HOME/slicecache-measure/profile-16c/jp (raw/cold-20270102T013711Z, raw/default-cold-20270102T014655Z, runs.jsonl; not copied to docs); probes and scripts in $HOME/slicecache-measure/profile-16c/js
 files_changed: []
