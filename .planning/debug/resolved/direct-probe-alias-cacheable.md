@@ -1,8 +1,8 @@
 ---
-status: awaiting_human_verify
+status: resolved
 trigger: "Close the DIR-08 gap of Phase 16: abseil warm, full cache: slicecache 308.78 s CPU vs stock sccache 0.21.0 156.95 s (+96.7%, limit +10%). Build CPU equal (147 s); server CPU 161 s vs 10 s. Stock sccache gets 439 direct hits; slicecache 175: 263 compiles have no entry because the fork refuses the googletest alias `#define GTEST_INTERNAL_HAS_INCLUDE __has_include` (gtest-port.h), 1 refused for -Xarch_x86_64. Step 1: split the server CPU (preprocessor runs, key, store gets, idle). Step 2: make alias probes safe and cacheable (record each probe's search result, redo it on a hit)."
 created: 2027-01-02T00:45:00Z
-updated: 2027-01-02T07:00:00Z
+updated: 2027-01-02T15:50:00Z
 ---
 
 ## Current Focus
@@ -26,7 +26,7 @@ reasoning_checkpoint:
 hypothesis: "confirmed, with a second cause (the hit path) and a third bug found on the way (a probe in a macro argument, also when a macro opens the call); all fixed (fork 4a0de78b, d16e46e6, 2cada67e, and the follow-up commit for the OPEN shape and `..` spellings)"
 test: "the official abseil pair of profile.sh (stock sccache 0.21.0 against slicecache, A/B) with the new pointer"
 expecting: "437 direct hits; total CPU about +5 to +6% over stock (limit +10%)"
-next_action: "done for DIR-08 (official pairs: met, G cpu +7.85%); left: the clang2rust verify run with binary 46fd50e after 06:00 on 2027-01-02"
+next_action: "none: DIR-08 met (official pairs, G cpu +7.85%) and the clang2rust verify run with binary 46fd50e says verify: pass (2027-01-02)"
 bug_class: Bohrbug (deterministic: the alias text decides the refusal; CPU split is a measurement)
 
 ## Symptoms
@@ -101,8 +101,14 @@ started: "Phase 13 direct mode: the probe rule refuses an alias of __has_include
   found: "SQLite and abseil verify: pass (abseil fill 436 direct puts, refused only flag 1 and include_not_modelled 1; 437 checks warm, 433 in the second folder, 0 mismatches). DIR-08 pairs: G cpu +6.29% (ab), +8.53% (ba), +7.85% (ab); combined +7.85% (median of 3), verdict DIR-08 met; 437 direct hits per slicecache arm; server CPU 18.89 to 19.45 s against 9.26 to 9.98 s for stock"
   implication: "the fix holds in the official A/B pairs. Still open: the clang2rust verify run with this binary (after 06:00 on 2027-01-02); the record stays in debug/ until it passes"
 
+- timestamp: 2027-01-02T15:41:05Z
+  checked: "clang2rust c-verify (C2R_TESTS=OFF, label c1) with binary 46fd50e in profile-16d, 06:07 to 07:41 local time"
+  found: "verify: pass. Fill: 377 compiles, direct_puts 111, direct_dropped 23, direct_not_allowed {time_macro: 243} (the same counts as with binary fc89176 in 16-04c). Verify warm: 111 checks, verify folder: 107 checks; 0 mismatches, 0 failed checks, 0 failed removes. Server logs: 111 and 107 verify lines, all 'is right'; 0 removed, 0 failed"
+  implication: "the alias and macro-call rules do not make a clang2rust compile cacheable that verify finds wrong; the record is resolved"
+
 ## Resolution
 
+resolution: "Resolved 2027-01-02: DIR-08 met (G cpu +7.85%, median of 3 pairs), and the verify runs of SQLite, abseil and clang2rust with binary 46fd50e all say verify: pass (0 mismatches, 0 failed checks, 0 failed removes)."
 root_cause: "1) The fork refused every compile that reads googletest's gtest-port.h: `#define GTEST_INTERNAL_HAS_INCLUDE __has_include` reached macro_probe with no `(`, which set non_literal_probe (rule probe), so 262 of 439 abseil compiles had no direct entry and ran the preprocessor on every warm build (115 s of child CPU plus 45 s of own processing of the output). 2) With those entries, the hit path was the cost: each gtest hit stat-ed about 6,600 paths (932 includes and 5,624 places with no file, most below a first folder such as __algorithm/ that the earlier folder lacks) and copied the remembered TextScan of each include under the memo lock; the entry write redid the shadow work for each repeat of an include spelling (414 s of own CPU on a fill). 3) Found on the way (older, D-17): a probe in the arguments of a macro call on an #if line has its angle name macro-expanded by the compiler, but the scan recorded the unexpanded name (possible stale object)."
 fix: "1) direct_rules records an object-like macro whose whole body is a probe name as an alias; the entry write (c.rs read_aliases) merges the aliases of the compile and rescans each scanned file with them, so a literal alias call on an #if line is a probe and an angle call in a #define body a macro probe; every other use of an alias (alias of an alias, macro argument, function-like body, -D name, pasted name, both kinds) refuses. 2) A per-lookup (and per-write) memo of the first folder X of each spelling X/... in each folder, exact because a path below a non-folder is no file; the remembered scan is an Arc; the include lines of the shadow walk are deduplicated by (spelling, includer folder of a quoted include). 3) An angle probe in the arguments of a macro call (also through an alias) goes through the macro-probe rule; a quoted probe or __has_include_next there refuses; FORMAT_VERSION 7 -> 8."
 verification:

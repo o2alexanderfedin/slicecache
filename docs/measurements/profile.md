@@ -718,7 +718,7 @@ These rules were written before the first timed build of Phase 16.
 
 ## Results: verify runs (DIR-02)
 
-DIR-02 verify runs (binary fc89176): pass on all three projects; the default switch can start. For binary 46fd50e see "Verify runs of round 4" below.
+DIR-02 verify runs (binary fc89176): pass on all three projects; the default switch can start. Binary 46fd50e: pass on all three projects too, see "Verify runs of round 4" below.
 
 - Sessions (2027-01-01, local time): SQLite 10:07 to 10:10, abseil 10:10 to 10:46, clang2rust 10:49 to 14:05 (fill 107 minutes, verify warm 29 minutes, verify folder 41 minutes).
 - Binary: slicecache 0.7.0, `bin_commit` fc89176 (fork 4a62b365). This is the third round of the gap loop of plan 16-04: round 1 found a folder part in the result key, round 2 found that `-dynamic` was not on the allow list (SQLite had no direct entry). The rows of round 2 stay in the `-16b` files as a record.
@@ -773,7 +773,7 @@ verify: pass
 
 ### Verify runs of round 4: binary 46fd50e
 
-The fix of the googletest alias (fork 9a2f485e, direct entry format 8) makes more compiles cacheable, so the verify runs ran again with the new binary in a new root (`profile-16d`) on 2027-01-02 from 03:39Z to 04:41Z (2027-01-01 19:39 to 20:41 local time), with the same settings. Rows: [profile/verify-16d.jsonl](profile/verify-16d.jsonl), [matrix/c-sqlite-16d.jsonl](matrix/c-sqlite-16d.jsonl) and [matrix/cpp-abseil-16d.jsonl](matrix/cpp-abseil-16d.jsonl).
+The fix of the googletest alias (fork 9a2f485e, direct entry format 8) makes more compiles cacheable, so the verify runs ran again with the new binary in a new root (`profile-16d`) on 2027-01-02 from 03:39Z to 04:41Z (2027-01-01 19:39 to 20:41 local time), with the same settings. Rows: [profile/verify-16d.jsonl](profile/verify-16d.jsonl), [matrix/c-sqlite-16d.jsonl](matrix/c-sqlite-16d.jsonl) and [matrix/cpp-abseil-16d.jsonl](matrix/cpp-abseil-16d.jsonl). The clang2rust run came on 2027-01-02 after 06:00 (see below).
 
 ```text
 SQLite
@@ -793,7 +793,18 @@ verify: pass
 
 - abseil: the 262 googletest compiles that the probe rule refused before now have a direct entry. 437 compiles have an entry (436 puts, and 1 compile with the same direct key as another). In the folder build, the 4 googletest library sources (their input is outside the abseil tree) keep the folder in their direct key, so the folder build checks 433. This costs direct hits in a second folder, not correctness.
 - The warning lines agree with the rows: one "is right" line for each check, 0 removed entries, 0 failed checks.
-- clang2rust: not run yet with this binary. Its verify run takes about 3 hours and could not end before 00:00, so it waits for a run after 06:00 on 2027-01-02.
+- clang2rust (the src part, `C2R_TESTS=OFF`, label c1): verify run on 2027-01-02 from 06:07 to 07:41 local time (fill 72 minutes, verify warm 8 minutes, verify folder 7 minutes; mean load of the rows 28 to 54). The counts are the same as with binary fc89176: the alias and macro-call rules of the fix do not change a clang2rust compile. Its fill row is in [matrix/cpp-clang2rust-16d.jsonl](matrix/cpp-clang2rust-16d.jsonl).
+
+```text
+clang2rust
+fill: direct_puts 111, direct_dropped 23, direct_not_allowed {"time_macro": 243}
+verify-warm: checks 111, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 266, changed 0, fault 0
+verify-folder: checks 107, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 270, changed 0, fault 0
+coverage: 111 of 111 direct entries checked (100.0%)
+verify: pass
+```
+
+Verify runs of round 4 (binary 46fd50e): pass on all three projects (SQLite, abseil, clang2rust), with 0 mismatches, 0 failed checks and 0 failed removes.
 
 ## Results: abseil warm pairs (DIR-08)
 

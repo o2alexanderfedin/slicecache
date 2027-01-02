@@ -12,7 +12,7 @@ provides:
   - "16-04b (BIN 8c477ac, profile-16b): gap 1 closed (tiny and abseil `verify: pass`); SQLite `verify: no fill` (gap 2, `-dynamic`); clang2rust not run"
   - "the gap items for /gsd-plan-phase 16 --gaps (16-04b; both gaps closed in 16-04c)"
   - "16-04c (BIN fc89176, profile-16c): smoke-16, SQLite, abseil and clang2rust `verify: pass`; DIR-02 result section in profile.md; rows -16c"
-  - "16-04d (BIN 46fd50e, fork 9a2f485e, FORMAT_VERSION 8, profile-16d): smoke-16, SQLite and abseil `verify: pass`; clang2rust not run yet (tomorrow after 06:00); rows -16d"
+  - "16-04d (BIN 46fd50e, fork 9a2f485e, FORMAT_VERSION 8, profile-16d): smoke-16, SQLite, abseil and clang2rust `verify: pass` (clang2rust on 2027-01-02, 06:07 to 07:41 local); rows -16d"
 affects: [16-05, 16-06, 16-07, 16-08, 16-09]
 tech-stack:
   added: []
@@ -29,6 +29,8 @@ key-files:
     - docs/measurements/profile/verify-16d.jsonl (16-04d)
     - docs/measurements/matrix/c-sqlite-16d.jsonl (16-04d)
     - docs/measurements/matrix/cpp-abseil-16d.jsonl (16-04d)
+    - docs/measurements/matrix/cpp-clang2rust-16d.jsonl (16-04d, the clang2rust fill)
+    - .planning/debug/resolved/direct-probe-alias-cacheable.md (16-04d, moved from debug/)
 decisions:
   - "The tracer gate after Task 1 failed (tiny verify: mismatch), so Task 2 and Task 3 did not start: no timed build of SQLite, abseil or clang2rust ran"
   - "The smoke fault is in the product (the verify of direct mode in a second folder), not in the harness, so the plan does not fix it (no code change in this plan) and does not run a second smoke"
@@ -37,6 +39,7 @@ decisions:
   - "16-04c: keep the __has_include refusal (ccache 4.14.3 returns a stale object in that case; following the gtest alias would be a new unproven rule)"
   - "16-04c: the Phase 16 root is profile-16c (work folders, stores, staging rows); plans 16-05 to 16-08 must read it instead of profile-16"
   - "16-04d: verify runs again with binary 46fd50e (fork 9a2f485e, format 8) in profile-16d; bin-verify.env and bin-default.env name the same binaries; clang2rust c-verify after 06:00 on 2027-01-02"
+  - "16-04d: clang2rust c-verify with binary 46fd50e says `verify: pass` (the same counts as in 16-04c); the debug record direct-probe-alias-cacheable moves to resolved/ and DIR-08 is complete"
 metrics:
   duration: "about 35 minutes of work (05:42 to 06:17 local time, 2027-01-01, with the wait for 06:00); the smoke ran from 06:01:27 to 06:04:52"
   completed: 2027-01-01
@@ -55,7 +58,7 @@ plan_head_after: 28d49388132bb95befe9d7f6cf2055b8bdc682ec  # before the final do
 
 # Phase 16 Plan 04: verify sessions (pass after two gap rounds) Summary
 
-**Current result (16-04d, at the end of this file): with binary 46fd50e (the DIR-08 alias fix) in `profile-16d`, smoke-16, SQLite and abseil say `verify: pass`; the clang2rust verify run is not done yet (it cannot end before 00:00; start it after 06:00).** Earlier result (16-04c): smoke-16, SQLite, abseil and clang2rust say `verify: pass` with binary fc89176 in `profile-16c`. DIR-02 verify runs: pass on all three projects; the default switch can start.** The sections below are the record of the first run and of 16-04b.
+**Current result (16-04d, at the end of this file): with binary 46fd50e (the DIR-08 alias fix) in `profile-16d`, smoke-16, SQLite, abseil and clang2rust say `verify: pass` (clang2rust on 2027-01-02 from 06:07 to 07:41 local time). Status: complete for all three projects.** Earlier result (16-04c): smoke-16, SQLite, abseil and clang2rust say `verify: pass` with binary fc89176 in `profile-16c`. DIR-02 verify runs: pass on all three projects; the default switch can start.** The sections below are the record of the first run and of 16-04b.
 
 **First run, superseded by the 16-04b section at the end of this file.** **The smoke-16 run found a verify mismatch on the tiny project in the second folder: 2 of 2 checked direct entries are "mismatch" in the folder build, 0 of 2 in the same folder. The harness worked: all 14 steps ran and all rows are valid. The plan stopped at the tracer gate of Task 1. No timed build of SQLite, abseil or clang2rust ran. The three verify verdicts are "not run". Plan 16-05 (the default switch) must not start.**
 
@@ -340,7 +343,7 @@ The plans name `$HOME/slicecache-measure/profile-16` and the `-16` file names. T
 
 ## 16-04d: verify runs with the DIR-08 alias fix (profile-16d), round 4
 
-**Good: smoke-16, SQLite and abseil say `verify: pass` with binary 46fd50e (fork 9a2f485e, direct entry format 8). The abseil fill now writes 436 direct entries (was 175); only the flag (1) and the framework header (1) are refused. 0 mismatches, 0 failed checks, 0 failed removes. clang2rust is not run: its c-verify takes about 3 hours and cannot end before 00:00 tonight. Start it tomorrow after 06:00.**
+**Good: smoke-16, SQLite, abseil and (on 2027-01-02) clang2rust say `verify: pass` with binary 46fd50e (fork 9a2f485e, direct entry format 8). Status: complete for all three projects. The abseil fill now writes 436 direct entries (was 175); only the flag (1) and the framework header (1) are refused. 0 mismatches, 0 failed checks, 0 failed removes. clang2rust is not run: its c-verify takes about 3 hours and cannot end before 00:00 tonight. Start it tomorrow after 06:00.**
 
 ### Setup
 
@@ -389,7 +392,7 @@ verify: pass
 - Warning lines: SQLite 94 + 94, abseil 437 + 433 `Direct mode verify:` lines, all "is right"; 0 lines with `the entry is removed. Likely reason:` and 0 with `so the check failed; the entry stays`. This agrees with the rows.
 - `folder_objects`: SQLite 102 objects, abseil 439 objects, 0 differ. `basedir_in_text` is 0 (not in `direct_not_allowed`) on every row; for abseil it now covers 437 of 439 compiles, because only 2 compiles are refused first.
 - The abseil fill costs more server CPU than before: 1,806.38 s against 1,786.83 s in 16-04c (the 262 new entry writes; the debug record "cold_cost" names the follow-ups). Its wall time is 812.97 s against 665.85 s, at a higher load (200.92 against 144.92).
-- clang2rust: **not run.** Its c-verify took 3 h 16 min in 16-04c (fill 107 min). Started after 19:47 it cannot end before 00:00, and no timed build may run from 00:00 to 06:00. The alias and macro-call rules can make clang2rust compiles cacheable that no verify run checked yet, so this run is still needed: `PROJECT=clang2rust` c-verify with `$R/bin-verify.env`, tomorrow after 06:00 (same driver, `PROFILE_ROOT=$R`).
+- clang2rust: **not run on 2027-01-01** (see "clang2rust verify run (2027-01-02)" below for the run). Its c-verify took 3 h 16 min in 16-04c (fill 107 min). Started after 19:47 it cannot end before 00:00, and no timed build may run from 00:00 to 06:00. The alias and macro-call rules can make clang2rust compiles cacheable that no verify run checked yet, so this run is still needed: `PROJECT=clang2rust` c-verify with `$R/bin-verify.env`, tomorrow after 06:00 (same driver, `PROFILE_ROOT=$R`).
 - Rows: `docs/measurements/profile/verify-16d.jsonl` (4 verify rows), `docs/measurements/matrix/c-sqlite-16d.jsonl` (fill and warm rows) and `docs/measurements/matrix/cpp-abseil-16d.jsonl` (fill row and, after 16-07b, the stock fill of the pair). Commits b5d294f, 2cf4833.
 
 ### Deviations (16-04d)
@@ -404,9 +407,37 @@ verify: pass
 - The harness writes `$R/c-clang2rust/private/shas.txt` itself and runs `privacy_scan` before each copy. Rows to the `-16d` files after the scan of the staged files.
 - The debug record `.planning/debug/direct-probe-alias-cacheable.md` stays in `debug/` until that run says `verify: pass`.
 
+### clang2rust verify run (2027-01-02)
+
+**Good: `verify: pass`, 0 mismatches, 0 failed checks, 0 failed removes.**
+
+- Call: `$R/run.sh bin-verify.env c-verify-clang2rust c-verify PROJECT=clang2rust` (background). `run.sh` now has `REPO` set to the worktree of this run, because the worktree that 16-04d used does not exist any more; the check `git diff --quiet "$BIN_COMMIT" HEAD -- crates third_party Cargo.toml Cargo.lock` passed (head 45458ec). Quiet hours: it started 06:07:44 local and ended 07:41:05 local (14:07:45Z to 15:41:05Z), exit 0. No gate refusal.
+- The run took 93 minutes, against 196 minutes in 16-04c, at a lower load (mean load of the rows 28 to 54, against 222 to 327).
+
+| Build | Compiles | Direct entries written | Direct entries not allowed | Checks | Mismatches | Failed checks | Failed removes | Hits | Wall s | CPU s (build / server) | Mean load |
+|-------|----------|------------------------|----------------------------|--------|------------|---------------|----------------|------|--------|------------------------|-----------|
+| fill | 377 | 111 (23 dropped: too large) | 243 (time_macro 243) | 0 | 0 | 0 | 0 | 0 | 4,289.99 | 13,614.85 (416.49 / 13,198.36) | 54.23 |
+| verify warm | 377 | 0 | 243 (the same) | 111 | 0 | 0 | 0 | 377 | 467.23 | 1,680.09 (367.04 / 1,313.05) | 27.88 |
+| verify folder | 377 | 0 | 243 (the same) | 107 | 0 | 0 | 0 | 375 | 425.64 | 1,514.00 (332.49 / 1,181.51) | 28.94 |
+
+```text
+clang2rust
+fill: direct_puts 111, direct_dropped 23, direct_not_allowed {"time_macro": 243}
+verify-warm: checks 111, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 266, changed 0, fault 0
+verify-folder: checks 107, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 270, changed 0, fault 0
+coverage: 111 of 111 direct entries checked (100.0%)
+verify: pass
+```
+
+- The counts are the same as with binary fc89176 in 16-04c: the alias and macro-call rules of the fix make no clang2rust compile cacheable that was refused before (the 243 `time_macro` refusals come first).
+- Server logs (read only in `c-clang2rust/private`): 111 and 107 `Direct mode verify:` lines, all "is right"; 0 lines `the entry is removed. Likely reason:` and 0 lines `so the check failed; the entry stays`. This agrees with the rows.
+- The folder build: 375 of 377 hits; the 2 misses keep the folder in their key (basedir in the preprocessed text), as in 16-04c.
+- Rows: `privacy_scan` with `c-clang2rust/private/shas.txt` (10 SHAs) and the empty hits list passed on the staged files (a new helper `$R/scan-c2r.sh`, because `$R/scan.sh` uses the empty SHA list and the old worktree). Copies: `docs/measurements/profile/verify-16d.jsonl` (now 6 verify rows) and `docs/measurements/matrix/cpp-clang2rust-16d.jsonl` (the fill row, `bin_commit` 46fd50e, `variant` "tests OFF").
+- Closed: the debug record moved to `.planning/debug/resolved/direct-probe-alias-cacheable.md`; DIR-08 is complete in `.planning/REQUIREMENTS.md`; `docs/measurements/profile.md` has the clang2rust result under "Verify runs of round 4".
+
 ### Self-check (16-04d): PASSED
 
-- FOUND: `verify: pass` as the last line of `$HOME/slicecache-measure/profile-16d/smoke-16/run-270102-033555/c/verify-verdict.txt`, `c-sqlite/verify-verdict.txt` and `c-abseil/verify-verdict.txt`
+- FOUND: `verify: pass` as the last line of `$HOME/slicecache-measure/profile-16d/smoke-16/run-270102-033555/c/verify-verdict.txt`, `c-sqlite/verify-verdict.txt`, `c-abseil/verify-verdict.txt` and (2027-01-02) `c-clang2rust/verify-verdict.txt`
 - FOUND: docs/measurements/profile/verify-16d.jsonl (4 verify rows, bin_commit 46fd50e), docs/measurements/matrix/c-sqlite-16d.jsonl, cpp-abseil-16d.jsonl
 - FOUND on origin: b5d294f, 2cf4833, 96e1701
 - privacy_scan passed on all staged rows files and on profile.md

@@ -33,7 +33,7 @@
 - [x] **DIR-05**: A verify mode preprocesses every direct hit (owner decision 2026-12-28), compares the result key, and reports every mismatch
 - [x] **DIR-06**: Direct-mode entries keep working when the project is in another folder on the same machine (sharing across folders, as in v1.1)
 - [x] **DIR-07**: The fork's file digest memo is an owned value injected from the composition root, not a static
-- [ ] **DIR-08**: On abseil with a full cache, slicecache CPU is at most stock sccache's CPU plus 10%
+- [x] **DIR-08**: On abseil with a full cache, slicecache CPU is at most stock sccache's CPU plus 10%
 
 ### Peer path (PEER)
 
@@ -94,7 +94,7 @@
 | DIR-05 | Phase 13 | Complete |
 | DIR-06 | Phase 13 | Complete |
 | DIR-07 | Phase 13 | Complete |
-| DIR-08 | Phase 16 | Pending |
+| DIR-08 | Phase 16 | Complete |
 | PEER-01 | Phase 14 | Complete |
 | PEER-02 | Phase 14 | Complete |
 | PEER-03 | Phase 14 | Complete |
