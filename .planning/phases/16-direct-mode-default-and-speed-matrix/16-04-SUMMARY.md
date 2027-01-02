@@ -12,6 +12,7 @@ provides:
   - "16-04b (BIN 8c477ac, profile-16b): gap 1 closed (tiny and abseil `verify: pass`); SQLite `verify: no fill` (gap 2, `-dynamic`); clang2rust not run"
   - "the gap items for /gsd-plan-phase 16 --gaps (16-04b; both gaps closed in 16-04c)"
   - "16-04c (BIN fc89176, profile-16c): smoke-16, SQLite, abseil and clang2rust `verify: pass`; DIR-02 result section in profile.md; rows -16c"
+  - "16-04d (BIN 46fd50e, fork 9a2f485e, FORMAT_VERSION 8, profile-16d): smoke-16, SQLite and abseil `verify: pass`; clang2rust not run yet (tomorrow after 06:00); rows -16d"
 affects: [16-05, 16-06, 16-07, 16-08, 16-09]
 tech-stack:
   added: []
@@ -46,7 +47,7 @@ plan_head_after: 28d49388132bb95befe9d7f6cf2055b8bdc682ec  # before the final do
 
 # Phase 16 Plan 04: verify sessions (pass after two gap rounds) Summary
 
-**Current result (16-04c, at the end of this file): smoke-16, SQLite, abseil and clang2rust say `verify: pass` with binary fc89176 in `profile-16c`. DIR-02 verify runs: pass on all three projects; the default switch can start.** The sections below are the record of the first run and of 16-04b.
+**Current result (16-04d, at the end of this file): with binary 46fd50e (the DIR-08 alias fix) in `profile-16d`, smoke-16, SQLite and abseil say `verify: pass`; the clang2rust verify run is not done yet (it cannot end before 00:00; start it after 06:00).** Earlier result (16-04c): smoke-16, SQLite, abseil and clang2rust say `verify: pass` with binary fc89176 in `profile-16c`. DIR-02 verify runs: pass on all three projects; the default switch can start.** The sections below are the record of the first run and of 16-04b.
 
 **First run, superseded by the 16-04b section at the end of this file.** **The smoke-16 run found a verify mismatch on the tiny project in the second folder: 2 of 2 checked direct entries are "mismatch" in the folder build, 0 of 2 in the same folder. The harness worked: all 14 steps ran and all rows are valid. The plan stopped at the tracer gate of Task 1. No timed build of SQLite, abseil or clang2rust ran. The three verify verdicts are "not run". Plan 16-05 (the default switch) must not start.**
 
@@ -328,3 +329,63 @@ The plans name `$HOME/slicecache-measure/profile-16` and the `-16` file names. T
 - FOUND on origin: bc1b171, 5bc80da, eebd29b, a90bc0d, 28d4938
 - `grep -c "^Phase 16: not measured yet\.$" docs/measurements/profile.md` is 1 (only the DIR-08 heading)
 - privacy_scan passed on profile.md and the rows files
+
+## 16-04d: verify runs with the DIR-08 alias fix (profile-16d), round 4
+
+**Good: smoke-16, SQLite and abseil say `verify: pass` with binary 46fd50e (fork 9a2f485e, direct entry format 8). The abseil fill now writes 436 direct entries (was 175); only the flag (1) and the framework header (1) are refused. 0 mismatches, 0 failed checks, 0 failed removes. clang2rust is not run: its c-verify takes about 3 hours and cannot end before 00:00 tonight. Start it tomorrow after 06:00.**
+
+### Setup
+
+- Build: slicecache 0.7.0 from the branch head 46fd50e (fork 9a2f485e, FORMAT_VERSION 8; see `.planning/debug/direct-probe-alias-cacheable.md`). Quiet-hours check `measure_overrun 19:24 30`: 0. `R=$HOME/slicecache-measure/profile-16d` is new (mode 700), outside the worktree (`path_within`). No symlinks. Command: `RUSTC_WRAPPER= CARGO_BUILD_JOBS=4 CARGO_TARGET_DIR="$R/target" nice -n 15 cargo build --release --locked -p slicecache -p slicecache-measure`, 19:24:46 to 19:33:39 local (8 min 53 s), exit 0.
+- Checks: `slicecache 0.7.0`, `sccache 0.21.0` (fork), `slicecache-measure --help` exit 0, `ccache-storage-slicecache` is there; `slicecache --help | grep -c 'direct_mode\] \[default: true\]'` prints 1; the stock reference prints `sccache 0.21.0`; `ccache --version` prints `ccache version 4.14.3`.
+- `$R/bin-verify.env` and `$R/bin-default.env` (mode 600) name the same new binaries in `$R/target/release`, the same `SCCACHE_REF_BIN` (profile-15 stock build) and `BIN_COMMIT=46fd50e2cca90b904a6c4e0a294fab70ce0ca5b9`. Direct mode is on by default in this binary; the verify steps turn verify on in the sandbox config (`VERIFY=true`) and set `DIRECT=true`, as before.
+- Each call went through a small driver `$R/run.sh` (outside the repo): it sources the env file, sets `RUSTC_WRAPPER=` (empty) explicitly, `PROFILE_ROOT=$R`, `PROFILE_DOCS=$R/rows/profile`, `PROFILE_MATRIX_DOCS=$R/rows/matrix` (staging outside the repo, as in 16-04b/c), `ABSEIL_COMMIT=c74b5eef58a62c50fff819c69773e93ef9afd356`, checks `git diff --quiet "$BIN_COMMIT" HEAD -- crates third_party Cargo.toml Cargo.lock`, and writes the log and the exit status to `$R/logs`. `privacy_scan` (empty SHA and hits lists) on each staged file, then a copy to the `-16d` files in the docs. 4 jobs at nice 15; each build behind `measure_gate --no-wait`, at any load.
+
+### smoke-16
+
+- Run folder `$R/smoke-16/run-270102-033555`, 03:35:55Z to 03:38:28Z (19:35 to 19:38 local), **exit 0**; all 14 steps ran; all 14 rows are valid and have `bin_commit` 46fd50e.
+- Verdict of tiny: **`verify: pass`** (fill 2 entries, `{"path_define": 1}`; verify warm and folder 2 checks each, 0 mismatches). 0 warning lines with `the entry is removed. Likely reason:` or `so the check failed; the entry stays`. `git status --porcelain docs/measurements` was empty.
+
+### c-verify
+
+| Project | Build | Compiles | Direct entries written | Direct entries not allowed | Checks | Mismatches | Failed checks | Failed removes | Hits | Wall s | CPU s (build / server) | Mean load |
+|---------|-------|----------|------------------------|----------------------------|--------|------------|---------------|----------------|------|--------|------------------------|-----------|
+| SQLite | fill | 102 (103 requests) | 94 | 0 | 0 | 0 | 0 | 0 | 0 | 44.08 | 74.53 (22.32 / 52.21) | 100.70 |
+| SQLite | verify warm | 102 | 0 | 0 | 94 | 0 | 0 | 0 | 102 | 22.27 | 29.33 (15.64 / 13.69) | 113.94 |
+| SQLite | verify folder | 102 | 0 | 0 | 94 | 0 | 0 | 0 | 102 | 32.09 | 35.88 (22.45 / 13.43) | 116.63 |
+| abseil | fill | 439 | 436 | 2 (flag 1, include_not_modelled 1) | 0 | 0 | 0 | 0 | 2 | 812.97 | 1,959.34 (152.96 / 1,806.38) | 200.92 |
+| abseil | verify warm | 439 | 0 | 2 (the same) | 437 | 0 | 0 | 0 | 439 | 125.95 | 398.40 (150.07 / 248.33) | 286.31 |
+| abseil | verify folder | 439 | 0 | 2 (the same) | 433 | 0 | 0 | 0 | 439 | 135.46 | 404.95 (145.33 / 259.62) | 205.14 |
+
+The `verify_verdict` output:
+
+```text
+SQLite
+fill: direct_puts 94, direct_dropped 0, direct_not_allowed {}
+verify-warm: checks 94, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 8, changed 0, fault 0
+verify-folder: checks 94, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 8, changed 0, fault 0
+coverage: 94 of 94 direct entries checked (100.0%)
+verify: pass
+
+abseil
+fill: direct_puts 436, direct_dropped 0, direct_not_allowed {"flag": 1, "include_not_modelled": 1}
+verify-warm: checks 437, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 1, changed 0, fault 0
+verify-folder: checks 433, mismatches 0, failed 0, remove failed 0, direct hits 0, direct misses no entry 5, changed 0, fault 0
+coverage: 437 of 436 direct entries checked (100.2%)
+verify: pass
+```
+
+- SQLite: 03:39Z to 03:41Z (19:39 to 19:41 local), exit 0. The same 8 compiles with no include have no entry, as in 16-04c.
+- abseil: the cold step ran 03:47:03Z to 04:03:20Z, verify warm to 04:20:03Z, verify folder to 04:41:44Z (19:47 to 20:41 local), exit 0. The 262 googletest compiles that the probe rule refused in 16-04c now have a direct entry (the alias rule of the fix). The fill has 436 puts and 1 direct hit (a second compile with the same direct key), so 437 compiles have an entry and the warm build checks 437.
+- Folder build: 433 checks, not 437. The 4 extra misses with no entry are the 4 googletest library sources (gmock-all.cc, gmock_main.cc, gtest-all.cc, gtest_main.cc): their input is the googletest of the work folder outside the abseil tree, so their direct key keeps the folder. This is by design (DIR-06 shares compiles inside the tree), and the debug record predicted 433. It costs direct hits in a second folder, not correctness.
+- Warning lines: SQLite 94 + 94, abseil 437 + 433 `Direct mode verify:` lines, all "is right"; 0 lines with `the entry is removed. Likely reason:` and 0 with `so the check failed; the entry stays`. This agrees with the rows.
+- `folder_objects`: SQLite 102 objects, abseil 439 objects, 0 differ. `basedir_in_text` is 0 (not in `direct_not_allowed`) on every row; for abseil it now covers 437 of 439 compiles, because only 2 compiles are refused first.
+- The abseil fill costs more server CPU than before: 1,806.38 s against 1,786.83 s in 16-04c (the 262 new entry writes; the debug record "cold_cost" names the follow-ups). Its wall time is 812.97 s against 665.85 s, at a higher load (200.92 against 144.92).
+- clang2rust: **not run.** Its c-verify took 3 h 16 min in 16-04c (fill 107 min). Started after 19:47 it cannot end before 00:00, and no timed build may run from 00:00 to 06:00. The alias and macro-call rules can make clang2rust compiles cacheable that no verify run checked yet, so this run is still needed: `PROJECT=clang2rust` c-verify with `$R/bin-verify.env`, tomorrow after 06:00 (same driver, `PROFILE_ROOT=$R`).
+- Rows: `docs/measurements/profile/verify-16d.jsonl` (4 verify rows), `docs/measurements/matrix/c-sqlite-16d.jsonl` (fill and warm rows) and `docs/measurements/matrix/cpp-abseil-16d.jsonl` (fill row and, after 16-07b, the stock fill of the pair). Commits b5d294f, 2cf4833.
+
+### Deviations (16-04d)
+
+1. **Two gate refusals that I caused (no build ran, no marker stayed).** The gate refuses while a process with `scripts/measure/...sh` in its command line runs. My first smoke-16 call (19:35:23) and my first abseil c-verify call (19:45:41) were refused because a shell of mine that had this text in its command line was still running. Both were called again at once (smoke 19:35:55, abseil 19:47:03). The refused logs are kept as `logs/smoke-16-refused-selfmatch.log`, `logs/c-verify-abseil-refused-selfmatch.log` and `c-abseil/gate-refused-selfmatch-1945.txt`. The empty run folder `smoke-16/run-270102-033523` stays.
+2. **Rows files named `-16d`** through the staging folder, as in 16-04b/c.
+3. **clang2rust not run** (quiet hours), see above.
